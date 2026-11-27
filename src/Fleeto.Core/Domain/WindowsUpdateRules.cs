@@ -61,4 +61,16 @@ public static class WindowsUpdateRules
         (_, StateUntouched) => "Not turned off yet. Fleeto does it once Action1 reports this endpoint.",
         _ => $"Not reported. The Fleeto agent turns automatic Windows Update off from version {MinimumAgentVersion}."
     };
+
+    /// <summary>
+    /// Automatic Windows Update in words while a patch policy of engine Fleeto applies to an endpoint Action1 still patches (0.9.0):
+    /// the switch of that policy takes effect only once Fleeto patches the endpoint, after its Action1 agent is gone.
+    /// </summary>
+    public static string? DescribeWaitingForFleeto(bool requested, string? state) => (requested, NormalizeState(state)) switch
+    {
+        (false, _) => Describe(false, state),
+        (_, StateTurnedOff) => "Turned off by Fleeto.",
+        (_, StatePolicy) => "Set by a group policy, so Fleeto leaves it.",
+        _ => "Not turned off yet. Fleeto does it once it patches this endpoint, after the Action1 agent is gone."
+    };
 }
