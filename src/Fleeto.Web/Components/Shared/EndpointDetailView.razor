@@ -1708,7 +1708,22 @@
             @PatchRequestNotice(patches)
             @AgentInstallNotice(patches)
             @ManagerNotice(patches)
-            @if (patches.AgentOnEndpoint.Length > 0)
+            @if (patches.AgentOnEndpoint.Length > 0 && RemovedThroughAction1(patches))
+            {
+                // Action1 removed the endpoint on request; until the next inventory the Fleeto agent still reports its agent.
+                <EmptyState Icon="@Icons.Material.Outlined.Security" Title="Leaving Action1"
+                            Text="Action1 no longer patches this endpoint. The Fleeto agent still reports the Action1 agent until the uninstall ran and the next inventory arrives; nothing to do. If the agent is still there after the endpoint was online for an hour, remove it below." />
+                @if (Can(Permissions.Action1AgentRemove) && patches.CanRemoveAgentByJob)
+                {
+                    <div class="d-flex justify-center">
+                        <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Outlined.RemoveCircleOutline"
+                                   Disabled="_removingAgent" OnClick="@(() => RemoveAction1AgentAsync(false))">
+                            Remove Action1 agent
+                        </MudButton>
+                    </div>
+                }
+            }
+            else if (patches.AgentOnEndpoint.Length > 0)
             {
                 <EmptyState Icon="@Icons.Material.Outlined.Security" Title="Not covered by patch management"
                             Text="An Action1 agent runs on this endpoint, but Action1 does not report it in the organization of this client. Sync to read it again; if it registered elsewhere, remove it and install the agent of this client's organization." />
@@ -2195,6 +2210,14 @@
         }
     };
 
+    /// <summary>
+    /// True when Action1 removed this endpoint on a request from Fleeto within the last day (0.9.0): the Action1 agent the Fleeto
+    /// agent still reports is on its way out, not registered elsewhere.
+    /// </summary>
+    private static bool RemovedThroughAction1(EndpointPatchView patches) =>
+        patches.LastRequest is { Kind: PatchRequestKind.RemoveAgent, CompletedAt: { } completed, Failure: null } &&
+        DateTime.UtcNow - completed < TimeSpan.FromDays(1);
+
     /// <summary>What became of the last sync or removal of the Action1 agent, while it matters (0.6.0).</summary>
     private RenderFragment PatchRequestNotice(EndpointPatchView patches) => __builder =>
     {
@@ -2317,7 +2340,14 @@
                             }
                         </td>
                     </tr>
-                    <tr><td class="muted">Restart</td><td>@(schedule.AutoReboot ? "Action1 restarts the endpoint when an update needs it" : "No automatic restart")</td></tr>
+                    <tr>
+                        <td class="muted">Restart</td>
+                        <td>
+                            @(!schedule.AutoReboot ? "No automatic restart"
+                                : schedule.FleetoPolicy ? "Fleeto restarts the endpoint when an update needs it, once it patches this endpoint"
+                                : "Action1 restarts the endpoint when an update needs it")
+                        </td>
+                    </tr>
                 }
                 @if (schedule.WindowsUpdate is { } windowsUpdate)
                 {

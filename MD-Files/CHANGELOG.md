@@ -162,6 +162,12 @@ When a third released version is added, the oldest entry moves to the top of
   severity on (found on the test VPS with 0.9.0-alpha.9: 3 for a CVE whose list showed 10). The filters were applied to the counts per
   site, so a site without a fixable endpoint dropped out, and a user with part of a site counted only the fixable ones. The filters now
   choose which CVEs are listed, and every row counts all endpoints of the scope with the CVE open, the same as the list it opens.
+- The Patches tab of an endpoint moving from Action1 to Fleeto no longer gives advice meant for Action1 (found while moving the
+  workstations of a client on 2026-11-27). With a patch policy of Fleeto, the restart line said that Action1 restarts the endpoint.
+  Automatic Windows Update said that Fleeto turns it off once Action1 reports the endpoint. Both now say that Fleeto does it once it
+  patches the endpoint. In the day after Action1 removed the endpoint on request, the tab said that Action1 does not report its
+  agent and advised to install the agent again. It now says that the endpoint is leaving Action1 and that the Fleeto agent reports the
+  Action1 agent until the uninstall and the next inventory.
 
 ### Security
 

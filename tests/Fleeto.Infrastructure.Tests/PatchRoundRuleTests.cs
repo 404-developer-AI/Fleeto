@@ -220,4 +220,16 @@ public sealed class PatchRoundRuleTests
         Assert.True(WindowsUpdateRules.Applies(EndpointTier.Managed, "windows", action1, Action1AgentStatus.Installed, EndpointPatchEngine.Action1));
         Assert.False(WindowsUpdateRules.Applies(EndpointTier.Managed, "windows", action1, null, EndpointPatchEngine.Fleeto));
     }
+
+    [Fact]
+    public void A_Fleeto_policy_waiting_for_the_Action1_agent_to_leave_never_points_at_Action1()
+    {
+        var waiting = WindowsUpdateRules.DescribeWaitingForFleeto(true, WindowsUpdateRules.StateUntouched);
+        Assert.Equal("Not turned off yet. Fleeto does it once it patches this endpoint, after the Action1 agent is gone.", waiting);
+        Assert.DoesNotContain("Action1 reports", WindowsUpdateRules.DescribeWaitingForFleeto(true, null));
+        Assert.Equal("Turned off by Fleeto.", WindowsUpdateRules.DescribeWaitingForFleeto(true, WindowsUpdateRules.StateTurnedOff));
+        Assert.Null(WindowsUpdateRules.DescribeWaitingForFleeto(false, WindowsUpdateRules.StateUntouched));
+        Assert.Equal(WindowsUpdateRules.Describe(false, WindowsUpdateRules.StateTurnedOff),
+            WindowsUpdateRules.DescribeWaitingForFleeto(false, WindowsUpdateRules.StateTurnedOff));
+    }
 }

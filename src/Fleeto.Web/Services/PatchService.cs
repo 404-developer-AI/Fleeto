@@ -99,8 +99,9 @@ public sealed record AgentInstallView(Action1AgentStatus Status, bool Automatic,
 /// <param name="Problem">Why the next run is not known or will not happen, in the words of the UI; null when all is well.</param>
 /// <param name="ProblemNeedsAction">True when the problem lasts until somebody acts; false while Fleeto or Action1 is still busy.</param>
 /// <param name="WindowsUpdate">Where automatic Windows Update stands when the patch policy turns it off (0.7.0); null otherwise.</param>
+/// <param name="FleetoPolicy">The policy is of engine Fleeto while Action1 still patches the endpoint, so it installs nothing here.</param>
 public sealed record PatchScheduleView(Guid? PolicyId, string? PolicyName, string? Schedule, bool Enabled, bool AutoReboot, bool EndpointLocalTime,
-    DateTime? NextRunAt, string? Problem, bool ProblemNeedsAction = false, string? WindowsUpdate = null);
+    DateTime? NextRunAt, string? Problem, bool ProblemNeedsAction = false, string? WindowsUpdate = null, bool FleetoPolicy = false);
 
 /// <summary>A sync or agent removal a technician asked for (0.6.0), with what the workers made of it.</summary>
 /// <param name="Failure">Cause and next step when it failed; null when it succeeded or still waits.</param>
@@ -450,10 +451,13 @@ public sealed class PatchService
         if (policy is { Engine: PatchEngine.Fleeto })
         {
             // A Fleeto policy on an endpoint Action1 patches installs nothing (decided 2026-11-04): never two engines on one endpoint.
+            // Its switch for Windows Update applies only once Fleeto patches the endpoint (WindowsUpdateRules.Applies), so the
+            // Action1 wording of Describe would point the user at Action1 instead of at removing its agent.
             return new PatchScheduleView(policy.Id, policy.Name, PatchPolicyRules.DescribeSchedule(policy), policy.Enabled, policy.AutoReboot,
                 policy.EndpointLocalTime, null,
                 "Patched by Action1; this patch policy is for patching by Fleeto, so it installs nothing here. Remove the Action1 agent to let Fleeto patch this endpoint, or link a patch policy for Action1.",
-                true, windowsUpdate);
+                true, WindowsUpdateRules.DescribeWaitingForFleeto(policy is { Enabled: true, TurnOffWindowsUpdate: true }, windowsUpdateState),
+                FleetoPolicy: true);
         }
 
         if (policy is null)
