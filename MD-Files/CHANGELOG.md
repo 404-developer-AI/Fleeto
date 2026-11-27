@@ -158,6 +158,10 @@ When a third released version is added, the oldest entry moves to the top of
   Belgium, on the dashboard and the Summary tab of an endpoint among others). Blazor does not render a component again when its
   parameters did not change, so the times below a page kept the zone of the first render; components that show times now render
   again by themselves once the browser's zone is known.
+- The column Endpoints of the vulnerability overview counted too few endpoints with "Only with a fix to install" or a minimum
+  severity on (found on the test VPS with 0.9.0-alpha.9: 3 for a CVE whose list showed 10). The filters were applied to the counts per
+  site, so a site without a fixable endpoint dropped out, and a user with part of a site counted only the fixable ones. The filters now
+  choose which CVEs are listed, and every row counts all endpoints of the scope with the CVE open, the same as the list it opens.
 
 ### Security
 
