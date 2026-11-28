@@ -1,0 +1,157 @@
+@* Make a client that follows no client template follow one (0.9.0): choose the template, see what changes, confirm. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Follow client template</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="muted mb-3">
+            Client @ClientCode will follow the client template as if it had been created from it: later changes to the template apply to it too.
+        </MudText>
+        <MudSelect T="Guid?" Value="_templateId" ValueChanged="TemplateChangedAsync" Label="Client template" Variant="Variant.Outlined" Class="mb-3">
+            @foreach (var template in Templates)
+            {
+                <MudSelectItem T="Guid?" Value="@((Guid?)template.Id)">@template.Name (@template.SiteCount site@(template.SiteCount == 1 ? "" : "s")@(template.IsDefault ? ", default" : ""))</MudSelectItem>
+            }
+        </MudSelect>
+
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else if (_problem is not null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">@_problem</MudAlert>
+        }
+        else if (_preview is not null)
+        {
+            <MudText Typo="Typo.subtitle2">Sites</MudText>
+            <ul class="mt-1 mb-3">
+                @foreach (var site in _preview.AdoptedSites)
+                {
+                    <li>@site: follows the template site of the same name</li>
+                }
+                @foreach (var site in _preview.NewSites)
+                {
+                    <li>@site: created</li>
+                }
+                @foreach (var site in _preview.UntouchedSites)
+                {
+                    <li>@site: stays as it is, the template has no site of this name</li>
+                }
+            </ul>
+
+            <MudText Typo="Typo.subtitle2">Policies, patch policies and monitoring templates</MudText>
+            <MudText Typo="Typo.body2" Class="mt-1 mb-2">
+                @(_preview.SameLinks == 0
+                    ? "No link of the client's own is the same as the template's."
+                    : $"{_preview.SameLinks} link{(_preview.SameLinks == 1 ? " of the client's own is" : "s of the client's own are")} the same as the template's and will follow it.")
+                Everything else the template sets is added.
+            </MudText>
+            @if (_preview.DifferentLinks.Count > 0)
+            {
+                <MudText Typo="Typo.body2" Class="mb-1">These links of the client's own differ from the template:</MudText>
+                <MudSimpleTable Dense="true" Elevation="0" Class="mb-2">
+                    <thead>
+                        <tr><th>Where</th><th>What</th><th>Own</th><th>Template</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var link in _preview.DifferentLinks)
+                        {
+                            <tr><td>@link.Where</td><td>@link.What</td><td>@link.Own</td><td>@link.Template</td></tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+                <MudCheckBox T="bool" @bind-Value="_replace" Color="Color.Primary" Label="Replace them with those of the template" />
+                <MudText Typo="Typo.caption" Class="muted d-block ml-3">
+                    Otherwise they stay the client's own and win over the template, also after later changes to it.
+                </MudText>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync"
+                   Disabled="@(_busy || _loading || _preview is null || _problem is not null)">Follow</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public string ClientCode { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<ClientTemplateListItem> Templates { get; set; } = [];
+
+    /// <summary>The preview for a template, or the problem (cause and next step) that refuses it.</summary>
+    [Parameter] public Func<Guid, Task<(FollowTemplatePreview? Preview, string? Problem)>> LoadPreview { get; set; } =
+        _ => Task.FromResult<(FollowTemplatePreview?, string?)>((null, null));
+
+    /// <summary>The template and whether the links of the client's own that differ are replaced; true when it succeeded.</summary>
+    [Parameter] public Func<Guid, bool, Task<bool>> OnSubmit { get; set; } = (_, _) => Task.FromResult(true);
+
+    private Guid? _templateId;
+    private FollowTemplatePreview? _preview;
+    private string? _problem;
+    private bool _replace;
+    private bool _loading;
+    private bool _busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var first = Templates.FirstOrDefault(t => t.IsDefault) ?? (Templates.Count == 1 ? Templates[0] : null);
+        if (first is not null)
+        {
+            await TemplateChangedAsync(first.Id);
+        }
+    }
+
+    private async Task TemplateChangedAsync(Guid? templateId)
+    {
+        _templateId = templateId;
+        _preview = null;
+        _problem = null;
+        _replace = false;
+        if (templateId is not { } id)
+        {
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            var (preview, problem) = await LoadPreview(id);
+            // A slower answer for a template chosen before does not overwrite the current one.
+            if (_templateId == id)
+            {
+                (_preview, _problem) = (preview, problem);
+            }
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task SubmitAsync()
+    {
+        if (_templateId is not { } id)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(id, _replace))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

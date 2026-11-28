@@ -103,6 +103,22 @@ When a third released version is added, the oldest entry moves to the top of
   offered and gets no result. An endpoint keeps being patched by Action1 until its agent is gone, then Fleeto takes over. Choosing
   Action1 again converts nothing back and installs nothing by itself.
 
+- A default client template (0.9.0): in Settings, Client templates the star of a template makes it the default for new clients, which
+  the New client dialog then chooses first; another template or none can still be chosen. At most one template is the default, and
+  making another one the default takes it from the first. The default changes no existing client. Who may edit client templates may
+  change it, and every change is in the audit log.
+
+- A client that follows no client template can follow one afterwards (0.9.0): "Follow client template" in the menu of the client, or
+  in Settings, Client templates under the clients that follow none. It works as if the client had been created from the template: a
+  site with the name of a template site follows that site, a missing site is created, and the other sites stay as they are. A link of
+  the client's own (policy, patch policy or monitoring template) that is the same as the template's follows the template from then on;
+  one that differs stays and wins, unless "Replace them with those of the template" is ticked. The dialog shows all of this before
+  anything changes. It needs Edit clients, Edit links and View client templates, Create sites when the template adds one, View
+  scripts and Run scripts when it links a monitoring template with a script check, and Approve scripts when endpoints would leave a
+  policy that requires approval of scripts, as linking by hand does; it is audited as `client.followed_template`.
+- Settings, Client templates shows which clients follow a template: the number of clients of a template opens the list, and a line
+  below the templates counts and lists the clients that follow none. The header of a client says when it follows no client template.
+
 ### Changed
 
 - Only a patch policy patched by Action1 becomes an Action1 automation.

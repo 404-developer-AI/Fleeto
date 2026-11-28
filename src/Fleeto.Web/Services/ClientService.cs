@@ -465,6 +465,143 @@ public sealed class ClientService
     }
 
     /// <summary>
+    /// What following <paramref name="templateId"/> would change on a client that follows no client template (0.9.0); nothing is changed.
+    /// The same checks as <see cref="FollowTemplateAsync"/>, so the dialog refuses before the user confirms.
+    /// </summary>
+    public async Task<ServiceResult<FollowTemplatePreview>> PreviewFollowTemplateAsync(Caller caller, Guid clientId, Guid templateId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = _dbFactory.Create(caller.Scope);
+        var (client, problem) = await FollowTargetAsync(db, caller, clientId, cancellationToken);
+        if (problem is not null)
+        {
+            return ServiceResult<FollowTemplatePreview>.Fail(problem.Problem!);
+        }
+
+        var plan = await ClientTemplateFollow.PlanAsync(db, client!.Id, templateId, cancellationToken);
+        if (plan is null)
+        {
+            return ServiceResult<FollowTemplatePreview>.NotFound("client template");
+        }
+
+        if (FollowPlanProblem(caller, plan) is { } planProblem)
+        {
+            return ServiceResult<FollowTemplatePreview>.Fail(planProblem);
+        }
+
+        return await ScriptChecks.LinkProblemAsync(db, caller, plan.AddedMonitoringTemplates, cancellationToken) is { } scriptProblem
+            ? ServiceResult<FollowTemplatePreview>.Fail(scriptProblem)
+            : ServiceResult<FollowTemplatePreview>.Ok(plan.Preview);
+    }
+
+    /// <summary>
+    /// Makes a client that follows no client template follow one (0.9.0), as if it had been created from it: its sites with the name of a
+    /// template site are adopted, the missing ones created, the others left alone (<see cref="ClientTemplateFollow"/>). Its own links that
+    /// are the same as the template's become the template's; the ones that differ stay its own and win, unless
+    /// <paramref name="replaceDifferent"/> replaces them by the template's. Needs to edit the client and its links, to see client
+    /// templates, to create sites when the template adds one, the whole client, View scripts and Run scripts when it links a monitoring
+    /// template with a script check, and to approve scripts when endpoints would leave a policy that requires approval.
+    /// </summary>
+    public async Task<ServiceResult> FollowTemplateAsync(Caller caller, Guid clientId, Guid templateId, bool replaceDifferent,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = _dbFactory.Create(caller.Scope);
+        var (client, problem) = await FollowTargetAsync(db, caller, clientId, cancellationToken);
+        if (problem is not null)
+        {
+            return problem;
+        }
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var guarded = await ScriptApprovalGuard.BeforeAsync(db, caller, r => r.ClientId == clientId, cancellationToken);
+        var plan = await ClientTemplateFollow.PlanAsync(db, client!.Id, templateId, cancellationToken);
+        if (plan is null)
+        {
+            return ServiceResult.NotFound("client template");
+        }
+
+        if (FollowPlanProblem(caller, plan) is { } planProblem)
+        {
+            return ServiceResult.Fail(planProblem);
+        }
+
+        if (await ScriptChecks.LinkProblemAsync(db, caller, plan.AddedMonitoringTemplates, cancellationToken) is { } scriptProblem)
+        {
+            return ServiceResult.Fail(scriptProblem);
+        }
+
+        plan.Prepare(replaceDifferent);
+        client.ClientTemplateId = templateId;
+        client.UpdatedAt = now;
+        await ClientTemplateSync.ApplyAsync(db, client, now, cancellationToken);
+        var preview = plan.Preview;
+        db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.ClientFollowedTemplate, "Client", client.Id.ToString(), client.Id, new
+        {
+            client.Code,
+            ClientTemplate = preview.TemplateName,
+            preview.AdoptedSites,
+            preview.NewSites,
+            SameLinks = preview.SameLinks,
+            ReplacedLinks = replaceDifferent ? preview.DifferentLinks.Count : 0,
+            KeptOwnLinks = replaceDifferent ? 0 : preview.DifferentLinks.Count
+        }), now));
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            return ServiceResult.Fail("The client or its sites changed while following the client template. Refresh the page and try again.");
+        }
+
+        if (await ScriptApprovalGuard.LosesApprovalAsync(db, guarded, cancellationToken))
+        {
+            return ServiceResult.Fail(ScriptApprovalGuard.Problem);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        // Patch policies may have changed, and Action1 may follow the new sites: the workers catch up.
+        await IntegrationFollow.NotifyAsync(_bus, _logger, cancellationToken);
+        return ServiceResult.Ok();
+    }
+
+    /// <summary>The client to follow a template, tracked, or the problem: permissions, the whole client, and no template yet.</summary>
+    private static async Task<(Client? Client, ServiceResult? Problem)> FollowTargetAsync(FleetoDbContext db, Caller caller, Guid clientId,
+        CancellationToken cancellationToken)
+    {
+        if (!caller.Has(Permissions.ClientsEdit) || !caller.Has(Permissions.LinksEdit) || !caller.Has(Permissions.ClientTemplatesView))
+        {
+            return (null, ServiceResult.Forbidden());
+        }
+
+        if (caller.Scope.SeesClient(clientId) && !caller.HasWholeClient(clientId))
+        {
+            return (null, ServiceResult.Fail(ServiceResult.WholeClientProblem));
+        }
+
+        var client = await db.Clients.SingleOrDefaultAsync(c => c.Id == clientId, cancellationToken);
+        if (client is null)
+        {
+            return (null, ServiceResult.NotFound("client"));
+        }
+
+        if (client.ClientTemplateId is { } current)
+        {
+            var name = await db.ClientTemplates.Where(t => t.Id == current).Select(t => t.Name).FirstOrDefaultAsync(cancellationToken);
+            return (null, ServiceResult.Fail(
+                $"Client {client.Code} already follows client template {name}. Detach it from that template first to follow another one."));
+        }
+
+        return (client, null);
+    }
+
+    private static string? FollowPlanProblem(Caller caller, ClientTemplateFollow plan) =>
+        plan.Preview.NewSites.Count > 0 && !caller.Has(Permissions.SitesCreate)
+            ? $"Client template {plan.Preview.TemplateName} would create sites ({string.Join(", ", plan.Preview.NewSites)}), and you may not create sites. Ask an admin."
+            : null;
+
+    /// <summary>
     /// Deletes the client and, through cascading foreign keys, every site, endpoint and all other data of the client.
     /// The caller must type the client code. Revocations are published so the gateway drops live agent connections.
     /// </summary>

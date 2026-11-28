@@ -186,7 +186,11 @@ the API and the database follows it.
 - **Client template**: a blueprint used when creating a client. It holds the policy, patch policy and monitoring
   templates of the client itself (0.6.0) and the sites to create, each with its own or following the client. Selecting a
   template at client creation creates the sites and links in one step. A link it made can be replaced on the client or
-  site, not removed.
+  site, not removed. One template can be the default (decided 2026-11-28, 0.9.0): the New client dialog chooses it first,
+  another one or none can still be chosen, and it changes no existing client. A client that follows none can follow one afterwards
+  (decided 2026-11-28, 0.9.0): its sites are adopted by name or created, its own links that equal the template's follow it, and the
+  ones that differ stay and win unless the user replaces them. Settings, Client templates lists the clients per template and those
+  without one.
 - **Templates are linked, not copied.** A change to a monitoring template, policy or client
   template (adding or removing a check, for example) applies immediately to every client, site
   and endpoint that uses it. A technician can make a copy of a template to give one client its

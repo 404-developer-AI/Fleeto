@@ -1491,7 +1491,12 @@ screen does, so a copy on the endpoint is offered without the technician asking,
 **Client creation from template.** Technician picks a client template, enters code and
 name → the sites in the template are created under the new client with their policy and
 monitoring template links (references to the shared templates, not copies) → one audit
-entry describes the whole operation.
+entry describes the whole operation. The dialog chooses the default client template first (0.9.0,
+`ClientTemplates.IsDefault`, at most one by a unique partial index, audited as `client_template.default_changed`);
+the server never applies it by itself, so a client created without a template has none. A client that follows no template
+can follow one later (0.9.0, `ClientService.FollowTemplateAsync`, planned by `ClientTemplateFollow`): the plan marks the
+client's own links that equal the template's (and, when asked, the ones that differ) as links of the template, then
+`ClientTemplateSync` applies the template as for a new client, in one transaction with the script approval guard.
 
 **Integration poll.** Worker runs each integration on its own schedule with timeout, retry
 and circuit breaker → results are translated into the same check/alert model as agent

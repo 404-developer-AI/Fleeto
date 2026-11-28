@@ -371,6 +371,13 @@ public class ClientTemplate
     public Guid? ServerPatchPolicyId { get; set; }
 
     public Guid? WorkstationPatchPolicyId { get; set; }
+
+    /// <summary>
+    /// The client template the New client dialog chooses first (0.9.0); the user can still choose another or none. At most one
+    /// template of the instance is the default (unique partial index).
+    /// </summary>
+    public bool IsDefault { get; set; }
+
     public Guid? CopiedFromId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

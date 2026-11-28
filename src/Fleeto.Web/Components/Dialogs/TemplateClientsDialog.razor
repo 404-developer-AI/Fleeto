@@ -1,0 +1,63 @@
+@* The clients that follow a client template, or the ones that follow none (0.9.0), with Follow client template for the latter. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@Title</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (_clients.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="muted">@EmptyText</MudText>
+        }
+        else
+        {
+            <MudSimpleTable Dense="true" Hover="true" Elevation="0">
+                <tbody>
+                    @foreach (var client in _clients)
+                    {
+                        <tr>
+                            <td><a href="@($"/clients/{client.Id}")">[@client.Code] @client.Name</a></td>
+                            @if (OnFollow is not null)
+                            {
+                                <td style="text-align:right;white-space:nowrap">
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Link"
+                                               OnClick="@(() => FollowAsync(client))">Follow client template</MudButton>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Close">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public string Title { get; set; } = string.Empty;
+    [Parameter] public string EmptyText { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<ClientOption> Clients { get; set; } = [];
+
+    /// <summary>When set, every client offers Follow client template; true when the client now follows one, which leaves the list.</summary>
+    [Parameter] public Func<ClientOption, Task<bool>>? OnFollow { get; set; }
+
+    private List<ClientOption> _clients = [];
+    private bool _changed;
+
+    protected override void OnInitialized() => _clients = Clients.ToList();
+
+    private async Task FollowAsync(ClientOption client)
+    {
+        if (await OnFollow!(client))
+        {
+            _clients.Remove(client);
+            _changed = true;
+        }
+    }
+
+    private void Close() => MudDialog.Close(DialogResult.Ok(_changed));
+}

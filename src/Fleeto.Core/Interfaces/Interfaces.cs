@@ -258,6 +258,7 @@ public static class AuditActions
     public const string ClientUpdated = "client.updated";
     public const string ClientDeleted = "client.deleted";
     public const string ClientDetachedFromTemplate = "client.detached_from_template";
+    public const string ClientFollowedTemplate = "client.followed_template";
     public const string ClientTagsChanged = "client.tags_changed";
     /// <summary>The policy, patch policy or monitoring templates of a client changed (0.6.0).</summary>
     public const string ClientLinksChanged = "client.links_changed";
@@ -372,6 +373,7 @@ public static class AuditActions
     public const string ClientTemplateCreated = "client_template.created";
     public const string ClientTemplateUpdated = "client_template.updated";
     public const string ClientTemplateDeleted = "client_template.deleted";
+    public const string ClientTemplateDefaultChanged = "client_template.default_changed";
 
     public const string AlertAcknowledged = "alert.acknowledged";
     public const string AlertResolvedManually = "alert.resolved_manually";

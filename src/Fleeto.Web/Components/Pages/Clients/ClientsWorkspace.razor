@@ -245,6 +245,10 @@
                                 {
                                     <MudMenuItem Icon="@Icons.Material.Outlined.LinkOff" OnClick="DetachClientAsync">Detach from client template</MudMenuItem>
                                 }
+                                else if (client.ClientTemplateId is null && FollowTemplateFlow.MayOffer(Can))
+                                {
+                                    <MudMenuItem Icon="@Icons.Material.Outlined.Link" OnClick="FollowTemplateAsync">Follow client template</MudMenuItem>
+                                }
                                 @MaintenanceMenuItems(MaintenanceTarget.Client, client.Id, $"client {client.Code}", true, client.Maintenance)
                                 @if (Can(Permissions.ClientsDelete))
                                 {
@@ -665,7 +669,7 @@
             {
                 return client.TemplateName is not null
                     ? $"Follows client template {client.TemplateName}. Every endpoint of every site of this client."
-                    : "Every endpoint of every site of this client.";
+                    : "Follows no client template. Every endpoint of every site of this client.";
             }
 
             return "Every endpoint of every client.";
@@ -1684,6 +1688,26 @@
         if (!(await dialog.Result)!.Canceled &&
             await RunAsync(caller => ClientSvc.DetachFromTemplateAsync(caller, client.Id), "The client no longer follows the client template."))
         {
+            await LoadScopeAsync();
+        }
+    }
+
+    /// <summary>Makes a client that follows no client template follow one (0.9.0).</summary>
+    private async Task FollowTemplateAsync()
+    {
+        var client = _client!;
+        IReadOnlyList<ClientTemplateListItem> templates = [];
+        await LoadAsync(async caller => templates = await ClientTemplates.ListAsync(caller));
+        if (templates.Count == 0)
+        {
+            Snackbar.Add("There are no client templates yet. Create one in Settings, Client templates.", Severity.Info);
+            return;
+        }
+
+        if (await FollowTemplateFlow.ShowAsync(DialogService, Caller!, ClientSvc, templates, new ClientOption(client.Id, client.Code, client.Name),
+                (action, message) => RunAsync(action, message)))
+        {
+            await LoadTreeAsync();
             await LoadScopeAsync();
         }
     }

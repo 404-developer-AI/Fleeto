@@ -722,6 +722,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(t => t.Name).HasMaxLength(100);
             entity.Property(t => t.Description).HasMaxLength(1000);
             entity.HasIndex(t => t.Name).IsUnique();
+            entity.HasIndex(t => t.IsDefault).IsUnique().HasFilter("\"IsDefault\"");
             entity.HasMany(t => t.Sites).WithOne().HasForeignKey(s => s.ClientTemplateId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<Policy>().WithMany().HasForeignKey(t => t.PolicyId).OnDelete(DeleteBehavior.SetNull);
             entity.HasOne<Policy>().WithMany().HasForeignKey(t => t.ServerPolicyId).OnDelete(DeleteBehavior.SetNull);

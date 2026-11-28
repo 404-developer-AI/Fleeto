@@ -17,7 +17,7 @@
                 <MudSelectItem T="Guid?" Value="@((Guid?)null)">No client template</MudSelectItem>
                 @foreach (var template in Templates)
                 {
-                    <MudSelectItem T="Guid?" Value="@((Guid?)template.Id)">@template.Name (@template.SiteCount site@(template.SiteCount == 1 ? "" : "s"))</MudSelectItem>
+                    <MudSelectItem T="Guid?" Value="@((Guid?)template.Id)">@template.Name (@template.SiteCount site@(template.SiteCount == 1 ? "" : "s")@(template.IsDefault ? ", default" : ""))</MudSelectItem>
                 }
             </MudSelect>
             <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">Tags</MudText>
@@ -50,7 +50,12 @@
     private TagEditor? _tagEditor;
     private bool _busy;
 
-    protected override void OnInitialized() => _name = InitialName;
+    protected override void OnInitialized()
+    {
+        _name = InitialName;
+        // The default client template (0.9.0) is chosen first; another one or none can still be chosen.
+        _templateId = Templates.FirstOrDefault(t => t.IsDefault)?.Id;
+    }
 
     private void Cancel() => MudDialog.Cancel();
 

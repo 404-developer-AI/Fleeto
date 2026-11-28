@@ -9,7 +9,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Fleeto.Web.Services;
 
-public sealed record ClientTemplateListItem(Guid Id, string Name, string? Description, int SiteCount, int ClientCount);
+/// <param name="IsDefault">The template the New client dialog chooses first (0.9.0).</param>
+public sealed record ClientTemplateListItem(Guid Id, string Name, string? Description, int SiteCount, int ClientCount, bool IsDefault = false);
 
 /// <param name="Policy">The policy of the site, for every endpoint or per class (0.6.0); none follows the client.</param>
 /// <param name="PatchPolicy">The patch policy of the site, for every endpoint or per class (0.6.0); none follows the client.</param>
@@ -55,8 +56,84 @@ public sealed class ClientTemplateService
         await using var db = _dbFactory.Create(caller.Scope);
         return await db.ClientTemplates.AsNoTracking()
             .OrderBy(t => t.Name)
-            .Select(t => new ClientTemplateListItem(t.Id, t.Name, t.Description, t.Sites.Count, db.Clients.Count(c => c.ClientTemplateId == t.Id)))
+            .Select(t => new ClientTemplateListItem(t.Id, t.Name, t.Description, t.Sites.Count, db.Clients.Count(c => c.ClientTemplateId == t.Id),
+                t.IsDefault))
             .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The clients that follow <paramref name="templateId"/>, or with null the clients that follow no client template (0.9.0), ordered by
+    /// code. Only the clients the caller's groups give.
+    /// </summary>
+    public async Task<IReadOnlyList<ClientOption>> ListClientsAsync(Caller caller, Guid? templateId, CancellationToken cancellationToken = default)
+    {
+        caller.Ensure(Permissions.ClientTemplatesView);
+        caller.Ensure(Permissions.ClientsView);
+        await using var db = _dbFactory.Create(caller.Scope);
+        return await db.Clients.AsNoTracking()
+            .Where(c => c.ClientTemplateId == templateId)
+            .OrderBy(c => c.Code)
+            .Select(c => new ClientOption(c.Id, c.Code, c.Name))
+            .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Makes a client template the default for new clients, or, with <paramref name="isDefault"/> false, makes it no longer the
+    /// default (0.9.0). The default is only what the New client dialog chooses first: it changes no client, so it needs no access to
+    /// the clients that follow the template. One default at most: making one the default takes it from the other in the same
+    /// transaction, and the unique partial index refuses a second.
+    /// </summary>
+    public async Task<ServiceResult> SetDefaultAsync(Caller caller, Guid templateId, bool isDefault, CancellationToken cancellationToken = default)
+    {
+        if (!caller.Has(Permissions.ClientTemplatesEdit))
+        {
+            return ServiceResult.Forbidden();
+        }
+
+        await using var db = _dbFactory.Create(caller.Scope);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var template = await db.ClientTemplates.SingleOrDefaultAsync(t => t.Id == templateId, cancellationToken);
+        if (template is null)
+        {
+            return ServiceResult.NotFound("client template");
+        }
+
+        if (template.IsDefault == isDefault)
+        {
+            return ServiceResult.Ok();
+        }
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        string? previous = null;
+        if (isDefault)
+        {
+            var current = await db.ClientTemplates.Where(t => t.IsDefault).ToListAsync(cancellationToken);
+            foreach (var other in current)
+            {
+                other.IsDefault = false;
+                other.UpdatedAt = now;
+                previous = other.Name;
+            }
+
+            // The previous default is cleared before the new one is set, so the unique index never sees two.
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        template.IsDefault = isDefault;
+        template.UpdatedAt = now;
+        db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.ClientTemplateDefaultChanged, "ClientTemplate", template.Id.ToString(), null,
+            new { template.Name, IsDefault = isDefault, PreviousDefault = previous }), now));
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.IsUniqueViolation())
+        {
+            return ServiceResult.Fail("Another client template was made the default at the same time. Refresh the page and try again.");
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return ServiceResult.Ok();
     }
 
     public async Task<ClientTemplateDetail?> GetAsync(Caller caller, Guid templateId, CancellationToken cancellationToken = default)

@@ -3,6 +3,7 @@
 @inherits FleetoPageBase
 @inject ClientTemplateService TemplateSvc
 @inject LinkService LinkSvc
+@inject ClientService ClientSvc
 @inject IDialogService DialogService
 
 <PageTitle>Client templates - Fleeto</PageTitle>
@@ -11,7 +12,7 @@
     <div>
         <MudText Typo="Typo.h4" Class="page-title">Client templates</MudText>
         <MudText Typo="Typo.body2" Class="muted">
-            Blueprints of a client and its sites, with their policy, patch policy and monitoring templates, used when creating a client. Clients keep following their template until they are detached.
+            Blueprints of a client and its sites, with their policy, patch policy and monitoring templates, used when creating a client. Clients keep following their template until they are detached. The default template is chosen first for a new client; another one or none can still be chosen.
         </MudText>
     </div>
     @if (Can(Permissions.ClientTemplatesEdit))
@@ -35,22 +36,39 @@
                 <MudTh>Clients</MudTh>
                 @if (Can(Permissions.ClientTemplatesEdit))
                 {
-                    <MudTh Style="width:140px"></MudTh>
+                    <MudTh Style="width:180px"></MudTh>
                 }
             </HeaderContent>
             <RowTemplate>
                 <MudTd>
                     <strong>@context.Name</strong>
+                    @if (context.IsDefault)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined" Class="ml-2">Default</MudChip>
+                    }
                     @if (!string.IsNullOrEmpty(context.Description))
                     {
                         <div class="muted" style="font-size:0.8125rem">@context.Description</div>
                     }
                 </MudTd>
                 <MudTd>@context.SiteCount</MudTd>
-                <MudTd>@context.ClientCount</MudTd>
+                <MudTd>
+                    @if (context.ClientCount > 0 && Can(Permissions.ClientsView))
+                    {
+                        <MudLink Typo="Typo.body2" OnClick="@(() => ShowClientsAsync(context))">@context.ClientCount</MudLink>
+                    }
+                    else
+                    {
+                        @context.ClientCount
+                    }
+                </MudTd>
                 @if (Can(Permissions.ClientTemplatesEdit))
                 {
                     <MudTd Style="white-space:nowrap">
+                        <MudTooltip Text="@(context.IsDefault ? "Stop being the default for new clients" : "Make the default for new clients")">
+                            <MudIconButton Icon="@(context.IsDefault ? Icons.Material.Filled.Star : Icons.Material.Outlined.StarBorder)" Size="Size.Small"
+                                           Color="@(context.IsDefault ? Color.Primary : Color.Default)" OnClick="@(() => SetDefaultAsync(context))" />
+                        </MudTooltip>
                         <MudTooltip Text="Edit"><MudIconButton Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" OnClick="@(() => EditAsync(context))" /></MudTooltip>
                         <MudTooltip Text="Make a copy"><MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" Size="Size.Small" OnClick="@(() => CopyAsync(context))" /></MudTooltip>
                         <MudTooltip Text="Delete"><MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => DeleteAsync(context))" /></MudTooltip>
@@ -59,10 +77,26 @@
             </RowTemplate>
         </MudTable>
     }
+    @if (Can(Permissions.ClientsView))
+    {
+        <div class="d-flex align-center mt-4" style="gap:8px">
+            <MudIcon Icon="@Icons.Material.Outlined.LinkOff" Size="Size.Small" Class="muted" />
+            <MudText Typo="Typo.body2">
+                @(_withoutTemplate.Count == 0
+                    ? "Every client follows a client template."
+                    : $"{_withoutTemplate.Count} client{(_withoutTemplate.Count == 1 ? " follows" : "s follow")} no client template.")
+            </MudText>
+            @if (_withoutTemplate.Count > 0)
+            {
+                <MudLink Typo="Typo.body2" OnClick="ShowWithoutTemplateAsync">Show</MudLink>
+            }
+        </div>
+    }
 </LoadState>
 
 @code {
     private IReadOnlyList<ClientTemplateListItem> _templates = [];
+    private IReadOnlyList<ClientOption> _withoutTemplate = [];
 
     protected override Task OnInitializedAsync() => ReloadAsync();
 
@@ -72,7 +106,48 @@
 
     protected override void OnParametersSet() => OpenCreateFromQuery(New, Permissions.ClientTemplatesEdit, () => EditAsync(null));
 
-    private Task ReloadAsync() => LoadAsync(async caller => _templates = await TemplateSvc.ListAsync(caller));
+    private Task ReloadAsync() => LoadAsync(async caller =>
+    {
+        _templates = await TemplateSvc.ListAsync(caller);
+        _withoutTemplate = caller.Has(Permissions.ClientsView) ? await TemplateSvc.ListClientsAsync(caller, null) : [];
+    });
+
+    /// <summary>The clients that follow a client template (0.9.0).</summary>
+    private async Task ShowClientsAsync(ClientTemplateListItem template)
+    {
+        IReadOnlyList<ClientOption> clients = [];
+        await LoadAsync(async caller => clients = await TemplateSvc.ListClientsAsync(caller, template.Id));
+        var parameters = new DialogParameters<TemplateClientsDialog>
+        {
+            { d => d.Title, $"Clients that follow {template.Name}" },
+            { d => d.EmptyText, "No client follows this client template." },
+            { d => d.Clients, clients }
+        };
+        await DialogService.ShowAsync<TemplateClientsDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+    }
+
+    /// <summary>The clients that follow no client template, each with Follow client template (0.9.0).</summary>
+    private async Task ShowWithoutTemplateAsync()
+    {
+        var parameters = new DialogParameters<TemplateClientsDialog>
+        {
+            { d => d.Title, "Clients without a client template" },
+            { d => d.EmptyText, "Every client follows a client template." },
+            { d => d.Clients, _withoutTemplate }
+        };
+        if (FollowTemplateFlow.MayOffer(Can) && _templates.Count > 0)
+        {
+            parameters.Add(d => d.OnFollow, client =>
+                FollowTemplateFlow.ShowAsync(DialogService, Caller!, ClientSvc, _templates, client, (action, message) => RunAsync(action, message)));
+        }
+
+        var dialog = await DialogService.ShowAsync<TemplateClientsDialog>(null, parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if ((await dialog.Result)?.Data is true)
+        {
+            await ReloadAsync();
+        }
+    }
 
     private async Task EditAsync(ClientTemplateListItem? item)
     {
@@ -111,6 +186,18 @@
         };
         var dialog = await DialogService.ShowAsync<ClientTemplateDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
         if (!(await dialog.Result)!.Canceled)
+        {
+            await ReloadAsync();
+        }
+    }
+
+    private async Task SetDefaultAsync(ClientTemplateListItem template)
+    {
+        var makeDefault = !template.IsDefault;
+        var message = makeDefault
+            ? $"New clients start with client template {template.Name}."
+            : $"Client template {template.Name} is no longer the default. New clients start without a client template.";
+        if (await RunAsync(caller => TemplateSvc.SetDefaultAsync(caller, template.Id, makeDefault), message))
         {
             await ReloadAsync();
         }
