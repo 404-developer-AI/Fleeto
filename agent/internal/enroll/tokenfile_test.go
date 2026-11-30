@@ -25,10 +25,10 @@ func TestReadTokenFileAcceptsPlainBomAndUtf16(t *testing.T) {
 		utf16le = append(utf16le, byte(unit), byte(unit>>8))
 	}
 	cases := map[string][]byte{
-		"plain":      []byte(sampleToken),
-		"newline":    []byte("  " + sampleToken + "\r\n"),
-		"utf8 bom":   append([]byte{0xEF, 0xBB, 0xBF}, []byte(sampleToken+"\n")...),
-		"utf16 le":   utf16le,
+		"plain":    []byte(sampleToken),
+		"newline":  []byte("  " + sampleToken + "\r\n"),
+		"utf8 bom": append([]byte{0xEF, 0xBB, 0xBF}, []byte(sampleToken+"\n")...),
+		"utf16 le": utf16le,
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
