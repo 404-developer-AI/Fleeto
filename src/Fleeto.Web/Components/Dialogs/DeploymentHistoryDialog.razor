@@ -22,9 +22,18 @@
                 <span class="muted">Started <TimeText Value="view.RequestedAt" /></span>
                 @if (view.Engine == PatchEngine.Fleeto)
                 {
-                    @if (view.Restart is { } restart)
+                    @if (view.State == PatchDeploymentTargetState.Running && view.RestartDueAt is { } restartAt)
                     {
-                        <StatusChip Text="@(restart switch { PatchTargetRestart.Restarted => "Restarted", PatchTargetRestart.Required => "Restart required", _ => "No restart needed" })"
+                        <RestartWait Postponed="view.RestartPostponed" DueAt="restartAt" LeftMinutes="view.RestartPostponeLeftMinutes" />
+                    }
+                    else if (view.Restart is { } restart)
+                    {
+                        <StatusChip Text="@(restart switch
+                                    {
+                                        PatchTargetRestart.Restarted => "Restarted",
+                                        PatchTargetRestart.Required => "Restart required",
+                                        _ => "No restart needed"
+                                    })"
                                     Kind="@(restart == PatchTargetRestart.Required ? StatusKind.Active : StatusKind.Neutral)" />
                     }
                     <span class="muted">· Installed by the Fleeto agent; the job output on the Jobs tab shows what the package manager did</span>

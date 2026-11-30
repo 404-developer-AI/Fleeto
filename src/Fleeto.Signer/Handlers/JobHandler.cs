@@ -665,14 +665,23 @@ public sealed class JobHandler : ISigningRequestHandler
             return await SignRoundAsync(db, job, deployment, endpoint, inventory, now, cancellationToken);
         }
 
+        // The restart notice follows the endpoint's own patch policy when it patches by Fleeto (PATCHING.md section 17), read here, never
+        // from what web wrote.
+        var effectivePolicyId = await EffectivePolicies.Query(db).IgnoreQueryFilters()
+            .Where(p => p.EndpointId == endpoint.Id)
+            .Select(p => p.PatchPolicyId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var effectivePolicy = effectivePolicyId is { } policyId
+            ? await db.PatchPolicies.IgnoreQueryFilters().AsNoTracking()
+                .SingleOrDefaultAsync(p => p.Id == policyId && (p.ClientId == null || p.ClientId == job.ClientId), cancellationToken)
+            : null;
         var install = new PatchInstallJob
         {
             Scope = deployment.Scope == PatchDeploymentScope.Specified ? PatchInstallScope.Specified : PatchInstallScope.AllMissing,
             Filter = new PatchInstallFilter { SecurityOnly = deployment.SecurityOnly && endpoint.OsPlatform == "linux" },
-            Restart = deployment.AutoReboot ? PatchRestart.IfRequired : PatchRestart.Never,
-            RestartNoticeSeconds = (uint)(PatchRules.RebootTimeoutMinutes * 60),
-            RestartMessage = PatchRules.RebootMessage
+            Restart = deployment.AutoReboot ? PatchRestart.IfRequired : PatchRestart.Never
         };
+        SetRestartNotice(install, PatchRounds.DeploymentNotice(effectivePolicy, deployment.AllowRestartPostpone), endpoint.EffectiveClass);
         if (deployment.Scope == PatchDeploymentScope.Specified)
         {
             // A chosen update that is no longer missing is left out, not refused (PATCHING.md section 8).
@@ -734,10 +743,9 @@ public sealed class JobHandler : ISigningRequestHandler
                 SecurityOnly = linux && policy.LinuxSecurityOnly,
                 IncludeDrivers = !linux && policy.IncludeDrivers
             },
-            Restart = PatchRounds.Restarts(policy, endpoint.OsPlatform, endpoint.OsName) ? PatchRestart.IfRequired : PatchRestart.Never,
-            RestartNoticeSeconds = (uint)PatchRounds.NoticeSeconds(policy, endpoint.EffectiveClass),
-            RestartMessage = PatchRounds.NoticeMessage(policy)
+            Restart = PatchRounds.Restarts(policy, endpoint.OsPlatform, endpoint.OsName) ? PatchRestart.IfRequired : PatchRestart.Never
         };
+        SetRestartNotice(install, PatchRounds.RoundNotice(policy, endpoint.EffectiveClass), endpoint.EffectiveClass);
         if (PatchRounds.Restricts(policy))
         {
             // The filters, names with wildcards, severities and the wait after release are judged here from the last scan; the agent installs
@@ -756,6 +764,25 @@ public sealed class JobHandler : ISigningRequestHandler
 
         return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, PatchRounds.TimeoutSeconds(policy), now, cancellationToken);
     }
+
+    /// <summary>
+    /// Puts the restart notice in the job (PATCHING.md section 17), bounded again so that the answer time and the postpone limit together
+    /// never pass a day, whatever the database holds.
+    /// </summary>
+    internal static void SetRestartNotice(PatchInstallJob install, PatchRounds.RestartNotice notice, EndpointClass endpointClass)
+    {
+        const int day = PatchPolicyRules.MaxRebootTimeoutMinutes * 60;
+        var seconds = Math.Clamp(notice.NoticeSeconds, 60, day);
+        install.RestartNoticeSeconds = (uint)seconds;
+        install.RestartPostponeLimitSeconds = (uint)Math.Clamp(notice.PostponeSeconds, 0, day - seconds);
+        install.RestartMessage = notice.Message;
+        install.RestartTitle = Cut(notice.Title, PatchPolicyRules.MaxRebootTitleLength);
+        install.RestartPostponeLabel = Cut(notice.PostponeLabel, PatchPolicyRules.MaxRebootLabelLength);
+        install.RestartNowLabel = Cut(notice.NowLabel, PatchPolicyRules.MaxRebootLabelLength);
+        install.RestartServer = endpointClass == EndpointClass.Server;
+    }
+
+    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
 
     private async Task<SigningOutcome> SignInstallAsync(Infrastructure.Data.FleetoDbContext db, Job job, PatchDeployment deployment, Guid endpointId,
         string hostname, PatchInstallJob install, int timeoutSeconds, DateTime now, CancellationToken cancellationToken)

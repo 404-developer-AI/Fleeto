@@ -44,6 +44,8 @@ type restartRecord struct {
 	Deadline    time.Time `json:"deadline"`
 	// Patch is set for a patch installation that restarts the endpoint (0.9.0): what its completion needs after the start.
 	Patch *patchRestart `json:"patch,omitempty"`
+	// Notice is set for a patch restart with the restart notice of Fleeto (0.9.0, PATCHING.md section 17): the agent keeps its timer.
+	Notice *noticeRecord `json:"notice,omitempty"`
 }
 
 // RestartSupported reports whether this operating system restarts for a task.
@@ -136,6 +138,13 @@ func (m *Manager) recoverRestart(id string) bool {
 		}
 		m.opts.Logger.Info("the endpoint restarted for a task", "jobId", id, "bootTime", boot.UTC().Format(time.RFC3339))
 		m.complete(id, completion)
+		return true
+	}
+	if record.Patch != nil && record.Notice != nil && !record.Notice.Final && m.opts.Now().Before(record.Deadline) {
+		// The restart notice was running: every time is in the record, so the cards show again at ShowAt and the bar ends at DueAt.
+		m.opts.Logger.Info("the agent started again while the restart notice ran; it continues", "jobId", id,
+			"dueAt", record.Notice.Plan.DueAt.Format(time.RFC3339))
+		m.goNotice(id, record)
 		return true
 	}
 	if m.opts.Now().Before(record.Deadline) {

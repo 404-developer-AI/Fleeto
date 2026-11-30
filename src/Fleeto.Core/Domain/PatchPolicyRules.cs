@@ -16,6 +16,19 @@ public static class PatchPolicyRules
     public const int MaxInstallDelayDays = 90;
     public const int MinRebootTimeoutMinutes = 1;
     public const int MaxRebootTimeoutMinutes = 24 * 60;
+    /// <summary>
+    /// Engine Fleeto (0.9.0, <c>PATCHING.md</c> §17): the title and button labels of the restart notice, as the consent texts of remote
+    /// control (0.8.0). The agent cuts them again.
+    /// </summary>
+    public const int MaxRebootTitleLength = 60;
+
+    public const int MaxRebootLabelLength = 20;
+
+    /// <summary>Engine Fleeto: the answer time and postpone limit a new policy starts with (decided 2026-11-30).</summary>
+    public const int DefaultFleetoRebootTimeoutMinutes = PatchRules.RestartAnswerMinutes;
+
+    public const int DefaultFleetoRebootMaxPostponeMinutes = PatchRules.RestartPostponeMinutes;
+
     public const int MinRetryHours = 1;
     public const int MaxRetryHours = 7 * 24;
 
@@ -130,6 +143,39 @@ public static class PatchPolicyRules
         if (policy.RebootMessageText is { Length: > MaxRebootMessageLength })
         {
             return $"The restart message can be at most {MaxRebootMessageLength} characters.";
+        }
+
+        if (policy.Engine != PatchEngine.Fleeto && (policy.RebootMaxPostponeMinutes != 0 || !string.IsNullOrWhiteSpace(policy.RebootTitle) ||
+                                                    !string.IsNullOrWhiteSpace(policy.RebootPostponeLabel) || !string.IsNullOrWhiteSpace(policy.RebootNowLabel)))
+        {
+            return "Postponing the restart and the texts of the restart notice exist only for patching by Fleeto; Action1 shows its own message.";
+        }
+
+        if (policy.RebootMaxPostponeMinutes is < 0 or > MaxRebootTimeoutMinutes)
+        {
+            return $"Postponing the restart can last between 0 and {MaxRebootTimeoutMinutes / 60} hours in total.";
+        }
+
+        if (policy.RebootTimeoutMinutes + policy.RebootMaxPostponeMinutes > MaxRebootTimeoutMinutes)
+        {
+            return $"The time before the restart and the time it can be postponed may last {MaxRebootTimeoutMinutes / 60} hours together at most, so an " +
+                   "endpoint always restarts within a day after its updates.";
+        }
+
+        if (policy.RebootTitle is { Length: > MaxRebootTitleLength })
+        {
+            return $"The title of the restart notice can be at most {MaxRebootTitleLength} characters.";
+        }
+
+        if (policy.RebootPostponeLabel is { Length: > MaxRebootLabelLength } || policy.RebootNowLabel is { Length: > MaxRebootLabelLength })
+        {
+            return $"A button label of the restart notice can be at most {MaxRebootLabelLength} characters.";
+        }
+
+        if (!string.IsNullOrWhiteSpace(policy.RebootPostponeLabel) && !string.IsNullOrWhiteSpace(policy.RebootNowLabel) &&
+            string.Equals(policy.RebootPostponeLabel.Trim(), policy.RebootNowLabel.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return "The two buttons of the restart notice need different labels, so the user can tell them apart.";
         }
 
         if (policy.RetryHours is < MinRetryHours or > MaxRetryHours)

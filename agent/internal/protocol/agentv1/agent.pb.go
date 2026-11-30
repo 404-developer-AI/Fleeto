@@ -5469,8 +5469,22 @@ type PatchInstallJob struct {
 	RestartNoticeSeconds uint32 `protobuf:"varint,5,opt,name=restart_notice_seconds,json=restartNoticeSeconds,proto3" json:"restart_notice_seconds,omitempty"`
 	// The text of the notice; empty for the agent's own wording.
 	RestartMessage string `protobuf:"bytes,6,opt,name=restart_message,json=restartMessage,proto3" json:"restart_message,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Postponing the restart (0.9.0, PATCHING.md section 17, decided 2026-11-30). restart_notice_seconds is the answer time: how long the
+	// countdown of the restart notice of Fleeto runs before the endpoint restarts without an answer. This is how long the user can postpone
+	// the restart in total, 0 to 86400 seconds, with restart_notice_seconds plus this at most 86400: the agent fixes the latest restart at
+	// the installation plus both, which no answer moves. 0 shows the notice without postponing. An agent older than 0.9.0-alpha.13 ignores
+	// the fields and shows the notice of the operating system for restart_notice_seconds.
+	RestartPostponeLimitSeconds uint32 `protobuf:"varint,7,opt,name=restart_postpone_limit_seconds,json=restartPostponeLimitSeconds,proto3" json:"restart_postpone_limit_seconds,omitempty"`
+	// The title and the labels of the Postpone and Restart now buttons of the notice, as the policy sets them; empty for the English default.
+	// Drawn as plain text and cut by the agent (title 60, labels 20 characters).
+	RestartTitle         string `protobuf:"bytes,8,opt,name=restart_title,json=restartTitle,proto3" json:"restart_title,omitempty"`
+	RestartPostponeLabel string `protobuf:"bytes,9,opt,name=restart_postpone_label,json=restartPostponeLabel,proto3" json:"restart_postpone_label,omitempty"`
+	RestartNowLabel      string `protobuf:"bytes,10,opt,name=restart_now_label,json=restartNowLabel,proto3" json:"restart_now_label,omitempty"`
+	// True when Fleeto counts the endpoint as a server (the class override counts): the notice then offers Restart now only while one user
+	// is signed in, so one user never ends the sessions of others on a terminal server.
+	RestartServer bool `protobuf:"varint,11,opt,name=restart_server,json=restartServer,proto3" json:"restart_server,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PatchInstallJob) Reset() {
@@ -5543,6 +5557,41 @@ func (x *PatchInstallJob) GetRestartMessage() string {
 		return x.RestartMessage
 	}
 	return ""
+}
+
+func (x *PatchInstallJob) GetRestartPostponeLimitSeconds() uint32 {
+	if x != nil {
+		return x.RestartPostponeLimitSeconds
+	}
+	return 0
+}
+
+func (x *PatchInstallJob) GetRestartTitle() string {
+	if x != nil {
+		return x.RestartTitle
+	}
+	return ""
+}
+
+func (x *PatchInstallJob) GetRestartPostponeLabel() string {
+	if x != nil {
+		return x.RestartPostponeLabel
+	}
+	return ""
+}
+
+func (x *PatchInstallJob) GetRestartNowLabel() string {
+	if x != nil {
+		return x.RestartNowLabel
+	}
+	return ""
+}
+
+func (x *PatchInstallJob) GetRestartServer() bool {
+	if x != nil {
+		return x.RestartServer
+	}
+	return false
 }
 
 // One update a technician chose, as the last scan reported it.
@@ -7617,14 +7666,20 @@ const file_agent_proto_rawDesc = "" +
 	"\arestart\x18\f \x01(\v2\x1b.fleeto.agent.v1.RestartJobR\arestart\x12E\n" +
 	"\rpatch_install\x18\r \x01(\v2 .fleeto.agent.v1.PatchInstallJobR\fpatchInstall\"\f\n" +
 	"\n" +
-	"RestartJob\"\xdf\x02\n" +
+	"RestartJob\"\xd2\x04\n" +
 	"\x0fPatchInstallJob\x128\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\".fleeto.agent.v1.PatchInstallScopeR\x05scope\x12=\n" +
 	"\aupdates\x18\x02 \x03(\v2#.fleeto.agent.v1.PatchInstallUpdateR\aupdates\x12;\n" +
 	"\x06filter\x18\x03 \x01(\v2#.fleeto.agent.v1.PatchInstallFilterR\x06filter\x127\n" +
 	"\arestart\x18\x04 \x01(\x0e2\x1d.fleeto.agent.v1.PatchRestartR\arestart\x124\n" +
 	"\x16restart_notice_seconds\x18\x05 \x01(\rR\x14restartNoticeSeconds\x12'\n" +
-	"\x0frestart_message\x18\x06 \x01(\tR\x0erestartMessage\"T\n" +
+	"\x0frestart_message\x18\x06 \x01(\tR\x0erestartMessage\x12C\n" +
+	"\x1erestart_postpone_limit_seconds\x18\a \x01(\rR\x1brestartPostponeLimitSeconds\x12#\n" +
+	"\rrestart_title\x18\b \x01(\tR\frestartTitle\x124\n" +
+	"\x16restart_postpone_label\x18\t \x01(\tR\x14restartPostponeLabel\x12*\n" +
+	"\x11restart_now_label\x18\n" +
+	" \x01(\tR\x0frestartNowLabel\x12%\n" +
+	"\x0erestart_server\x18\v \x01(\bR\rrestartServer\"T\n" +
 	"\x12PatchInstallUpdate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x18\n" +

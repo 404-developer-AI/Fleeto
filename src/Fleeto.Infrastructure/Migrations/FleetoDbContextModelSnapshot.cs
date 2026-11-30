@@ -4773,6 +4773,11 @@ namespace Fleeto.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("AllowRestartPostpone")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<bool>("AutoReboot")
                         .HasColumnType("boolean");
 
@@ -4962,6 +4967,17 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<DateTime?>("RestartDueAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("RestartPostponeLeftMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("RestartPostponed")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("State")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -5123,6 +5139,11 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(30);
 
+                    b.Property<int>("RebootMaxPostponeMinutes")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
                     b.Property<bool>("RebootMessage")
                         .HasColumnType("boolean");
 
@@ -5130,8 +5151,20 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<string>("RebootNowLabel")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("RebootPostponeLabel")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<int>("RebootTimeoutMinutes")
                         .HasColumnType("integer");
+
+                    b.Property<string>("RebootTitle")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
 
                     b.Property<bool>("RequireApproval")
                         .HasColumnType("boolean");
@@ -5198,6 +5231,8 @@ namespace Fleeto.Infrastructure.Migrations
                             t.HasCheckConstraint("CK_PatchPolicies_MonthWeek", "\"MonthWeek\" BETWEEN 1 AND 4");
 
                             t.HasCheckConstraint("CK_PatchPolicies_RandomDelayMinutes", "\"RandomDelayMinutes\" BETWEEN 0 AND 720");
+
+                            t.HasCheckConstraint("CK_PatchPolicies_RebootMaxPostponeMinutes", "\"RebootMaxPostponeMinutes\" BETWEEN 0 AND 1440");
 
                             t.HasCheckConstraint("CK_PatchPolicies_RebootTimeoutMinutes", "\"RebootTimeoutMinutes\" BETWEEN 1 AND 1440");
 

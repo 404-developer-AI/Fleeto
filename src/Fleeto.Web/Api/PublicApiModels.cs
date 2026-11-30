@@ -305,7 +305,10 @@ public enum ApiTargetRestart
 {
     [JsonStringEnumMemberName("not_required")] NotRequired,
     [JsonStringEnumMemberName("required")] Required,
-    [JsonStringEnumMemberName("restarted")] Restarted
+    [JsonStringEnumMemberName("restarted")] Restarted,
+
+    /// <summary>The user at the endpoint postponed the restart (0.9.0, PATCHING.md section 17); the installation waits for it.</summary>
+    [JsonStringEnumMemberName("postponed")] Postponed
 }
 
 /// <summary>

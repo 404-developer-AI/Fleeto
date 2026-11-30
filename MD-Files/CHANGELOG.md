@@ -118,6 +118,17 @@ When a third released version is added, the oldest entry moves to the top of
   policy that requires approval of scripts, as linking by hand does; it is audited as `client.followed_template`.
 - Settings, Client templates shows which clients follow a template: the number of clients of a template opens the list, and a line
   below the templates counts and lists the clients that follow none. The header of a client says when it follows no client template.
+- Postponing the restart after updates by Fleeto (0.9.0, `PATCHING.md` §17). The restart notice is now a window of Fleeto, in the style of
+  the consent prompt of remote control, on every signed-in session: a countdown bar, "Postpone for" with 1, 5, 15 or 30 minutes or 1 hour,
+  Postpone and Restart now. Without an answer the endpoint restarts when the bar ends, after a final minute that cannot be postponed. A
+  patch policy for patching by Fleeto sets how long the countdown runs ("Restart without an answer after") and how long the user can
+  postpone in total, at most a day together, and the title and button labels of the notice; a new policy starts with 15 minutes and 2
+  hours, an existing one keeps today's notice without postponing. A deployment by hand follows the patch policy of the endpoint, or 15
+  minutes and 2 hours without one, and has a switch "Let the user postpone the restart" for a fix that cannot wait. On a server Restart now
+  is offered only while one user is signed in. The Patches tab shows "Waiting for an answer" or "Restart postponed" with the time the
+  endpoint restarts, and the history of the deployment lists every postpone and how the restart came, never who clicked. The agent keeps
+  the time itself: a start of the agent keeps every postpone, the wait holds no job slot, and no other installation starts meanwhile. Where
+  no window can be shown (nobody signed in, no X11) the notice of the operating system follows the countdown, without postponing.
 
 ### Changed
 
@@ -130,7 +141,10 @@ When a third released version is added, the oldest entry moves to the top of
 - Supported products: Ubuntu, Debian, AlmaLinux and Proxmox VE show their missing updates by Fleeto, and Windows and Windows Server
   by Fleeto as well as through Action1.
 - A patch policy for patching by Fleeto on an endpoint Action1 patches says on the Patches tab that it installs nothing there.
-- The public API: a deployment has `engine` and `securityOnly`, and each of its endpoints `jobId` and `restart`.
+- The public API: a deployment has `engine` and `securityOnly`, and each of its endpoints `jobId` and `restart`, which is `postponed`
+  while the user at the endpoint has postponed the restart.
+- A deployment by hand by Fleeto with the restart on counts down 15 minutes before it restarts, or the time of the endpoint's patch policy,
+  instead of 30 minutes; Fleeto follows a deployment and a round that may restart a day longer, so a postponed restart is not abandoned.
 - On Linux the agent runs apt and dnf of an installation in a systemd scope of their own, so stopping or updating the agent never stops
   the package manager in the middle of a transaction; its output goes through a file, so it does not depend on the agent either.
 - Automatic Windows Update off now also works on endpoints Fleeto patches itself, where no Action1 agent is needed.

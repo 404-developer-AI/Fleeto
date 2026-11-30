@@ -312,6 +312,12 @@ public class PatchDeployment
     public bool SecurityOnly { get; set; }
 
     /// <summary>
+    /// Engine Fleeto, a deployment a technician started with the restart on (0.9.0, <c>PATCHING.md</c> §17): the user at the endpoint
+    /// may postpone the restart within the limit of the endpoint's patch policy. Off for a fix that cannot wait.
+    /// </summary>
+    public bool AllowRestartPostpone { get; set; } = true;
+
+    /// <summary>
     /// A round of a patch policy of engine Fleeto (0.9.0 step 4): the occurrence of its schedule in UTC. One deployment per client, patch
     /// policy and occurrence (unique index), written only by the workers; null for every other deployment.
     /// </summary>
@@ -373,6 +379,22 @@ public class PatchDeploymentTarget
 
     /// <summary>Engine Fleeto: what became of the restart, from the job; null while unknown.</summary>
     public PatchTargetRestart? Restart { get; set; }
+
+    /// <summary>
+    /// Engine Fleeto (0.9.0, <c>PATCHING.md</c> §17): while the restart notice waits, when its countdown ends and the endpoint restarts
+    /// without an answer; null otherwise.
+    /// </summary>
+    public DateTime? RestartDueAt { get; set; }
+
+    /// <summary>Engine Fleeto (0.9.0): while the restart notice waits, the minutes the user can still postpone it.</summary>
+    public int? RestartPostponeLeftMinutes { get; set; }
+
+    /// <summary>
+    /// Engine Fleeto (0.9.0, <c>PATCHING.md</c> §17): the user at the endpoint postponed the restart and the job waits for it, until
+    /// <see cref="RestartDueAt"/> at the latest. <see cref="Restart"/> stays <see cref="PatchTargetRestart.Restarted"/> meanwhile: a stored
+    /// bool and no new enum value, so the previous release still reads every row (expand/contract).
+    /// </summary>
+    public bool RestartPostponed { get; set; }
 
     /// <summary>
     /// A round (0.9.0 step 4): when the workers write the installation job of this endpoint, the occurrence plus its share of the random

@@ -348,8 +348,11 @@ public sealed class PublicApiQueries
             d.Id, d.BatchId, d.ClientId, Map(d.Scope), d.AutoReboot, Map(d.State), d.StatusMessage, d.RequestedByName,
             Utc(d.RequestedAt), UtcOrNull(d.CompletedAt), d.UpdateNames,
             [.. d.Targets.Select(t => new ApiDeploymentTarget(t.EndpointId, t.Hostname, Map(t.State), t.Message, t.JobId,
+                // While the installation runs only a postponed restart is reported: the other states are final once the job ended.
                 t.Restart switch
                 {
+                    PatchTargetRestart.Restarted when t.State is PatchDeploymentTargetState.Running && t.RestartPostponed => ApiTargetRestart.Postponed,
+                    _ when t.State is PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running => null,
                     PatchTargetRestart.NotRequired => ApiTargetRestart.NotRequired,
                     PatchTargetRestart.Required => ApiTargetRestart.Required,
                     PatchTargetRestart.Restarted => ApiTargetRestart.Restarted,

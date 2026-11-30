@@ -21,6 +21,7 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/patch"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
+	"github.com/404-developer-AI/Fleeto/agent/internal/restartnotice"
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
 )
 
@@ -37,7 +38,8 @@ const (
 		"again; the next scan shows what was installed."
 	errPatchInterrupted = "The agent stopped while updates were being installed. The job is not run again; the next scan shows what " +
 		"was installed."
-	errPatchInternal = "The installation failed inside the agent; the agent log has the details."
+	errPatchInternal       = "The installation failed inside the agent; the agent log has the details."
+	errPatchRestartPending = "The endpoint waits for its restart after earlier updates; start this one again after the restart."
 
 	// MaxNoticeSeconds is the longest notice before a restart for updates.
 	MaxNoticeSeconds = patch.MaxRestartNotice
@@ -171,6 +173,11 @@ func (m *Manager) afterPatchInstall() {
 
 // runPatchInstall runs one verified patch installation job and stores its completion.
 func (m *Manager) runPatchInstall(id string, payload *agentv1.JobPayload) {
+	if m.pendingRestarts.Load() > 0 {
+		m.opts.Logger.Warn("refused a patch installation: the restart for earlier updates still waits", "jobId", id)
+		m.complete(id, &agentv1.JobCompletion{Result: agentv1.JobResult_JOB_RESULT_REFUSED, Error: errPatchRestartPending})
+		return
+	}
 	release, ok := beginPatchInstall()
 	if !ok {
 		m.opts.Logger.Warn("refused a patch installation: an earlier one still runs", "jobId", id)
@@ -294,6 +301,9 @@ func (m *Manager) restartAfterPatch(id string, payload *agentv1.JobPayload, resu
 	if err != nil {
 		return notRestarted("The boot time of the endpoint cannot be read, so a restart could not be confirmed and the endpoint is not restarted: " + err.Error())
 	}
+	if usesNoticeCard(job) {
+		return m.restartWithNotice(id, job, boot, result, stdout, truncated, notRestarted)
+	}
 	notice := time.Duration(job.GetRestartNoticeSeconds()) * time.Second
 	message := patchRestartNotice(job.GetRestartMessage(), job.GetRestartNoticeSeconds())
 	_, _ = stdout.Write([]byte(fmt.Sprintf("The updates need a restart. The endpoint restarts in %s; signed-in users see: %s\n",
@@ -319,6 +329,34 @@ func (m *Manager) restartAfterPatch(id string, payload *agentv1.JobPayload, resu
 	m.opts.Logger.Info("asked the operating system to restart the endpoint for updates", "jobId", id, "notice", notice.String(),
 		"deadline", record.Deadline.Format(time.RFC3339))
 	m.waitForRestart(id, record)
+	return true, ""
+}
+
+// restartWithNotice records the restart with the notice of Fleeto and starts its wait outside the job slot (PATCHING.md section 17).
+func (m *Manager) restartWithNotice(id string, job *agentv1.PatchInstallJob, boot time.Time, result patch.InstallResult,
+	stdout *streamWriter, truncated func() bool, notRestarted func(string) (bool, string)) (bool, string) {
+	now := m.opts.Now().UTC()
+	n := newNoticeRecord(job, now)
+	line := "The updates need a restart. Signed-in users see the restart notice of Fleeto; without an answer the endpoint restarts after " +
+		restartnotice.Duration(int(n.Plan.Answer/time.Minute))
+	if n.Postponing {
+		line += fmt.Sprintf(", and they can postpone it by %s at most, until %s",
+			restartnotice.Duration(int((n.Plan.LatestAt.Sub(now)-n.Plan.Answer)/time.Minute)), utc(n.Plan.LatestAt))
+	}
+	_, _ = stdout.Write([]byte(line + ".\n"))
+	_, _ = stdout.Write([]byte(patch.RestartLine(patch.RestartRestarting)))
+	stdout.flushPartial()
+	state, err := stdout.state()
+	if err != nil {
+		return notRestarted("The restart could not be recorded, so the endpoint is not restarted: " + err.Error())
+	}
+	record := restartRecord{BootTime: boot.UTC(), RequestedAt: now, Deadline: n.Plan.LatestAt.Add(patchRestartGrace),
+		Patch: &patchRestart{ExitCode: result.ExitCode, Error: result.Error, Truncated: truncated(), Stdout: state}, Notice: n}
+	if err := m.startNotice(id, record); err != nil {
+		return notRestarted("The restart could not be recorded, so the endpoint is not restarted: " + err.Error())
+	}
+	m.opts.Logger.Info("showing the restart notice for updates", "jobId", id, "answer", n.Plan.Answer.String(),
+		"latestAt", utc(n.Plan.LatestAt))
 	return true, ""
 }
 

@@ -80,11 +80,11 @@ public sealed class FleetoDeploymentService : WorkerLoop
         var scheduled = new HashSet<Guid>();
         foreach (var deployment in open)
         {
-            var before = deployment.Targets.Select(t => (t.State, t.Restart, t.Message)).ToList();
+            var before = deployment.Targets.Select(t => (t.State, t.Restart, t.Message, t.RestartDueAt, t.RestartPostponeLeftMinutes, t.RestartPostponed)).ToList();
             foreach (var target in deployment.Targets.Where(t => t.State is PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running))
             {
                 var job = target.JobId is { } jobId ? jobs.GetValueOrDefault(jobId) : null;
-                await FollowTargetAsync(db, target, job, now, cancellationToken);
+                await FollowTargetAsync(db, target, job, deployment.AutoReboot, now, cancellationToken);
             }
 
             var ended = deployment.Targets.All(t => t.State is not (PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running));
@@ -104,7 +104,9 @@ public sealed class FleetoDeploymentService : WorkerLoop
                 Complete(db, deployment, PatchDeploymentState.Completed, now);
             }
 
-            if (!before.SequenceEqual(deployment.Targets.Select(t => (t.State, t.Restart, t.Message))) || !deployment.IsOpen)
+            if (!before.SequenceEqual(deployment.Targets.Select(t => (t.State, t.Restart, t.Message, t.RestartDueAt, t.RestartPostponeLeftMinutes,
+                    t.RestartPostponed))) ||
+                !deployment.IsOpen)
             {
                 changed.Add(deployment.Id);
                 if (deployment.RoundAt is not null)
@@ -152,7 +154,8 @@ public sealed class FleetoDeploymentService : WorkerLoop
     /// The state of one endpoint from its installation job. A job that ended gets its steps and restart from its output, once that has
     /// arrived (or after <see cref="OutputGrace"/> with what arrived).
     /// </summary>
-    private static async Task FollowTargetAsync(FleetoDbContext db, PatchDeploymentTarget target, Job? job, DateTime now, CancellationToken cancellationToken)
+    private static async Task FollowTargetAsync(FleetoDbContext db, PatchDeploymentTarget target, Job? job, bool mayRestart, DateTime now,
+        CancellationToken cancellationToken)
     {
         if (job is null && target.JobId is null && target.DueAt is not null)
         {
@@ -195,6 +198,12 @@ public sealed class FleetoDeploymentService : WorkerLoop
             target.UpdatedAt = now;
         }
 
+        if (state is PatchDeploymentTargetState.Running && job.State == JobState.Running && mayRestart)
+        {
+            await FollowRestartAsync(db, target, job.Id, cancellationToken);
+            return;
+        }
+
         if (state is PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running || job.Result is null)
         {
             return;
@@ -206,11 +215,14 @@ public sealed class FleetoDeploymentService : WorkerLoop
             .Select(c => c.Data)
             .ToListAsync(cancellationToken);
         var output = Encoding.UTF8.GetString([.. chunks.SelectMany(c => c)]);
-        var (lines, restart) = PatchRules.ParseInstallOutput(output);
-        target.Restart = restart;
+        var report = PatchRules.ReadInstallOutput(output);
+        target.Restart = report.Restart;
+        target.RestartDueAt = null;
+        target.RestartPostponeLeftMinutes = null;
+        target.RestartPostponed = false;
         db.PatchDeploymentSteps.RemoveRange(await db.PatchDeploymentSteps.Where(s => s.TargetId == target.Id).ToListAsync(cancellationToken));
         var position = 0;
-        foreach (var line in lines)
+        foreach (var line in report.Updates)
         {
             db.PatchDeploymentSteps.Add(new PatchDeploymentStep
             {
@@ -225,7 +237,66 @@ public sealed class FleetoDeploymentService : WorkerLoop
             });
         }
 
+        // What became of the restart notice (PATCHING.md section 17), after the updates. Without a time of their own: the history shows them
+        // first, newest on top, and a postpone names the time it restarts at.
+        foreach (var e in report.RestartEvents)
+        {
+            var (status, details) = PatchRules.DescribeRestartEvent(e);
+            db.PatchDeploymentSteps.Add(new PatchDeploymentStep
+            {
+                Id = Guid.NewGuid(),
+                TargetId = target.Id,
+                ClientId = target.ClientId,
+                Position = position++,
+                Time = null,
+                Operation = "Restart",
+                Status = status,
+                Details = Cut(details, 2000)
+            });
+        }
+
         target.StepsReadAt = now;
+    }
+
+    /// <summary>
+    /// The restart of an installation that waits for it (PATCHING.md section 17): the notice counts down or the user postponed it. Only the
+    /// end of the output is read, where the agent writes its restart lines, so a pass never reads the whole output of a running job.
+    /// </summary>
+    private static async Task FollowRestartAsync(FleetoDbContext db, PatchDeploymentTarget target, Guid jobId, CancellationToken cancellationToken)
+    {
+        var tails = await db.Database.SqlQueryRaw<RestartTail>(RestartTailSql, jobId).ToListAsync(cancellationToken);
+        if (tails.Count == 0)
+        {
+            return;
+        }
+
+        var text = Encoding.UTF8.GetString([.. tails.OrderBy(t => t.Sequence).SelectMany(t => t.Data)]);
+        var report = PatchRules.ReadInstallOutput(text);
+        if (report.Restart is not { } restart)
+        {
+            return;
+        }
+
+        target.Restart = restart;
+        target.RestartDueAt = report.RestartDueAt;
+        target.RestartPostponeLeftMinutes = report.RestartDueAt is null ? null : report.RestartLeftMinutes;
+        target.RestartPostponed = report.RestartDueAt is not null && report.Postponed;
+    }
+
+    /// <summary>The last 4 KiB of the two newest stdout chunks of a job.</summary>
+    private const string RestartTailSql = """
+        SELECT "Sequence", substring("Data" FROM greatest(octet_length("Data") - 4095, 1)) AS "Data"
+        FROM "JobOutputChunks"
+        WHERE "JobId" = {0} AND "Stream" = 'Stdout'
+        ORDER BY "Sequence" DESC
+        LIMIT 2
+        """;
+
+    /// <summary>The end of one output chunk.</summary>
+    private sealed class RestartTail
+    {
+        public long Sequence { get; set; }
+        public byte[] Data { get; set; } = [];
     }
 
     /// <summary>Ends the deployment and audits it with its counts, never a package list.</summary>

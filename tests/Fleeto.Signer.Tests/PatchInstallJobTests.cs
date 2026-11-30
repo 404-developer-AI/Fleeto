@@ -104,9 +104,52 @@ public sealed class PatchInstallJobTests
         Assert.Equal(PatchInstallScope.AllMissing, payload.PatchInstall.Scope);
         Assert.True(payload.PatchInstall.Filter.SecurityOnly);
         Assert.Equal(PatchRestart.IfRequired, payload.PatchInstall.Restart);
-        Assert.Equal((uint)(PatchRules.RebootTimeoutMinutes * 60), payload.PatchInstall.RestartNoticeSeconds);
+        // Without a patch policy of engine Fleeto the restart notice has the defaults of PATCHING.md section 17.
+        Assert.Equal((uint)(PatchRules.RestartAnswerMinutes * 60), payload.PatchInstall.RestartNoticeSeconds);
+        Assert.Equal((uint)(PatchRules.RestartPostponeMinutes * 60), payload.PatchInstall.RestartPostponeLimitSeconds);
+        Assert.Equal(PatchRules.RebootMessage, payload.PatchInstall.RestartMessage);
+        Assert.Equal(string.Empty, payload.PatchInstall.RestartTitle);
+        Assert.False(payload.PatchInstall.RestartServer);
         Assert.Equal((uint)PatchRules.InstallTimeoutSeconds, payload.TimeoutSeconds);
         Assert.Equal(PatchRules.InstallJobName, signed.ScriptName);
+    }
+
+    [Fact]
+    public async Task A_deployment_by_hand_follows_the_restart_notice_of_the_endpoints_Fleeto_patch_policy_and_its_switch()
+    {
+        var (endpoint, technicianId) = await ScopeAsync();
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            var policy = new PatchPolicy
+            {
+                Id = Guid.NewGuid(), ClientId = endpoint.ClientId, Name = "Notice " + Guid.NewGuid().ToString("N")[..8], Engine = PatchEngine.Fleeto,
+                AutoReboot = true, RebootTimeoutMinutes = 20, RebootMaxPostponeMinutes = 45, RebootMessage = false, RebootTitle = "Herstart",
+                RebootPostponeLabel = "Uitstellen", RebootNowLabel = "Nu herstarten", CreatedAt = _fixture.Now, UpdatedAt = _fixture.Now
+            };
+            db.PatchPolicies.Add(policy);
+            await db.SaveChangesAsync();
+            db.ClientPatchPolicies.Add(new ClientPatchPolicy { ClientId = endpoint.ClientId, PatchPolicyId = policy.Id });
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.ClassOverride, EndpointClass.Server));
+            await db.SaveChangesAsync();
+        }
+
+        var install = JobPayload.Parser.ParseFrom((await SignAsync(await DeployAsync(endpoint, technicianId, autoReboot: true))).Payload).PatchInstall;
+        Assert.Equal(20u * 60, install.RestartNoticeSeconds);
+        Assert.Equal(45u * 60, install.RestartPostponeLimitSeconds);
+        // The technician chose to restart: the message of Fleeto, also when the policy switched its own off.
+        Assert.Equal(PatchRules.RebootMessage, install.RestartMessage);
+        Assert.Equal(("Herstart", "Uitstellen", "Nu herstarten"), (install.RestartTitle, install.RestartPostponeLabel, install.RestartNowLabel));
+        Assert.True(install.RestartServer);
+
+        var job = await DeployAsync(endpoint, technicianId, autoReboot: true);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.PatchDeployments.Where(d => d.Id == job.PatchDeploymentId).ExecuteUpdateAsync(s => s.SetProperty(d => d.AllowRestartPostpone, false));
+        }
+
+        var strict = JobPayload.Parser.ParseFrom((await SignAsync(job)).Payload).PatchInstall;
+        Assert.Equal(20u * 60, strict.RestartNoticeSeconds);
+        Assert.Equal(0u, strict.RestartPostponeLimitSeconds);
     }
 
     [Fact]

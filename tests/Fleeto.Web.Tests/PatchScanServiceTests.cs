@@ -257,6 +257,35 @@ public sealed class PatchScanServiceTests
         Assert.Equal(PatchEngine.Fleeto, list.Single(p => p.Id == created.Value).Engine);
     }
 
+    [Fact]
+    public async Task Postponing_the_restart_is_saved_for_Fleeto_and_dropped_for_Action1_and_a_deployment_keeps_its_switch()
+    {
+        var (client, endpoint) = await LinuxAsync();
+        var policies = _fixture.Services.GetRequiredService<PatchPolicyService>();
+        var input = new PatchPolicyInput("Postpone " + client.Code, null, true, PatchScheduleKind.Weekly, WeekDays.All, 1, 2, DayOfWeek.Tuesday, 20 * 60,
+            false, PatchUpdateScope.All, [], [], [], [], [], false, 0, true, true, null, 15, 12, Engine: PatchEngine.Fleeto,
+            RebootMaxPostponeMinutes: 90, RebootTitle: " Herstart nodig ", RebootPostponeLabel: "Later", RebootNowLabel: "Nu");
+
+        Assert.False((await policies.CreateAsync(WebFixture.Admin(), client.Id, input with { RebootMaxPostponeMinutes = 1430 })).Success);
+        var created = await policies.CreateAsync(WebFixture.Admin(), client.Id, input);
+        Assert.True(created.Success, created.Problem);
+        var saved = await policies.GetAsync(WebFixture.Admin(), created.Value);
+        Assert.Equal((90, "Herstart nodig", "Later", "Nu"), (saved!.RebootMaxPostponeMinutes, saved.RebootTitle, saved.RebootPostponeLabel, saved.RebootNowLabel));
+
+        // Switching the policy to Action1 drops what only Fleeto has, so it stays valid.
+        Assert.True((await policies.UpdateAsync(WebFixture.Admin(), created.Value, input with { Engine = PatchEngine.Action1 })).Success);
+        var action1 = await policies.GetAsync(WebFixture.Admin(), created.Value);
+        Assert.Equal((0, (string?)null), (action1!.RebootMaxPostponeMinutes, action1.RebootTitle));
+
+        await StateAsync(endpoint, Now, "curl");
+        var started = await Patches.StartDeploymentAsync(WebFixture.Technician(), [endpoint.Id], autoReboot: true, allowRestartPostpone: false);
+        Assert.True(started.Success, started.Problem);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        var deployment = await db.PatchDeployments.AsNoTracking().SingleAsync(d => d.Id == started.Value!.Deployments[0].Id);
+        Assert.False(deployment.AllowRestartPostpone);
+        Assert.True(deployment.FollowUntil > Now + PatchRules.InstallValidity + PatchRules.RestartWaitAllowance);
+    }
+
     private async Task<int> CountConfigChangesAsync()
     {
         await using var db = _fixture.Database.DbFactory.CreateSystem();

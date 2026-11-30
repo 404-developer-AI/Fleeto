@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -80,6 +81,9 @@ type Manager struct {
 
 	mu   sync.Mutex
 	seen map[string]int64
+
+	// pendingRestarts counts the restart notices after updates that wait (PATCHING.md section 17); no installation starts meanwhile.
+	pendingRestarts atomic.Int32
 }
 
 // NewManager opens the spool, answers jobs that were interrupted by a stop and starts jobs that never started.

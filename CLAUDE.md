@@ -456,8 +456,9 @@ Decisions of 2026-11-04 (0.9.0, the design and build plan in `MD-Files/PATCHING.
   checked again by the signer. Linux installs everything (`dist-upgrade`) unless the policy says security updates only; drivers on
   Windows only by a policy option; no feature updates of Windows and no third-party applications in 0.9.0.
 - **Restarts** only when the policy (`AutoReboot`) or the technician's deployment allows them, never with a consent prompt; on a
-  workstation with a signed-in user the notice is always shown first. A round never restarts a Proxmox VE host (a cluster would lose
-  its quorum): it installs and the tab says "Restart required".
+  workstation with a signed-in user the notice is always shown first. The user can postpone it within the limit of the patch policy, never
+  past a day, and without an answer the endpoint restarts when the countdown ends (decided 2026-11-30, `MD-Files/PATCHING.md` §17). A
+  round never restarts a Proxmox VE host (a cluster would lose its quorum): it installs and the tab says "Restart required".
 - **The timeout never kills the package manager**: the job times out and frees its slot, a new patch job waits until the earlier
   process ended, and the next scan tells what was installed.
 

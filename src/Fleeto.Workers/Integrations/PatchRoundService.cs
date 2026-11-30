@@ -193,7 +193,8 @@ public sealed class PatchRoundService : WorkerLoop
             StartedAt = now,
             PatchPolicyId = policy.Id,
             RoundAt = roundAt,
-            FollowUntil = PatchRounds.ValidUntil(policy, roundAt) + TimeSpan.FromSeconds(PatchRounds.TimeoutSeconds(policy)) + TimeSpan.FromHours(1),
+            FollowUntil = PatchRounds.ValidUntil(policy, roundAt) + TimeSpan.FromSeconds(PatchRounds.TimeoutSeconds(policy)) + TimeSpan.FromHours(1) +
+                          (policy.AutoReboot ? PatchRules.RestartWaitAllowance : TimeSpan.Zero),
             RequestedByUserId = PatchRounds.AutomaticInitiator,
             RequestedByName = Cut(PatchRounds.AutomaticInitiatorName(policy.Name), 200),
             RequestedAt = now

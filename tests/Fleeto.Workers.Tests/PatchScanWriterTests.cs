@@ -328,7 +328,7 @@ public sealed class PatchScanWriterTests
         Assert.Equal("Definition Updates", missing.Single(u => u.ExternalUpdateId == "b:1").UpdateType);
     }
 
-    private async Task<(PatchDeployment Deployment, Job Job)> FleetoDeploymentAsync(Endpoint endpoint)
+    private async Task<(PatchDeployment Deployment, Job Job)> FleetoDeploymentAsync(Endpoint endpoint, bool autoReboot = false)
     {
         var user = await _fixture.Db.CreateUserAsync(Core.Entities.FleetoRoles.Technician);
         await using var db = _fixture.Db.DbFactory.CreateSystem();
@@ -336,7 +336,7 @@ public sealed class PatchScanWriterTests
         {
             Id = Guid.NewGuid(), ClientId = endpoint.ClientId, BatchId = Guid.NewGuid(), Engine = PatchEngine.Fleeto, Scope = PatchDeploymentScope.AllMissing,
             State = PatchDeploymentState.Running, RequestedByUserId = user.Id, RequestedByName = "Tess", RequestedAt = _fixture.Now,
-            FollowUntil = _fixture.Now.AddDays(1)
+            FollowUntil = _fixture.Now.AddDays(1), AutoReboot = autoReboot
         };
         var target = new PatchDeploymentTarget { Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Hostname = endpoint.Hostname, UpdatedAt = _fixture.Now };
         deployment.Targets.Add(target);
@@ -396,6 +396,66 @@ public sealed class PatchScanWriterTests
             var done = await db.PatchDeployments.AsNoTracking().SingleAsync(d => d.Id == deployment.Id);
             Assert.Equal(PatchDeploymentState.Completed, done.State);
             Assert.True(await db.AuditEntries.AnyAsync(a => a.Action == Core.Interfaces.AuditActions.PatchDeploymentCompleted && a.TargetId == deployment.Id.ToString()));
+        }
+    }
+
+    [Fact]
+    public async Task A_restart_the_user_postponed_shows_while_the_job_waits_and_becomes_steps_after_it()
+    {
+        var endpoint = await LinuxEndpointAsync();
+        var (deployment, job) = await FleetoDeploymentAsync(endpoint, autoReboot: true);
+        var lines = "fleeto-patch: installed libssl3:amd64 libssl3 3.0.13-0ubuntu3.5\n" +
+                    "fleeto-patch: restart restarting\n" +
+                    "fleeto-patch: restart waiting 2026-11-30T14:15:00Z 105\n";
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.JobOutputChunks.Add(new JobOutputChunk
+            {
+                JobId = job.Id, Stream = JobStream.Stdout, Sequence = 0, ClientId = endpoint.ClientId, Data = System.Text.Encoding.UTF8.GetBytes(lines),
+                ReceivedAt = _fixture.Now
+            });
+            db.JobOutputChunks.Add(new JobOutputChunk
+            {
+                JobId = job.Id, Stream = JobStream.Stdout, Sequence = 1, ClientId = endpoint.ClientId,
+                Data = System.Text.Encoding.UTF8.GetBytes("fleeto-patch: restart postponed 30 2026-11-30T14:45:00Z 75\n"), ReceivedAt = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+            await db.Jobs.Where(j => j.Id == job.Id).ExecuteUpdateAsync(s => s.SetProperty(j => j.State, JobState.Running).SetProperty(j => j.StartedAt, _fixture.Now));
+        }
+
+        await _fixture.FleetoDeployments().FollowAsync(CancellationToken.None);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var target = await db.PatchDeploymentTargets.AsNoTracking().SingleAsync(t => t.DeploymentId == deployment.Id);
+            Assert.Equal((PatchDeploymentTargetState.Running, PatchTargetRestart.Restarted, true), (target.State, target.Restart, target.RestartPostponed));
+            Assert.Equal(new DateTime(2026, 11, 30, 14, 45, 0, DateTimeKind.Utc), target.RestartDueAt);
+            Assert.Equal(75, target.RestartPostponeLeftMinutes);
+
+            db.JobOutputChunks.Add(new JobOutputChunk
+            {
+                JobId = job.Id, Stream = JobStream.Stdout, Sequence = 2, ClientId = endpoint.ClientId,
+                Data = System.Text.Encoding.UTF8.GetBytes("fleeto-patch: restart no-answer\nThe endpoint restarted at 2026-11-30T14:47:10Z.\n"),
+                ReceivedAt = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+            await db.Jobs.Where(j => j.Id == job.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.State, JobState.Succeeded).SetProperty(j => j.Result, JobResult.Exited).SetProperty(j => j.ExitCode, 0)
+                .SetProperty(j => j.CompletedAt, _fixture.Now).SetProperty(j => j.OutputState, JobOutputState.Complete));
+        }
+
+        await _fixture.FleetoDeployments().FollowAsync(CancellationToken.None);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var target = await db.PatchDeploymentTargets.AsNoTracking().SingleAsync(t => t.DeploymentId == deployment.Id);
+            Assert.Equal((PatchDeploymentTargetState.Succeeded, PatchTargetRestart.Restarted), (target.State, target.Restart));
+            Assert.Null(target.RestartDueAt);
+            Assert.False(target.RestartPostponed);
+            var steps = await db.PatchDeploymentSteps.AsNoTracking().Where(s => s.TargetId == target.Id).OrderBy(s => s.Position).ToListAsync();
+            Assert.Equal([("Install", "Succeeded"), ("Restart", "Postponed"), ("Restart", "Restarting")], steps.Select(s => (s.Operation, s.Status)));
+            Assert.Contains("by 30 minutes", steps[1].Details);
+            Assert.Contains("1 h 15 min left to postpone", steps[1].Details);
         }
     }
 

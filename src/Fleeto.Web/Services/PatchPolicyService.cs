@@ -64,13 +64,18 @@ public sealed record PatchPolicyInput(
     bool MicrosoftUpdate = true,
     bool TurnOffDistributionUpdates = false,
     int InstallTimeoutMinutes = PatchPolicyRules.DefaultInstallTimeoutMinutes,
-    int RandomDelayMinutes = PatchPolicyRules.DefaultRandomDelayMinutes)
+    int RandomDelayMinutes = PatchPolicyRules.DefaultRandomDelayMinutes,
+    int RebootMaxPostponeMinutes = 0,
+    string? RebootTitle = null,
+    string? RebootPostponeLabel = null,
+    string? RebootNowLabel = null)
 {
     public static PatchPolicyInput From(PatchPolicy p) => new(p.Name, p.Description, p.Enabled, p.ScheduleKind, p.WeekDays, p.MonthDay, p.MonthWeek,
         p.MonthWeekday, p.StartMinute, p.EndpointLocalTime, p.Scope, p.UpdateSources, p.UpdateTypes, p.Severities, p.ExcludedNames,
         p.ExcludedVendors, p.RequireApproval, p.InstallDelayDays, p.AutoReboot, p.RebootMessage, p.RebootMessageText, p.RebootTimeoutMinutes,
         p.RetryHours, p.AppliesTo, p.AutoInstallAgent, p.TurnOffWindowsUpdate, p.Engine, p.LinuxSecurityOnly, p.IncludeDrivers, p.MicrosoftUpdate,
-        p.TurnOffDistributionUpdates, p.InstallTimeoutMinutes, p.RandomDelayMinutes);
+        p.TurnOffDistributionUpdates, p.InstallTimeoutMinutes, p.RandomDelayMinutes, p.RebootMaxPostponeMinutes, p.RebootTitle, p.RebootPostponeLabel,
+        p.RebootNowLabel);
 }
 
 /// <summary>
@@ -400,6 +405,12 @@ public sealed class PatchPolicyService
         policy.TurnOffDistributionUpdates = input.TurnOffDistributionUpdates;
         policy.InstallTimeoutMinutes = input.InstallTimeoutMinutes;
         policy.RandomDelayMinutes = input.RandomDelayMinutes;
+        // Postponing the restart and the texts of its notice (0.9.0, PATCHING.md section 17) exist only for engine Fleeto; Action1 shows its own.
+        var fleeto = input.Engine == PatchEngine.Fleeto;
+        policy.RebootMaxPostponeMinutes = fleeto ? input.RebootMaxPostponeMinutes : 0;
+        policy.RebootTitle = fleeto ? ServiceSupport.Clean(input.RebootTitle) : null;
+        policy.RebootPostponeLabel = fleeto ? ServiceSupport.Clean(input.RebootPostponeLabel) : null;
+        policy.RebootNowLabel = fleeto ? ServiceSupport.Clean(input.RebootNowLabel) : null;
         policy.UpdatedAt = now;
     }
 
@@ -424,6 +435,9 @@ public sealed class PatchPolicyService
         policy.AutoReboot,
         policy.RebootMessage,
         policy.RebootTimeoutMinutes,
+        policy.RebootMaxPostponeMinutes,
+        RebootTexts = !string.IsNullOrEmpty(policy.RebootTitle) || !string.IsNullOrEmpty(policy.RebootPostponeLabel) ||
+                      !string.IsNullOrEmpty(policy.RebootNowLabel),
         policy.RetryHours,
         policy.AutoInstallAgent,
         policy.TurnOffWindowsUpdate,

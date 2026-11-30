@@ -25,9 +25,11 @@ const (
 	MinRestartNotice = 60
 	MaxRestartNotice = 86400
 
-	maxFilterValues    = 20
-	maxFilterValueLen  = 100
-	maxRestartMessage  = 2000
+	maxFilterValues   = 20
+	maxFilterValueLen = 100
+	maxRestartMessage = 2000
+	// maxRestartText bounds the title and labels of the restart notice in bytes; the agent cuts them to their characters when it shows them.
+	maxRestartText     = 400
 	maxJobTitleLen     = 1000
 	maxPackageIDLength = 300
 )
@@ -172,6 +174,17 @@ func ValidateInstallJob(job *agentv1.PatchInstallJob, engine string) error {
 	}
 	if len(job.GetRestartMessage()) > maxRestartMessage || !utf8.ValidString(job.GetRestartMessage()) {
 		return errors.New("the restart message is too long or not valid text")
+	}
+	// Postponing (PATCHING.md section 17): the answer time plus the postpone limit never puts the restart off past a day.
+	if limit := uint64(job.GetRestartPostponeLimitSeconds()); limit > 0 &&
+		uint64(job.GetRestartNoticeSeconds())+limit > MaxRestartNotice {
+		return fmt.Errorf("the restart can be postponed by %d seconds after a notice of %d seconds; together at most %d are allowed",
+			limit, job.GetRestartNoticeSeconds(), MaxRestartNotice)
+	}
+	for _, text := range []string{job.GetRestartTitle(), job.GetRestartPostponeLabel(), job.GetRestartNowLabel()} {
+		if len(text) > maxRestartText || !utf8.ValidString(text) {
+			return errors.New("a text of the restart notice is too long or not valid text")
+		}
 	}
 	return nil
 }

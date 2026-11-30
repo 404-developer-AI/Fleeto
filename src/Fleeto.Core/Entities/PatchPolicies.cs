@@ -116,8 +116,27 @@ public class PatchPolicy
 
     public string? RebootMessageText { get; set; }
 
-    /// <summary>Minutes between the message and the restart.</summary>
+    /// <summary>
+    /// Minutes between the message and the restart. For engine Fleeto (0.9.0, <c>PATCHING.md</c> §17) the answer time: how long the
+    /// countdown of the restart notice runs before the endpoint restarts without an answer.
+    /// </summary>
     public int RebootTimeoutMinutes { get; set; } = 30;
+
+    /// <summary>
+    /// Engine Fleeto (0.9.0, <c>PATCHING.md</c> §17): how long the user at the endpoint can postpone the restart in total, 0 to 1,440
+    /// minutes; 0 shows the notice without postponing. With <see cref="RebootTimeoutMinutes"/> at most a day, so the endpoint restarts
+    /// at the latest that long after the updates. Policies made before it have 0.
+    /// </summary>
+    public int RebootMaxPostponeMinutes { get; set; }
+
+    /// <summary>Engine Fleeto (0.9.0): the title of the restart notice; null for the English default.</summary>
+    public string? RebootTitle { get; set; }
+
+    /// <summary>Engine Fleeto (0.9.0): the label of the Postpone button of the restart notice; null for the English default.</summary>
+    public string? RebootPostponeLabel { get; set; }
+
+    /// <summary>Engine Fleeto (0.9.0): the label of the Restart now button of the restart notice; null for the English default.</summary>
+    public string? RebootNowLabel { get; set; }
 
     /// <summary>
     /// Hours the product keeps trying endpoints that were off or offline at the start time (<c>retry_minutes</c>). Action1

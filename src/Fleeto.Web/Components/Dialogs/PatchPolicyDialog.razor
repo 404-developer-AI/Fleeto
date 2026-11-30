@@ -195,8 +195,36 @@
                                   MaxLength="@PatchPolicyRules.MaxRebootMessageLength" Class="mt-2" Placeholder="@PatchPolicyRules.DefaultRebootMessage"
                                   HelperText="Empty uses the text shown here." />
                 }
-                <MudNumericField T="int" @bind-Value="_m.RebootTimeoutMinutes" Label="Restart after (minutes)" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                 Min="@PatchPolicyRules.MinRebootTimeoutMinutes" Max="@PatchPolicyRules.MaxRebootTimeoutMinutes" Style="max-width:220px" Class="mt-2" />
+                @if (Fleeto)
+                {
+                    <div class="d-flex gap-2 flex-wrap mt-2">
+                        <MudNumericField T="int" @bind-Value="_m.RebootTimeoutMinutes" Label="Restart without an answer after (minutes)" Variant="Variant.Outlined"
+                                         Margin="Margin.Dense" Min="@PatchPolicyRules.MinRebootTimeoutMinutes" Max="@PatchPolicyRules.MaxRebootTimeoutMinutes"
+                                         Style="max-width:260px" HelperText="How long the countdown of the restart notice runs." />
+                        <MudNumericField T="int" @bind-Value="_m.PostponeHours" Label="Let the user postpone by at most (hours)" Variant="Variant.Outlined"
+                                         Margin="Margin.Dense" Min="0" Max="24" Style="max-width:260px" />
+                        <MudNumericField T="int" @bind-Value="_m.PostponeMinutes" Label="and (minutes)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                         Min="0" Max="59" Style="max-width:140px" HelperText="Both 0: no postponing." />
+                    </div>
+                    <MudText Typo="Typo.caption" Class="muted d-block mt-1">@LatestRestart</MudText>
+                    <MudText Typo="Typo.body2" Class="mt-3">Texts of the restart notice</MudText>
+                    <MudText Typo="Typo.caption" Class="muted d-block">
+                        Empty uses the English default. The durations, the countdown and the time left stay in English.
+                    </MudText>
+                    <div class="d-flex gap-2 flex-wrap mt-1">
+                        <MudTextField @bind-Value="_m.RebootTitle" Label="Title" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      MaxLength="@PatchPolicyRules.MaxRebootTitleLength" Placeholder="Restart to finish updates" Style="min-width:260px" />
+                        <MudTextField @bind-Value="_m.RebootPostponeLabel" Label="Postpone button" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      MaxLength="@PatchPolicyRules.MaxRebootLabelLength" Placeholder="Postpone" Style="max-width:180px" />
+                        <MudTextField @bind-Value="_m.RebootNowLabel" Label="Restart now button" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      MaxLength="@PatchPolicyRules.MaxRebootLabelLength" Placeholder="Restart now" Style="max-width:180px" />
+                    </div>
+                }
+                else
+                {
+                    <MudNumericField T="int" @bind-Value="_m.RebootTimeoutMinutes" Label="Restart after (minutes)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                     Min="@PatchPolicyRules.MinRebootTimeoutMinutes" Max="@PatchPolicyRules.MaxRebootTimeoutMinutes" Style="max-width:220px" Class="mt-2" />
+                }
             </div>
         }
         else
@@ -206,7 +234,8 @@
         @if (Fleeto && _m.AutoReboot)
         {
             <MudText Typo="Typo.caption" Class="muted d-block mt-1">
-                A signed-in user on a workstation always sees the message for this time first. A round never restarts a Proxmox VE host: its Patches tab says that a restart is required.
+                A signed-in user on a workstation always sees the restart notice first; on a server the message switch decides. A round never restarts a
+                Proxmox VE host: its Patches tab says that a restart is required.
             </MudText>
         }
 
@@ -302,7 +331,12 @@
         public bool AutoReboot { get; set; }
         public bool RebootMessage { get; set; } = true;
         public string? RebootMessageText { get; set; }
-        public int RebootTimeoutMinutes { get; set; } = 30;
+        public int RebootTimeoutMinutes { get; set; } = PatchPolicyRules.DefaultFleetoRebootTimeoutMinutes;
+        public int PostponeHours { get; set; } = PatchPolicyRules.DefaultFleetoRebootMaxPostponeMinutes / 60;
+        public int PostponeMinutes { get; set; } = PatchPolicyRules.DefaultFleetoRebootMaxPostponeMinutes % 60;
+        public string? RebootTitle { get; set; }
+        public string? RebootPostponeLabel { get; set; }
+        public string? RebootNowLabel { get; set; }
         public int RetryHours { get; set; } = 24;
         public bool AutoInstallAgent { get; set; }
         public bool TurnOffWindowsUpdate { get; set; }
@@ -326,8 +360,12 @@
                 fleeto ? Types.Where(t => t != "Feature Updates").ToList() : Types.ToList(), Severities.ToList(),
                 Split(ExcludedNames), fleeto ? [] : Split(ExcludedVendors), !fleeto && RequireApproval, InstallDelayDays, AutoReboot, RebootMessage,
                 RebootMessageText, RebootTimeoutMinutes, RetryHours, AppliesTo, !fleeto && AutoInstallAgent, TurnOffWindowsUpdate, Engine,
-                LinuxSecurityOnly, IncludeDrivers, MicrosoftUpdate, TurnOffDistributionUpdates, InstallTimeoutMinutes, RandomDelayMinutes);
+                LinuxSecurityOnly, IncludeDrivers, MicrosoftUpdate, TurnOffDistributionUpdates, InstallTimeoutMinutes, RandomDelayMinutes,
+                fleeto ? PostponeTotal : 0, fleeto ? RebootTitle : null, fleeto ? RebootPostponeLabel : null, fleeto ? RebootNowLabel : null);
         }
+
+        /// <summary>How long the user can postpone the restart in total, in minutes.</summary>
+        public int PostponeTotal => Math.Max(PostponeHours, 0) * 60 + Math.Max(PostponeMinutes, 0);
 
         /// <summary>A throwaway entity, only to describe the schedule while it is edited.</summary>
         public PatchPolicy ToPolicy() => new()
@@ -348,7 +386,9 @@
             AutoInstallAgent = p.AutoInstallAgent, TurnOffWindowsUpdate = p.TurnOffWindowsUpdate, Engine = p.Engine,
             LinuxSecurityOnly = p.LinuxSecurityOnly, IncludeDrivers = p.IncludeDrivers, MicrosoftUpdate = p.MicrosoftUpdate,
             TurnOffDistributionUpdates = p.TurnOffDistributionUpdates, InstallTimeoutMinutes = p.InstallTimeoutMinutes,
-            RandomDelayMinutes = p.RandomDelayMinutes
+            RandomDelayMinutes = p.RandomDelayMinutes, PostponeHours = p.RebootMaxPostponeMinutes / 60,
+            PostponeMinutes = p.RebootMaxPostponeMinutes % 60, RebootTitle = p.RebootTitle, RebootPostponeLabel = p.RebootPostponeLabel,
+            RebootNowLabel = p.RebootNowLabel
         };
 
         private static List<string> Split(string? text) =>
@@ -369,6 +409,23 @@
 
     private bool IsEdit => Existing is not null;
     private bool Fleeto => _m.Engine == PatchEngine.Fleeto;
+
+    /// <summary>The promise of the policy (PATCHING.md section 17): the latest restart after the updates are installed.</summary>
+    private string LatestRestart
+    {
+        get
+        {
+            var total = Math.Max(_m.RebootTimeoutMinutes, 0) + _m.PostponeTotal;
+            if (total > PatchPolicyRules.MaxRebootTimeoutMinutes)
+            {
+                return "The countdown and postponing together can last 24 hours at most.";
+            }
+
+            return _m.PostponeTotal == 0
+                ? $"The user cannot postpone: the endpoint restarts {PatchRules.DescribeMinutes(Math.Max(_m.RebootTimeoutMinutes, 1))} after the updates are installed, or earlier with Restart now."
+                : $"The endpoint restarts at the latest {PatchRules.DescribeMinutes(total)} after the updates are installed. Each time, the user postpones by 1, 5, 15 or 30 minutes or 1 hour.";
+        }
+    }
     private Model _m = new();
     private Guid? _clientId;
     private bool _busy;

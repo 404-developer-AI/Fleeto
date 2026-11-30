@@ -21,6 +21,8 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/patch"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
+	"github.com/404-developer-AI/Fleeto/agent/internal/restartnotice"
+	"github.com/404-developer-AI/Fleeto/agent/internal/screen"
 	"github.com/404-developer-AI/Fleeto/agent/internal/signedconfig"
 )
 
@@ -66,8 +68,13 @@ func useFakePatch(t *testing.T, engine string) *fakePatch {
 		return fake.fail
 	}
 	minTimeout = time.Second
+	// No test shows a card on the screen of the machine it runs on: nobody is signed in, unless a test says otherwise.
+	oldSessions, oldOpen := noticeSessions, openNoticeCard
+	noticeSessions = func() ([]string, int, error) { return nil, 0, nil }
+	openNoticeCard = func(context.Context, string) (restartnotice.Card, error) { return nil, screen.ErrNoDisplay }
 	t.Cleanup(func() {
 		patchInstall, patchEngine, requestRestartAfter, minTimeout = oldInstall, oldEngine, oldRestart, oldMin
+		noticeSessions, openNoticeCard = oldSessions, oldOpen
 	})
 	return fake
 }

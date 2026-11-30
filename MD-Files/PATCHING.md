@@ -9,7 +9,7 @@
 > developer on 2026-11-04**: every recommendation of §14, with four changes from the review (§14, decisions 2, 7, 8 and 11). The rules
 > are in `CLAUDE.md` (Patch management). Every step of the build plan (§13) is built (2026-11-05) and in test from `v0.9.0-alpha.1`; what
 > still has to be checked on real endpoints before the release is in §15. One choice of patch management for the whole instance was added
-> on 2026-11-27 (§16).
+> on 2026-11-27 (§16); postponing the restart after updates was decided on 2026-11-30 (§17) and is built in `v0.9.0-alpha.13`, before the release.
 
 ## 1. What it is, and what it is not
 
@@ -210,7 +210,8 @@ The agent:
 - **The notice on a workstation is never skipped** (decided 2026-11-04, §14 decision 7): on a workstation with a signed-in user the
   agent always shows the notice for the time of the policy (`RebootTimeoutMinutes`) before it restarts, also when the policy switches
   the message off (`RebootMessage` off only silences servers and workstations nobody is signed in to). There is no consent prompt: the
-  owner of the patch policy decides, as with a deployment through Action1, and `CLAUDE.md` records it.
+  owner of the patch policy decides, as with a deployment through Action1, and `CLAUDE.md` records it. The user can postpone
+  the restart within a limit of the policy (§17, decided 2026-11-30).
 - **A Proxmox VE host is never restarted by a round** (decided 2026-11-04, §14 decision 11): a round sends `NEVER` to a Proxmox VE host
   whatever the policy says, because two nodes of one cluster restarting in the same round lose the quorum of the cluster. The host
   installs and its tab says "Restart required"; a technician restarts it, or starts a deployment by hand with the restart on, which is
@@ -651,3 +652,177 @@ that lists every endpoint it reaches. Decided with the developer the same day, e
 - **Back to Action1** is allowed and changes nothing else: every patch policy stays of engine Fleeto, no Action1 agent is installed and
   Action1 does not follow clients until an admin switches it on.
 - **Public API**: on `API-WAITLIST.md` (the choice and the removals); the patch state of the API already tells per endpoint who patches it.
+
+## 17. Postponing the restart (decided 2026-11-30)
+
+Asked by the developer on 2026-11-30: a user who is in the middle of something that cannot be stopped can postpone the restart after
+updates, in a window in the style of the consent prompt of remote control on workstations: a choice of how long (1, 5, 15, 30 minutes or
+1 hour), a bar that counts down to the restart that follows when nobody answers, and a limit set in the patch policy on how long the restart
+can be postponed in total, however the user splits it. Today (§5) the agent hands the notice to the operating system
+(`shutdown.exe /r /t <seconds> /c <message>` on Windows, `shutdown -r +<minutes> <message>` on Linux, `agent/internal/jobs/restart_*.go`),
+which shows a plain message of Windows with the time left and no way to wait longer. Written as a proposal and decided with the developer
+the same day (§17.7); it is built in a new alpha of 0.9.0, before the release.
+
+### 17.1 What the user sees
+
+- **The restart notice of Fleeto** replaces the message of Windows: a card drawn by `fleeto-agent restart-notice`, the same window as the
+  consent prompt (`agent/internal/screen/consent_window_windows.go`, `consent_linux.go`): plain Win32 and GDI on Windows, X11 on Linux, a
+  white card centred on the primary monitor with the teal bar along the top, the title and the message of the policy. Every text is drawn as
+  plain text (`DT_NOPREFIX`), never as markup, as in the consent prompt.
+- **The countdown bar**, as in the consent prompt: a teal bar that runs down with the time left and the words "Restarts in 14:32 without an
+  answer". When it reaches the end, the endpoint restarts without anybody acting. Its length is the answer time of the policy
+  (`RebootTimeoutMinutes`, for example 15 minutes, §17.2). Only a button counts as an answer: moving the mouse over the card or typing
+  elsewhere does not stop the bar, so a user who is away cannot keep the endpoint from restarting by accident.
+- **A dropdown and two buttons**: the dropdown "Postpone for" with **1 minute, 5 minutes, 15 minutes, 30 minutes, 1 hour**, a **Postpone**
+  button next to it, and **Restart now**. The dropdown offers only the durations that still fit in what is left (below); the others are not
+  in the list. Its first choice is the shortest, 1 minute (decided 2026-11-30): the user picks a longer one on purpose. Postpone is the
+  default button and has the focus, so a stray Enter or Space never restarts the computer: the safe choice for the user's work, as Deny is
+  for the consent prompt.
+- **What is left, under the buttons**: the time it can still be postponed in total, not a count, because the count depends on the durations
+  chosen: "You can postpone the restart by 1 h 30 min more". With 2 hours in the policy the user can postpone once by 1 hour and twice by
+  30 minutes, or 120 times by 1 minute. When less than a minute is left: "The restart can no longer be postponed", and the dropdown and
+  Postpone are gone; the bar runs on to the restart.
+- **After a postpone** the card closes and comes back when the chosen time has passed, with a full countdown bar again (or a shorter one at
+  the end, §17.3), and the user can postpone again with what is left.
+- **Restart now** restarts after the final minute (below). On a workstation it is always shown (decided 2026-11-30), also with more than
+  one user signed in. On a server it is shown only when one user is signed in, so one user never ends the RDP sessions of others on a
+  terminal server.
+- **Hiding**: the close button (and Escape) hides the card; hiding is not an answer and the bar runs on. The card comes back 5 minutes before
+  the end of the bar and then stays on top of every window, as the consent prompt does. With an answer time of 5 minutes or less it cannot be
+  hidden.
+- **The final minute cannot be postponed**: when the bar ends or after Restart now, the agent runs the fixed restart command with 60 seconds
+  and a fixed message ("This computer restarts in one minute to finish installing updates."), shown by the operating system as today. A user
+  who stops that restart with `shutdown /a` gets what happens today: the job ends with "Restart required" after the grace time
+  (`patchRestartGrace`), and the "Pending restart" check follows it.
+- **Every signed-in session** gets the card (Windows: every active session, console and RDP; Linux: every X11 session the agent can reach,
+  as for the consent prompt). One postpone counts for all: the due time and what is left belong to the endpoint, and every card follows them.
+- **Where no card can be shown** the notice is the one of today, without postponing: nobody signed in (the restart follows the answer time,
+  which nobody sees), a Linux endpoint without X11 or with Wayland (the wall message of `shutdown`), Windows Server Core, or a card that cannot
+  start (the agent logs why and falls back to the message of Windows, as the consent prompt falls back to the message box). The job output
+  says which, so the tab can say "Postponing was not possible: nobody can see a window on this endpoint".
+
+### 17.2 Policy and job
+
+- **`PatchPolicies`** (engine `Fleeto` only; the dialog hides the new field for Action1 and the validation refuses it):
+  - `RebootTimeoutMinutes` keeps its column and range (1 to 1,440) and becomes, for engine Fleeto, the **answer time**: how long the
+    countdown bar runs before the endpoint restarts without an answer ("Restart without an answer after"). Nothing changes for engine
+    Action1.
+  - New `RebootMaxPostponeMinutes` (0 to 1,440): the **postpone limit**, how long the user can postpone in total. 0 shows the card with the
+    bar and Restart now, without the dropdown, which is today's notice in the window of Fleeto.
+  - `PatchPolicyRules.Validate` refuses a policy whose answer time plus postpone limit is more than 24 hours (`MaxRebootTimeoutMinutes`), so
+    a restart is never put off past a day. The migration is expand-only with a check constraint like
+    `CK_PatchPolicies_RebootTimeoutMinutes`. Existing policies get 0, so nothing but the look changes on an endpoint until an admin
+    chooses it; a new policy starts with an answer time of 15 minutes and a limit of 2 hours (decided 2026-11-30).
+- **The durations** of the dropdown are fixed in code (`PatchRules.PostponeChoices`: 1, 5, 15, 30, 60 minutes, the same list in the agent),
+  not per policy (decided 2026-11-30).
+- **Texts**: the title, the "Postpone" and "Restart now" labels, like the consent texts of 0.8.0, so a client can have its own language:
+  `RebootTitle` (60 characters), `RebootPostponeLabel` and `RebootNowLabel` (20 each), empty is the English default; the message stays
+  `RebootMessageText`. The agent cleans and cuts them as `ConsentTexts.Effective` does and falls back to the defaults when the two labels
+  read the same. The durations, the countdown line and the line with what is left stay English (decided 2026-11-30: the title and labels are
+  configurable in this step).
+- **A deployment by hand** with the restart on follows the answer time and postpone limit of the endpoint's effective Fleeto patch policy,
+  and without one `PatchRules` (15 minutes, 2 hours). The dialog shows what applies, with a switch "Let the user postpone the restart", on
+  by default, that the technician turns off for a fix that cannot wait (decided 2026-11-30); off sends a postpone limit of 0.
+- **Signed**: `PatchInstallJob` gains `restart_postpone_limit_seconds`, `restart_title`, `restart_postpone_label` and `restart_now_label`;
+  `notice_seconds` carries the answer time as it carries the notice today. fleeto-signer composes them from the policy or the deployment as
+  it does the rest of the restart (§8); the agent bounds them again (`patch/validate.go`: answer time plus limit at most `MaxRestartNotice`)
+  and refuses a body outside the bounds. A round on a Proxmox VE host still sends `NEVER` (§5), so the question never comes up there.
+
+### 17.3 Agent
+
+- **The agent keeps the timer**, not the operating system. When the updates need a restart, `restartAfterPatch` fixes the **latest
+  restart**: now plus the answer time plus the postpone limit, which nothing moves. It writes the restart record with `LatestAt`, `DueAt`
+  (the end of the current countdown bar) and `ShowAt` (when the card shows again after a postpone), starts the cards and waits.
+- **What is left** is `LatestAt − now − answer time`, rounded down to whole minutes: the time the user can still postpone while a full
+  countdown still fits before the latest restart. It is what the card shows, and it decides which durations the dropdown offers. The time a
+  card stands open before the user answers therefore also counts: a user who answers at once can use the whole limit (120 times 1 minute
+  with a limit of 2 hours), one who waits ten minutes before each answer gets less. That keeps the promise of the policy simple: the
+  endpoint restarts at the latest at the end of the answer time plus the limit after the updates.
+- **A postpone** of P minutes is accepted only when P is one of the durations and at most what is left. The agent sets `ShowAt` to now plus P
+  and `DueAt` to `ShowAt` plus the answer time, but never later than `LatestAt` (so near the end the bar can be shorter than the answer
+  time), writes the record atomically and only then closes the cards. An agent that restarts (an agent update, a crash) keeps every time:
+  `recover` reads the record, shows the cards again at `ShowAt` (at once when it passed) and waits on (the existing branch "the deadline not
+  yet passed keeps waiting"); `Deadline` is `LatestAt` plus `patchRestartGrace`. At `DueAt` the agent runs the final minute (§17.1). The
+  fixed restart command stays the only command; nothing from the card ever becomes an argument of it.
+- **The card process** is started like `remote-consent`: `spawnAsSessionUser` on Windows (as the user of the session, on its default
+  desktop), the X11 child on Linux. The agent writes it one JSON message with the texts, `DueAt`, the answer time, what is left and the
+  durations that fit, and a new one on every change; the card answers `postpone <minutes>` or `restart_now` and nothing else. The agent
+  ignores and logs an answer about an earlier `DueAt`, a duration that is not in the list or does not fit, and `restart_now` on a server
+  while more than one user is signed in. A user who closes or kills the process changes nothing: the timer is the agent's.
+- **The dropdown is drawn in the style of Fleeto** (decided 2026-11-30), not the look of Windows or X11: the card draws it itself on both
+  platforms, as it draws its buttons, with GDI on Windows and X11 on Linux. Closed, it is a field with the rounded border of the buttons, the
+  chosen duration and an arrow; open, a white list with the same border under the field, the chosen duration marked in teal and the one
+  under the pointer shaded. It opens with a click, Alt+Down or Space with the focus on it, moves with the arrow keys, chooses with Enter or a
+  click and closes with Escape or a click elsewhere, without postponing; Enter only postpones while the list is closed. The list is drawn
+  inside the card (the card grows when needed), never as a window of its own. The layout stays a pure function (as `layoutConsentWindow`),
+  tested without a screen.
+- **Reported as job output**, in the line format the workers already read (`fleeto-patch: restart <state>`, §15):
+  `fleeto-patch: restart postponed <minutes> <due time in UTC> <minutes left>` for every postpone, `fleeto-patch: restart now` for the
+  button and `fleeto-patch: restart no-answer` when the bar ran out; also `fleeto-patch: restart waiting <due time in UTC> <minutes left>`
+  every time the cards show, and `fleeto-patch: restart no-card <reason>` (`nobody-signed-in`, `no-display`, `failed`) when the notice of the
+  operating system was shown instead. The history of the deployment shows them as steps after the updates ("The user postponed the restart
+  by 30 minutes; without another answer it restarts at 2026-11-30 14:30 UTC. 1 h 30 min left to postpone.", "Restarted when the countdown of
+  the restart notice ended without an answer."; built 2026-11-30: a step names its time in UTC in its text, because the history has one time
+  per step). While the job runs, the workers read only the end of its output for these lines, so the Patches tab shows *Waiting for an
+  answer* or *Restart postponed* with the time it restarts (`PatchDeploymentTargets.RestartDueAt`), and Fleeto follows a deployment that may
+  restart a day longer. Never the name of the user who clicked: the people at the endpoint are not Fleeto users, and their names are
+  personal data the restart does not need.
+- **The job stays running** while the restart waits, so the deployment shows *Restart pending* and a technician sees why. The wait runs
+  outside the four job slots (built that way in alpha.13: a restart put off for hours never holds up scripts and tasks), and the agent
+  refuses another installation while a restart after updates waits ("The endpoint waits for its restart after earlier updates").
+
+### 17.4 Server and UI
+
+- **Patch policy dialog** (engine Fleeto, restart on): "Restart without an answer after" (minutes, the answer time), "Let the user
+  postpone the restart by at most" (hours and minutes, 0 is off), the texts, and a line with the latest restart ("The endpoint restarts at
+  the latest 2 h 15 min after the updates are installed").
+- **Patches tab and deployment history**: *Restart postponed until 14:30, 1 h 30 min left* while it waits, *Waiting for an answer, restarts
+  at 14:45* while the bar runs, and the steps of §17.3 afterwards. `PatchDeploymentTargets` gains `RestartPostponed` (a bool, default false),
+  `RestartDueAt` and `RestartPostponeLeftMinutes`, while `Restart` stays `Restarted` as the notice waits (built 2026-11-30: no new stored
+  value of the enum, because the previous release reads `Restart` as an enum and would fail on an unknown value after a rollback; the state
+  "postponed" is derived from the bool, as "Partly installed" is derived).
+- **No new permission and no audit entry of its own**: the postpone is part of the job and its output; changing the policy is audited as
+  every policy change.
+- **Public API**: `restart` of a target in `GET /api/v1/endpoints/{endpointId}/patch-deployments` gains the value `postponed` in `API.md`;
+  the new policy fields join the patch policy entry of `API-WAITLIST.md`. Both in the commit that builds it.
+- **`CLAUDE.md`** (Patch management, Restarts): "with the notice first; the user can postpone it within the limit of the patch policy, never
+  past a day, and without an answer the endpoint restarts when the countdown ends", in the same commit.
+
+### 17.5 Security
+
+- The card runs as the user and can only ask for what the signed job allows: postpones from the fixed list, never past the latest restart
+  that the signer and the agent both bound. A program running as that user can press Postpone just as the user can; it cannot put the
+  restart off past the limit, which is the same position as `shutdown /a` today.
+- No new input reaches a command: the restart command and its message in the final minute are fixed, the policy texts are drawn as plain
+  text and cut, and the card answers with one of two words and a number from the list.
+- Servers keep their rule (the notice when the policy asks for it, and the policy decides whether it can be postponed); workstations keep
+  "the notice is never skipped" (§5).
+
+### 17.6 Tests and build
+
+- **Go**: the layout of the card with the dropdown as a pure function, the texts and their fallbacks, the timing as pure functions (what is
+  left, the durations that fit, `ShowAt` and `DueAt` capped at `LatestAt`, 120 postpones of 1 minute and 1 hour plus 2 of 30 minutes within a
+  limit of 2 hours, a late answer that leaves less), the dropdown (opening, keys, Escape never postpones, the shortest chosen first), the
+  answers that are ignored (old `DueAt`, a duration that does not fit or is not in the list, restart now with two users on a server, accepted
+  on a workstation), the restart without an answer, recovery from the record after an agent restart during a postpone and
+  during the bar, the fallback when the card cannot start, the bounds in `patch/validate.go`.
+- **C#**: `PatchPolicyRules.Validate` (ranges, the 24-hour sum, refused for engine Action1), the signer composing the fields from policy and
+  deployment, the step and state derivation of a postponed restart, the API document test.
+- **Test VPS**: a round on the Windows 11 workstation with a signed-in user: postpone by 1 hour and twice by 30 minutes until nothing is
+  left; let the bar run out without an answer; restart now, also with two users signed in; the Windows Server with two RDP users (no Restart
+  now); the agent updated while a restart is postponed; the dropdown at 150 % scaling; an Ubuntu desktop with X11.
+- **Order**: one step, in a new alpha of 0.9.0 before the release.
+
+### 17.7 Decisions (2026-11-30)
+
+Taken with the developer on 2026-11-30, on the proposal of the same day:
+
+1. Existing patch policies get no postponing (limit 0); a new one starts with an answer time of 15 minutes and a postpone limit of 2 hours.
+2. The durations of the dropdown are fixed in code: 1, 5, 15, 30 minutes and 1 hour; the shortest is chosen first.
+3. The title and button labels are configurable per policy now, like the consent prompt.
+4. A deployment by hand has a switch to forbid postponing; postponing is allowed by default.
+5. *Changed*: on a workstation Restart now is always shown; on a server only with one signed-in user.
+6. Built in a new alpha of 0.9.0, before the release.
+7. The dropdown is drawn in the style of Fleeto, like the rest of the card (§17.3).
+8. The latest restart is fixed (answer time plus postpone limit after the updates), so the time a card stands open counts against what is
+   left (§17.3).

@@ -66,7 +66,8 @@ public sealed record EndpointPatchView(bool Managed, bool Configured, EndpointPa
     DateTime? DetailUpdatedAt, bool CanInstallAgent = false, string AgentOnEndpoint = "", PatchScheduleView? Schedule = null,
     PatchRequestView? LastRequest = null, bool CanRemoveAgentByJob = false, AgentInstallView? AgentInstall = null,
     PatchEngineResult? Engine = null, string? ScanNote = null, PatchScanRequestView? LastScanRequest = null, string? PolicyNote = null,
-    string? InstallNote = null, PatchRoundView? Rounds = null, PatchManager Manager = PatchManager.Action1)
+    string? InstallNote = null, PatchRoundView? Rounds = null, PatchManager Manager = PatchManager.Action1,
+    PatchRounds.RestartNotice? DeployRestart = null)
 {
     /// <summary>True when the Fleeto agent patches this endpoint (0.9.0).</summary>
     public bool ByFleeto => Engine?.Engine == EndpointPatchEngine.Fleeto;
@@ -125,7 +126,7 @@ public sealed record PatchCompliance(int Covered, int Compliant, int MissingCrit
 
 /// <summary>One endpoint of a deployment as the UI shows it.</summary>
 public sealed record DeploymentTargetView(Guid EndpointId, string Hostname, PatchDeploymentTargetState State, string? Message, Guid? JobId = null,
-    PatchTargetRestart? Restart = null);
+    PatchTargetRestart? Restart = null, DateTime? RestartDueAt = null, int? RestartPostponeLeftMinutes = null, bool RestartPostponed = false);
 
 /// <summary>
 /// One deployment with what the product reports per endpoint (0.4.0 step 3).
@@ -152,7 +153,8 @@ public sealed record DeploymentStepView(DateTime? Time, string Operation, string
 /// <param name="Engine">Who carried it out (0.9.0); for Fleeto the steps come from the installation job <paramref name="JobId"/>.</param>
 public sealed record DeploymentHistoryView(Guid DeploymentId, Guid EndpointId, string Hostname, PatchDeploymentTargetState State,
     DateTime RequestedAt, DateTime? ReadAt, IReadOnlyList<DeploymentStepView> Steps, PatchEngine Engine = PatchEngine.Action1, Guid? JobId = null,
-    PatchTargetRestart? Restart = null, string? Message = null);
+    PatchTargetRestart? Restart = null, string? Message = null, DateTime? RestartDueAt = null, int? RestartPostponeLeftMinutes = null,
+    bool RestartPostponed = false);
 
 /// <param name="Deployments">One per client of the run, in the order the clients were named.</param>
 /// <param name="Skipped">Endpoints nothing was started for, with the reason.</param>
@@ -325,7 +327,8 @@ public sealed class PatchService
             AgentInstall: windows ? await AgentInstallAsync(db, endpoint.Id, cancellationToken) : null,
             Engine: engine, ScanNote: PatchScanRules.Problem(endpoint.OsPlatform, endpoint.AgentVersion), LastScanRequest: lastScanRequest,
             PolicyNote: policyNote, InstallNote: PatchRules.InstallProblem(endpoint.OsPlatform, endpoint.AgentVersion),
-            Rounds: policy is { Engine: PatchEngine.Fleeto } ? await RoundsAsync(db, endpoint, policy, now, cancellationToken) : null);
+            Rounds: policy is { Engine: PatchEngine.Fleeto } ? await RoundsAsync(db, endpoint, policy, now, cancellationToken) : null,
+            DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true));
     }
 
     /// <summary>The rounds of a patch policy of engine Fleeto on one endpoint (0.9.0 step 4): the next one in the endpoint's time, the last one.</summary>
@@ -681,9 +684,11 @@ public sealed class PatchService
     /// </para>
     /// </summary>
     /// <param name="securityOnly">Engine Fleeto on Linux (0.9.0): only the updates the scan classified as security.</param>
+    /// <param name="allowRestartPostpone">Engine Fleeto with the restart on (0.9.0 §17): the user may postpone the restart within the limit of
+    /// the endpoint's patch policy.</param>
     public async Task<ServiceResult<DeploymentStartResult>> StartDeploymentAsync(Caller caller, IReadOnlyCollection<Guid> endpointIds,
         IReadOnlyCollection<string>? updateIds = null, bool autoReboot = false, CancellationToken cancellationToken = default,
-        bool securityOnly = false)
+        bool securityOnly = false, bool allowRestartPostpone = true)
     {
         if (!caller.Has(Permissions.PatchesDeploy))
         {
@@ -831,8 +836,8 @@ public sealed class PatchService
 
             if (fleetoTargets.Count > 0)
             {
-                deployments.Add(AddFleetoDeployment(db, caller, group.Key, batchId, scope, autoReboot, securityOnly, fleetoTargets, updates,
-                    fleetoJobs, now));
+                deployments.Add(AddFleetoDeployment(db, caller, group.Key, batchId, scope, autoReboot, securityOnly, allowRestartPostpone,
+                    fleetoTargets, updates, fleetoJobs, now));
             }
 
             if (targets.Count == 0)
@@ -939,7 +944,8 @@ public sealed class PatchService
     /// the deployment. Audited as a deployment, never with a package list.
     /// </summary>
     private static PatchDeployment AddFleetoDeployment(FleetoDbContext db, Caller caller, Guid clientId, Guid batchId, PatchDeploymentScope scope,
-        bool autoReboot, bool securityOnly, List<PatchDeploymentTarget> targets, List<PatchDeploymentUpdate> updates, List<Job> jobs, DateTime now)
+        bool autoReboot, bool securityOnly, bool allowRestartPostpone, List<PatchDeploymentTarget> targets, List<PatchDeploymentUpdate> updates,
+        List<Job> jobs, DateTime now)
     {
         var deployment = new PatchDeployment
         {
@@ -952,7 +958,9 @@ public sealed class PatchService
             SecurityOnly = securityOnly && scope == PatchDeploymentScope.AllMissing,
             State = PatchDeploymentState.Running,
             StartedAt = now,
-            FollowUntil = now + PatchRules.InstallValidity + TimeSpan.FromSeconds(PatchRules.InstallTimeoutSeconds) + TimeSpan.FromHours(1),
+            FollowUntil = now + PatchRules.InstallValidity + TimeSpan.FromSeconds(PatchRules.InstallTimeoutSeconds) + TimeSpan.FromHours(1) +
+                          (autoReboot ? PatchRules.RestartWaitAllowance : TimeSpan.Zero),
+            AllowRestartPostpone = allowRestartPostpone,
             RequestedByUserId = caller.UserId,
             RequestedByName = Cut(caller.Name, 200),
             RequestedAt = now
@@ -1011,6 +1019,7 @@ public sealed class PatchService
                 Engine = PatchEngine.Fleeto.ToString(),
                 Scope = scope.ToString(),
                 deployment.AutoReboot,
+                deployment.AllowRestartPostpone,
                 deployment.SecurityOnly,
                 Endpoints = targets.Select(t => new { t.EndpointId, t.Hostname }),
                 Updates = updates.Count
@@ -1168,7 +1177,7 @@ public sealed class PatchService
             .Where(t => t.DeploymentId == deploymentId && t.EndpointId == endpointId)
             .Select(t => new
             {
-                t.Id, t.Hostname, t.State, t.StepsReadAt, t.JobId, t.Restart, t.Message,
+                t.Id, t.Hostname, t.State, t.StepsReadAt, t.JobId, t.Restart, t.Message, t.RestartDueAt, t.RestartPostponeLeftMinutes, t.RestartPostponed,
                 RequestedAt = db.PatchDeployments.Where(d => d.Id == t.DeploymentId).Select(d => d.RequestedAt).First(),
                 Engine = db.PatchDeployments.Where(d => d.Id == t.DeploymentId).Select(d => d.Engine).First()
             })
@@ -1184,7 +1193,7 @@ public sealed class PatchService
             .Select(s => new DeploymentStepView(s.Time, s.Operation, s.Status, s.Details))
             .ToListAsync(cancellationToken);
         return new DeploymentHistoryView(deploymentId, endpointId, target.Hostname, target.State, target.RequestedAt, target.StepsReadAt, steps,
-            target.Engine, target.JobId, target.Restart, target.Message);
+            target.Engine, target.JobId, target.Restart, target.Message, target.RestartDueAt, target.RestartPostponeLeftMinutes, target.RestartPostponed);
     }
 
     /// <summary>The deployments of one run, for the window that shows how it went.</summary>
@@ -1208,7 +1217,8 @@ public sealed class PatchService
             .Select(u => u.Version.Length == 0 ? u.Name : $"{u.Name} {u.Version}")
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)],
         [.. deployment.Targets
-            .Select(t => new DeploymentTargetView(t.EndpointId, t.Hostname, t.State, t.Message, t.JobId, t.Restart))
+            .Select(t => new DeploymentTargetView(t.EndpointId, t.Hostname, t.State, t.Message, t.JobId, t.Restart, t.RestartDueAt,
+                t.RestartPostponeLeftMinutes, t.RestartPostponed))
             .OrderBy(t => t.Hostname, StringComparer.OrdinalIgnoreCase)],
         deployment.PatchPolicyId, deployment.Engine, deployment.SecurityOnly);
 

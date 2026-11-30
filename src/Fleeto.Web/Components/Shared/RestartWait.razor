@@ -1,0 +1,21 @@
+@using Fleeto.Core.Domain
+@* The restart of an installation by Fleeto while its notice waits (0.9.0, PATCHING.md section 17): counting down, or postponed by the user at
+   the endpoint. Never the name of that user. *@
+@if (Postponed)
+{
+    <StatusChip Text="Restart postponed" Kind="StatusKind.Active" />
+    <span class="muted">
+        restarts at <TimeText Value="DueAt" Absolute="true" /> without another answer@(LeftMinutes is > 0 ? $", {PatchRules.DescribeMinutes(LeftMinutes.Value)} left to postpone" : ", it can no longer be postponed")
+    </span>
+}
+else
+{
+    <StatusChip Text="Waiting for an answer" Kind="StatusKind.Active" />
+    <span class="muted">restarts at <TimeText Value="DueAt" Absolute="true" /> without an answer</span>
+}
+
+@code {
+    [Parameter] public bool Postponed { get; set; }
+    [Parameter, EditorRequired] public DateTime DueAt { get; set; }
+    [Parameter] public int? LeftMinutes { get; set; }
+}

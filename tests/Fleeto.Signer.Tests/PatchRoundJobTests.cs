@@ -113,8 +113,43 @@ public sealed class PatchRoundJobTests
         Assert.False(install.Filter.RestrictToIds);
         Assert.Equal(PatchRestart.IfRequired, install.Restart);
         Assert.Equal(20u * 60, install.RestartNoticeSeconds);
+        // A policy made before PATCHING.md section 17 lets nobody postpone, and the texts are the defaults of the agent.
+        Assert.Equal(0u, install.RestartPostponeLimitSeconds);
+        Assert.Equal((string.Empty, string.Empty, string.Empty), (install.RestartTitle, install.RestartPostponeLabel, install.RestartNowLabel));
         Assert.Equal(90u * 60, payload.TimeoutSeconds);
         Assert.Equal(90 * 60, signed.TimeoutSeconds);
+    }
+
+    [Fact]
+    public async Task A_round_carries_the_postpone_limit_and_texts_of_its_policy_but_a_server_without_a_message_cannot_postpone()
+    {
+        var (endpoint, policy) = await ScopeAsync(configure: p =>
+        {
+            p.RebootMaxPostponeMinutes = 120;
+            p.RebootTitle = " Updates ";
+            p.RebootPostponeLabel = "Later";
+            p.RebootNowLabel = "Now";
+        });
+        var install = JobPayload.Parser.ParseFrom((await SignAsync(await RoundAsync(endpoint, policy))).Payload).PatchInstall;
+        Assert.Equal(20u * 60, install.RestartNoticeSeconds);
+        Assert.Equal(120u * 60, install.RestartPostponeLimitSeconds);
+        Assert.Equal(("Updates", "Later", "Now"), (install.RestartTitle, install.RestartPostponeLabel, install.RestartNowLabel));
+        Assert.False(install.RestartServer);
+
+        var (server, silent) = await ScopeAsync(configure: p =>
+        {
+            p.RebootMaxPostponeMinutes = 120;
+            p.RebootMessage = false;
+        });
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == server.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.ClassOverride, EndpointClass.Server));
+        }
+
+        var quiet = JobPayload.Parser.ParseFrom((await SignAsync(await RoundAsync(server, silent))).Payload).PatchInstall;
+        Assert.Equal(60u, quiet.RestartNoticeSeconds);
+        Assert.Equal(0u, quiet.RestartPostponeLimitSeconds);
+        Assert.True(quiet.RestartServer);
     }
 
     [Fact]

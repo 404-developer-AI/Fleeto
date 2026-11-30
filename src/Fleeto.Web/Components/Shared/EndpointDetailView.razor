@@ -2398,6 +2398,10 @@
                                 {
                                     <span class="muted"> @message</span>
                                 }
+                                @if (target.State == PatchDeploymentTargetState.Running && target.RestartDueAt is { } restartAt)
+                                {
+                                    <RestartWait Postponed="target.RestartPostponed" DueAt="restartAt" LeftMinutes="target.RestartPostponeLeftMinutes" />
+                                }
                             }
                         </MudTd>
                         <MudTd><StatusChip Text="@Ui.DeploymentStateLabel(context.State)" Kind="@Ui.DeploymentStateKind(context.State)" /></MudTd>
@@ -2434,10 +2438,11 @@
             { d => d.UpdateNames, chosen?.Select(u => u.Version.Length == 0 ? u.Name : $"{u.Name} {u.Version}").ToList() ?? [] },
             { d => d.Engine, _patches?.ByFleeto == true ? DeployUpdatesDialog.DeployEngine.Fleeto : DeployUpdatesDialog.DeployEngine.Action1 },
             { d => d.OffersSecurityOnly, _patches?.ByFleeto == true && endpoint.OsPlatform == "linux" },
+            { d => d.RestartNotice, _patches?.ByFleeto == true ? _patches.DeployRestart : null },
             { d => d.OnSubmit, async (DeployUpdatesDialog.DeployChoice choice) =>
                 {
                     var started = await RunForValueAsync(caller => PatchSvc.StartDeploymentAsync(caller, [endpoint.Id], updateIds, choice.AutoReboot,
-                        securityOnly: choice.SecurityOnly), null);
+                        securityOnly: choice.SecurityOnly, allowRestartPostpone: choice.AllowRestartPostpone), null);
                     if (started?.Value is not { } run)
                     {
                         return false;

@@ -659,6 +659,11 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(p => p.TurnOffDistributionUpdates).HasDefaultValue(false);
             entity.Property(p => p.InstallTimeoutMinutes).HasDefaultValue(PatchPolicyRules.DefaultInstallTimeoutMinutes).HasSentinel(-1);
             entity.Property(p => p.RandomDelayMinutes).HasDefaultValue(PatchPolicyRules.DefaultRandomDelayMinutes).HasSentinel(-1);
+            // Postponing the restart (0.9.0, PATCHING.md section 17): a policy made before it, or inserted by an older web, gets no postponing.
+            entity.Property(p => p.RebootMaxPostponeMinutes).HasDefaultValue(0);
+            entity.Property(p => p.RebootTitle).HasMaxLength(PatchPolicyRules.MaxRebootTitleLength);
+            entity.Property(p => p.RebootPostponeLabel).HasMaxLength(PatchPolicyRules.MaxRebootLabelLength);
+            entity.Property(p => p.RebootNowLabel).HasMaxLength(PatchPolicyRules.MaxRebootLabelLength);
             entity.ToTable(table =>
             {
                 table.HasCheckConstraint("CK_PatchPolicies_InstallTimeoutMinutes",
@@ -674,6 +679,8 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
                     $"\"InstallDelayDays\" BETWEEN 0 AND {PatchPolicyRules.MaxInstallDelayDays}");
                 table.HasCheckConstraint("CK_PatchPolicies_RebootTimeoutMinutes",
                     $"\"RebootTimeoutMinutes\" BETWEEN {PatchPolicyRules.MinRebootTimeoutMinutes} AND {PatchPolicyRules.MaxRebootTimeoutMinutes}");
+                table.HasCheckConstraint("CK_PatchPolicies_RebootMaxPostponeMinutes",
+                    $"\"RebootMaxPostponeMinutes\" BETWEEN 0 AND {PatchPolicyRules.MaxRebootTimeoutMinutes}");
                 table.HasCheckConstraint("CK_PatchPolicies_RetryHours",
                     $"\"RetryHours\" BETWEEN {PatchPolicyRules.MinRetryHours} AND {PatchPolicyRules.MaxRetryHours}");
             });
@@ -1583,6 +1590,8 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(d => d.Engine).HasConversion<string>().HasMaxLength(20).HasDefaultValue(PatchEngine.Action1)
                 .HasSentinel((PatchEngine)(-1));
             entity.Property(d => d.SecurityOnly).HasDefaultValue(false);
+            // 0.9.0 section 17: a deployment an older web writes lets the user postpone, as a new one does by default.
+            entity.Property(d => d.AllowRestartPostpone).HasDefaultValue(true).HasSentinel(true);
             entity.ToTable(table => table.HasCheckConstraint("CK_PatchDeployments_Engine", "\"Engine\" IN ('Action1', 'Fleeto')"));
             // A round of a patch policy of engine Fleeto runs once per client and occurrence (0.9.0 step 4), however often the workers retry.
             entity.HasIndex(d => new { d.ClientId, d.PatchPolicyId, d.RoundAt }).IsUnique().HasFilter("\"RoundAt\" IS NOT NULL");
@@ -1616,6 +1625,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(t => t.State).HasConversion<string>().HasMaxLength(20);
             entity.Property(t => t.Message).HasMaxLength(1000);
             entity.Property(t => t.Restart).HasConversion<string>().HasMaxLength(20);
+            entity.Property(t => t.RestartPostponed).HasDefaultValue(false);
             entity.HasIndex(t => t.JobId).HasFilter("\"JobId\" IS NOT NULL");
             // The workers write the job of a round's endpoint when its turn came (0.9.0 step 4).
             entity.HasIndex(t => t.DueAt).HasFilter("\"DueAt\" IS NOT NULL AND \"JobId\" IS NULL AND \"State\" = 'Pending'");

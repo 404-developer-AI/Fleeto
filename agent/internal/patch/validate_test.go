@@ -127,7 +127,18 @@ func TestValidateRefusesEveryBadBody(t *testing.T) {
 		{"no notice", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) { j.RestartNoticeSeconds = 0 }},
 		{"a notice too long", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) { j.RestartNoticeSeconds = 86401 }},
 		{"a message too long", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) { j.RestartMessage = strings.Repeat("x", 2001) }},
+		{"a postpone past a day", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) {
+			j.RestartNoticeSeconds, j.RestartPostponeLimitSeconds = 900, 86400-899
+		}},
+		{"a title too long", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) { j.RestartTitle = strings.Repeat("x", 401) }},
+		{"a label that is not text", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) { j.RestartNowLabel = string([]byte{0xff}) }},
 		{"no engine", "", validLinuxJob, func(*agentv1.PatchInstallJob) {}},
+	}
+	postponed := proto.Clone(validLinuxJob()).(*agentv1.PatchInstallJob)
+	postponed.RestartNoticeSeconds, postponed.RestartPostponeLimitSeconds = 900, 86400-900
+	postponed.RestartTitle, postponed.RestartPostponeLabel, postponed.RestartNowLabel = "Neustart", "Später", "Jetzt"
+	if err := ValidateInstallJob(postponed, EngineApt); err != nil {
+		t.Errorf("an answer time and postpone limit of a day together are allowed: %v", err)
 	}
 	for _, c := range cases {
 		job := proto.Clone(c.base()).(*agentv1.PatchInstallJob)

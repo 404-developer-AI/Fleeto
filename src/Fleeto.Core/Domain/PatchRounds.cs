@@ -200,6 +200,52 @@ public static class PatchRounds
         policy.RebootMessage ? (string.IsNullOrWhiteSpace(policy.RebootMessageText) ? PatchPolicyRules.DefaultRebootMessage : policy.RebootMessageText.Trim()) : string.Empty;
 
     /// <summary>
+    /// The restart notice of an installation by Fleeto (0.9.0, <c>PATCHING.md</c> §17), as fleeto-signer puts it in the signed job: the
+    /// answer time, how long the user can postpone in total (the two together at most a day), the message and the texts of the notice
+    /// (empty for the English default of the agent).
+    /// </summary>
+    public sealed record RestartNotice(int NoticeSeconds, int PostponeSeconds, string Message, string Title, string PostponeLabel, string NowLabel);
+
+    /// <summary>
+    /// The restart notice of a round, from its policy. A server whose policy switches the message off restarts after a minute without
+    /// postponing (<see cref="NoticeSeconds"/>); everywhere else the policy decides.
+    /// </summary>
+    public static RestartNotice RoundNotice(PatchPolicy policy, EndpointClass endpointClass)
+    {
+        var notice = NoticeSeconds(policy, endpointClass);
+        var silent = !policy.RebootMessage && endpointClass == EndpointClass.Server;
+        return new RestartNotice(notice, silent ? 0 : PostponeSeconds(notice, policy.RebootMaxPostponeMinutes), NoticeMessage(policy),
+            Text(policy.RebootTitle), Text(policy.RebootPostponeLabel), Text(policy.RebootNowLabel));
+    }
+
+    /// <summary>
+    /// The restart notice of a deployment a technician started with the restart on: the answer time, postpone limit and texts of the
+    /// endpoint's effective patch policy when it patches by Fleeto, otherwise <see cref="PatchRules.RestartAnswerMinutes"/> and
+    /// <see cref="PatchRules.RestartPostponeMinutes"/> (decided 2026-11-30). The message is the policy's own text or the one of Fleeto, also
+    /// when the policy switched its message off: the technician chose to restart. Without <paramref name="allowPostpone"/> nothing can be
+    /// postponed.
+    /// </summary>
+    public static RestartNotice DeploymentNotice(PatchPolicy? policy, bool allowPostpone)
+    {
+        if (policy is not { Engine: PatchEngine.Fleeto })
+        {
+            return new RestartNotice(PatchRules.RestartAnswerMinutes * 60, allowPostpone ? PatchRules.RestartPostponeMinutes * 60 : 0,
+                PatchRules.RebootMessage, string.Empty, string.Empty, string.Empty);
+        }
+
+        var notice = Math.Clamp(policy.RebootTimeoutMinutes, PatchPolicyRules.MinRebootTimeoutMinutes, PatchPolicyRules.MaxRebootTimeoutMinutes) * 60;
+        var message = string.IsNullOrWhiteSpace(policy.RebootMessageText) ? PatchRules.RebootMessage : policy.RebootMessageText.Trim();
+        return new RestartNotice(notice, allowPostpone ? PostponeSeconds(notice, policy.RebootMaxPostponeMinutes) : 0, message,
+            Text(policy.RebootTitle), Text(policy.RebootPostponeLabel), Text(policy.RebootNowLabel));
+    }
+
+    /// <summary>The postpone limit in seconds, held so that the answer time and the limit together never pass a day.</summary>
+    private static int PostponeSeconds(int noticeSeconds, int postponeMinutes) =>
+        Math.Clamp(postponeMinutes * 60, 0, Math.Max(PatchPolicyRules.MaxRebootTimeoutMinutes * 60 - noticeSeconds, 0));
+
+    private static string Text(string? value) => string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim();
+
+    /// <summary>
     /// True when the policy narrows what a round installs beyond what the agent can judge itself (filters, names with wildcards, severities
     /// on Linux, the wait after release): the signer then lists the updates the round may install (<see cref="Allows"/>), and the agent
     /// installs nothing else.

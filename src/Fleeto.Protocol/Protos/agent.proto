@@ -861,6 +861,20 @@ message PatchInstallJob {
   uint32 restart_notice_seconds = 5;
   // The text of the notice; empty for the agent's own wording.
   string restart_message = 6;
+  // Postponing the restart (0.9.0, PATCHING.md section 17, decided 2026-11-30). restart_notice_seconds is the answer time: how long the
+  // countdown of the restart notice of Fleeto runs before the endpoint restarts without an answer. This is how long the user can postpone
+  // the restart in total, 0 to 86400 seconds, with restart_notice_seconds plus this at most 86400: the agent fixes the latest restart at
+  // the installation plus both, which no answer moves. 0 shows the notice without postponing. An agent older than 0.9.0-alpha.13 ignores
+  // the fields and shows the notice of the operating system for restart_notice_seconds.
+  uint32 restart_postpone_limit_seconds = 7;
+  // The title and the labels of the Postpone and Restart now buttons of the notice, as the policy sets them; empty for the English default.
+  // Drawn as plain text and cut by the agent (title 60, labels 20 characters).
+  string restart_title = 8;
+  string restart_postpone_label = 9;
+  string restart_now_label = 10;
+  // True when Fleeto counts the endpoint as a server (the class override counts): the notice then offers Restart now only while one user
+  // is signed in, so one user never ends the sessions of others on a terminal server.
+  bool restart_server = 11;
 }
 
 enum PatchInstallScope {

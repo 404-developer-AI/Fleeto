@@ -21,6 +21,7 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/keystore"
 	"github.com/404-developer-AI/Fleeto/agent/internal/logging"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
+	"github.com/404-developer-AI/Fleeto/agent/internal/restartnotice"
 	"github.com/404-developer-AI/Fleeto/agent/internal/screen"
 	"github.com/404-developer-AI/Fleeto/agent/internal/service"
 	"github.com/404-developer-AI/Fleeto/agent/internal/state"
@@ -84,6 +85,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdRemoteClipboard(stderr)
 	case screen.ConsentCommand:
 		return cmdRemoteConsent(stderr)
+	case restartnotice.Command:
+		return cmdRestartNotice(stderr)
 	case "help", "--help", "-h", "/?":
 		fmt.Fprint(stdout, usage)
 		return exitOK
@@ -375,6 +378,19 @@ func cmdRemoteConsent(stderr io.Writer) int {
 	defer stop()
 	if err := screen.RunConsent(ctx, os.Stdin, os.Stdout, logger); err != nil {
 		logger.Error("the consent prompt stopped", "error", err)
+		return exitError
+	}
+	return exitOK
+}
+
+// cmdRestartNotice shows the restart notice after updates (0.9.0, PATCHING.md section 17): started by the agent service as the user of a
+// session, it shows the state the agent writes and answers with a postpone from the list or Restart now; the timer is the agent's.
+func cmdRestartNotice(stderr io.Writer) int {
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := screen.RunRestartNotice(ctx, os.Stdin, os.Stdout, logger); err != nil {
+		logger.Error("the restart notice stopped", "error", err)
 		return exitError
 	}
 	return exitOK

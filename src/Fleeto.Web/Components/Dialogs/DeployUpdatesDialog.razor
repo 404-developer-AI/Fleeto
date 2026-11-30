@@ -40,12 +40,16 @@
 
         <MudSwitch T="bool" @bind-Value="_autoReboot" Color="Color.Primary" Label="Restart the endpoint when an update needs it" />
         <MudText Typo="Typo.caption" Class="muted d-block mb-2">
-            @if (_autoReboot)
+            @if (_autoReboot && Engine == DeployEngine.Action1)
             {
                 <text>
                     A signed-in user sees a message and has @PatchRules.RebootTimeoutMinutes minutes to save their work; then the endpoint
                     restarts, whether it is a workstation or a server.
                 </text>
+            }
+            else if (_autoReboot)
+            {
+                <text>@RestartText</text>
             }
             else
             {
@@ -55,6 +59,15 @@
                 </text>
             }
         </MudText>
+        @if (_autoReboot && Engine != DeployEngine.Action1)
+        {
+            <MudSwitch T="bool" @bind-Value="_allowPostpone" Color="Color.Primary" Label="Let the user postpone the restart" />
+            <MudText Typo="Typo.caption" Class="muted d-block mb-2">
+                @(_allowPostpone
+                    ? "The restart notice of Fleeto offers to postpone the restart, within the limit above. Turn it off for a fix that cannot wait."
+                    : "The restart notice only counts down; the user can restart at once, not later.")
+            </MudText>
+        }
 
         <MudText Typo="Typo.caption" Class="muted d-block">
             @if (Engine == DeployEngine.Fleeto)
@@ -105,12 +118,41 @@
     /// <summary>True when "Security updates only" applies: a Linux endpoint patched by Fleeto, or a selection that may hold one.</summary>
     [Parameter] public bool OffersSecurityOnly { get; set; }
 
+    /// <summary>
+    /// One endpoint patched by Fleeto (0.9.0 §17): the restart notice its patch policy gives a deployment by hand, with postponing allowed.
+    /// Null for a selection, which follows the patch policy of each endpoint.
+    /// </summary>
+    [Parameter] public PatchRounds.RestartNotice? RestartNotice { get; set; }
+
     /// <summary>Starts the deployment with the chosen options and returns true when it was accepted.</summary>
     [Parameter] public Func<DeployChoice, Task<bool>> OnSubmit { get; set; } = _ => Task.FromResult(true);
 
     private bool _autoReboot;
     private bool _securityOnly;
+    private bool _allowPostpone = true;
     private bool _busy;
+
+    /// <summary>What a restart by Fleeto looks like for this deployment (PATCHING.md section 17).</summary>
+    private string RestartText
+    {
+        get
+        {
+            if (RestartNotice is { } notice)
+            {
+                var answer = PatchRules.DescribeMinutes(notice.NoticeSeconds / 60);
+                var limit = notice.PostponeSeconds / 60;
+                return $"A signed-in user sees the restart notice of Fleeto, which restarts the endpoint after {answer} without an answer" +
+                       (limit > 0 && _allowPostpone ? $" and can be postponed by up to {PatchRules.DescribeMinutes(limit)} in total." : ".") +
+                       " The patch policy of the endpoint decides these times.";
+            }
+
+            var start = Engine == DeployEngine.Fleeto ? "A signed-in user" : "On endpoints the Fleeto agent patches, a signed-in user";
+            return $"{start} sees the restart notice of Fleeto, with the times of each endpoint's patch policy, or without one a countdown of " +
+                   $"{PatchRules.DescribeMinutes(PatchRules.RestartAnswerMinutes)}" +
+                   (_allowPostpone ? $" and up to {PatchRules.DescribeMinutes(PatchRules.RestartPostponeMinutes)} of postponing." : ".") +
+                   (Engine == DeployEngine.Mixed ? $" Endpoints Action1 patches get its message with {PatchRules.RebootTimeoutMinutes} minutes." : "");
+        }
+    }
 
     private string Installer => Engine switch
     {
@@ -126,7 +168,7 @@
         _busy = true;
         try
         {
-            if (await OnSubmit(new DeployChoice(_autoReboot, _securityOnly && UpdateNames.Count == 0 && OffersSecurityOnly)))
+            if (await OnSubmit(new DeployChoice(_autoReboot, _securityOnly && UpdateNames.Count == 0 && OffersSecurityOnly, _allowPostpone)))
             {
                 MudDialog.Close(DialogResult.Ok(true));
             }
@@ -146,5 +188,5 @@
     }
 
     /// <summary>What the technician chose.</summary>
-    public sealed record DeployChoice(bool AutoReboot, bool SecurityOnly);
+    public sealed record DeployChoice(bool AutoReboot, bool SecurityOnly, bool AllowRestartPostpone = true);
 }
