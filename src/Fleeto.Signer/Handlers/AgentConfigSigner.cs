@@ -66,6 +66,7 @@ public sealed class AgentConfigSigner
         var violation = config.Tier switch
         {
             ProtoTier.Managed when built.Endpoint.Tier != EndpointTier.Managed => "managed configuration for an agent-only endpoint",
+            ProtoTier.Managed when built.Endpoint.ApprovalState != EndpointApprovalState.Approved => "managed configuration for an endpoint that waits for approval",
             ProtoTier.Managed => null,
             ProtoTier.AgentOnly when config.Checks.Count > 0 => "agent-only configuration with checks",
             ProtoTier.AgentOnly when config.TurnOffWindowsUpdate => "agent-only configuration that turns Windows Update off",

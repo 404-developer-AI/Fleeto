@@ -154,7 +154,7 @@ public sealed class JobHandler : ISigningRequestHandler
 
         var endpoint = await db.Endpoints.IgnoreQueryFilters().AsNoTracking()
             .Where(e => e.Id == job.EndpointId && e.ClientId == job.ClientId)
-            .Select(e => new { e.Id, e.SiteId, e.Tier, e.OsPlatform, e.Hostname, e.AgentVersion })
+            .Select(e => new { e.Id, e.SiteId, e.Tier, e.ApprovalState, e.OsPlatform, e.Hostname, e.AgentVersion })
             .SingleOrDefaultAsync(cancellationToken);
         if (endpoint is null)
         {
@@ -172,6 +172,12 @@ public sealed class JobHandler : ISigningRequestHandler
         if (TierRules.EffectiveTier(endpoint.Tier, license) != EndpointTier.Managed)
         {
             return SigningOutcome.Refused(NotManagedReason);
+        }
+
+        // An endpoint that waits for approval (0.9.0) is agent-only by a check constraint; refused here as well, whatever its row says.
+        if (endpoint.ApprovalState != EndpointApprovalState.Approved)
+        {
+            return SigningOutcome.Refused(EndpointApprovalRules.PendingTierReason);
         }
 
         // The job that installs the Action1 agent carries no script: the signer writes the body itself from the installer

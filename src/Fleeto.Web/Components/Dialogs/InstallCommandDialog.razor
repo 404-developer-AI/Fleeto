@@ -7,7 +7,38 @@
         <MudText Typo="Typo.h6">Install the agent</MudText>
     </TitleContent>
     <DialogContent>
-        @if (Created.InstallCommands is { } commands)
+        @if (Created.Deployment is { } package)
+        {
+            @* A deployment token (0.9.0): a package for Intune, with the token in a file so it never appears on a command line. *@
+            <MudText Typo="Typo.body2" Class="mb-2">
+                This deployment token is shown only once. Build a Win32 app for Intune with two files in one folder, then wrap the folder with
+                IntuneWinAppUtil.exe.
+            </MudText>
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">1. token.txt</MudText>
+            <MudText Typo="Typo.body2" Class="muted mb-2">The deployment token and nothing else.</MudText>
+            <div class="command-box mb-2">@Created.Token</div>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy" Class="mb-3"
+                       OnClick="@(() => CopyAsync(Created.Token))">Copy token</MudButton>
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">2. install.ps1</MudText>
+            <MudText Typo="Typo.body2" Class="muted mb-2">Downloads the agent from this instance and installs it with the token from token.txt.</MudText>
+            <div class="command-box mb-2" style="white-space:pre-wrap">@package.InstallScript</div>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy" Class="mb-3"
+                       OnClick="@(() => CopyAsync(package.InstallScript))">Copy script</MudButton>
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">3. The Win32 app in Intune</MudText>
+            <MudSimpleTable Dense="true" Elevation="0" Class="mb-3">
+                <tbody>
+                    <tr><td>Install command</td><td><code>@package.InstallCommand</code></td></tr>
+                    <tr><td>Install behavior</td><td>System</td></tr>
+                    <tr><td>Detection rule</td><td>File <code>@package.DetectionPath</code> exists</td></tr>
+                    <tr><td>Assignment</td><td>Required, for example to the Autopilot group in Intune</td></tr>
+                </tbody>
+            </MudSimpleTable>
+            <MudAlert Severity="Severity.Info" Dense="true">
+                New endpoints appear under Waiting for approval. Approve them after checking the serial number and model; until then they only
+                report their inventory. To rotate the token, create a new one, rebuild the package, then revoke this token.
+            </MudAlert>
+        }
+        else if (Created.InstallCommands is { } commands)
         {
             <MudText Typo="Typo.body2" Class="mb-2">This token is shown only once. Pick the operating system of the endpoint.</MudText>
             <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true">

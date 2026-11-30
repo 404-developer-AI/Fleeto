@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/agent"
+	"github.com/404-developer-AI/Fleeto/agent/internal/enroll"
 	"github.com/404-developer-AI/Fleeto/agent/internal/keystore"
 	"github.com/404-developer-AI/Fleeto/agent/internal/logging"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
@@ -40,6 +41,7 @@ const usage = `Fleeto Agent
 
 Usage:
   fleeto-agent install --server <host:port> --token <fet_...> --ca-fingerprint <sha256 hex>
+  fleeto-agent install --server <host:port> --token-file <path> --ca-fingerprint <sha256 hex>
   fleeto-agent uninstall
   fleeto-agent status [--state-dir <dir>]
   fleeto-agent version [--short]
@@ -48,6 +50,7 @@ Usage:
                      [--server <host:port> --token <fet_...> --ca-fingerprint <sha256 hex>]
 
 Copy the install command from the site page in Fleeto. install and uninstall need administrator rights (root on Linux).
+--token-file reads the token from a file instead of the command line, for a deployment token in an Intune package.
 run --foreground is for development: it needs no administrator rights and keeps its key in the state directory.
 `
 
@@ -112,12 +115,24 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("install", stderr)
 	server := fs.String("server", "", "gateway host:port")
 	token := fs.String("token", "", "enrollment token")
+	tokenFile := fs.String("token-file", "", "file that holds the enrollment token (deployment with Intune)")
 	fingerprint := fs.String("ca-fingerprint", "", "SHA-256 fingerprint of the instance CA certificate")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
+	if *token != "" && *tokenFile != "" {
+		fmt.Fprintln(stderr, "Error: use --token or --token-file, not both.")
+		return exitUsage
+	}
+	if *tokenFile != "" {
+		read, err := enroll.ReadTokenFile(*tokenFile)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		*token = read
+	}
 	if *server == "" || *token == "" || *fingerprint == "" || fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "Error: install needs --server, --token and --ca-fingerprint; copy the install command from the site page.")
+		fmt.Fprintln(stderr, "Error: install needs --server, --token (or --token-file) and --ca-fingerprint; copy the install command from the site page.")
 		return exitUsage
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

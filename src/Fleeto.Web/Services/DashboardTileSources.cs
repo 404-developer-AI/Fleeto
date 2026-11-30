@@ -31,7 +31,7 @@ public sealed class DashboardTileSources
     private readonly PerfRecorder? _perf;
 
     public DashboardTileSources(DashboardService data, PatchService patches, VulnerabilityService vulnerabilities, InstanceHealthService health,
-        SecurityService security, JobService jobs, ClientService clients, PerfRecorder? perf = null)
+        SecurityService security, JobService jobs, ClientService clients, PendingEndpointService? pending = null, PerfRecorder? perf = null)
     {
         _perf = perf;
         IDashboardTileSource[] all =
@@ -74,6 +74,10 @@ public sealed class DashboardTileSources
                 (r, ct) => Box(data.GetEndpointGroupsAsync(r.Scope.Caller, r.Scope.Class, r.Settings.Grouping ?? EndpointGrouping.OperatingSystem, ct))),
             new Source(DashboardTiles.TopClientsSource, r => r.Rows.ToString(),
                 (r, ct) => Box(data.GetTopClientsAsync(r.Scope.Caller, r.Scope.Class, r.Rows, ct))),
+            new Source(DashboardTiles.PendingApprovalsSource, _ => string.Empty,
+                async (r, ct) => pending is not null && r.Scope.Caller.Has(Core.Domain.Permissions.EndpointsApprove)
+                    ? new PendingApprovalTile(await pending.CountAsync(r.Scope.Caller, cancellationToken: ct))
+                    : null),
         ];
         _sources = all.ToDictionary(s => s.Key, StringComparer.Ordinal);
     }

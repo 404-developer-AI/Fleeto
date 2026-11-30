@@ -136,7 +136,7 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
 
         var endpoint = await db.Endpoints.IgnoreQueryFilters().AsNoTracking()
             .Where(e => e.Id == participant.EndpointId && e.ClientId == participant.ClientId)
-            .Select(e => new { e.Id, e.SiteId, e.Tier, e.Hostname, e.OsPlatform, e.OsName, e.AgentVersion, Class = e.ClassOverride ?? e.DetectedClass })
+            .Select(e => new { e.Id, e.SiteId, e.Tier, e.ApprovalState, e.Hostname, e.OsPlatform, e.OsName, e.AgentVersion, Class = e.ClassOverride ?? e.DetectedClass })
             .SingleOrDefaultAsync(cancellationToken);
         if (endpoint is null)
         {
@@ -193,6 +193,12 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
         if (TierRules.EffectiveTier(endpoint.Tier, license) != EndpointTier.Managed)
         {
             return SigningOutcome.Refused(NotManagedReason);
+        }
+
+        // An endpoint that waits for approval (0.9.0) is agent-only by a check constraint; refused here as well, whatever its row says.
+        if (endpoint.ApprovalState != EndpointApprovalState.Approved)
+        {
+            return SigningOutcome.Refused(EndpointApprovalRules.PendingTierReason);
         }
 
         var policy = await EffectivePolicies.LoadAsync(db, endpoint.Id, cancellationToken);

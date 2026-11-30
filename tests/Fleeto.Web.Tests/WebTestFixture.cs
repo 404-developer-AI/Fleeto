@@ -68,6 +68,7 @@ public class WebFixtureBase : IAsyncLifetime
         services.AddSingleton<LicenseService>(Database.Licenses);
         services.AddSingleton<EndpointTierService>();
         services.AddSingleton<EndpointRevocationService>();
+        services.AddSingleton<EndpointApprovalService>();
         services.AddSingleton<SettingsStore>();
         services.AddSingleton<Infrastructure.Performance.PerfSettingsCache>();
         services.AddSingleton(Database.DataSource);

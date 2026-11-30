@@ -17,6 +17,9 @@ public sealed record InstanceInfo(Guid InstanceId, string Fqdn, string WebBaseUr
     public string SecurityUrl => $"{WebBaseUrl}/settings/security";
 
     public string EndOfLifeUrl => $"{WebBaseUrl}/vulnerabilities?tab=end-of-life";
+
+    /// <summary>The page of endpoints that wait for approval (0.9.0, deployment tokens).</summary>
+    public string ApprovalsUrl => $"{WebBaseUrl}/clients/approvals";
 }
 
 /// <summary>Reads the instance identity and admin email addresses.</summary>

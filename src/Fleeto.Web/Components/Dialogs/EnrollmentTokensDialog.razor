@@ -30,10 +30,29 @@
                         {
                             <div class="muted" style="font-size:0.75rem">Enrolls @hostname again</div>
                         }
+                        @if (context.Kind == EnrollmentTokenKind.Deployment)
+                        {
+                            <div class="muted" style="font-size:0.75rem">Deployment token: endpoints wait for approval</div>
+                        }
                     </MudTd>
                     <MudTd><TimeText Value="context.CreatedAt" /></MudTd>
-                    <MudTd><TimeText Value="context.ExpiresAt" /></MudTd>
-                    <MudTd>@context.UseCount of @(context.MaxUses?.ToString() ?? "unlimited")</MudTd>
+                    <MudTd>
+                        @if (context.ExpiresAt is { } expiresAt)
+                        {
+                            <TimeText Value="expiresAt" />
+                        }
+                        else
+                        {
+                            <span>Never</span>
+                        }
+                    </MudTd>
+                    <MudTd>
+                        @context.UseCount of @(context.MaxUses?.ToString() ?? "unlimited")
+                        @if (context.Kind == EnrollmentTokenKind.Deployment)
+                        {
+                            <div class="muted" style="font-size:0.75rem">@context.Pending of @context.MaxPending waiting</div>
+                        }
+                    </MudTd>
                     <MudTd><StatusChip Text="@context.Status" Kind="@(context.Status == "Active" ? StatusKind.Ok : StatusKind.Neutral)" /></MudTd>
                     @if (CanManage)
                     {

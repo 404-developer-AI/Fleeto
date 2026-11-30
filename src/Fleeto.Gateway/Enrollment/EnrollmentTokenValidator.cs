@@ -46,7 +46,8 @@ public sealed class EnrollmentTokenValidator
             Id = id,
             ClientId = reader.GetGuid(0),
             TokenHash = reader.GetString(1),
-            ExpiresAt = reader.GetDateTime(2),
+            // Null for a deployment token without expiry (0.9.0).
+            ExpiresAt = reader.IsDBNull(2) ? null : reader.GetDateTime(2),
             MaxUses = reader.IsDBNull(3) ? null : reader.GetInt32(3),
             UseCount = reader.GetInt32(4),
             RevokedAt = reader.IsDBNull(5) ? null : reader.GetDateTime(5)

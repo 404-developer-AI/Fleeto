@@ -27,6 +27,8 @@ public static class DefaultDashboard
             Tile("health", DashboardTiles.InstanceHealth, 2, 2, 2, 2),
             Tile("security", DashboardTiles.Security, 4, 2, 2, 2),
             Tile("backups", DashboardTiles.Backups, 6, 2, 2, 2),
+            // Deployment tokens (0.9.0): shown only while endpoints wait for approval, and only to users who may approve them.
+            Tile("approvals", DashboardTiles.PendingApprovals, 8, 2, 2, 2, new TileSettings { HideWhenEmpty = true }),
             Tile("alert-list", DashboardTiles.AlertList, 0, 4, 7, 9),
             Tile("advisories", DashboardTiles.Advisories, 7, 4, 5, 4),
             Tile("activity", DashboardTiles.RecentActivity, 7, 8, 5, 5),

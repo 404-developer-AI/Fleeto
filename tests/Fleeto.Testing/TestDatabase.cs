@@ -211,6 +211,30 @@ public sealed class TestDatabase : IAsyncDisposable
         return (token, row);
     }
 
+    /// <summary>A deployment token (0.9.0): no limit on uses, no expiry unless given, endpoints from it wait for approval.</summary>
+    public async Task<(string Token, EnrollmentToken Row)> CreateDeploymentTokenAsync(Site site, int maxPending = 25, TimeSpan? lifetime = null)
+    {
+        await using var db = DbFactory.CreateSystem();
+        var now = Time.GetUtcNow().UtcDateTime;
+        var (token, id, hash) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
+        var row = new EnrollmentToken
+        {
+            Id = id,
+            ClientId = site.ClientId,
+            SiteId = site.Id,
+            Name = "Intune",
+            TokenHash = hash,
+            Kind = EnrollmentTokenKind.Deployment,
+            ExpiresAt = lifetime is { } span ? now + span : null,
+            MaxUses = null,
+            MaxPending = maxPending,
+            CreatedAt = now
+        };
+        db.EnrollmentTokens.Add(row);
+        await db.SaveChangesAsync();
+        return (token, row);
+    }
+
     /// <summary>Loads a license signed with a fresh test key, bypassing the compiled trusted keys.</summary>
     public async Task<License> LoadTestLicenseAsync(int managedEndpointCount, DateTime? expiresAt = null)
     {

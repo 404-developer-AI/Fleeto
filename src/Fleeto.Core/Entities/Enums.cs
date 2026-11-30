@@ -14,6 +14,27 @@ public enum EndpointTier
     Managed
 }
 
+/// <summary>
+/// Whether a person approved an endpoint (0.9.0, deployment tokens). Every endpoint is approved except one enrolled with a deployment
+/// token, which waits until a user with "Approve endpoints" approves it, or is rejected (deleted). Stored by name.
+/// </summary>
+public enum EndpointApprovalState
+{
+    Approved,
+    Pending
+}
+
+/// <summary>
+/// The kind of an enrollment token (0.9.0). Standard: limited in time and uses, the endpoint is approved at once. Deployment: for a
+/// package that installs the agent by itself (Intune, Autopilot), with no limit on uses and by default no expiry, and every endpoint
+/// that enrolls with it waits for approval. Stored by name.
+/// </summary>
+public enum EnrollmentTokenKind
+{
+    Standard,
+    Deployment
+}
+
 /// <summary>Where an endpoint comes from: an enrolled agent or an integration (hypervisor inventory).</summary>
 public enum EndpointSource
 {

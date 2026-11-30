@@ -119,6 +119,7 @@
         {
             null => true,
             PatchCompliance p => p.Covered == 0,
+            PendingApprovalTile a => a.Count == 0,
             System.Collections.ICollection c => c.Count == 0,
             _ => false
         };

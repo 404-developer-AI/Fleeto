@@ -78,6 +78,8 @@ public static class WorkersServiceCollectionExtensions
         services.AddHostedService<EndpointHealthService>();
         services.AddHostedService<EndpointEventService>();
         services.AddHostedService<MaintenanceExpiryService>();
+        // Endpoints that wait for approval (0.9.0): rejected after 14 days, announced to the channels that chose it.
+        services.AddHostedService<EndpointApprovalLoop>();
         services.AddHostedService<MaintenanceWindowService>();
         services.AddHostedService<OutboxEmailService>();
         services.AddHostedService<OutboxWebhookService>();

@@ -128,6 +128,22 @@ public class Endpoint
 
     public DateTime EnrolledAt { get; set; }
 
+    /// <summary>
+    /// Pending for an endpoint enrolled with a deployment token until a person approves it (0.9.0); approved for every other endpoint.
+    /// A pending endpoint is always agent-only (check constraint), so it receives no job, policy, check or remote session.
+    /// </summary>
+    public EndpointApprovalState ApprovalState { get; set; } = EndpointApprovalState.Approved;
+
+    /// <summary>The deployment token the endpoint enrolled with while pending, for its limit of waiting endpoints; no foreign key.</summary>
+    public Guid? EnrolledWithTokenId { get; set; }
+
+    public DateTime? ApprovedAt { get; set; }
+    public Guid? ApprovedByUserId { get; set; }
+    public string? ApprovedByName { get; set; }
+
+    /// <summary>When the workers told the notification channels that the endpoint waits for approval; null until then.</summary>
+    public DateTime? ApprovalNotifiedAt { get; set; }
+
     /// <summary>Version of the latest signed configuration issued for this endpoint.</summary>
     public long ConfigVersion { get; set; }
 
@@ -221,18 +237,31 @@ public class EnrollmentToken
 
     public string Name { get; set; } = string.Empty;
     public string TokenHash { get; set; } = string.Empty;
-    public DateTime ExpiresAt { get; set; }
 
-    /// <summary>Maximum number of enrollments; null means unlimited until expiry. Default 1 (single use).</summary>
+    /// <summary>Standard or deployment (0.9.0); every endpoint from a deployment token waits for approval.</summary>
+    public EnrollmentTokenKind Kind { get; set; } = EnrollmentTokenKind.Standard;
+
+    /// <summary>When the token stops working. Null only for a deployment token without expiry (check constraint).</summary>
+    public DateTime? ExpiresAt { get; set; }
+
+    /// <summary>Maximum number of enrollments; null means unlimited until expiry. Default 1 (single use). Always null for a deployment token.</summary>
     public int? MaxUses { get; set; } = 1;
+
+    /// <summary>
+    /// Deployment tokens only (0.9.0): how many endpoints from this token may wait for approval at the same time, so a leaked token
+    /// can add only a bounded number of entries to the list. Null for a standard token.
+    /// </summary>
+    public int? MaxPending { get; set; }
 
     public int UseCount { get; set; }
     public DateTime? RevokedAt { get; set; }
     public Guid? CreatedByUserId { get; set; }
     public DateTime CreatedAt { get; set; }
 
+    public bool IsExpired(DateTime now) => ExpiresAt is { } expiresAt && expiresAt <= now;
+
     public bool IsUsable(DateTime now) =>
-        RevokedAt is null && ExpiresAt > now && (MaxUses is null || UseCount < MaxUses);
+        RevokedAt is null && !IsExpired(now) && (MaxUses is null || UseCount < MaxUses);
 }
 
 /// <summary>Latest inventory reported by the agent. One row per endpoint.</summary>

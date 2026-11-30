@@ -67,6 +67,14 @@ public sealed class EndpointTierService
                 return new TierChangeResult(true, null, 0);
             }
 
+            // An endpoint that waits for approval (0.9.0) is approved first, which can switch it to managed in the same step.
+            if (tier == EndpointTier.Managed && toChange.Any(e => e.ApprovalState != EndpointApprovalState.Approved))
+            {
+                return TierChangeResult.Fail(toChange.Count == 1
+                    ? EndpointApprovalRules.PendingTierReason
+                    : "One or more endpoints wait for approval. Approve them first; they can be switched to managed in the same step.");
+            }
+
             if (tier == EndpointTier.Managed)
             {
                 // Count across every client with the system scope: the pool belongs to the instance.

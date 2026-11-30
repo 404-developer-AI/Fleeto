@@ -164,6 +164,45 @@ public static class EmailTemplates
     /// The end-of-life report of a scheduled run (0.8.0): per client its counts and the endpoints at or near end of life, at most
     /// <see cref="EndOfLifeNotice.MaxEndpoints"/>. Host and OS names come from agents and are encoded.
     /// </summary>
+    /// <summary>Endpoints that enrolled with a deployment token and wait for approval (0.9.0).</summary>
+    public static EmailContent PendingApprovals(string instanceFqdn, PendingApprovalNotice notice, string approvalsUrl)
+    {
+        var lead = $"Endpoints enrolled on {instanceFqdn} with a deployment token. They do nothing but report their inventory until somebody " +
+                   "with Approve endpoints approves them; check the serial number and the model, and reject what you do not recognise.";
+        var rows = new StringBuilder();
+        var text = new StringBuilder();
+        foreach (var endpoint in notice.Endpoints.Take(PendingApprovalNotice.MaxListed))
+        {
+            var client = $"[{endpoint.ClientCode}] {endpoint.ClientName}";
+            rows.Append($"""<tr><td style="padding:2px 12px 2px 0">{Enc(endpoint.Hostname)}</td><td style="padding:2px 12px 2px 0">{Enc(client)}</td><td style="padding:2px 0">{Enc(endpoint.SiteName)}</td></tr>""");
+            text.Append($"  {endpoint.Hostname}  {client}  {endpoint.SiteName}\n");
+        }
+
+        var more = string.Empty;
+        if (notice.Endpoints.Count > PendingApprovalNotice.MaxListed)
+        {
+            more = $"And {notice.Endpoints.Count - PendingApprovalNotice.MaxListed} more.";
+            text.Append(more).Append('\n');
+        }
+
+        var body = Layout($"""
+            <p style="margin:0 0 16px">{Enc(lead)}</p>
+            <p style="margin:0 0 8px;font-size:17px;font-weight:600">{Enc(notice.Headline)}</p>
+            <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 8px;font-size:13px">{rows}</table>
+            {(more.Length > 0 ? $"""<p style="margin:8px 0 16px;color:{MutedColor}">{Enc(more)}</p>""" : string.Empty)}
+            {Button(approvalsUrl, "Open approvals")}
+            """);
+        var plain = $"""
+            {lead}
+
+            {notice.Headline}
+
+            {text}
+            Open approvals: {approvalsUrl}
+            """;
+        return new EmailContent(Subject(notice.Headline), body, Footer(plain));
+    }
+
     public static EmailContent EndOfLifeReport(string instanceFqdn, EndOfLifeNotice notice, string reportUrl)
     {
         var day = notice.Day.ToString("d MMMM yyyy", CultureInfo.InvariantCulture);

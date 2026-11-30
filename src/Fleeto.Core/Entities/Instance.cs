@@ -265,6 +265,9 @@ public class NotificationChannel
     /// </summary>
     public bool EndOfLifeReports { get; set; }
 
+    /// <summary>Also hears when endpoints of the clients it routes wait for approval (0.9.0, deployment tokens).</summary>
+    public bool PendingApprovals { get; set; }
+
     public List<NotificationChannelClient> Clients { get; set; } = [];
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

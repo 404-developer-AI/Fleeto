@@ -1,0 +1,185 @@
+@page "/clients/approvals"
+@attribute [RequirePermission(Permissions.EndpointsApprove)]
+@inherits FleetoPageBase
+@inject PendingEndpointService PendingSvc
+@inject IDialogService DialogService
+@inject LiveUpdates Live
+
+@* Endpoints that enrolled with a deployment token and wait for approval (0.9.0). Approve after checking serial number and model; reject
+   what is not recognised, which deletes the endpoint with its certificates. *@
+<PageTitle>Waiting for approval - Fleeto</PageTitle>
+
+<MudBreadcrumbs Items="_breadcrumb" Class="px-0 pt-0 pb-3 fl-breadcrumbs" />
+<div class="page-header">
+    <div>
+        <MudText Typo="Typo.h4" Class="page-title">Waiting for approval</MudText>
+        <MudText Typo="Typo.body2" Class="muted">
+            Endpoints that enrolled with a deployment token, such as from Intune. Until they are approved they only report their inventory and
+            stay agent-only. Endpoints nobody approves are rejected after @((int)EndpointApprovalRules.AutoRejectAfter.TotalDays) days.
+        </MudText>
+    </div>
+</div>
+
+<LoadState Loading="Loading" Failed="LoadFailed">
+    @if (_rows.Count == 0)
+    {
+        <EmptyState Icon="@Icons.Material.Outlined.HowToReg" Title="Nothing waits for approval"
+                    Text="Endpoints from a deployment token appear here as soon as they enroll." />
+    }
+    else
+    {
+        <div class="d-flex gap-2 mb-3">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Check" Disabled="@(_selected.Count == 0 || _busy)"
+                       OnClick="ApproveAsync">Approve @(_selected.Count > 0 ? $"({_selected.Count})" : string.Empty)</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Outlined.Close" Disabled="@(_selected.Count == 0 || _busy)"
+                       OnClick="RejectAsync">Reject @(_selected.Count > 0 ? $"({_selected.Count})" : string.Empty)</MudButton>
+        </div>
+        <MudTable T="PendingEndpointRow" Items="_rows" Dense="true" Hover="true" Elevation="0" MultiSelection="true" @bind-SelectedItems="_selected">
+            <HeaderContent>
+                <MudTh>Endpoint</MudTh>
+                <MudTh>Client and site</MudTh>
+                <MudTh>Serial number</MudTh>
+                <MudTh>Model</MudTh>
+                <MudTh>Signed-in user</MudTh>
+                <MudTh>Public IP address</MudTh>
+                <MudTh>Token</MudTh>
+                <MudTh>Enrolled</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>
+                    <div class="d-flex align-center gap-1">
+                        <MudIcon Icon="@Icons.Material.Filled.Circle" Size="Size.Small" Color="@(context.IsOnline ? Color.Success : Color.Default)"
+                                 Title="@(context.IsOnline ? "Online" : "Offline")" Style="font-size:0.7rem" />
+                        <a href="/endpoints/@context.Id">@context.Hostname</a>
+                    </div>
+                    <div class="muted" style="font-size:0.75rem">@context.OsName</div>
+                </MudTd>
+                <MudTd>
+                    [@context.ClientCode] @context.ClientName
+                    <div class="muted" style="font-size:0.75rem">@context.SiteName</div>
+                </MudTd>
+                <MudTd>@Dash(context.SerialNumber)</MudTd>
+                <MudTd>@Dash(string.Join(" ", new[] { context.Manufacturer, context.Model }.Where(s => !string.IsNullOrWhiteSpace(s))))</MudTd>
+                <MudTd>@Dash(context.LoggedOnUser)</MudTd>
+                <MudTd>@Dash(context.PublicIpAddress)</MudTd>
+                <MudTd>@Dash(context.TokenName)</MudTd>
+                <MudTd><TimeText Value="context.EnrolledAt" /></MudTd>
+            </RowTemplate>
+        </MudTable>
+        @if (_rows.Count >= PendingEndpointService.ListLimit)
+        {
+            <MudText Typo="Typo.body2" Class="muted mt-2">The first @PendingEndpointService.ListLimit are shown. The rest appear when these are handled.</MudText>
+        }
+    }
+</LoadState>
+
+@code {
+    private IReadOnlyList<PendingEndpointRow> _rows = [];
+    private HashSet<PendingEndpointRow> _selected = [];
+    private bool _busy;
+    private DebouncedRefresh? _refresh;
+    private readonly List<BreadcrumbItem> _breadcrumb = [new("Clients", "/clients"), new("Waiting for approval", null, disabled: true)];
+
+    protected override async Task OnInitializedAsync()
+    {
+        base.OnInitialized();
+        // Status changes of every endpoint arrive here; a burst becomes one reload, and none while an action runs.
+        _refresh = new DebouncedRefresh(() => InvokeAsync(async () =>
+        {
+            if (!_busy)
+            {
+                await ReloadAsync();
+                StateHasChanged();
+            }
+        }), TimeSpan.FromSeconds(3));
+        Live.EndpointStatusChanged += OnLiveChange;
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        await LoadAsync(async caller => _rows = await PendingSvc.ListAsync(caller));
+        var ids = _rows.Select(r => r.Id).ToHashSet();
+        _selected = _selected.Where(s => ids.Contains(s.Id)).Select(s => _rows.First(r => r.Id == s.Id)).ToHashSet();
+        Loading = false;
+    }
+
+    private void OnLiveChange(Guid _) => _refresh?.Trigger();
+
+    private static string Dash(string? value) => string.IsNullOrWhiteSpace(value) ? "–" : value;
+
+    private async Task ApproveAsync()
+    {
+        var selected = _selected.ToList();
+        var clients = selected.Select(r => r.ClientId).Distinct().ToList();
+        var parameters = new DialogParameters<ApproveEndpointsDialog>
+        {
+            { d => d.Count, selected.Count },
+            { d => d.Sites, clients.Count == 1 ? selected[0].ClientSites : [] },
+            { d => d.CurrentSiteId, selected.Select(r => r.SiteId).Distinct().Count() == 1 ? selected[0].SiteId : null },
+            { d => d.CanMove, Can(Permissions.EndpointsMove) },
+            { d => d.CanSwitchTier, Can(Permissions.EndpointsTier) }
+        };
+        var dialog = await DialogService.ShowAsync<ApproveEndpointsDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if ((await dialog.Result) is not { Canceled: false, Data: ApproveEndpointsChoice choice })
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var target = choice.SiteId is { } site && selected.Any(r => r.SiteId != site) ? choice.SiteId : null;
+            await RunAsync(caller => PendingSvc.ApproveAsync(caller, selected.Select(r => r.Id).ToList(), target, choice.Managed),
+                selected.Count == 1 ? $"{selected[0].Hostname} was approved." : $"{selected.Count} endpoints were approved.");
+            _selected.Clear();
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await ReloadAsync();
+    }
+
+    private async Task RejectAsync()
+    {
+        var selected = _selected.ToList();
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, selected.Count == 1 ? $"Reject {selected[0].Hostname}" : $"Reject {selected.Count} endpoints" },
+            {
+                d => d.Message,
+                "The endpoints are deleted with their certificates, so their agents can never connect again. The agent stays installed on the " +
+                "endpoint; enrolling it again needs a new token. The audit log keeps the host name, serial number and model."
+            },
+            { d => d.ConfirmText, "Reject" }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters);
+        if ((await dialog.Result)!.Canceled)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await RunAsync(caller => PendingSvc.RejectAsync(caller, selected.Select(r => r.Id).ToList()),
+                selected.Count == 1 ? $"{selected[0].Hostname} was rejected." : $"{selected.Count} endpoints were rejected.");
+            _selected.Clear();
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await ReloadAsync();
+    }
+
+    public override void Dispose()
+    {
+        Live.EndpointStatusChanged -= OnLiveChange;
+        _refresh?.Dispose();
+        base.Dispose();
+    }
+}

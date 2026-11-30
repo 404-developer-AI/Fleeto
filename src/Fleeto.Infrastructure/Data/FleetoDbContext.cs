@@ -390,6 +390,14 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(e => e.PublicIpAddress).HasMaxLength(64);
             entity.Property(e => e.SignedInUsersJson).HasColumnType("jsonb");
             entity.Property(e => e.WatchdogVersion).HasMaxLength(50).HasDefaultValue(string.Empty);
+            // Deployment tokens (0.9.0): every existing endpoint is approved; only fleeto-signer writes a pending one (trigger).
+            entity.Property(e => e.ApprovalState).HasConversion<string>().HasMaxLength(20)
+                .HasDefaultValue(EndpointApprovalState.Approved).HasSentinel((EndpointApprovalState)(-1));
+            entity.Property(e => e.ApprovedByName).HasMaxLength(200);
+            entity.HasIndex(e => e.EnrolledWithTokenId).HasFilter("\"ApprovalState\" = 'Pending'");
+            entity.HasIndex(e => e.EnrolledAt).HasDatabaseName("IX_Endpoints_Pending_EnrolledAt").HasFilter("\"ApprovalState\" = 'Pending'");
+            // A pending endpoint is never managed: whatever web, the API or a bug asks, it receives nothing that runs code.
+            entity.ToTable(t => t.HasCheckConstraint("CK_Endpoints_PendingAgentOnly", "\"ApprovalState\" <> 'Pending' OR \"Tier\" = 'AgentOnly'"));
             entity.Ignore(e => e.EffectiveClass);
             MaintenanceColumns(entity);
             entity.HasAlternateKey(e => new { e.Id, e.ClientId });
@@ -426,6 +434,13 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(t => t.Name).HasMaxLength(100);
             entity.Property(t => t.TokenHash).HasMaxLength(64);
             entity.HasIndex(t => t.TokenHash).IsUnique();
+            entity.Property(t => t.Kind).HasConversion<string>().HasMaxLength(20)
+                .HasDefaultValue(EnrollmentTokenKind.Standard).HasSentinel((EnrollmentTokenKind)(-1));
+            // Deployment tokens (0.9.0): a standard token always expires and has no limit of waiting endpoints; a deployment token has
+            // no limit on uses, is never bound to an endpoint (enroll again) and holds a limit of waiting endpoints.
+            entity.ToTable(t => t.HasCheckConstraint("CK_EnrollmentTokens_Kind",
+                "(\"Kind\" = 'Standard' AND \"ExpiresAt\" IS NOT NULL AND \"MaxPending\" IS NULL) OR " +
+                "(\"Kind\" = 'Deployment' AND \"MaxUses\" IS NULL AND \"EndpointId\" IS NULL AND \"MaxPending\" BETWEEN 1 AND 500)"));
             entity.HasOne<Site>().WithMany()
                 .HasForeignKey(t => new { t.SiteId, t.ClientId })
                 .HasPrincipalKey(s => new { s.Id, s.ClientId })
@@ -1512,6 +1527,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(c => c.EncryptedWebhook).HasMaxLength(8000);
             entity.Property(c => c.AllClients).HasDefaultValue(true).ValueGeneratedNever();
             entity.Property(c => c.InstanceHealth).HasDefaultValue(false);
+            entity.Property(c => c.PendingApprovals).HasDefaultValue(false);
             entity.ToTable(t => t.HasCheckConstraint("CK_NotificationChannels_Type",
                 "(\"Type\" = 'Email' AND \"Recipients\" <> '' AND \"EncryptedWebhook\" IS NULL) OR " +
                 "(\"Type\" = 'Webhook' AND \"EncryptedWebhook\" IS NOT NULL AND \"WebhookFormat\" IS NOT NULL)"));

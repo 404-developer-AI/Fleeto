@@ -202,6 +202,13 @@ public class SigningBindingTests
         ["MaintenanceStartedByUserId"] = (false, "gen_random_uuid()"),
         ["MaintenanceStartedByName"] = (false, """ COALESCE("MaintenanceStartedByName", '') || 'x' """),
         ["MaintenanceReason"] = (false, """ COALESCE("MaintenanceReason", '') || 'x' """),
+        // Deployment tokens (0.9.0): the approval is fleeto-signer's (pending at enrollment), web's (approved) and the workers' (told).
+        ["ApprovalState"] = (false, """ CASE WHEN "ApprovalState" = 'Approved' THEN 'Pending' ELSE 'Approved' END """),
+        ["EnrolledWithTokenId"] = (false, "gen_random_uuid()"),
+        ["ApprovedAt"] = (false, """ COALESCE("ApprovedAt", now()) + interval '1 minute' """),
+        ["ApprovedByUserId"] = (false, "gen_random_uuid()"),
+        ["ApprovedByName"] = (false, """ COALESCE("ApprovedByName", '') || 'x' """),
+        ["ApprovalNotifiedAt"] = (false, """ COALESCE("ApprovalNotifiedAt", now()) + interval '1 minute' """),
     };
 
     [Fact]

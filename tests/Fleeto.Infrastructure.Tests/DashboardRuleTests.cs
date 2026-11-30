@@ -61,7 +61,7 @@ public class DashboardRuleTests
             DashboardTiles.EndpointsOnline, DashboardTiles.EndpointsOffline, DashboardTiles.AlertsOpen, DashboardTiles.AgentsOutOfDate,
             DashboardTiles.PatchCompliance, DashboardTiles.Vulnerabilities, DashboardTiles.Licenses, DashboardTiles.InstanceHealth,
             DashboardTiles.Security, DashboardTiles.Backups, DashboardTiles.AlertList, DashboardTiles.Advisories, DashboardTiles.RecentActivity,
-            DashboardTiles.RecentJobs
+            DashboardTiles.RecentJobs, DashboardTiles.PendingApprovals
         });
     }
 

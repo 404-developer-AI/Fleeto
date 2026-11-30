@@ -218,6 +218,51 @@ public static class WebhookPayloads
         };
     }
 
+    /// <summary>Event name of endpoints that wait for approval (0.9.0) in webhook payloads and outbox categories.</summary>
+    public const string PendingApprovalsEventName = "endpoint.pending_approval";
+
+    /// <summary>
+    /// Endpoints that enrolled with a deployment token and wait for approval (0.9.0). Slack and Teams get the list as text; the generic
+    /// format gets every listed endpoint with its id, at most <see cref="PendingApprovalNotice.MaxListed"/>.
+    /// </summary>
+    public static string PendingApprovals(WebhookFormat format, Guid deliveryId, string instanceFqdn, PendingApprovalNotice notice, string approvalsUrl,
+        DateTime now)
+    {
+        var listed = notice.Endpoints.Take(PendingApprovalNotice.MaxListed).ToList();
+        var lines = listed.Select(e => $"{e.Hostname} · [{e.ClientCode}] {e.ClientName} · {e.SiteName}").ToList();
+        if (notice.Endpoints.Count > listed.Count)
+        {
+            lines.Add($"And {notice.Endpoints.Count - listed.Count} more.");
+        }
+
+        var text = string.Join("\n", lines);
+        var facts = new List<(string Name, string Value)> { ("Instance", instanceFqdn) };
+        return format switch
+        {
+            WebhookFormat.Slack => Slack(notice.Headline, facts, text, approvalsUrl, "Open approvals"),
+            WebhookFormat.Teams => Teams(notice.Headline, facts, text, approvalsUrl, "Open approvals", "Warning"),
+            _ => Serialize(new JsonObject
+            {
+                ["id"] = deliveryId,
+                ["type"] = PendingApprovalsEventName,
+                ["version"] = 1,
+                ["createdAt"] = Utc(now),
+                ["instance"] = instanceFqdn,
+                ["url"] = approvalsUrl,
+                ["count"] = notice.Endpoints.Count,
+                ["endpoints"] = new JsonArray(listed.Select(e => (JsonNode)new JsonObject
+                {
+                    ["id"] = e.EndpointId,
+                    ["hostname"] = e.Hostname,
+                    ["clientCode"] = e.ClientCode,
+                    ["clientName"] = e.ClientName,
+                    ["site"] = e.SiteName,
+                    ["enrolledAt"] = Utc(e.EnrolledAt)
+                }).ToArray())
+            })
+        };
+    }
+
     /// <summary>Event name of an end-of-life report (0.8.0) in webhook payloads and outbox categories.</summary>
     public const string EndOfLifeReportEventName = "end_of_life.report";
 

@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Security;
@@ -97,7 +98,7 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
         if (!token.IsUsable(now))
         {
             return SigningOutcome.Refused(token.RevokedAt is not null ? RevokedTokenReason
-                : token.ExpiresAt <= now ? ExpiredTokenReason
+                : token.IsExpired(now) ? ExpiredTokenReason
                 : UsedUpTokenReason);
         }
 
@@ -124,6 +125,21 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
             return await EnrollAgainAsync(context, token, existingEndpointId, enroll, os, csrDer, hostname, cancellationToken);
         }
 
+        // A deployment token (0.9.0): the endpoint waits for approval, and only so many may wait at once per token, so a leaked token
+        // fills the list only that far. Counted under the token's row lock, so concurrent enrollments cannot pass the limit together.
+        var pending = token.Kind == EnrollmentTokenKind.Deployment;
+        if (pending)
+        {
+            var waiting = await db.Endpoints.IgnoreQueryFilters()
+                .CountAsync(e => e.EnrolledWithTokenId == token.Id && e.ApprovalState == EndpointApprovalState.Pending, cancellationToken);
+            if (waiting >= (token.MaxPending ?? EndpointApprovalRules.DefaultMaxPending))
+            {
+                _logger.LogWarning("Refused an enrollment with deployment token {TokenId}: {Waiting} endpoints already wait for approval",
+                    token.Id, waiting);
+                return SigningOutcome.Refused(EndpointApprovalRules.TooManyPendingReason);
+            }
+        }
+
         var endpoint = new Endpoint
         {
             Id = Guid.NewGuid(),
@@ -138,6 +154,8 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
             OsVersion = InputText.Clean(os.Version, 100),
             Architecture = InputText.Clean(os.Architecture, 20).ToLowerInvariant(),
             AgentVersion = InputText.Clean(enroll.AgentVersion, 50),
+            ApprovalState = pending ? EndpointApprovalState.Pending : EndpointApprovalState.Approved,
+            EnrolledWithTokenId = pending ? token.Id : null,
             EnrolledAt = now,
             CreatedAt = now,
             UpdatedAt = now
@@ -161,13 +179,14 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
 
         var ipAddress = SigningRequestProcessor.IpAddressFrom(request.RequestedBy);
         // Never the token: only its id, which is not a credential.
-        await SignerAudit.WriteAsync(db, new AuditRecord(AuditActions.EndpointEnrolled, "Endpoint", endpoint.Id.ToString(),
-            endpoint.ClientId, AuditActorType.Agent, endpoint.Id.ToString(), hostname,
+        await SignerAudit.WriteAsync(db, new AuditRecord(pending ? AuditActions.EndpointEnrolledPendingApproval : AuditActions.EndpointEnrolled,
+            "Endpoint", endpoint.Id.ToString(), endpoint.ClientId, AuditActorType.Agent, endpoint.Id.ToString(), hostname,
             new
             {
                 Hostname = hostname,
                 SiteId = endpoint.SiteId,
                 TokenId = token.Id,
+                TokenKind = token.Kind.ToString(),
                 CertificateFingerprint = certificate.Fingerprint
             }, ipAddress), now, cancellationToken);
         await SignerAudit.WriteAsync(db, new AuditRecord(AuditActions.CertificateIssued, "Endpoint", endpoint.Id.ToString(),
@@ -203,8 +222,8 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
             InstanceSigningKeyCaSignature = ByteString.CopyFrom(_keyRing.SignSigningKeyWithCa())
         };
 
-        _logger.LogInformation("Enrolled endpoint {EndpointId} ({Hostname}) in site {SiteId} with token {TokenId}",
-            endpoint.Id, hostname, endpoint.SiteId, token.Id);
+        _logger.LogInformation("Enrolled endpoint {EndpointId} ({Hostname}) in site {SiteId} with token {TokenId}{Pending}",
+            endpoint.Id, hostname, endpoint.SiteId, token.Id, pending ? "; it waits for approval" : string.Empty);
 
         return SigningOutcome.Completed(response.ToByteArray(),
             new PendingNotification(NotificationChannels.EndpointStatus, endpoint.Id.ToString()),

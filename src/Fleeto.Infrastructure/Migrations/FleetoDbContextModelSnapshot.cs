@@ -2364,6 +2364,26 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<long>("AppliedConfigVersion")
                         .HasColumnType("bigint");
 
+                    b.Property<DateTime?>("ApprovalNotifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ApprovalState")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Approved");
+
+                    b.Property<DateTime?>("ApprovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ApprovedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("ApprovedByUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Architecture")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -2397,6 +2417,9 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.Property<DateTime>("EnrolledAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("EnrolledWithTokenId")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Hostname")
                         .IsRequired()
@@ -2491,6 +2514,13 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("EnrolledAt")
+                        .HasDatabaseName("IX_Endpoints_Pending_EnrolledAt")
+                        .HasFilter("\"ApprovalState\" = 'Pending'");
+
+                    b.HasIndex("EnrolledWithTokenId")
+                        .HasFilter("\"ApprovalState\" = 'Pending'");
+
                     b.HasIndex("Hostname");
 
                     b.HasIndex("IsOnline");
@@ -2507,6 +2537,8 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("Endpoints", t =>
                         {
                             t.HasCheckConstraint("CK_Endpoints_Maintenance", "\"MaintenanceEndsAt\" IS NULL OR \"MaintenanceStartedAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_Endpoints_PendingAgentOnly", "\"ApprovalState\" <> 'Pending' OR \"Tier\" = 'AgentOnly'");
                         });
                 });
 
@@ -3230,8 +3262,18 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<Guid?>("EndpointId")
                         .HasColumnType("uuid");
 
-                    b.Property<DateTime>("ExpiresAt")
+                    b.Property<DateTime?>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Standard");
+
+                    b.Property<int?>("MaxPending")
+                        .HasColumnType("integer");
 
                     b.Property<int?>("MaxUses")
                         .HasColumnType("integer");
@@ -3264,7 +3306,10 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.HasIndex("SiteId", "ClientId");
 
-                    b.ToTable("EnrollmentTokens");
+                    b.ToTable("EnrollmentTokens", t =>
+                        {
+                            t.HasCheckConstraint("CK_EnrollmentTokens_Kind", "(\"Kind\" = 'Standard' AND \"ExpiresAt\" IS NOT NULL AND \"MaxPending\" IS NULL) OR (\"Kind\" = 'Deployment' AND \"MaxUses\" IS NULL AND \"EndpointId\" IS NULL AND \"MaxPending\" BETWEEN 1 AND 500)");
+                        });
                 });
 
             modelBuilder.Entity("Fleeto.Core.Entities.IngestBatch", b =>
@@ -4651,6 +4696,11 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.Property<bool>("NotifyOnResolve")
                         .HasColumnType("boolean");
+
+                    b.Property<bool>("PendingApprovals")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<string>("Recipients")
                         .IsRequired()

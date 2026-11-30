@@ -42,6 +42,7 @@ all development work. Read `MD-Files/branding-fleeto.md` before touching any use
 | `MD-Files/PROXMOX-WEB.md` | The Proxmox web interface (0.8.0): the tunnel through a remote session, Fleeto Connect, security and build plan. |
 | `MD-Files/DASHBOARDS.md` | The dashboard designer (0.8.0): dashboards linked to roles, the tile catalog, the grid, the designer and build plan. |
 | `MD-Files/PATCHING.md` | Patch management by the Fleeto agent (0.9.0): next to Action1, scanning, installing, rounds, signer rules and build plan. |
+| `MD-Files/fleeto-deployment-tokens.md` | Deployment tokens with endpoint approval (0.9.0): rolling the agent out with Intune and Autopilot, decisions and design. |
 
 ## Priorities (in this order)
 
@@ -621,6 +622,20 @@ Details, diagrams and data model: `MD-Files/ARCHITECTURE.md`.
 ## Security requirements (non-negotiable)
 
 - **Enrollment**: one-time enrollment token (per site, expiring, revocable, stored hashed) exchanged for a unique per-agent certificate (90 days, auto-renewed, TPM-backed key where available). All agent traffic is mTLS. No shared API keys across agents.
+- **Deployment tokens** (decided 2026-11-30, 0.9.0, `MD-Files/fleeto-deployment-tokens.md`): for Intune and Autopilot a site can have
+  an enrollment token without a limit on uses that never expires (or after one year), created with Add endpoints and the whole site, no
+  fresh TOTP. Every endpoint that enrolls with it **waits for approval**: agent-only (a check constraint), so it gets nothing that runs
+  code, until a user with the permission Approve endpoints (admins and technicians by default) and the whole site approves it, optionally
+  moving it within the client and switching it to managed, or rejects it (deleted with its certificates). At most `MaxPending` (default
+  25, 1 to 500) wait per token; the workers reject after 14 days. Only fleeto-signer creates a waiting endpoint and only web approves one
+  (trigger). The Intune package reads the token from `token.txt` (`fleeto-agent install --token-file`), never from the command line.
+  **Fleeto never approves by itself and never checks a client's Microsoft tenant**: it is not connected to those tenants, and is not meant to be.
+- **An installer built once keeps working** (decided 2026-11-30): an Intune package or a saved install command holds no agent, only the
+  instance address, the token and the CA fingerprint, and downloads the agent of the instance's current release when it runs. So every
+  later release keeps `fleeto-agent install --server --token --token-file --ca-fingerprint` with the same meaning, the download path
+  `/agent/download/<platform>-<architecture>` and the enrollment endpoints of the gateway (`/v1/ca`, `/v1/enroll`) working; a change that
+  breaks one of them is a breaking change and needs a decision recorded here. The package must be rebuilt only when the token is
+  revoked or expires, the FQDN changes, or the instance CA is replaced (it lasts 10 years).
 - **Revocation**: the gateway accepts a client certificate only when it is on the allow list in the database (issued, not revoked, not expired) and drops live connections the moment a certificate is revoked. Deleting an endpoint removes its certificates. A certificate connecting twice at once is refused and raises an alert (cloned VM).
 - **Uninstall on deletion** (decided 2026-10-13, 0.6.0): deleting an endpoint or client offers "Also uninstall the Fleeto agent", checked by default. The endpoint leaves every list at once; for 30 days the gateway recognises its certificates for one purpose only, to deliver an uninstall command signed by fleeto-signer (only for an endpoint that no longer exists, deleted by a user who may delete endpoints or clients). The agent and watchdog verify it against the pinned instance key and remove themselves, also on an agent-only endpoint. Settings, Agent uninstalls lists them.
 - **Two signing keys, never mixed** (ed25519):
@@ -743,7 +758,7 @@ package catalog or update repository of Fleeto's own (0.9.0 patches with the too
   2026-09-15; the internal name Fleetify was renamed in 0.2.1). The old name appears only in the migration code listed in
   `deploy/ci/branding-check.sh`. Run that check (`MD-Files/branding-fleeto.md` §7) before every release.
 - UI text in English, tone per `MD-Files/branding-fleeto.md` §8 (calm, no exclamation marks, errors state cause + next step). Use the fixed vocabulary from §6 (instance, client, site, endpoint, agent-only, managed, agent, check, alert, job, policy, patch policy, monitoring template, client template, integration, note, tag, task, remote control session, API key, role, permission, blocked address, allowed address, security incident, security advisory, vulnerability,
-  Proxmox web interface, Synology web interface, Fleeto Connect, dashboard, tile, column layout, scan, round).
+  Proxmox web interface, Synology web interface, Fleeto Connect, dashboard, tile, column layout, scan, round, deployment token).
 - Follow the Migrify codebase conventions where they exist (project layout, EF Core patterns, MudBlazor usage, email templates).
 - **Performance monitor** (0.7.0, `MD-Files/PERFORMANCE.md`): every workers loop derives from `WorkerLoop`, which measures
   each run; a loop that does not is a review finding. Metric keys never contain values: route templates, type names and fixed

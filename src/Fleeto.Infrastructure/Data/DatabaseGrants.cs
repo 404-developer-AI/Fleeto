@@ -56,7 +56,8 @@ public static class DatabaseGrants
             ["Tags"] = Grants(web: ReadWrite),
             ["ClientTags"] = Grants(web: ReadWrite),
             ["Sites"] = Grants(web: ReadWrite, signer: Read, workers: Read),
-            ["Endpoints"] = Grants(web: ReadWrite, gateway: "SELECT, UPDATE", signer: "SELECT, INSERT, UPDATE", workers: "SELECT, UPDATE"),
+            // The workers delete only endpoints that wait for approval, after 14 days (0.9.0); a trigger refuses any other deletion of theirs.
+            ["Endpoints"] = Grants(web: ReadWrite, gateway: "SELECT, UPDATE", signer: "SELECT, INSERT, UPDATE", workers: "SELECT, UPDATE, DELETE"),
             // The signer revokes the earlier certificates of an endpoint that enrolls again (0.2.0).
             ["AgentCertificates"] = Grants(web: "SELECT, UPDATE", gateway: Read, signer: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
             ["EnrollmentTokens"] = Grants(web: ReadWrite, gateway: Read, signer: "SELECT, UPDATE", workers: "SELECT, DELETE"),

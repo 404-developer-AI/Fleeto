@@ -20,7 +20,7 @@ public sealed record EndpointDetail(
     string? PublicIpAddress, DateTime? PublicIpSeenAt, EffectiveMaintenance? Maintenance, bool OwnMaintenanceActive,
     bool WatchdogOnline = false, string WatchdogVersion = "", DateTime? WatchdogLastSeenAt = null,
     IReadOnlyList<EndpointComponentView>? Components = null, string? ReleaseVersion = null, ReleaseRingTiming? ReleaseRing = null,
-    string? Description = null);
+    string? Description = null, bool Pending = false);
 
 /// <summary>What the Edit dialog of an endpoint saves; each part only when it changed.</summary>
 public sealed record EndpointEdit(EndpointClass? ClassOverride, bool ClassChanged, Guid SiteId, bool SiteChanged, string? Description,
@@ -55,7 +55,7 @@ public sealed record EndpointRow(Guid Id, string Hostname, Guid ClientId, string
     bool IsOnline, EndpointTier Tier, EndpointClass EffectiveClass, string OsName, string OsVersion, string AgentVersion, string LoggedOnUser,
     DateTime? LastSeenAt, int OpenAlertCount, bool HasCriticalAlert, EffectiveMaintenance? Maintenance = null, bool OwnMaintenanceActive = false,
     MaintenancePeriod? OwnMaintenance = null, string OsPlatform = "", string Desktop = "", DateTime? HeldUntil = null, string? Description = null,
-    string? PublicIpAddress = null, EndpointRowExtras? Extras = null);
+    string? PublicIpAddress = null, EndpointRowExtras? Extras = null, bool Pending = false);
 
 /// <summary>
 /// Data of the optional columns of the endpoint list (0.8.0) that come from the inventory and the patch state, read only when the
@@ -237,7 +237,9 @@ public sealed class EndpointService
                 db.Alerts.Where(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && a.HeldUntil != null && a.HeldUntil > now)
                     .Max(a => a.HeldUntil),
                 e.Description,
-                e.PublicIpAddress),
+                e.PublicIpAddress,
+                null,
+                e.ApprovalState == EndpointApprovalState.Pending),
                 Own = new MaintenancePeriod(e.MaintenanceStartedAt, e.MaintenanceEndsAt, e.MaintenanceStartedByName, e.MaintenanceReason),
                 Site = new MaintenancePeriod(e.Site.MaintenanceStartedAt, e.Site.MaintenanceEndsAt, e.Site.MaintenanceStartedByName, e.Site.MaintenanceReason),
                 Client = new MaintenancePeriod(e.Site.Client!.MaintenanceStartedAt, e.Site.Client.MaintenanceEndsAt, e.Site.Client.MaintenanceStartedByName,
@@ -409,7 +411,7 @@ public sealed class EndpointService
             endpoint.CertificateExpiresAt, endpoint.OpenAlerts, endpoint.HeldAlerts, sites, e.PublicIpAddress, e.PublicIpSeenAt,
             MaintenanceRules.Effective(e.Maintenance, endpoint.Site, endpoint.Client, now, MaintenanceWindowSchedule.PeriodFor(windows, e.Id, e.EffectiveClass)),
             e.Maintenance.IsActive(now), e.WatchdogOnline, e.WatchdogVersion, e.WatchdogLastSeenAt, components, release?.Version, releaseRing,
-            e.Description);
+            e.Description, e.ApprovalState == EndpointApprovalState.Pending);
     }
 
     public async Task<InventoryView?> GetInventoryAsync(Caller caller, Guid endpointId, CancellationToken cancellationToken = default)

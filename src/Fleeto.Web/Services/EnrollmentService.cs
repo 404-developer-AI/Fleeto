@@ -10,14 +10,24 @@ using AuditActions = Fleeto.Core.Interfaces.AuditActions;
 
 namespace Fleeto.Web.Services;
 
-public sealed record EnrollmentTokenListItem(Guid Id, string Name, DateTime CreatedAt, DateTime ExpiresAt, int? MaxUses, int UseCount,
-    DateTime? RevokedAt, string Status, string? EndpointHostname = null);
+/// <param name="ExpiresAt">Null for a deployment token without expiry (0.9.0).</param>
+/// <param name="Pending">Deployment tokens: how many endpoints from it wait for approval now, of <paramref name="MaxPending"/>.</param>
+public sealed record EnrollmentTokenListItem(Guid Id, string Name, DateTime CreatedAt, DateTime? ExpiresAt, int? MaxUses, int UseCount,
+    DateTime? RevokedAt, string Status, string? EndpointHostname = null, EnrollmentTokenKind Kind = EnrollmentTokenKind.Standard,
+    int? MaxPending = null, int Pending = 0);
 
 /// <summary>The one-line install command per platform, shown once with a new token.</summary>
 public sealed record InstallCommands(string Windows, string Linux);
 
+/// <summary>
+/// What a package for Intune needs with a deployment token (0.9.0): the install script, which reads the token from token.txt next
+/// to it so the token never appears on a command line, the command Intune runs, and the file that tells Intune the agent is installed.
+/// </summary>
+public sealed record DeploymentPackage(string InstallScript, string InstallCommand, string DetectionPath);
+
 /// <summary>A token that was just created. The plaintext exists only in this object and on the screen, once.</summary>
-public sealed record CreatedEnrollmentToken(Guid Id, string Token, InstallCommands? InstallCommands, string? Problem);
+public sealed record CreatedEnrollmentToken(Guid Id, string Token, InstallCommands? InstallCommands, string? Problem,
+    DeploymentPackage? Deployment = null);
 
 /// <summary>Enrollment tokens for a site and the one-line install command that carries one.</summary>
 public sealed class EnrollmentService
@@ -56,14 +66,60 @@ public sealed class EnrollmentService
             .Where(t => t.SiteId == siteId)
             .OrderByDescending(t => t.CreatedAt)
             .Take(200)
-            .Select(t => new { Token = t, Hostname = db.Endpoints.Where(e => e.Id == t.EndpointId).Select(e => e.Hostname).FirstOrDefault() })
+            .Select(t => new
+            {
+                Token = t,
+                Hostname = db.Endpoints.Where(e => e.Id == t.EndpointId).Select(e => e.Hostname).FirstOrDefault(),
+                Pending = db.Endpoints.Count(e => e.EnrolledWithTokenId == t.Id && e.ApprovalState == EndpointApprovalState.Pending)
+            })
             .ToListAsync(cancellationToken);
         return tokens.Select(x => new EnrollmentTokenListItem(x.Token.Id, x.Token.Name, x.Token.CreatedAt, x.Token.ExpiresAt, x.Token.MaxUses,
             x.Token.UseCount, x.Token.RevokedAt,
             x.Token.RevokedAt is not null ? "Revoked"
-            : x.Token.ExpiresAt <= now ? "Expired"
+            : x.Token.IsExpired(now) ? "Expired"
             : x.Token.MaxUses is not null && x.Token.UseCount >= x.Token.MaxUses ? "Used"
-            : "Active", x.Hostname)).ToList();
+            : "Active", x.Hostname, x.Token.Kind, x.Token.MaxPending, x.Pending)).ToList();
+    }
+
+    /// <summary>
+    /// Creates a deployment token (0.9.0) for a package that installs the agent by itself, such as a Win32 app in Intune: unlimited uses,
+    /// no expiry or one year, and every endpoint that enrolls with it waits for approval. At most <paramref name="maxPending"/> of them
+    /// wait at once. Needs "Add endpoints" and the whole site, like any token.
+    /// </summary>
+    public async Task<ServiceResult<CreatedEnrollmentToken>> CreateDeploymentAsync(Caller caller, Guid siteId, string? name, bool expiresInOneYear,
+        int maxPending, CancellationToken cancellationToken = default)
+    {
+        if (!caller.Has(Permissions.EndpointsEnroll))
+        {
+            return ServiceResult<CreatedEnrollmentToken>.Forbidden();
+        }
+
+        var cleanName = ServiceSupport.Clean(name);
+        if (cleanName is null || cleanName.Length > 100)
+        {
+            return ServiceResult<CreatedEnrollmentToken>.Fail("Enter a token name of at most 100 characters, for example Intune Autopilot.");
+        }
+
+        if (!EndpointApprovalRules.IsValidMaxPending(maxPending))
+        {
+            return ServiceResult<CreatedEnrollmentToken>.Fail(
+                $"The number of endpoints that may wait for approval must be between {EndpointApprovalRules.MinMaxPending} and {EndpointApprovalRules.MaxMaxPending}.");
+        }
+
+        await using var db = _dbFactory.Create(caller.Scope);
+        var site = await db.Sites.AsNoTracking().Where(s => s.Id == siteId).Select(s => new { s.Id, s.ClientId, s.Name }).SingleOrDefaultAsync(cancellationToken);
+        if (site is not null && !caller.HasWholeSite(site.ClientId, site.Id))
+        {
+            return ServiceResult<CreatedEnrollmentToken>.Fail(ServiceResult.WholeSiteProblem);
+        }
+
+        if (site is null)
+        {
+            return ServiceResult<CreatedEnrollmentToken>.NotFound("site");
+        }
+
+        return await CreateTokenAsync(db, caller, site.ClientId, site.Id, site.Name, null, cleanName,
+            expiresInOneYear ? EndpointApprovalRules.DeploymentLifetime : null, null, cancellationToken, EnrollmentTokenKind.Deployment, maxPending);
     }
 
     /// <summary>
@@ -142,7 +198,8 @@ public sealed class EnrollmentService
     }
 
     private async Task<ServiceResult<CreatedEnrollmentToken>> CreateTokenAsync(FleetoDbContext db, Caller caller, Guid clientId, Guid siteId,
-        string siteName, Guid? endpointId, string name, TimeSpan lifetime, int? maxUses, CancellationToken cancellationToken)
+        string siteName, Guid? endpointId, string name, TimeSpan? lifetime, int? maxUses, CancellationToken cancellationToken,
+        EnrollmentTokenKind kind = EnrollmentTokenKind.Standard, int? maxPending = null)
     {
         var now = _time.GetUtcNow().UtcDateTime;
         var (token, id, hash) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
@@ -154,16 +211,19 @@ public sealed class EnrollmentService
             EndpointId = endpointId,
             Name = name.Length > 100 ? name[..100] : name,
             TokenHash = hash,
-            ExpiresAt = now + lifetime,
+            Kind = kind,
+            ExpiresAt = lifetime is { } span ? now + span : null,
             MaxUses = maxUses,
+            MaxPending = maxPending,
             CreatedByUserId = caller.UserId,
             CreatedAt = now
         };
         db.EnrollmentTokens.Add(row);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.EnrollmentTokenCreated, "EnrollmentToken", id.ToString(), clientId,
-            new { SiteId = siteId, Site = siteName, row.Name, row.ExpiresAt, row.MaxUses, EndpointId = endpointId }), now));
+            new { SiteId = siteId, Site = siteName, row.Name, Kind = kind.ToString(), row.ExpiresAt, row.MaxUses, row.MaxPending, EndpointId = endpointId }), now));
         await db.SaveChangesAsync(cancellationToken);
-        _logger.LogInformation("Enrollment token {TokenId} created for site {SiteId} (endpoint {EndpointId}) by {UserId}", id, siteId, endpointId, caller.UserId);
+        _logger.LogInformation("{Kind} enrollment token {TokenId} created for site {SiteId} (endpoint {EndpointId}) by {UserId}",
+            kind, id, siteId, endpointId, caller.UserId);
 
         var instance = await db.InstanceSettings.AsNoTracking()
             .Select(i => new { i.WebBaseUrl, i.AgentHostName, i.AgentPort })
@@ -188,7 +248,10 @@ public sealed class EnrollmentService
         }
 
         return ServiceResult<CreatedEnrollmentToken>.Ok(new CreatedEnrollmentToken(id, token,
-            InstallCommand.Build(instance.WebBaseUrl, instance.AgentHostName, instance.AgentPort, token, fingerprint), null));
+            InstallCommand.Build(instance.WebBaseUrl, instance.AgentHostName, instance.AgentPort, token, fingerprint), null,
+            kind == EnrollmentTokenKind.Deployment
+                ? InstallCommand.BuildDeploymentPackage(instance.WebBaseUrl, instance.AgentHostName, instance.AgentPort, fingerprint)
+                : null));
     }
 
     public async Task<ServiceResult> RevokeAsync(Caller caller, Guid tokenId, CancellationToken cancellationToken = default)
@@ -320,6 +383,40 @@ public static partial class InstallCommand
             " --ca-fingerprint " + fingerprint;
 
         return "$(command -v sudo) sh -c '" + inner + "'";
+    }
+
+    /// <summary>The file name the install script of a deployment package reads the token from (0.9.0).</summary>
+    public const string DeploymentTokenFile = "token.txt";
+
+    /// <summary>The agent executable on Windows, which an Intune detection rule checks for.</summary>
+    public const string WindowsAgentPath = @"C:\Program Files\Fleeto\Agent\fleeto-agent.exe";
+
+    /// <summary>
+    /// The install script of a package for Intune with a deployment token (0.9.0). It holds no token: it reads token.txt next to it, so
+    /// the token never appears on a command line, which Intune writes to its log on the device. It picks the architecture of Windows
+    /// itself (Intune runs a Win32 app in 32-bit PowerShell, which reports x86 on a 64-bit or ARM64 Windows), downloads the agent from
+    /// this instance and installs it; the exit code of the agent is the exit code of the script, which Intune reports.
+    /// </summary>
+    public static DeploymentPackage BuildDeploymentPackage(string webBaseUrl, string agentHostName, int agentPort, string caFingerprint)
+    {
+        // Validates every part as for a one-line command; the token is a placeholder that is never used.
+        Build(webBaseUrl, agentHostName, agentPort, "fet_placeholder_placeholder", caFingerprint);
+        var downloadBase = webBaseUrl.TrimEnd('/') + "/agent/download/windows-";
+        var script = string.Join("\r\n",
+            "# Fleeto agent installation for Intune (Win32 app). Keep token.txt with the deployment token next to this script.",
+            "$ErrorActionPreference = 'Stop'",
+            "$arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }",
+            "$a = if ($arch -eq 'ARM64') { 'arm64' } else { 'amd64' }",
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12",
+            "$p = Join-Path $env:TEMP 'fleeto-agent.exe'",
+            "Invoke-WebRequest -UseBasicParsing -Uri (" + Quote(downloadBase) + " + $a) -OutFile $p",
+            "& $p install --server " + Quote($"{agentHostName}:{agentPort}") + " --token-file (Join-Path $PSScriptRoot " + Quote(DeploymentTokenFile) +
+            ") --ca-fingerprint " + Quote(caFingerprint.ToLowerInvariant()),
+            "$code = $LASTEXITCODE",
+            "Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue",
+            "exit $code",
+            string.Empty);
+        return new DeploymentPackage(script, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1", WindowsAgentPath);
     }
 
     /// <summary>A PowerShell single-quoted string literal.</summary>

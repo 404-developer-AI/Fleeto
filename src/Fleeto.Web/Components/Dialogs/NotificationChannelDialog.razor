@@ -61,6 +61,11 @@
             After every scheduled run of the report on the tab End of life under Vulnerabilities: the endpoints at or near end of life of the
             clients this channel receives.
         </MudText>
+        <MudSwitch T="bool" @bind-Value="_pendingApprovals" Color="Color.Primary" Label="Also send endpoints that wait for approval" />
+        <MudText Typo="Typo.caption" Class="muted d-block mb-2" Style="margin-top:-6px">
+            Endpoints of the clients this channel receives that enrolled with a deployment token, such as from Intune. One message per minute
+            at most, listing the new ones.
+        </MudText>
         <MudSwitch T="bool" @bind-Value="_notifyOnResolve" Color="Color.Primary" Label="Also send a message when an alert is resolved" />
         <MudSwitch T="bool" @bind-Value="_enabled" Color="Color.Primary" Label="Enabled" />
     </DialogContent>
@@ -90,6 +95,7 @@
     private bool _instanceHealth;
     private bool _securityIncidents;
     private bool _endOfLifeReports;
+    private bool _pendingApprovals;
     private bool _enabled = true;
     private bool _busy;
 
@@ -108,6 +114,7 @@
             _instanceHealth = c.InstanceHealth;
             _securityIncidents = c.SecurityIncidents;
             _endOfLifeReports = c.EndOfLifeReports;
+            _pendingApprovals = c.PendingApprovals;
             _enabled = c.Enabled;
         }
     }
@@ -137,7 +144,7 @@
         try
         {
             var input = new NotificationChannelInput(_name, _type, _recipients, _format, _url, _minimumSeverity, _notifyOnResolve, _enabled,
-                _allClients, _clientIds.ToList(), _instanceHealth, _securityIncidents, _endOfLifeReports);
+                _allClients, _clientIds.ToList(), _instanceHealth, _securityIncidents, _endOfLifeReports, _pendingApprovals);
             if (await OnSubmit(input))
             {
                 MudDialog.Close(DialogResult.Ok(true));

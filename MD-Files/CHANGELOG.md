@@ -141,6 +141,18 @@ When a third released version is added, the oldest entry moves to the top of
   the watchdog forget the earlier attempt of that version and install it at once, also where the update ring would wait. The binary is still
   installed only from a release manifest signed with the Steaan release key, and never an older version. Refused for a paused release;
   audited per endpoint.
+- Deployment tokens, for rolling the agent out with Intune and Autopilot: "New enrollment token" on a site offers the kind "Deployment
+  (Intune, Autopilot)", a token without a limit on uses that never expires, or after one year, so the Intune package is built once per
+  site. The dialog shows the token once with `install.ps1` and the settings of the Win32 app; the token goes in `token.txt` next to the
+  script and is read with the new `fleeto-agent install --token-file`, so it never appears on a command line, which Intune writes to its
+  log on the device. Every endpoint that enrolls with a deployment token waits for approval: it reports its inventory and stays
+  agent-only, and nothing can switch it to managed, run a job or open a session on it. At most 25 (1 to 500, set per token) wait at
+  once per token, so a leaked token can only fill the list that far. The page Waiting for approval lists them with serial number, model,
+  signed-in user, public address and token; a user with the new permission "Approve endpoints" (admins and technicians by default) and
+  the whole site approves them, optionally moving them to another site of the client and switching them to managed in the same step,
+  or rejects them, which deletes them with their certificates. Revoking a deployment token rejects what waits from it. Nobody approves
+  within 14 days: the endpoint is rejected. The endpoint list, the Summary tab and a new dashboard tile (on the default dashboard while
+  something waits) show it, and a notification channel can choose to hear about new ones. Fleeto never approves by itself.
 
 ### Changed
 

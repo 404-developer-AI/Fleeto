@@ -12,6 +12,7 @@
 @inject ColumnLayoutService ColumnLayouts
 @inject PatchService PatchSvc
 @inject EnrollmentService EnrollmentSvc
+@inject PendingEndpointService PendingSvc
 @inject JobService JobSvc
 @inject MaintenanceService MaintenanceSvc
 @inject AgentRecoveryService RecoverySvc
@@ -291,6 +292,15 @@
                 </div>
             </div>
 
+            @if (_pendingCount > 0)
+            {
+                @* Deployment tokens (0.9.0): endpoints of this selection wait for approval. *@
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" Icon="@Icons.Material.Outlined.HowToReg">
+                    @(_pendingCount == 1 ? "1 endpoint waits" : $"{_pendingCount} endpoints wait") for approval.
+                    <MudLink Href="/clients/approvals" Class="ml-2">Review</MudLink>
+                </MudAlert>
+            }
+
             <div class="endpoint-list fl-panel">
                 <div class="endpoint-list-toolbar">
                     <MudTabs Elevation="0" ActivePanelIndex="_tab" ActivePanelIndexChanged="OnTabChangedAsync" Class="endpoint-class-tabs">
@@ -376,6 +386,10 @@
                                         {
                                             case EndpointColumns.Hostname:
                                                 <strong>@context.Hostname</strong>
+                                                @if (context.Pending)
+                                                {
+                                                    <span class="ml-2"><StatusChip Text="Waiting for approval" Kind="StatusKind.Warning" /></span>
+                                                }
                                                 break;
                                             case EndpointColumns.Description:
                                                 <span class="endpoint-description" title="@context.Description">@(context.Description ?? "-")</span>
@@ -604,6 +618,7 @@
     private EndpointListPage? _page;
     private PatchCompliance _patches = PatchCompliance.None;
     private bool _rowsLoading = true;
+    private int _pendingCount;
     private int _tab = ServersTab;
     private string? _endpointSearch;
     private EndpointStatusFilter _status = EndpointStatusFilter.All;
@@ -861,7 +876,11 @@
         var endpointClass = _tab switch { ServersTab => EndpointClass.Server, WorkstationsTab => (EndpointClass?)EndpointClass.Workstation, _ => null };
         var query = new EndpointListQuery(SiteId is null ? ClientId : null, SiteId, endpointClass, _endpointSearch, _status, _tier);
         var columns = Columns.Select(c => c.Key).ToList();
-        await LoadAsync(async caller => _page = await EndpointSvc.ListAsync(caller, query, columns));
+        await LoadAsync(async caller =>
+        {
+            _page = await EndpointSvc.ListAsync(caller, query, columns);
+            _pendingCount = await PendingSvc.CountAsync(caller, SiteId is null ? ClientId : null, SiteId);
+        });
         _rowsLoading = false;
         if (_page is { } page)
         {
@@ -1949,14 +1968,29 @@
 
     private async Task<IReadOnlyList<EnrollmentTokenListItem>?> RevokeTokenAsync(Guid siteId, EnrollmentTokenListItem token)
     {
+        // A deployment token (0.9.0) takes its waiting endpoints along when the user may reject them: a revoked token is usually a leaked one.
+        var rejectWaiting = token.Kind == EnrollmentTokenKind.Deployment && token.Pending > 0 && Can(Permissions.EndpointsApprove);
         var parameters = new DialogParameters<ConfirmDialog>
         {
             { d => d.Title, "Revoke enrollment token" },
-            { d => d.Message, $"Token {token.Name} stops working at once. Endpoints already enrolled with it are not affected." },
+            {
+                d => d.Message, rejectWaiting
+                    ? $"Token {token.Name} stops working at once, and the {token.Pending} endpoint{(token.Pending == 1 ? " that waits" : "s that wait")} " +
+                      "for approval from it are rejected: deleted with their certificates. Approved endpoints are not affected."
+                    : $"Token {token.Name} stops working at once. Endpoints already enrolled with it are not affected."
+            },
             { d => d.ConfirmText, "Revoke" }
         };
         var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters);
-        if ((await dialog.Result)!.Canceled || !await RunAsync(caller => EnrollmentSvc.RevokeAsync(caller, token.Id), "The enrollment token was revoked."))
+        if ((await dialog.Result)!.Canceled)
+        {
+            return null;
+        }
+
+        var done = rejectWaiting
+            ? await RunAsync(caller => PendingSvc.RevokeTokenAndRejectAsync(caller, token.Id), "The token was revoked and its waiting endpoints rejected.")
+            : await RunAsync(caller => EnrollmentSvc.RevokeAsync(caller, token.Id), "The enrollment token was revoked.");
+        if (!done)
         {
             return null;
         }
@@ -1976,6 +2010,14 @@
                 d => d.OnSubmit, async (name, lifetime, maxUses) =>
                 {
                     var result = await RunForValueAsync(caller => EnrollmentSvc.CreateAsync(caller, siteId, name, lifetime, maxUses), null);
+                    created = result?.Value;
+                    return result is not null;
+                }
+            },
+            {
+                d => d.OnSubmitDeployment, async (name, oneYear, maxPending) =>
+                {
+                    var result = await RunForValueAsync(caller => EnrollmentSvc.CreateDeploymentAsync(caller, siteId, name, oneYear, maxPending), null);
                     created = result?.Value;
                     return result is not null;
                 }

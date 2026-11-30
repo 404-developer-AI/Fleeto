@@ -90,6 +90,7 @@ Use these terms consistently in UI, docs and email; do not introduce synonyms.
 | **agent** | The Fleeto software installed on an endpoint |
 | **remote control** | Taking over an endpoint screen from the browser. Never "remote desktop", "screen sharing" or a vendor name. |
 | **API key** | A credential for the public API, created in Settings |
+| **deployment token** | An enrollment token for a package that installs the agent by itself, such as Intune (0.9.0): every endpoint from it "waits for approval" until a user approves or rejects it. "New deployment token", "Waiting for approval", "Approve", "Reject". Never "provisioning key", "pending device" or "quarantine" in UI text. |
 | **check** | A single monitoring rule with an interval (e.g. disk space, every 5 minutes) |
 | **alert** | A check that crossed its threshold and needs attention |
 | **maintenance mode** | A client, site or endpoint temporarily raising no alerts. "In maintenance until 16:00." Never "snooze", "mute" or "silenced" in UI text. Shown with the neutral gray chip and the outlined Construction icon; an endpoint icon turns green while it lasts. |

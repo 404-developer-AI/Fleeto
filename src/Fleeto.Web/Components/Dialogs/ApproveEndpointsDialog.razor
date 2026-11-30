@@ -1,0 +1,61 @@
+@* Approve endpoints that wait for approval (0.9.0): optionally move them to another site of their client and switch them to managed. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(Count == 1 ? "Approve endpoint" : $"Approve {Count} endpoints")</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="muted mb-3">
+            Approved endpoints stay agent-only unless you switch them to managed here or later. Check the serial number and model first.
+        </MudText>
+        @if (CanMove && Sites.Count > 1)
+        {
+            <MudSelect T="Guid?" @bind-Value="_siteId" Label="Site" Variant="Variant.Outlined" Class="mb-3"
+                       HelperText="@(CurrentSiteId is null ? "Leave empty to keep each endpoint in its own site." : "The site of their client the endpoints belong in.")">
+                @if (CurrentSiteId is null)
+                {
+                    <MudSelectItem T="Guid?" Value="@((Guid?)null)">Keep their sites</MudSelectItem>
+                }
+                @foreach (var site in Sites)
+                {
+                    <MudSelectItem T="Guid?" Value="@((Guid?)site.Id)">@site.Name</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        @if (CanSwitchTier)
+        {
+            <MudSwitch T="bool" @bind-Value="_managed" Color="Color.Primary" Label="Switch to managed" />
+            <MudText Typo="Typo.caption" Class="muted d-block" Style="margin-top:-6px">
+                Uses one license per endpoint. Without a free license the endpoints are approved and stay agent-only.
+            </MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">Approve</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public int Count { get; set; }
+
+    /// <summary>The sites of the client of the endpoints; empty when they belong to more than one client.</summary>
+    [Parameter] public IReadOnlyList<SiteOption> Sites { get; set; } = [];
+
+    /// <summary>The site all endpoints are in, or null when they are in different sites.</summary>
+    [Parameter] public Guid? CurrentSiteId { get; set; }
+
+    [Parameter] public bool CanMove { get; set; }
+    [Parameter] public bool CanSwitchTier { get; set; }
+
+    private Guid? _siteId;
+    private bool _managed;
+
+    protected override void OnInitialized() => _siteId = CurrentSiteId;
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit() => MudDialog.Close(DialogResult.Ok(new ApproveEndpointsChoice(_siteId, _managed)));
+}

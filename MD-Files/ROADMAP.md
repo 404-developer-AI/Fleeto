@@ -58,6 +58,15 @@ released as `v0.9.0` once the developer approves it there (decided 2026-11-05). 
     waits up to 2 minutes until it connected again; the job output says each step and the version that came up. Refused while that
     service is being updated or Fleeto is being uninstalled. Shown on the Jobs tab, in the audit log and in the public API list of
     jobs.
+- [open] `0.9.0-alpha.15` (decided 2026-11-30, built the same day; to test on the VPS): **deployment tokens for Intune and Autopilot**,
+  designed in `fleeto-deployment-tokens.md`. A deployment token has no limit on uses and never expires (or after one year), and every
+  endpoint that enrolls with it waits for approval, agent-only, until a user with the new permission "Approve endpoints" approves or
+  rejects it; at most `MaxPending` (default 25) wait per token, the workers reject after 14 days, and Fleeto never approves by itself.
+  To check on the VPS: a deployment token from the dialog with the Intune package (`token.txt`, `install.ps1`, a Win32 app with
+  install behaviour System and the detection rule) on a Windows 11 test endpoint through Intune, the endpoint under Waiting for
+  approval with serial number and model, approve with a move and managed in one step, reject (the agent cannot connect again),
+  the limit of waiting endpoints, revoking the token with what waits from it, the notification of a channel, and `install.ps1` on an
+  ARM64 endpoint if one is available.
 
 **Platforms**: Windows and Linux. macOS is not supported for now; it may come later when there is demand (decided
 2026-09-15, see Later).

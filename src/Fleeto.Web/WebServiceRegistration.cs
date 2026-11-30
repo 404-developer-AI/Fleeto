@@ -80,6 +80,7 @@ public static class WebServiceRegistration
         services.AddSingleton<PatchPolicyService>();
         services.AddSingleton<EnrollmentService>();
         services.AddSingleton<EndpointService>();
+        services.AddSingleton<PendingEndpointService>();
         services.AddSingleton<EndpointCheckService>();
         services.AddSingleton<StorageService>();
         services.AddSingleton<VulnerabilityService>();

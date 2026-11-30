@@ -111,6 +111,7 @@ public static class DashboardTiles
     public const string InstanceHealth = "instance.health";
     public const string Security = "security.summary";
     public const string Backups = "backups.state";
+    public const string PendingApprovals = "endpoints.pending-approval";
 
     public const string AlertList = "alerts.list";
     public const string RecentActivity = "activity.recent";
@@ -149,6 +150,7 @@ public static class DashboardTiles
     public const string AlertsPerDaySource = "alerts-per-day";
     public const string EndpointsChartSource = "endpoints-chart";
     public const string TopClientsSource = "top-clients";
+    public const string PendingApprovalsSource = "pending-approvals";
 
     private const TileOptions ScopeAndClass = TileOptions.Scope | TileOptions.Class;
 
@@ -196,6 +198,9 @@ public static class DashboardTiles
             [Permissions.SecurityView], new(2, 2), CounterMax, Small, TileOptions.None, SecuritySource, TileLiveEvents.None, "0.8.0"),
         new(Backups, TileKind.Counter, CountersGroup, "Backups", "The last successful backup of the instance.",
             [], new(2, 2), CounterMax, Small, TileOptions.None, BackupSource, TileLiveEvents.None, "0.8.0", ForEveryone: true),
+        new(PendingApprovals, TileKind.Counter, CountersGroup, "Waiting for approval",
+            "Endpoints from a deployment token that wait for approval.", [Permissions.EndpointsApprove], new(2, 2), CounterMax, Small,
+            TileOptions.Scope | TileOptions.ThresholdsAbove | TileOptions.HideWhenEmpty, PendingApprovalsSource, TileLiveEvents.EndpointStatus, "0.9.0"),
 
         new(AlertList, TileKind.List, ListsGroup, "Open alerts list", "The newest open alerts, with their actions.",
             [Permissions.AlertsView], new(4, 3), new(12, 16), new(7, 8),

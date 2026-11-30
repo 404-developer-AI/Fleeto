@@ -77,6 +77,7 @@ public static class DependencyInjection
         services.AddSingleton<AgentConfigBuilder>();
         services.AddSingleton<EndpointTierService>();
         services.AddSingleton<EndpointRevocationService>();
+        services.AddSingleton<EndpointApprovalService>();
 
         return services;
     }

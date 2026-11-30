@@ -217,6 +217,9 @@ else
                 return new(s.OpenIncidents switch { 0 => "No incidents", 1 => "1 incident", _ => $"{s.OpenIncidents} incidents" },
                     s.Latest ?? (s.BlockedAddresses == 1 ? "1 blocked address" : $"{s.BlockedAddresses} blocked addresses"),
                     s.Critical > 0 ? "stat-error" : s.OpenIncidents > 0 ? "stat-warning" : string.Empty, "/settings/security", Words: true);
+            case DashboardTiles.PendingApprovals when Data is PendingApprovalTile a:
+                return new(a.Count.ToString(), a.Count == 0 ? "No endpoint waits for approval" : "Endpoints from a deployment token",
+                    State(a.Count, a.Count > 0 ? "stat-warning" : string.Empty), "/clients/approvals");
             case DashboardTiles.Backups when Data is BackupTile b:
                 if (b.ExternalDescription is { } external)
                 {

@@ -295,6 +295,10 @@ public static class AuditActions
     public const string EnrollmentTokenCreated = "enrollment_token.created";
     public const string EnrollmentTokenRevoked = "enrollment_token.revoked";
     public const string EndpointEnrolled = "endpoint.enrolled";
+    /// <summary>Deployment tokens (0.9.0): an endpoint enrolled and waits for approval; a user approved it; a user or the workers rejected it.</summary>
+    public const string EndpointEnrolledPendingApproval = "endpoint.enrolled_pending_approval";
+    public const string EndpointApproved = "endpoint.approved";
+    public const string EndpointRejected = "endpoint.rejected";
     public const string EndpointTierChanged = "endpoint.tier_changed";
     public const string EndpointClassChanged = "endpoint.class_changed";
     /// <summary>The description of an endpoint changed (0.8.0); the audit entry holds its length, never its text.</summary>

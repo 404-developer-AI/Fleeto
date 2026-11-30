@@ -470,6 +470,17 @@
 
     private RenderFragment Summary(EndpointDetail e) => __builder =>
     {
+        @if (e.Pending)
+        {
+            @* Deployment tokens (0.9.0). *@
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                This endpoint enrolled with a deployment token and waits for approval. It only reports its inventory until it is approved.
+                @if (Caller?.Has(Permissions.EndpointsApprove) == true)
+                {
+                    <MudLink Href="/clients/approvals" Class="ml-2">Review</MudLink>
+                }
+            </MudAlert>
+        }
         var inv = _inventory;
         <div class="summary-container">
         <div class="summary-grid">
