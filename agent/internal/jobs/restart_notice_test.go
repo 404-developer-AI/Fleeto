@@ -184,6 +184,8 @@ func TestTheUserPostponesTheRestartAndWithoutAnAnswerItFollowsAfterTheFinalMinut
 
 	card.answers <- restartnotice.Answer{Answer: restartnotice.AnswerPostpone, Minutes: 30, DueAt: state.DueAt}
 	waitFor(t, "the card to close after the postpone", func() bool { return card.closed.Load() })
+	// The cards close before the postponed line is written, so the test waits for the line rather than reading at once.
+	waitFor(t, "the postponed line", func() bool { return strings.Contains(pendingOutput(m, id), "fleeto-patch: restart postponed ") })
 	out := pendingOutput(m, id)
 	if !strings.Contains(out, "fleeto-patch: restart postponed 30 ") || !strings.HasSuffix(strings.TrimSpace(out), " 90") {
 		t.Fatalf("the postpone is reported with what is left: %q", out)
