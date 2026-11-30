@@ -1955,7 +1955,7 @@
                         @(rounds.LastState switch
                         {
                             PatchDeploymentTargetState.Succeeded => "succeeded",
-                            PatchDeploymentTargetState.Failed => "failed",
+                            PatchDeploymentTargetState.Failed => rounds.LastPartlyInstalled ? "partly installed" : "failed",
                             PatchDeploymentTargetState.Pending => "waiting for its turn",
                             PatchDeploymentTargetState.Running => "installing",
                             _ => "did not run"
@@ -2376,7 +2376,6 @@
                         <MudTh>Started</MudTh>
                         <MudTh>What</MudTh>
                         <MudTh>This endpoint</MudTh>
-                        <MudTh>Deployment</MudTh>
                         <MudTh>By</MudTh>
                         <MudTh Style="width:48px"></MudTh>
                     </HeaderContent>
@@ -2393,7 +2392,7 @@
                         <MudTd>
                             @if (context.Targets.FirstOrDefault(t => t.EndpointId == EndpointId) is { } target)
                             {
-                                <StatusChip Text="@Ui.DeploymentTargetLabel(target.State)" Kind="@Ui.DeploymentTargetKind(target.State)" />
+                                <StatusChip Text="@Ui.DeploymentTargetLabel(target.State, target.PartlyInstalled)" Kind="@Ui.DeploymentTargetKind(target.State, target.PartlyInstalled)" />
                                 @if (target.Message is { Length: > 0 } message)
                                 {
                                     <span class="muted"> @message</span>
@@ -2404,7 +2403,6 @@
                                 }
                             }
                         </MudTd>
-                        <MudTd><StatusChip Text="@Ui.DeploymentStateLabel(context.State)" Kind="@Ui.DeploymentStateKind(context.State)" /></MudTd>
                         <MudTd class="muted">@(context.IsScheduled ? $"Patch policy {context.RequestedByName}" : context.RequestedByName)</MudTd>
                         <MudTd>
                             <MudTooltip Text="@(context.Engine == PatchEngine.Fleeto ? "What the installation did" : "History from Action1")">

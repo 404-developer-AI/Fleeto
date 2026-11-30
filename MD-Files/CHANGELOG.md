@@ -148,6 +148,10 @@ When a third released version is added, the oldest entry moves to the top of
 - On Linux the agent runs apt and dnf of an installation in a systemd scope of their own, so stopping or updating the agent never stops
   the package manager in the middle of a transaction; its output goes through a file, so it does not depend on the agent either.
 - Automatic Windows Update off now also works on endpoints Fleeto patches itself, where no Action1 agent is needed.
+- The Deployments table on the Patches tab shows only how a deployment went on that endpoint. A round of a patch policy covers every
+  endpoint of the client and stays open until the last one ends, which made an endpoint that had finished look as if it still ran.
+- An installation by Fleeto that failed on an endpoint but installed some of its updates shows as "Partly installed", a warning instead of
+  an error, and an endpoint whose installation failed says how many of its updates could not be installed.
 - The file explorer of remote background no longer merges a copied folder into a folder of the same name in the destination; it
   says that the folder exists, so the technician renames or deletes it first.
 

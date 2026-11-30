@@ -206,6 +206,29 @@ public static class PatchRules
         _ => status
     };
 
+    /// <summary>The status word of an update the Fleeto agent installed, as <see cref="StatusWord"/> writes it in the history.</summary>
+    public const string SucceededStep = "Succeeded";
+
+    /// <summary>
+    /// True when an installation by Fleeto failed on an endpoint but installed some of its updates (decided 2026-11-30): the UI says
+    /// "Partly installed" as a warning instead of "Failed". Derived from the history, never stored as a state of its own, so an older
+    /// release still reads every row. The history of Action1 has other operations that succeed, so it never counts.
+    /// </summary>
+    public static bool IsPartlyInstalled(PatchEngine engine, PatchDeploymentTargetState state, IEnumerable<string> stepStatuses) =>
+        engine == PatchEngine.Fleeto && state == PatchDeploymentTargetState.Failed && stepStatuses.Contains(SucceededStep);
+
+    /// <summary>
+    /// What an endpoint whose installation failed says (decided 2026-11-30): how many of its updates failed when the job reported them,
+    /// otherwise the error of the job.
+    /// </summary>
+    public static string FailureMessage(IReadOnlyList<InstallLine> updates, string? jobError)
+    {
+        var failed = updates.Count(u => u.Status == "failed");
+        return failed > 0
+            ? $"{failed} of {updates.Count} {(updates.Count == 1 ? "update" : "updates")} could not be installed. The output of the job says why."
+            : jobError ?? "An update could not be installed. The output of the job says why.";
+    }
+
     private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
 
     /// <summary>Endpoints one deployment may target. A larger selection is refused rather than silently cut.</summary>

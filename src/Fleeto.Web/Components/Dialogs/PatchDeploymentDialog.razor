@@ -59,7 +59,7 @@
                     </HeaderContent>
                     <RowTemplate>
                         <MudTd><strong>@context.Hostname</strong></MudTd>
-                        <MudTd><StatusChip Text="@Ui.DeploymentTargetLabel(context.State)" Kind="@Ui.DeploymentTargetKind(context.State)" /></MudTd>
+                        <MudTd><StatusChip Text="@Ui.DeploymentTargetLabel(context.State, context.PartlyInstalled)" Kind="@Ui.DeploymentTargetKind(context.State, context.PartlyInstalled)" /></MudTd>
                         <MudTd class="muted">@(context.Message ?? "-")</MudTd>
                     </RowTemplate>
                 </MudTable>

@@ -38,7 +38,7 @@ public sealed record MissingUpdateView(string Id, string Name, string Vendor, st
 /// <param name="DistributionNote">Where unattended-upgrades or dnf-automatic stand for this policy; null when there is nothing to say.</param>
 public sealed record PatchRoundView(string PolicyName, string Schedule, bool Enabled, DateTime? NextRound, string Zone, string? ZoneNote,
     Guid? LastDeploymentId, DateTime? LastRoundAt, PatchDeploymentTargetState? LastState, string? LastMessage, string? RestartNote,
-    string? WindowsUpdateNote, string? DistributionNote);
+    string? WindowsUpdateNote, string? DistributionNote, bool LastPartlyInstalled = false);
 
 /// <summary>
 /// The patch state of one endpoint (0.4.0).
@@ -125,8 +125,10 @@ public sealed record PatchCompliance(int Covered, int Compliant, int MissingCrit
 }
 
 /// <summary>One endpoint of a deployment as the UI shows it.</summary>
+/// <param name="PartlyInstalled">Failed, but some of its updates were installed (<see cref="PatchRules.IsPartlyInstalled"/>).</param>
 public sealed record DeploymentTargetView(Guid EndpointId, string Hostname, PatchDeploymentTargetState State, string? Message, Guid? JobId = null,
-    PatchTargetRestart? Restart = null, DateTime? RestartDueAt = null, int? RestartPostponeLeftMinutes = null, bool RestartPostponed = false);
+    PatchTargetRestart? Restart = null, DateTime? RestartDueAt = null, int? RestartPostponeLeftMinutes = null, bool RestartPostponed = false,
+    bool PartlyInstalled = false);
 
 /// <summary>
 /// One deployment with what the product reports per endpoint (0.4.0 step 3).
@@ -154,7 +156,7 @@ public sealed record DeploymentStepView(DateTime? Time, string Operation, string
 public sealed record DeploymentHistoryView(Guid DeploymentId, Guid EndpointId, string Hostname, PatchDeploymentTargetState State,
     DateTime RequestedAt, DateTime? ReadAt, IReadOnlyList<DeploymentStepView> Steps, PatchEngine Engine = PatchEngine.Action1, Guid? JobId = null,
     PatchTargetRestart? Restart = null, string? Message = null, DateTime? RestartDueAt = null, int? RestartPostponeLeftMinutes = null,
-    bool RestartPostponed = false);
+    bool RestartPostponed = false, bool PartlyInstalled = false);
 
 /// <param name="Deployments">One per client of the run, in the order the clients were named.</param>
 /// <param name="Skipped">Endpoints nothing was started for, with the reason.</param>
@@ -346,8 +348,10 @@ public sealed class PatchService
                           join d in db.PatchDeployments on t.DeploymentId equals d.Id
                           where t.EndpointId == endpoint.Id && d.Engine == PatchEngine.Fleeto && d.RoundAt != null
                           orderby d.RoundAt descending
-                          select new { d.Id, d.RoundAt, t.State, t.Message })
+                          select new { d.Id, d.RoundAt, t.State, t.Message, TargetId = t.Id })
             .FirstOrDefaultAsync(cancellationToken);
+        var lastPartly = last is not null && (await PartlyInstalledAsync(db, [(last.TargetId, PatchEngine.Fleeto, last.State)], cancellationToken))
+            .Contains(last.TargetId);
         var restartNote = policy.AutoReboot && !PatchRounds.Restarts(policy, endpoint.OsPlatform, endpoint.OsName)
             ? "A round never restarts a Proxmox VE host, so a cluster keeps its quorum. Restart it yourself, or deploy by hand with the restart on."
             : null;
@@ -356,7 +360,8 @@ public sealed class PatchService
             policy.Enabled ? PatchRounds.Next(policy, zone, now) : null, zone == TimeZoneInfo.Utc ? "UTC" : zone.Id, zoneNote,
             last?.Id, last?.RoundAt, last?.State, last?.Message, restartNote,
             windows ? WindowsUpdateRules.Describe(policy is { Enabled: true, TurnOffWindowsUpdate: true }, inventory?.WindowsUpdate) : null,
-            windows ? null : PatchRounds.DescribeDistributionUpdates(policy is { Enabled: true, TurnOffDistributionUpdates: true }, inventory?.DistributionUpdates));
+            windows ? null : PatchRounds.DescribeDistributionUpdates(policy is { Enabled: true, TurnOffDistributionUpdates: true }, inventory?.DistributionUpdates),
+            lastPartly);
     }
 
     /// <summary>
@@ -935,7 +940,7 @@ public sealed class PatchService
             await _bus.PublishAsync(NotificationChannels.Jobs, endpointId.ToString(), cancellationToken);
         }
 
-        return ServiceResult<DeploymentStartResult>.Ok(new DeploymentStartResult(batchId, [.. deployments.Select(ToView)], skipped));
+        return ServiceResult<DeploymentStartResult>.Ok(new DeploymentStartResult(batchId, [.. deployments.Select(d => ToView(d, new HashSet<Guid>()))], skipped));
     }
 
     /// <summary>
@@ -1161,7 +1166,8 @@ public sealed class PatchService
             .OrderByDescending(d => d.RequestedAt)
             .Take(Math.Clamp(limit, 1, 50))
             .ToListAsync(cancellationToken);
-        return [.. deployments.Select(ToView)];
+        var partly = await PartlyInstalledAsync(db, deployments, cancellationToken);
+        return [.. deployments.Select(d => ToView(d, partly))];
     }
 
     /// <summary>
@@ -1193,7 +1199,8 @@ public sealed class PatchService
             .Select(s => new DeploymentStepView(s.Time, s.Operation, s.Status, s.Details))
             .ToListAsync(cancellationToken);
         return new DeploymentHistoryView(deploymentId, endpointId, target.Hostname, target.State, target.RequestedAt, target.StepsReadAt, steps,
-            target.Engine, target.JobId, target.Restart, target.Message, target.RestartDueAt, target.RestartPostponeLeftMinutes, target.RestartPostponed);
+            target.Engine, target.JobId, target.Restart, target.Message, target.RestartDueAt, target.RestartPostponeLeftMinutes, target.RestartPostponed,
+            PatchRules.IsPartlyInstalled(target.Engine, target.State, steps.Select(s => s.Status)));
     }
 
     /// <summary>The deployments of one run, for the window that shows how it went.</summary>
@@ -1207,10 +1214,33 @@ public sealed class PatchService
             .Where(d => d.BatchId == batchId)
             .OrderBy(d => d.RequestedAt)
             .ToListAsync(cancellationToken);
-        return [.. deployments.Select(ToView)];
+        var partly = await PartlyInstalledAsync(db, deployments, cancellationToken);
+        return [.. deployments.Select(d => ToView(d, partly))];
     }
 
-    private static DeploymentView ToView(PatchDeployment deployment) => new(
+    /// <summary>The targets of these deployments that failed but installed some updates (<see cref="PatchRules.IsPartlyInstalled"/>).</summary>
+    private static Task<HashSet<Guid>> PartlyInstalledAsync(FleetoDbContext db, IEnumerable<PatchDeployment> deployments,
+        CancellationToken cancellationToken) =>
+        PartlyInstalledAsync(db, [.. deployments.SelectMany(d => d.Targets.Select(t => (t.Id, d.Engine, t.State)))], cancellationToken);
+
+    private static async Task<HashSet<Guid>> PartlyInstalledAsync(FleetoDbContext db,
+        IReadOnlyCollection<(Guid TargetId, PatchEngine Engine, PatchDeploymentTargetState State)> targets, CancellationToken cancellationToken)
+    {
+        // Only a failed installation by Fleeto can be partly installed, so the history of every other target is never read.
+        var failed = targets.Where(t => PatchRules.IsPartlyInstalled(t.Engine, t.State, [PatchRules.SucceededStep])).Select(t => t.TargetId).ToList();
+        if (failed.Count == 0)
+        {
+            return [];
+        }
+
+        return [.. await db.PatchDeploymentSteps.AsNoTracking()
+            .Where(s => failed.Contains(s.TargetId) && s.Status == PatchRules.SucceededStep)
+            .Select(s => s.TargetId)
+            .Distinct()
+            .ToListAsync(cancellationToken)];
+    }
+
+    private static DeploymentView ToView(PatchDeployment deployment, IReadOnlySet<Guid> partly) => new(
         deployment.Id, deployment.BatchId, deployment.ClientId, deployment.Scope, deployment.AutoReboot, deployment.State,
         deployment.StatusMessage, deployment.RequestedByName, deployment.RequestedAt, deployment.CompletedAt,
         [.. deployment.Updates
@@ -1218,7 +1248,7 @@ public sealed class PatchService
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)],
         [.. deployment.Targets
             .Select(t => new DeploymentTargetView(t.EndpointId, t.Hostname, t.State, t.Message, t.JobId, t.Restart, t.RestartDueAt,
-                t.RestartPostponeLeftMinutes, t.RestartPostponed))
+                t.RestartPostponeLeftMinutes, t.RestartPostponed, partly.Contains(t.Id)))
             .OrderBy(t => t.Hostname, StringComparer.OrdinalIgnoreCase)],
         deployment.PatchPolicyId, deployment.Engine, deployment.SecurityOnly);
 

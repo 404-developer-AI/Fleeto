@@ -220,6 +220,12 @@ public sealed class FleetoDeploymentService : WorkerLoop
         target.RestartDueAt = null;
         target.RestartPostponeLeftMinutes = null;
         target.RestartPostponed = false;
+        if (state == PatchDeploymentTargetState.Failed)
+        {
+            // How many updates failed says more than the error of the job; the UI shows "Partly installed" when some did install.
+            target.Message = Cut(PatchRules.FailureMessage(report.Updates, job.Error), 1000);
+        }
+
         db.PatchDeploymentSteps.RemoveRange(await db.PatchDeploymentSteps.Where(s => s.TargetId == target.Id).ToListAsync(cancellationToken));
         var position = 0;
         foreach (var line in report.Updates)

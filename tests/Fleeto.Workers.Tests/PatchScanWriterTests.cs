@@ -390,6 +390,8 @@ public sealed class PatchScanWriterTests
         {
             var target = await db.PatchDeploymentTargets.AsNoTracking().SingleAsync(t => t.DeploymentId == deployment.Id);
             Assert.Equal((PatchDeploymentTargetState.Failed, PatchTargetRestart.Required), (target.State, target.Restart));
+            // The message counts the updates that failed rather than repeating the error of the job (decided 2026-11-30).
+            Assert.Equal("1 of 3 updates could not be installed. The output of the job says why.", target.Message);
             var steps = await db.PatchDeploymentSteps.AsNoTracking().Where(s => s.TargetId == target.Id).OrderBy(s => s.Position).ToListAsync();
             Assert.Equal(["Succeeded", "Failed", "Held"], steps.Select(s => s.Status));
             Assert.Equal("libssl3 3.0.13-0ubuntu3.5", steps[0].Details);

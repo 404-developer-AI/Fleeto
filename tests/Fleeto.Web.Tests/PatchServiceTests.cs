@@ -290,6 +290,47 @@ public sealed class PatchServiceTests
     }
 
     [Fact]
+    public async Task A_failed_installation_by_Fleeto_that_installed_some_updates_shows_as_partly_installed()
+    {
+        var (client, endpoint) = await SeedAsync("PI" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        await StoreStateAsync(endpoint, critical: 1, other: 0);
+        var run = (await Patches.StartDeploymentAsync(WebFixture.Technician(), [endpoint.Id], autoReboot: false)).Value!;
+        var deploymentId = Assert.Single(run.Deployments).Id;
+        Guid targetId;
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            var target = await db.PatchDeploymentTargets.SingleAsync(t => t.DeploymentId == deploymentId);
+            targetId = target.Id;
+            target.State = PatchDeploymentTargetState.Failed;
+            db.PatchDeploymentSteps.AddRange(
+                new PatchDeploymentStep { Id = Guid.NewGuid(), TargetId = target.Id, ClientId = client.Id, Position = 0, Operation = "Install", Status = "Succeeded", Details = "Intel Display Driver Update" },
+                new PatchDeploymentStep { Id = Guid.NewGuid(), TargetId = target.Id, ClientId = client.Id, Position = 1, Operation = "Install", Status = "Failed", Details = "Intel System Driver Update" });
+            await db.SaveChangesAsync();
+        }
+
+        // Action1 logs steps that succeed in a deployment that failed, so its history never makes one partly installed.
+        Assert.False(Assert.Single(Assert.Single(await Patches.ListDeploymentsAsync(WebFixture.Technician(), endpoint.Id)).Targets).PartlyInstalled);
+        Assert.False((await Patches.GetHistoryAsync(WebFixture.Technician(), deploymentId, endpoint.Id))!.PartlyInstalled);
+
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.PatchDeployments.Where(d => d.Id == deploymentId).ExecuteUpdateAsync(s => s.SetProperty(d => d.Engine, PatchEngine.Fleeto));
+        }
+
+        Assert.True(Assert.Single(Assert.Single(await Patches.ListDeploymentsAsync(WebFixture.Technician(), endpoint.Id)).Targets).PartlyInstalled);
+        Assert.True((await Patches.GetHistoryAsync(WebFixture.Technician(), deploymentId, endpoint.Id))!.PartlyInstalled);
+
+        // Nothing installed: an ordinary failure.
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.PatchDeploymentSteps.Where(s => s.TargetId == targetId && s.Status == "Succeeded").ExecuteDeleteAsync();
+        }
+
+        Assert.False(Assert.Single(Assert.Single(await Patches.ListDeploymentsAsync(WebFixture.Technician(), endpoint.Id)).Targets).PartlyInstalled);
+        Assert.False((await Patches.GetHistoryAsync(WebFixture.Technician(), deploymentId, endpoint.Id))!.PartlyInstalled);
+    }
+
+    [Fact]
     public async Task Chosen_updates_are_stored_with_their_version_and_only_for_one_endpoint()
     {
         var code = "PD5" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant();

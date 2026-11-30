@@ -18,7 +18,7 @@
         else if (_view is { } view)
         {
             <div class="d-flex flex-wrap align-center gap-2 mb-3">
-                <StatusChip Text="@Ui.DeploymentTargetLabel(view.State)" Kind="@Ui.DeploymentTargetKind(view.State)" />
+                <StatusChip Text="@Ui.DeploymentTargetLabel(view.State, view.PartlyInstalled)" Kind="@Ui.DeploymentTargetKind(view.State, view.PartlyInstalled)" />
                 <span class="muted">Started <TimeText Value="view.RequestedAt" /></span>
                 @if (view.Engine == PatchEngine.Fleeto)
                 {

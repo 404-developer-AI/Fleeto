@@ -369,8 +369,10 @@ public static class Ui
         _ => StatusKind.Warning
     };
 
-    public static string DeploymentTargetLabel(PatchDeploymentTargetState state) => state switch
+    /// <param name="partlyInstalled">Failed, but some updates were installed (decided 2026-11-30): a warning, not an error.</param>
+    public static string DeploymentTargetLabel(PatchDeploymentTargetState state, bool partlyInstalled = false) => state switch
     {
+        PatchDeploymentTargetState.Failed when partlyInstalled => "Partly installed",
         PatchDeploymentTargetState.Pending => "Waiting",
         PatchDeploymentTargetState.Running => "Installing",
         PatchDeploymentTargetState.Succeeded => "Installed",
@@ -378,8 +380,9 @@ public static class Ui
         _ => "Unknown"
     };
 
-    public static StatusKind DeploymentTargetKind(PatchDeploymentTargetState state) => state switch
+    public static StatusKind DeploymentTargetKind(PatchDeploymentTargetState state, bool partlyInstalled = false) => state switch
     {
+        PatchDeploymentTargetState.Failed when partlyInstalled => StatusKind.Warning,
         PatchDeploymentTargetState.Succeeded => StatusKind.Ok,
         PatchDeploymentTargetState.Running => StatusKind.Active,
         PatchDeploymentTargetState.Failed => StatusKind.Error,

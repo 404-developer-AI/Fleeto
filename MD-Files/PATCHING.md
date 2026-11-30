@@ -366,6 +366,10 @@ job alone):
   engine `Fleeto` writes the deployment, its targets, the jobs and their signing requests in one transaction, like a script run on a
   selection; the admin notice above the threshold of Settings, Scripts applies. The history of a deployment shows the steps from the
   job and opens the job output (`jobs.view`). The endpoint list action on a selection does the same per client and engine.
+  The Deployments table shows only the state of the endpoint itself, never of the whole deployment: a round covers every endpoint of the
+  client and stays open until the last one ends (decided 2026-11-30). An endpoint whose installation failed but installed some of its
+  updates shows "Partly installed" (a warning), derived from the steps and never stored as a state; its message counts the updates
+  that failed ("4 of 22 updates could not be installed").
 - **Patch policies** (Settings, Templates): the engine is chosen first in the dialog ("Patched by Action1" or "Patched by Fleeto") and
   shown as a chip in the list; the dialog offers only the options of the engine (§6). Changing the engine of a linked policy is allowed
   (`patchpolicies.edit`): the configurations of its endpoints are signed again and, for a policy that leaves Action1, its automations are
