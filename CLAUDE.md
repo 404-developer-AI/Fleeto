@@ -592,6 +592,14 @@ customers never install Fleeto themselves.
   server, staged by update ring per policy (0.2.1). The server only distributes binaries; the agent
   installs one only if the release manifest signed with the Steaan release key lists its SHA-256, and
   never an older version.
+- **Agent updates that failed are tried again** (decided 2026-11-30, 0.9.0): only a binary that reports another version than its
+  manifest, or a new version that does not come up, counts as a defect of a release; a probe that cannot run is retried like a transient
+  failure. A user with Agent updates can roll the current release out again to endpoints (Summary tab, right-click menu): their
+  installers forget the earlier attempt and install it at once, also outside the update ring.
+- **Recover agent** (decided 2026-11-30, 0.9.0): a user with Recover agents (admins and technicians by default) restarts the Fleeto agent
+  or the Fleeto watchdog of a managed endpoint from the right-click menu, and the other service does it (stop, end a hung process, start,
+  wait until connected), as a signed job of type `RecoverAgent` or `RecoverWatchdog`, at most 3 per endpoint a minute. The watchdog
+  accepts that one job type and no other; the agent never recovers itself.
 
 ## Architecture in one paragraph
 

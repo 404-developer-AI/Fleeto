@@ -120,6 +120,12 @@ public sealed class RetentionService : WorkerLoop
           SELECT "Id" FROM "AgentUninstalls" WHERE "ExpiresAt" < @now OR "AcceptedAt" < @accepted LIMIT 5000)
         """;
 
+    // Roll-outs again of an agent release (0.9.0): the gateway offers one for a day; the audit log keeps who asked.
+    private const string DeleteAgentUpdateRetriesSql = """
+        DELETE FROM "AgentUpdateRetries" WHERE "Id" IN (
+          SELECT "Id" FROM "AgentUpdateRetries" WHERE "ValidUntil" < @cutoff LIMIT 5000)
+        """;
+
     private const string DeletePatchRequestsSql = """
         DELETE FROM "PatchRequests" WHERE "Id" IN (
           SELECT "Id" FROM "PatchRequests" WHERE "RequestedAt" < @cutoff LIMIT 5000)
@@ -318,6 +324,7 @@ public sealed class RetentionService : WorkerLoop
         deleted["AutomationTaskRuns"] = await DeleteInBatchesAsync(DeleteTaskRunsSql, () => [new NpgsqlParameter("cutoff", now - JobRetention)], cancellationToken);
         deleted["PatchDeployments"] = await DeleteInBatchesAsync(DeletePatchDeploymentsSql,
             () => [new NpgsqlParameter("cutoff", now - JobRetention)], cancellationToken);
+        deleted["AgentUpdateRetries"] = await DeleteInBatchesAsync(DeleteAgentUpdateRetriesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken);
         deleted["PatchRequests"] = await DeleteInBatchesAsync(DeletePatchRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken);
         deleted["AgentUninstalls"] = await DeleteInBatchesAsync(DeleteAgentUninstallsSql,
             () => [new NpgsqlParameter("now", now), new NpgsqlParameter("accepted", now - Fleeto.Core.Entities.AgentUninstallRules.KeptAfterAccepted)], cancellationToken);

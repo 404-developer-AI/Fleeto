@@ -272,3 +272,15 @@ func removeUnitFile(ctx context.Context, name string) error {
 	}
 	return nil
 }
+
+// Kill ends every process of a unit that does not stop (0.9.0, Recover agent) with SIGKILL and waits until it is stopped. systemd knows
+// the processes of the unit by its control group, so nothing outside the unit is hit.
+func Kill(ctx context.Context, name string) error {
+	if _, err := systemctl(ctx, "kill", "--signal=SIGKILL", unitName(name)); err != nil {
+		return err
+	}
+	return Systemd{}.wait(ctx, name, 30*time.Second, func(state State) (bool, error) {
+		// Restart=always may start it again at once: what counts is that the hung process is gone.
+		return state != StateStopping, nil
+	})
+}

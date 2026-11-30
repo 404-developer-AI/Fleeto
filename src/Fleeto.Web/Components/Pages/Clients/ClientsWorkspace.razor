@@ -14,6 +14,8 @@
 @inject EnrollmentService EnrollmentSvc
 @inject JobService JobSvc
 @inject MaintenanceService MaintenanceSvc
+@inject AgentRecoveryService RecoverySvc
+@inject AgentUpdateService AgentUpdates
 @inject IDialogService DialogService
 @inject LiveUpdates Live
 @inject IJSRuntime JS
@@ -461,6 +463,12 @@
                                                 Deploy updates on @Ui.Count(_selected.Count, "endpoint")
                                             </MudMenuItem>
                                         }
+                                        @if (Can(Permissions.AgentUpdatesManage))
+                                        {
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.Update" OnClick="@(() => RetryAgentUpdateAsync(_selected.ToList(), Ui.Count(_selected.Count, "endpoint")))">
+                                                Roll out agent update again to @Ui.Count(_selected.Count, "endpoint")
+                                            </MudMenuItem>
+                                        }
                                         <MudMenuItem Icon="@Icons.Material.Outlined.Deselect" OnClick="ClearSelection">Clear selection</MudMenuItem>
                                         <MudDivider />
                                     }
@@ -509,6 +517,14 @@
                                                 <MudMenuItem Icon="@Icons.Material.Outlined.SystemUpdateAlt" OnClick="@(() => DeployUpdatesAsync([row.Id], row.Hostname))">Deploy updates</MudMenuItem>
                                             }
                                             @MaintenanceMenuItems(MaintenanceTarget.Endpoint, row.Id, row.Hostname, false, row.OwnMaintenanceActive ? row.OwnMaintenance : null)
+                                            @if (Can(Permissions.EndpointsRecover))
+                                            {
+                                                <MudMenuItem Icon="@Icons.Material.Outlined.RestartAlt" OnClick="@(() => RecoverAgentAsync(row))">Recover agent</MudMenuItem>
+                                            }
+                                        }
+                                        @if (Can(Permissions.AgentUpdatesManage) && AgentUpdateService.Behind(_releaseVersion, row.AgentVersion, string.Empty))
+                                        {
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.Update" OnClick="@(() => RetryAgentUpdateAsync([row.Id], row.Hostname))">Roll out agent update again</MudMenuItem>
                                         }
                                         @if (Can(Permissions.AccessView))
                                         {
@@ -787,6 +803,11 @@
     {
         await LoadAsync(async caller =>
         {
+            if (caller.Has(Permissions.AgentUpdatesManage))
+            {
+                _releaseVersion = await AgentUpdates.GetCurrentVersionAsync(caller);
+            }
+
             _tagOptions = await TagSvc.ListVisibleAsync(caller);
             _tagFilter.IntersectWith(_tagOptions.Select(t => t.Id));
             _tree = await ClientSvc.ListTreeAsync(caller, _clientSearch, _tagFilter);
@@ -976,6 +997,70 @@
 
     private void ClearSelection() => _selected.Clear();
 
+    /// <summary>The current agent release, for "Roll out agent update again" (0.9.0); read only for a user who may do that.</summary>
+    private string? _releaseVersion;
+
+    /// <summary>
+    /// Recover agent (0.9.0): asks which Fleeto service to restart, offering only what the other service can do now, and starts the job.
+    /// </summary>
+    private async Task RecoverAgentAsync(EndpointRow row)
+    {
+        if ((await RunForValueAsync(caller => RecoverySvc.GetOptionsAsync(caller, row.Id), null))?.Value is not { } options)
+        {
+            return;
+        }
+
+        var dialog = await DialogService.ShowAsync<RecoverAgentDialog>(null, new DialogParameters<RecoverAgentDialog> { { d => d.Options, options } },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (await dialog.Result is not { Canceled: false, Data: AgentComponent component })
+        {
+            return;
+        }
+
+        await RunAsync(caller => RecoverySvc.RecoverAsync(caller, row.Id, component),
+            component == AgentComponent.Agent
+                ? $"Asked the watchdog of {row.Hostname} to restart the agent. The steps and the outcome appear on the Jobs tab."
+                : $"Asked the agent of {row.Hostname} to restart the watchdog. The steps and the outcome appear on the Jobs tab.");
+        if (SelectedEndpointId == row.Id && _detail is not null)
+        {
+            await _detail.RefreshAsync();
+        }
+    }
+
+    /// <summary>
+    /// Rolls the current agent release out again (0.9.0) to one endpoint or a selection: also outside the update ring, and also where it was
+    /// rolled back or failed before.
+    /// </summary>
+    private async Task RetryAgentUpdateAsync(IReadOnlyList<Guid> endpointIds, string label)
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, "Roll out the agent update again" },
+            {
+                d => d.Message,
+                $"Offers agent release {_releaseVersion ?? "of this instance"} again to {label}, at once and also where the update ring would wait. " +
+                "An earlier attempt that failed or was rolled back on the endpoint is forgotten, so the agent and the watchdog try it again. " +
+                "Endpoints that run the release already are left alone. An endpoint that is offline picks it up when it connects within a day."
+            },
+            { d => d.ConfirmText, "Roll out again" },
+            { d => d.ConfirmColor, Color.Primary }
+        };
+        var confirm = await DialogService.ShowAsync<ConfirmDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if ((await confirm.Result)!.Canceled)
+        {
+            return;
+        }
+
+        if ((await RunForValueAsync(caller => AgentUpdates.RetryAsync(caller, endpointIds), null))?.Value is { } count)
+        {
+            Snackbar.Add($"Rolled the agent update out again to {Ui.Count(count, "endpoint")}. The Summary tab shows how it goes.", Severity.Info);
+            if (endpointIds.Count > 1)
+            {
+                ClearSelection();
+            }
+        }
+    }
+
     private void OnRowClick(TableRowClickEventArgs<EndpointRow> args)
     {
         if (args.Item is { } row)
@@ -996,13 +1081,13 @@
     private static readonly IReadOnlyDictionary<string, object> NoRowMenu = new Dictionary<string, object>();
 
     /// <summary>Endpoints can be selected for what runs on a selection: a script or a deployment of updates (0.6.0).</summary>
-    private bool CanSelect => Can(Permissions.ScriptsRun) || Can(Permissions.PatchesDeploy);
+    private bool CanSelect => Can(Permissions.ScriptsRun) || Can(Permissions.PatchesDeploy) || Can(Permissions.AgentUpdatesManage);
 
     /// <summary>The roles of the user allow at least one action of the endpoint menu (0.6.0).</summary>
     private bool HasRowMenu => CanSelect || Can(Permissions.EndpointsEdit) || Can(Permissions.EndpointsMove) || Can(Permissions.LinksEdit) ||
                                Can(Permissions.EndpointsTier) || Can(Permissions.RemoteControl) || Can(Permissions.RemoteBackground) ||
                                Can(Permissions.MaintenanceManage) || Can(Permissions.AccessView) || Can(Permissions.EndpointsEnroll) ||
-                               Can(Permissions.EndpointsRevoke) || Can(Permissions.EndpointsDelete);
+                               Can(Permissions.EndpointsRevoke) || Can(Permissions.EndpointsDelete) || Can(Permissions.EndpointsRecover);
 
     // MudTd suppresses the browser's context menu only when an oncontextmenu handler is present, so a user without actions keeps it.
     private IReadOnlyDictionary<string, object> RowMenu(EndpointRow row) => HasRowMenu

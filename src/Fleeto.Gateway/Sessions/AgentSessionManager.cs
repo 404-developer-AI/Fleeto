@@ -39,6 +39,9 @@ public sealed partial class AgentSessionManager : BackgroundService
 
     private readonly ConcurrentDictionary<Guid, AgentSession> _sessions = new();
     private readonly ConcurrentDictionary<Guid, AgentSession> _watchdogs = new();
+
+    /// <summary>The valid retries of agent updates per endpoint (0.9.0), read from the database.</summary>
+    private readonly ConcurrentDictionary<Guid, UpdateRetry> _updateRetries = new();
     private readonly SemaphoreSlim[] _stripes = Enumerable.Range(0, StripeCount).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
     private readonly GatewayStore _store;
     private readonly INotificationBus _bus;
@@ -83,6 +86,7 @@ public sealed partial class AgentSessionManager : BackgroundService
         _subscriptions.Add(_bus.Subscribe(NotificationChannels.PatchScanRequests, OnPatchScanRequestAsync));
         _subscriptions.Add(_bus.Subscribe(NotificationChannels.InventoryRequests, OnInventoryRequestAsync));
         _subscriptions.Add(_bus.Subscribe(NotificationChannels.Jobs, OnJobsAsync));
+        _subscriptions.Add(_bus.Subscribe(NotificationChannels.AgentUpdateRetries, OnUpdateRetriesAsync));
     }
 
     /// <summary>True once the startup reset of online state has succeeded; sessions are refused before that.</summary>
@@ -762,21 +766,35 @@ public sealed partial class AgentSessionManager : BackgroundService
     {
         if (payload == NotificationBusEvents.Resync)
         {
-            await DeliverJobsAsync(_sessions.Keys.ToArray(), cancellationToken);
+            await DeliverJobsAsync(JobEndpoints(), cancellationToken);
         }
-        else if (Guid.TryParse(payload, out var endpointId) && _sessions.ContainsKey(endpointId))
+        else if (Guid.TryParse(payload, out var endpointId) && (_sessions.ContainsKey(endpointId) || _watchdogs.ContainsKey(endpointId)))
         {
             await DeliverJobsAsync([endpointId], cancellationToken);
         }
     }
 
+    /// <summary>Every endpoint with a live agent or watchdog session: the services jobs go to.</summary>
+    private Guid[] JobEndpoints() => _sessions.Keys.Union(_watchdogs.Keys).ToArray();
+
     /// <summary>
-    /// Delivers queued, valid jobs to live managed agents, again after every reconnect (the agent runs a job id once). Tier
-    /// enforcement, layer 3: never to an endpoint whose stored tier is agent-only; such jobs expire.
+    /// The sessions a job goes to (0.9.0): a recovery of the agent over the watchdog session, the only job a watchdog gets; every other
+    /// job over the agent session.
+    /// </summary>
+    private ConcurrentDictionary<Guid, AgentSession> JobTarget(string jobType) =>
+        jobType == nameof(Core.Entities.JobType.RecoverAgent) ? _watchdogs : _sessions;
+
+    private static bool TakesJobs(AgentSession? session) => session is { IsClosing: false, Tier: EndpointTier.Managed };
+
+    /// <summary>
+    /// Delivers queued, valid jobs to live managed agents, again after every reconnect (the agent runs a job id once), and a recovery of
+    /// the agent to the watchdog (0.9.0). Tier enforcement, layer 3: never to an endpoint whose stored tier is agent-only; such jobs expire.
     /// </summary>
     internal async Task DeliverJobsAsync(Guid[] endpointIds, CancellationToken cancellationToken)
     {
-        var live = endpointIds.Where(id => _sessions.TryGetValue(id, out var s) && !s.IsClosing && s.Tier == EndpointTier.Managed).ToArray();
+        var live = endpointIds
+            .Where(id => (_sessions.TryGetValue(id, out var s) && TakesJobs(s)) || (_watchdogs.TryGetValue(id, out var w) && TakesJobs(w)))
+            .ToArray();
         if (live.Length == 0)
         {
             return;
@@ -785,8 +803,7 @@ public sealed partial class AgentSessionManager : BackgroundService
         var now = _time.GetUtcNow().UtcDateTime;
         foreach (var job in await _store.ReadDeliverableJobsAsync(live, now, cancellationToken))
         {
-            if (!_sessions.TryGetValue(job.EndpointId, out var session) || session.IsClosing || session.Tier != EndpointTier.Managed ||
-                !session.TryMarkJobSent(job.Id))
+            if (!JobTarget(job.Type).TryGetValue(job.EndpointId, out var session) || !TakesJobs(session) || !session.TryMarkJobSent(job.Id))
             {
                 continue;
             }
@@ -819,7 +836,8 @@ public sealed partial class AgentSessionManager : BackgroundService
             return;
         }
 
-        if (await StoreJobMessageAsync(session, () => _store.JobStartedAsync(jobId, session.EndpointId, _time.GetUtcNow().UtcDateTime, started.RunAsAccount, cancellationToken)) is { } update)
+        if (await StoreJobMessageAsync(session, () => _store.JobStartedAsync(jobId, session.EndpointId, _time.GetUtcNow().UtcDateTime, started.RunAsAccount,
+                cancellationToken, session.IsWatchdog)) is { } update)
         {
             session.Send(new ServerMessage { JobAck = new JobAck { JobId = started.JobId, Kind = JobAckKind.Started } });
             if (update == JobUpdate.Changed)
@@ -843,7 +861,7 @@ public sealed partial class AgentSessionManager : BackgroundService
         }
 
         if (await StoreJobMessageAsync(session, () => _store.StoreJobOutputAsync(jobId, session.EndpointId, output.Stream, output.Sequence,
-                output.Data.ToByteArray(), _time.GetUtcNow().UtcDateTime, cancellationToken)) is { } update)
+                output.Data.ToByteArray(), _time.GetUtcNow().UtcDateTime, cancellationToken, session.IsWatchdog)) is { } update)
         {
             session.Send(new ServerMessage
             {
@@ -864,7 +882,7 @@ public sealed partial class AgentSessionManager : BackgroundService
         }
 
         if (await StoreJobMessageAsync(session, () => _store.CompleteJobAsync(jobId, session.EndpointId, completion, _time.GetUtcNow().UtcDateTime,
-                cancellationToken)) is { } update)
+                cancellationToken, session.IsWatchdog)) is { } update)
         {
             session.Send(new ServerMessage { JobAck = new JobAck { JobId = completion.JobId, Kind = JobAckKind.Completion } });
             if (update == JobUpdate.Changed)
@@ -995,6 +1013,14 @@ public sealed partial class AgentSessionManager : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await ResetOnlineStateAsync(stoppingToken);
+        try
+        {
+            await RefreshUpdateRetriesAsync(stoppingToken);
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        {
+            _logger.LogWarning(ex, "Could not read the retries of agent updates; reading them again in {Interval}", CatchUpInterval);
+        }
 
         var lastCatchUp = _time.GetUtcNow();
         while (!stoppingToken.IsCancellationRequested)
@@ -1016,12 +1042,13 @@ public sealed partial class AgentSessionManager : BackgroundService
                 try
                 {
                     await RefreshTiersAsync(stoppingToken);
+                    await RefreshUpdateRetriesAsync(stoppingToken);
                     EvaluateOffers();
                     await CatchUpConfigsAsync(stoppingToken);
                     await DeliverRunRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
                     await DeliverStorageScanRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
                     await DeliverPatchScanRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
-                    await DeliverJobsAsync(_sessions.Keys.ToArray(), stoppingToken);
+                    await DeliverJobsAsync(JobEndpoints(), stoppingToken);
                 }
                 catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
                 {

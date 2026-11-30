@@ -94,7 +94,7 @@ public sealed class AgentSession : IDisposable
     }
 
     /// <summary>Release version and permission of the last UpdateOffer sent on this connection; null before the first.</summary>
-    internal (string Version, bool Allowed)? LastOffer { get; set; }
+    internal (string Version, bool Allowed, string RetryId)? LastOffer { get; set; }
 
     /// <summary>The peer status last stored for this connection, so an unchanged heartbeat writes nothing.</summary>
     internal string? LastPeerStatus { get; set; }

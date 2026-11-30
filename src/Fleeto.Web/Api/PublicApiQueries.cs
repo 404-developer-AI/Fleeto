@@ -539,14 +539,7 @@ public sealed class PublicApiQueries
             j.StartedAt, j.CompletedAt, j.OutputState, j.OutputTruncated, j.ReceivedOutputBytes));
 
     private static ApiJob ToApi(JobRow j) =>
-        new(j.Id, j.BatchId, j.ClientId, j.EndpointId, j.Type switch
-            {
-                JobType.Script => "script",
-                JobType.Action1Agent => "action1_agent_install",
-                JobType.Action1AgentRemoval => "action1_agent_removal",
-                JobType.Restart => "restart",
-                _ => throw Unmapped(j.Type)
-            },
+        new(j.Id, j.BatchId, j.ClientId, j.EndpointId, ApiJobType(j.Type),
             new ApiJobScript(j.ScriptId, j.ScriptVersionId, j.ScriptName, j.ScriptVersionNumber, Map(j.Language), j.ScriptSha256), Map(j.RunAs),
             j.RunAsAccount, j.RunAsChosenAccount, Map(j.State), j.Result is { } result ? Map(result) : null, j.ExitCode,
             j.ExitStatus is { } exitStatus ? Map(exitStatus) : null, j.Problem, j.InitiatedByName, Utc(j.CreatedAt), Utc(j.ValidUntil),
@@ -837,6 +830,19 @@ public sealed class PublicApiQueries
         TaskStepKind.Script => ApiTaskStepKind.Script,
         TaskStepKind.Restart => ApiTaskStepKind.Restart,
         _ => throw Unmapped(value)
+    };
+
+    /// <summary>The public API value of a job type; every type has one, which a test checks.</summary>
+    internal static string ApiJobType(JobType type) => type switch
+    {
+        JobType.Script => "script",
+        JobType.Action1Agent => "action1_agent_install",
+        JobType.Action1AgentRemoval => "action1_agent_removal",
+        JobType.Restart => "restart",
+        JobType.PatchInstall => "patch_install",
+        JobType.RecoverAgent => "recover_agent",
+        JobType.RecoverWatchdog => "recover_watchdog",
+        _ => throw Unmapped(type)
     };
 
     private static ArgumentOutOfRangeException Unmapped<T>(T value) where T : struct, Enum =>

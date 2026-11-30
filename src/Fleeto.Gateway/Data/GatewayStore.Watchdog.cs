@@ -17,9 +17,32 @@ public sealed record SessionFacts(EndpointTier Tier, UpdateRing Ring);
 /// <summary>The release row the gateway offers, with the controls an admin sets in web.</summary>
 public sealed record ReleaseControl(string Version, DateTime InstalledAt, DateTime? PausedAt, DateTime? ReleasedToAllAt, bool Installed);
 
+/// <summary>A user rolled the agent release <paramref name="Version"/> out again to an endpoint (0.9.0); <paramref name="Id"/> goes in the offer.</summary>
+public sealed record UpdateRetry(Guid Id, string Version);
+
 /// <summary>Watchdog sessions, update rings, component states and agent releases (0.2.1).</summary>
 public sealed partial class GatewayStore
 {
+    /// <summary>The newest retry of an agent update per endpoint that is still valid (0.9.0).</summary>
+    public async Task<Dictionary<Guid, UpdateRetry>> ReadUpdateRetriesAsync(DateTime now, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand("""
+            SELECT DISTINCT ON ("EndpointId") "EndpointId", "Id", "Version" FROM "AgentUpdateRetries"
+            WHERE "ValidUntil" > $1
+            ORDER BY "EndpointId", "RequestedAt" DESC
+            LIMIT 10000
+            """);
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+        var retries = new Dictionary<Guid, UpdateRetry>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            retries[reader.GetGuid(0)] = new UpdateRetry(reader.GetGuid(1), reader.GetString(2));
+        }
+
+        return retries;
+    }
+
     /// <summary>The ring of the endpoint's effective policy (EffectivePolicyRules). Aliases: <c>e</c> = "Endpoints".</summary>
     internal const string EffectiveRingSql = """
         COALESCE((SELECT rp."UpdateRing" FROM "Policies" rp WHERE rp."Id" =

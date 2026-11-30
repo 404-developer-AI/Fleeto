@@ -121,6 +121,7 @@ AuditEntry (append-only)
 | `Maintenance` (on Client, Site, Endpoint) | `MaintenanceStartedAt?`, `MaintenanceEndsAt?`, `MaintenanceStartedByUserId?`, `MaintenanceStartedByName?`, `MaintenanceReason?` | Maintenance mode (0.2.0), stored as nullable columns on each of the three tables; the history of its periods is `MaintenanceRecord` (0.6.0). Active while `MaintenanceStartedAt` is set and not in the future and `MaintenanceEndsAt` is null or in the future; ending by hand clears the columns, an end time that passes is left in place and every query compares with the current time. The reason is free text and personal data may appear in it: it is never copied into the audit log. See *Maintenance mode* in §4. |
 | **AgentCertificate** | `Id`, `ClientId`, `EndpointId`, `Role` (`agent`/`watchdog`), `Fingerprint`, `IssuedAt`, `ExpiresAt`, `RevokedAt?`, `RevokedBy?`, `RevokedReason?` | One row per issued certificate, renewals included. The gateway refuses every certificate with `RevokedAt` set. `Role` (0.2.1) decides which session the certificate may open; a renewal keeps it. |
 | **EndpointComponentState** | `EndpointId`, `Component` (`agent`/`watchdog`), `ClientId`, `InstalledVersion`, `ServiceState`, `ServiceDetail`, `ServiceStateAt?`, `UpdateVersion`, `UpdateState?`, `UpdateDetail`, `UpdateAt?`, `WaitVersion?`, `WaitReason?`, `WaitUntil?`, `WaitAt?` | Per endpoint and component (0.2.1): the service state its peer reports and the latest update report (`downloading`, `installing`, `installed`, `failed`, `rolled_back`). From 0.2.2 also the offered release the installer holds back and why (`UpdateRing`, `NextAttempt`, `RandomDelay`, `InstallerUpdate`, `RolledBack`), cleared by the next update report that is not a wait. Written by the gateway, deleted with the endpoint. |
+| **AgentUpdateRetry** | `Id`, `ClientId`, `EndpointId`, `Version`, `RequestedByUserId`, `RequestedByName`, `RequestedAt`, `ValidUntil` | A user rolled the current agent release out again to an endpoint (0.9.0, §4 Roll an agent update out again). Written by web, read by the gateway, which sends `Id` with the offer of that release until `ValidUntil` (at most a day, check constraint). Deleted with the endpoint, and by the workers 30 days after it expired. |
 | **Policy** | `Id`, `ClientId?`, `Name`, settings, `UpdateRing` (`preview`/`standard`/`delayed`, default `standard`), `MaxOutputBytes` (1-200 MiB, default 50 MiB, check constraint), `MaintenanceWindowsJson`, remote session settings (0.3.0): `RemoteConsentRequired` (default off), `RemoteConsentTimeoutSeconds` (10-300, default 30), `RemoteBannerVisible` (default on), `RemoteClipboardEnabled` (default on), `RemoteIdleTimeoutMinutes` (5-480, default 30), `RemoteMaxFileBytes` (1 MiB-10 GiB, default 10 GiB), `RemoteConsentTitle?`, `RemoteConsentMessage?`, `RemoteConsentAllowLabel?`, `RemoteConsentDenyLabel?` (0.8.0: the texts of the consent prompt, 60, 400 and 20 characters, null is the default), `StorageScanIntervalHours` (0.6.0: 0, 6, 12, 24, 72 or 168, default 24, check constraint) | Agent behaviour: intervals, patch behaviour, update ring (0.2.1, §4 Agent update), script permissions and **script approval required**, the job output cap (0.2.1, §4 Job), remote session rules (0.3.0; consent and banner apply to remote control on workstations only, the clipboard to remote control on every endpoint; the signer puts what applies into the session token), maintenance windows. `ClientId` null = global. |
 | **ClientPolicy**, **SitePolicy**, **EndpointPolicy** | `ClientId` / `SiteId` (key with `AppliesTo`: `All`, `Server` or `Workstation`) / `EndpointId` (key), `ClientId`, `PolicyId`, `Source` (`Manual`/`ClientTemplate`, not on the endpoint), `CreatedAt` | The policy of a client, site or endpoint (client and endpoint level from 0.6.0). A client or site holds one for every endpoint (`All`) or one per class; an endpoint one. The most specific one that is for the endpoint's class applies, else the default policy. Global or same-client policies only (constraint triggers). |
 | **PatchPolicy** | `Id`, `ClientId?`, `Name`, `Description?`, `Engine` (`Action1`, `Fleeto`; 0.9.0, default `Action1`), `AppliesTo` (`All`, `Server`, `Workstation`), `Enabled`, `ScheduleKind` (`Weekly`, `MonthlyDay`, `MonthlyWeekday`), `WeekDays`, `MonthDay` (1-31), `MonthWeek` (1-4), `MonthWeekday`, `StartMinute` (0-1439), `EndpointLocalTime`, `Scope` (`All`/`Filtered`), `UpdateSources[]`, `UpdateTypes[]`, `Severities[]`, `ExcludedNames[]`, `ExcludedVendors[]`, `RequireApproval`, `InstallDelayDays` (0-90), `AutoReboot`, `RebootMessage`, `RebootMessageText?`, `RebootTimeoutMinutes` (1-1440), `RetryHours` (1-168), `AutoInstallAgent`, `TurnOffWindowsUpdate` (0.7.0), `LinuxSecurityOnly`, `IncludeDrivers`, `MicrosoftUpdate` (default on), `TurnOffDistributionUpdates`, `InstallTimeoutMinutes` (30-1440, default 240), `RandomDelayMinutes` (0-720, default 30) (0.9.0, engine `Fleeto`), `RebootMaxPostponeMinutes` (0-1440, with `RebootTimeoutMinutes` at most 1440), `RebootTitle?` (60), `RebootPostponeLabel?`, `RebootNowLabel?` (20) (0.9.0, `PATCHING.md` §17, engine `Fleeto` only), `CopiedFromId?` | When and how the patch management product installs updates (0.6.0), handed to Action1 as a scheduled automation per client (§4, Patch policies). Every option is one the Action1 API offers; the allowed filter values are Action1's own (`PatchPolicyRules`). The exception is `TurnOffWindowsUpdate`, which the Fleeto agent carries out itself (§4, Automatic Windows Update off). `Engine` (0.9.0, `PATCHING.md` §2) says who installs: only a policy of engine `Action1` becomes an automation; which engine an endpoint can have at all is `PatchEngineRules` (C#, SQL and EF Core, kept equal by a test), so one endpoint is never patched by both. A policy of engine `Fleeto` (0.9.0 step 4) runs in rounds the workers write (§4, Patching by Fleeto); it refuses the options only Action1 has (sources, vendors, approval, its agent, feature updates) and has options of its own. `ClientId` null = global, immutable (trigger). Check constraints on every range. |
@@ -415,7 +416,10 @@ Three kinds of tables:
   - **Sessions.** The gateway keeps one agent session and one watchdog session per endpoint (the role comes from the
     allow list in the database, never from the agent), so both are connected without triggering the duplicate identity
     rule. A watchdog session only sends heartbeats, update reports and renewals, and from 0.3.0 receives remote background
-    offers; it never receives configurations, jobs or requests, and a watchdog certificate cannot recover an expired certificate.
+    offers; it never receives configurations or requests, and no job but a recovery of the agent (0.9.0, §4 Recover agent), and a
+    watchdog certificate cannot recover an expired certificate.
+  - **Recover agent (0.9.0).** A user restarts either service from the right-click menu and the other one does it, also for a service
+    that hangs while it still runs, which the supervision below leaves alone (§4 Recover agent).
   - **Supervision.** Every 30 seconds each service checks the other: a stopped service is started again with a backoff
     (30 seconds, doubling up to 10 minutes), a disabled service is left alone and reported, and supervision pauses while the
     binary is being replaced. The marker file `uninstalling` in the data directory stops both from restarting or installing
@@ -600,8 +604,11 @@ is strictly newer than the installed one, allowed, not rolled back before on thi
 waits a random 0 to 10 minutes per version, so a release does not reach every endpoint in the same second.
 → it downloads `GET /v1/releases/<version>/<file>` over mTLS (the gateway serves only files of the current manifest, at
 most 20 downloads at a time and 12 per endpoint per hour, answering 503 or 429 with `Retry-After`), checks size and
-SHA-256, and asks the staged binary for its version (`version --short`), which must equal the manifest version; a binary
-that does not is skipped for good. The probe opens the staged file without following a link, checks size and SHA-256 again
+SHA-256, and asks the staged binary for its version (`version --short`, at most 2 minutes since 0.9.0), which must equal the
+manifest version; a binary that reports another version, or no valid version, is skipped for good. A probe that cannot run or ends
+with an exit code (an antivirus holding the new file, a slow first start) says nothing about the release and is a transient
+failure (0.9.0, found on a Windows 11 endpoint that stayed on 0.9.0-alpha.11: the probe ran past its 20 seconds of then, Go ended
+it and reported "exit status 1", and the version was skipped for good); a timeout is named as one. The probe opens the staged file without following a link, checks size and SHA-256 again
 through that handle and holds it, shared for reading only, while the binary runs, so the file that runs is the file that was
 checked (0.9.0). The watchdog binary the agent installs is checked against the manifest again in the program folder before it
 is put in place.
@@ -634,6 +641,33 @@ or a version that was rolled back before. The same moment it reports `UpdateStat
 seconds until the wait ends (also for the random delay); the gateway stamps the end on its own clock and stores the wait next
 to the last result. The endpoint detail states the wait, for the ring with the ring of the site and the day it reaches the
 current release (or that the release is paused), and hides it once the component runs that release.
+
+**Roll an agent update out again (0.9.0).** A user with Agent updates (an administration permission) rolls the current release out
+again to one endpoint or a selection, managed or agent-only: from "Roll out again" next to an update that failed or was rolled back
+on the Summary tab, or from the right-click menu → web refuses a paused release, skips endpoints that run it, writes an
+`AgentUpdateRetry` per endpoint (valid one day), audits `agent_release.retried` per endpoint and notifies
+`fleeto_agent_update_retries` → the gateway keeps the valid retries of every endpoint in memory (read again on the notification and
+every 5 minutes) and sends the offer of the release again with `retry_id` → each installer acts on a retry id once
+(`update-state.json`): it forgets that this version was rolled back and the wait for its next attempt, and installs it without the
+random delay and also when `update_allowed` is false, until it is installed or rolled back again. Everything else is unchanged: the
+manifest is verified, the version must be newer than the installed one, and the probe and health checks run. Accepted: the offer is
+not signed by the instance, so a compromised gateway could send a retry id; that already holds for `update_allowed`, and either way
+only a binary of the Steaan-signed manifest installs.
+
+**Recover agent (0.9.0).** A user with Recover agents restarts the agent or the watchdog of a managed endpoint from the right-click
+menu → web offers a service only while the other service is online and runs 0.9.0-alpha.14 or newer, and writes a job of type
+`RecoverAgent` or `RecoverWatchdog` (valid 10 minutes, at most 3 recoveries per endpoint a minute, one on its way per service) →
+fleeto-signer checks the permission, the groups, the managed tier, the version of the service that runs it, the validity and the
+rate again, and signs a payload with nothing but the type (`RecoverJob` is empty) → the gateway delivers `RecoverAgent` over the
+watchdog session and every other job over the agent session, and stores the job messages of a watchdog only for `RecoverAgent` and
+those of an agent only for the other types → the agent refuses `RecoverAgent`; the watchdog runs a spool of its own
+(`jobs.Manager` with only that type) that verifies the job like the agent does (signature, instance, endpoint, validity, the managed
+configuration the agent applied), runs a job id once and resends its messages until acknowledged → the service refuses while either
+service replaces a binary or Fleeto is being uninstalled, and for a service an administrator disabled; otherwise it pauses its
+supervision of the other service, stops it (30 seconds), ends its process when it does not stop (Windows: the process the service
+manager names, only when its image is the binary of the service; Linux: `systemctl kill --signal=SIGKILL`), starts it and waits up
+to 2 minutes until `health.json` reports a connection made after the start. Each step is a line of the job output; a failure ends
+with exit code 1. A recovery never waits for a job slot.
 
 **Switching an endpoint to managed.** Technician switches the tier from the right-click menu of
 the endpoint list, for one endpoint or in bulk → web checks the license pool (`ManagedEndpointCount` minus endpoints already managed)

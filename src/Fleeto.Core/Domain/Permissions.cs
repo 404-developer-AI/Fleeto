@@ -56,6 +56,7 @@ public static class Permissions
     public const string EndpointsRevoke = "endpoints.revoke";
     public const string EndpointsDelete = "endpoints.delete";
     public const string EndpointsRestart = "endpoints.restart";
+    public const string EndpointsRecover = "endpoints.recover";
 
     public const string ChecksView = "checks.view";
     public const string ChecksEdit = "checks.edit";
@@ -155,6 +156,8 @@ public static class Permissions
         new(EndpointsDelete, EndpointsGroup, "Delete endpoints", "Delete an endpoint, optionally uninstalling its agent.", [ClientsView]),
         new(EndpointsRestart, EndpointsGroup, "Restart endpoints",
             "Save a task with a restart step, and run such a task now. The endpoint restarts when the step's turn comes.", [ClientsView]),
+        new(EndpointsRecover, EndpointsGroup, "Recover agents",
+            "Restart the Fleeto agent or the Fleeto watchdog of a managed endpoint; the other service does it.", [ClientsView]),
 
         new(ChecksView, EndpointTabsGroup, "View checks", "The Checks tab and the history of a check.", [ClientsView]),
         new(ChecksEdit, EndpointTabsGroup, "Edit checks of an endpoint",
@@ -297,7 +300,7 @@ public static class BuiltInRoles
         Permissions.ClientsCreate, Permissions.ClientsEdit, Permissions.ClientsDelete, Permissions.ClientsTags,
         Permissions.SitesCreate, Permissions.SitesEdit, Permissions.SitesDelete, Permissions.LinksEdit, Permissions.MaintenanceManage,
         Permissions.EndpointsEnroll, Permissions.EndpointsEdit, Permissions.EndpointsMove, Permissions.EndpointsTier,
-        Permissions.EndpointsRevoke, Permissions.EndpointsDelete, Permissions.EndpointsRestart,
+        Permissions.EndpointsRevoke, Permissions.EndpointsDelete, Permissions.EndpointsRestart, Permissions.EndpointsRecover,
         Permissions.ChecksEdit, Permissions.ChecksRun, Permissions.NotesCreate, Permissions.JobsCancel,
         Permissions.PatchesSync, Permissions.PatchesDeploy, Permissions.Action1AgentInstall, Permissions.Action1AgentRemove,
         Permissions.StorageScan, Permissions.RemoteControl, Permissions.RemoteBackground, Permissions.RemoteProxmox,

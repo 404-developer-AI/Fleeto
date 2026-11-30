@@ -100,7 +100,19 @@ public enum JobType
     /// fleeto-signer composes the body from the deployment the job is bound to (<see cref="Job.PatchDeploymentId"/>), and the agent
     /// validates every name before it passes it to the tool.
     /// </summary>
-    PatchInstall
+    PatchInstall,
+
+    /// <summary>
+    /// Restarts the Fleeto agent of the endpoint (0.9.0, Recover agent). The watchdog runs it: the gateway delivers it over the watchdog
+    /// session only, and the watchdog accepts no other job. There is no script; the steps are fixed in the watchdog.
+    /// </summary>
+    RecoverAgent,
+
+    /// <summary>
+    /// Restarts the Fleeto watchdog of the endpoint (0.9.0, Recover agent). The agent runs it with steps fixed in the agent; there is no
+    /// script.
+    /// </summary>
+    RecoverWatchdog
 }
 
 public enum JobState

@@ -163,21 +163,35 @@ func ProbeStaged(ctx context.Context, path string, b release.Binary) (string, er
 	return ProbeVersion(ctx, path)
 }
 
+// ProbeTimeout is how long "<exe> version --short" may take. A slow endpoint whose antivirus scans a new binary on its first run needs
+// far more than the moment the command takes (0.9.0: 20 seconds were too little on a Windows 11 endpoint, which then never updated).
+var ProbeTimeout = 2 * time.Minute
+
+// ErrInvalidVersion means the binary ran and printed something that is not a version: a defect of the binary itself.
+var ErrInvalidVersion = errors.New("the binary reports an invalid version")
+
 // ProbeVersion runs "<exe> version --short" and returns the version the binary reports. A verified binary is run this way before it
-// replaces the installed one, so a release whose binary reports another version than its manifest is never installed.
+// replaces the installed one, so a release whose binary reports another version than its manifest is never installed. A binary that ran
+// and reported no valid version returns ErrInvalidVersion; any other error says that it could not run (a timeout is named as one).
 func ProbeVersion(ctx context.Context, exe string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "version", "--short")
 	var out limitedBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
+		// Go ends a process at the deadline and reports how it ended, on Windows "exit status 1": name the timeout instead.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("run %s version: it did not answer within %s (an antivirus scanning the new file can hold it)",
+				filepath.Base(exe), time.Since(started).Round(time.Second))
+		}
 		return "", fmt.Errorf("run %s version: %w", filepath.Base(exe), err)
 	}
 	version := strings.TrimSpace(out.String())
 	if _, ok := release.ParseVersion(version); !ok {
-		return "", fmt.Errorf("%s reports an invalid version %q", filepath.Base(exe), truncate(version, 60))
+		return "", fmt.Errorf("%w: %s printed %q", ErrInvalidVersion, filepath.Base(exe), truncate(version, 60))
 	}
 	return version, nil
 }

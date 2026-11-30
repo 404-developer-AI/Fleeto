@@ -12,6 +12,7 @@
 @inject VulnerabilityService VulnerabilitySvc
 @inject TaskService TaskSvc
 @inject MaintenanceService MaintenanceSvc
+@inject AgentUpdateService AgentUpdates
 @using System.Globalization
 @inject IDialogService DialogService
 @inject TimeProvider Clock
@@ -291,6 +292,50 @@
         }
     }
 
+    private bool _retrying;
+
+    /// <summary>
+    /// "Roll out again" next to an update that failed or was rolled back (0.9.0): for a user with Agent updates, while the endpoint is behind
+    /// the current release.
+    /// </summary>
+    private bool CanRetryUpdate(EndpointDetail e, AgentComponent component) =>
+        Can(Permissions.AgentUpdatesManage) && e.Source == EndpointSource.Agent &&
+        Component(e, component) is { } state &&
+        (state.UpdateState is ComponentUpdateState.Failed or ComponentUpdateState.RolledBack || state.WaitReason == ComponentUpdateWait.RolledBack) &&
+        AgentUpdateService.Behind(e.ReleaseVersion, e.AgentVersion, e.WatchdogVersion);
+
+    private async Task RetryUpdateAsync(EndpointDetail e)
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, $"Roll out the agent update again to {e.Hostname}" },
+            {
+                d => d.Message,
+                $"Offers agent release {e.ReleaseVersion} again to this endpoint, at once and also where the update ring would wait. " +
+                "The earlier attempt that failed or was rolled back is forgotten, so the agent and the watchdog try it again."
+            },
+            { d => d.ConfirmText, "Roll out again" },
+            { d => d.ConfirmColor, Color.Primary }
+        };
+        var confirm = await DialogService.ShowAsync<ConfirmDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if ((await confirm.Result)!.Canceled)
+        {
+            return;
+        }
+
+        _retrying = true;
+        try
+        {
+            await RunAsync(caller => AgentUpdates.RetryAsync(caller, [e.Id]),
+                "Rolled the agent update out again. This tab shows how it goes.");
+            await ReloadAsync();
+        }
+        finally
+        {
+            _retrying = false;
+        }
+    }
+
     /// <summary>Reloads the endpoint after its owner changed it (the endpoint menu of the clients workspace).</summary>
     public async Task RefreshAsync()
     {
@@ -474,6 +519,11 @@
                                                 @Ui.UpdateStateLabel(agentUpdate) @agentState.UpdateVersion <TimeText Value="agentState.UpdateAt" />@(string.IsNullOrEmpty(agentState.UpdateDetail) ? "" : $" · {agentState.UpdateDetail}")
                                             </div>
                                         }
+                                        @if (CanRetryUpdate(e, AgentComponent.Agent))
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Update"
+                                                       Disabled="_retrying" OnClick="@(() => RetryUpdateAsync(e))">Roll out again</MudButton>
+                                        }
                                         @if (Component(e, AgentComponent.Agent) is { } agentWaitState && Ui.UpdateWaitText(agentWaitState, e.AgentVersion, e, Clock.GetUtcNow().UtcDateTime, Time.Absolute) is { } agentWait)
                                         {
                                             <div class="muted" style="font-size:0.75rem">@agentWait</div>
@@ -516,6 +566,11 @@
                                                 <div class="muted" style="font-size:0.75rem">
                                                     @Ui.UpdateStateLabel(watchdogUpdate) @watchdogState.UpdateVersion <TimeText Value="watchdogState.UpdateAt" />@(string.IsNullOrEmpty(watchdogState.UpdateDetail) ? "" : $" · {watchdogState.UpdateDetail}")
                                                 </div>
+                                            }
+                                            @if (CanRetryUpdate(e, AgentComponent.Watchdog))
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Update"
+                                                           Disabled="_retrying" OnClick="@(() => RetryUpdateAsync(e))">Roll out again</MudButton>
                                             }
                                             @if (watchdogWait is not null)
                                             {

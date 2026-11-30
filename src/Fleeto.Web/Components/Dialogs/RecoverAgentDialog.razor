@@ -1,0 +1,55 @@
+@* Recover agent (0.9.0): which Fleeto service to restart. The other service does it, so a choice whose other service cannot is shown with
+   the reason and cannot be chosen. The result is the AgentComponent to restart. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Recover the agent of @Options.Hostname</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-3">
+            Restarts a Fleeto service that hangs or misbehaves. The other service does it: it stops the service, ends its process when it does
+            not stop, starts it and waits until it connected again. The steps and the outcome are on the Jobs tab.
+        </MudText>
+        <MudRadioGroup T="AgentComponent?" @bind-Value="_choice">
+            <MudRadio T="AgentComponent?" Value="@((AgentComponent?)AgentComponent.Agent)" Color="Color.Primary" Disabled="@(Options.AgentProblem is not null)">
+                Fleeto Agent, restarted by the watchdog
+            </MudRadio>
+            @if (Options.AgentProblem is { } agentProblem)
+            {
+                <MudText Typo="Typo.caption" Class="muted d-block ml-9 mb-2">@agentProblem</MudText>
+            }
+            <MudRadio T="AgentComponent?" Value="@((AgentComponent?)AgentComponent.Watchdog)" Color="Color.Primary" Disabled="@(Options.WatchdogProblem is not null)">
+                Fleeto Watchdog, restarted by the agent
+            </MudRadio>
+            @if (Options.WatchdogProblem is { } watchdogProblem)
+            {
+                <MudText Typo="Typo.caption" Class="muted d-block ml-9">@watchdogProblem</MudText>
+            }
+        </MudRadioGroup>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Confirm" Disabled="@(_choice is null)">Restart</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter, EditorRequired] public AgentRecoveryOptions Options { get; set; } = default!;
+
+    private AgentComponent? _choice;
+
+    protected override void OnInitialized() =>
+        _choice = Options.AgentProblem is null ? AgentComponent.Agent : Options.WatchdogProblem is null ? AgentComponent.Watchdog : null;
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Confirm()
+    {
+        if (_choice is { } choice)
+        {
+            MudDialog.Close(DialogResult.Ok(choice));
+        }
+    }
+}

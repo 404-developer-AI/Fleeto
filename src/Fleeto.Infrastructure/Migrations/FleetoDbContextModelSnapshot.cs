@@ -367,6 +367,51 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("AgentUninstalls");
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.AgentUpdateRetry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EndpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("RequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RequestedByName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid>("RequestedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ValidUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ValidUntil");
+
+                    b.HasIndex("EndpointId", "ClientId");
+
+                    b.HasIndex("EndpointId", "RequestedAt");
+
+                    b.ToTable("AgentUpdateRetries", t =>
+                        {
+                            t.HasCheckConstraint("CK_AgentUpdateRetries_Validity", "\"ValidUntil\" > \"RequestedAt\" AND \"ValidUntil\" <= \"RequestedAt\" + interval '1 day'");
+                        });
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.Alert", b =>
                 {
                     b.Property<Guid>("Id")
@@ -7902,6 +7947,16 @@ namespace Fleeto.Infrastructure.Migrations
                 });
 
             modelBuilder.Entity("Fleeto.Core.Entities.AgentCertificate", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Endpoint", null)
+                        .WithMany()
+                        .HasForeignKey("EndpointId", "ClientId")
+                        .HasPrincipalKey("Id", "ClientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.AgentUpdateRetry", b =>
                 {
                     b.HasOne("Fleeto.Core.Entities.Endpoint", null)
                         .WithMany()

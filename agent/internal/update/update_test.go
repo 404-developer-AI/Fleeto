@@ -31,6 +31,13 @@ import (
 // The test binary doubles as a release binary: run with FLEETO_PROBE_VERSION set and "version --short", it prints that version.
 func TestMain(m *testing.M) {
 	if v := os.Getenv("FLEETO_PROBE_VERSION"); v != "" && len(os.Args) >= 3 && os.Args[1] == "version" && os.Args[2] == "--short" {
+		// FLEETO_PROBE_FAIL makes the binary end with exit status 1 without output, FLEETO_PROBE_HANG makes it never answer.
+		if os.Getenv("FLEETO_PROBE_HANG") != "" {
+			time.Sleep(time.Hour)
+		}
+		if os.Getenv("FLEETO_PROBE_FAIL") != "" {
+			os.Exit(1)
+		}
 		fmt.Println(v)
 		os.Exit(0)
 	}
@@ -386,13 +393,13 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	})
 
 	// Not allowed by the ring: only the wait is reported.
-	u.Offer(manifest, signature, false)
+	u.Offer(manifest, signature, false, "")
 	u.Evaluate(context.Background())
 	if len(reports) != 1 || reports[0].State != agentv1.UpdateState_UPDATE_STATE_WAITING {
 		t.Fatalf("an update that the ring does not allow was started: %+v", reports)
 	}
 
-	u.Offer(manifest, signature, true)
+	u.Offer(manifest, signature, true, "")
 	u.Evaluate(context.Background())
 	if len(reports) == 0 || reports[len(reports)-1].State != agentv1.UpdateState_UPDATE_STATE_INSTALLED {
 		t.Fatalf("expected an installed report, got %+v", reports)
@@ -404,7 +411,7 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	// A signature from another key is ignored.
 	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
 	reports = nil
-	u.Offer(manifest, ed25519.Sign(otherPriv, manifest), true)
+	u.Offer(manifest, ed25519.Sign(otherPriv, manifest), true, "")
 	u.Evaluate(context.Background())
 	if len(reports) != 0 {
 		t.Fatal("an offer with an untrusted signature was acted on")
@@ -415,7 +422,7 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	_ = os.Remove(filepath.Join(healthDir, HealthFileName))
 	healthy = false
 	reports = nil
-	u.Offer(manifest, signature, true)
+	u.Offer(manifest, signature, true, "")
 	u.Evaluate(context.Background())
 	if len(reports) == 0 || reports[len(reports)-1].State != agentv1.UpdateState_UPDATE_STATE_ROLLED_BACK || readFile(t, exe) != "old binary" {
 		t.Fatalf("expected a rollback, got %+v", reports)
@@ -424,6 +431,28 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	u.Evaluate(context.Background())
 	if len(reports) != 1 || reports[0].WaitReason != agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_ROLLED_BACK {
 		t.Fatalf("a rolled back version was tried again: %+v", reports)
+	}
+
+	// A user rolls the release out again (0.9.0): installed at once, also where the ring does not allow it yet.
+	const retryID = "4b1f0f5e-8c7a-4d0e-9a51-2a3f6f0d7c11"
+	healthy = true
+	reports = nil
+	u.Offer(manifest, signature, false, retryID)
+	u.Evaluate(context.Background())
+	if len(reports) == 0 || reports[len(reports)-1].State != agentv1.UpdateState_UPDATE_STATE_INSTALLED || readFile(t, exe) != string(binary) {
+		t.Fatalf("a release rolled out again was not installed: %+v", reports)
+	}
+	// The same retry id is handled once: after another rollback it does not bring the version back.
+	writeFile(t, exe, "old binary")
+	_ = os.Remove(filepath.Join(healthDir, HealthFileName))
+	healthy = false
+	u.Offer(manifest, signature, true, "")
+	u.Evaluate(context.Background())
+	reports = nil
+	u.Offer(manifest, signature, false, retryID)
+	u.Evaluate(context.Background())
+	if len(reports) != 1 || reports[0].WaitReason != agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_ROLLED_BACK {
+		t.Fatalf("a retry id was handled twice: %+v", reports)
 	}
 	reports = nil
 
@@ -437,7 +466,7 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 		Report:           func(s Status) { reports = append(reports, s) },
 		InstalledVersion: func(context.Context) (string, error) { return "0.2.2", nil },
 	})
-	u2.Offer(manifest, signature, true)
+	u2.Offer(manifest, signature, true, "")
 	u2.Evaluate(context.Background())
 	if len(reports) != 0 {
 		t.Fatal("the installed version was reinstalled")
@@ -481,7 +510,7 @@ func TestUpdaterLogsOnceWhyAnOfferedReleaseWaits(t *testing.T) {
 		}
 	}
 
-	u.Offer(manifest, signature, false)
+	u.Offer(manifest, signature, false, "")
 	u.Evaluate(context.Background())
 	u.Evaluate(context.Background())
 	if count("waiting for the update ring") != 1 {
@@ -490,7 +519,7 @@ func TestUpdaterLogsOnceWhyAnOfferedReleaseWaits(t *testing.T) {
 	expect(agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_UPDATE_RING, 0)
 
 	u.memory.RetryAt("agent", now.Add(time.Hour))
-	u.Offer(manifest, signature, true)
+	u.Offer(manifest, signature, true, "")
 	u.Evaluate(context.Background())
 	u.Evaluate(context.Background())
 	if count("waiting for the next attempt") != 1 || count("nextAttempt=2026-09-16T13:00:00Z") != 1 {
@@ -636,7 +665,7 @@ func TestUpdaterRetriesATransientFailureSoonWithBackoff(t *testing.T) {
 		// Long enough that the wake-ups of the failures never fire during the test.
 		TransientRetry: 10 * time.Minute, RetryAfter: time.Hour,
 	})
-	u.Offer(manifest, ed25519.Sign(priv, manifest), true)
+	u.Offer(manifest, ed25519.Sign(priv, manifest), true, "")
 
 	// Each transient failure in a row waits between half and all of 10, 20, 40 minutes, then at most the hour.
 	for i, ceiling := range []time.Duration{10 * time.Minute, 20 * time.Minute, 40 * time.Minute, time.Hour, time.Hour} {
@@ -828,5 +857,72 @@ func TestNeitherServiceReplacesTheOtherWhileTheOthersReplacementRuns(t *testing.
 	agentSide.install(context.Background(), discard(), &release.Manifest{Version: "0.9.0"}, release.Binary{File: "fleeto-watchdog.exe"}, "0.8.0", false)
 	if controller.stops != 0 {
 		t.Fatal("the watchdog was stopped while it replaced the agent")
+	}
+}
+
+// A binary that cannot be run to read its version (0.9.0: an antivirus holding it, a slow first start) is not a defect of the release: the
+// update fails for now and is tried again, instead of the version being skipped for good.
+func TestUpdaterRetriesABinaryThatCouldNotBeProbed(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEETO_PROBE_VERSION", "0.2.2")
+	t.Setenv("FLEETO_PROBE_FAIL", "1")
+	sum := sha256.Sum256(binary)
+	file := release.ExpectedFile("agent", runtime.GOOS, runtime.GOARCH)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(binary) }))
+	defer server.Close()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	manifest := []byte(fmt.Sprintf(`{"formatVersion":1,"version":"0.2.2","agentBinaries":[{"component":"agent","platform":%q,"architecture":%q,"file":%q,"sha256":%q,"size":%d}]}`,
+		runtime.GOOS, runtime.GOARCH, file, hex.EncodeToString(sum[:]), len(binary)))
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "installed.exe")
+	writeFile(t, exe, "old binary")
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	var reports []Status
+	u := NewUpdater(UpdaterOptions{
+		Target: Target{Component: "agent", Service: "fleeto-agent", Exe: exe, HealthDir: filepath.Join(dir, "agent-state")},
+		Keys:   []ed25519.PublicKey{pub}, StateDir: dir, Access: platform.AccessCurrentUser, Controller: &fakeController{state: svcctl.StateRunning},
+		Logger: discard(), MaxDelay: -1, Now: func() time.Time { return now },
+		Client: func() (*http.Client, string, error) {
+			return server.Client(), strings.TrimPrefix(server.URL, "https://"), nil
+		},
+		Report:           func(s Status) { reports = append(reports, s) },
+		InstalledVersion: func(context.Context) (string, error) { return "0.2.1", nil },
+	})
+	u.Offer(manifest, ed25519.Sign(priv, manifest), true, "")
+	u.Evaluate(context.Background())
+	last := reports[len(reports)-1]
+	if last.State != agentv1.UpdateState_UPDATE_STATE_FAILED || !strings.Contains(last.Detail, "version") || readFile(t, exe) != "old binary" {
+		t.Fatalf("expected a failed update that left the old binary, got %+v", reports)
+	}
+	if u.memory.RolledBack("agent", "0.2.2") {
+		t.Fatal("a binary that could not be probed was recorded as a defect of the release")
+	}
+	if next := u.memory.NextAttempt("agent"); !next.After(now) || next.After(now.Add(time.Minute)) {
+		t.Fatalf("expected the next attempt within the first transient wait, got %v", next)
+	}
+}
+
+// A probe past its timeout says so, instead of the "exit status 1" Go reports on Windows for a process it ended.
+func TestProbeVersionNamesATimeout(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEETO_PROBE_VERSION", "0.2.2")
+	t.Setenv("FLEETO_PROBE_HANG", "1")
+	previous := ProbeTimeout
+	ProbeTimeout = time.Second
+	defer func() { ProbeTimeout = previous }()
+	_, err = ProbeVersion(context.Background(), self)
+	if err == nil || !strings.Contains(err.Error(), "did not answer within") || errors.Is(err, ErrInvalidVersion) {
+		t.Fatalf("expected a timeout that names itself, got %v", err)
 	}
 }

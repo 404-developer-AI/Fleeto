@@ -129,6 +129,18 @@ When a third released version is added, the oldest entry moves to the top of
   endpoint restarts, and the history of the deployment lists every postpone and how the restart came, never who clicked. The agent keeps
   the time itself: a start of the agent keeps every postpone, the wait holds no job slot, and no other installation starts meanwhile. Where
   no window can be shown (nobody signed in, no X11) the notice of the operating system follows the countdown, without postponing.
+- Recover agent: "Recover agent" in the right-click menu of a managed endpoint restarts the Fleeto agent or the Fleeto watchdog, and the
+  other service does it: the watchdog restarts the agent, the agent the watchdog. It stops the service, ends its process when it does not
+  stop within 30 seconds (a hung service, which the automatic supervision leaves alone because it still runs), starts it and waits up to 2
+  minutes until it connected again. The steps and the outcome are the output of a job on the Jobs tab. A choice whose other service is
+  offline or older than 0.9.0-alpha.14 is shown with the reason and cannot be chosen; a service that an update is replacing, or that an
+  administrator disabled, is left alone. New permission "Recover agents" (admins and technicians by default); at most 3 recoveries per
+  endpoint a minute. In the public API as the job types `recover_agent` and `recover_watchdog`.
+- Roll out an agent update again: a user with "Agent updates" offers the current release again to one endpoint, from a button next to an
+  update that failed or was rolled back on the Summary tab, or to a selection from the right-click menu, managed or agent-only. The agent and
+  the watchdog forget the earlier attempt of that version and install it at once, also where the update ring would wait. The binary is still
+  installed only from a release manifest signed with the Steaan release key, and never an older version. Refused for a paused release;
+  audited per endpoint.
 
 ### Changed
 
@@ -202,6 +214,14 @@ When a third released version is added, the oldest entry moves to the top of
   patches the endpoint. In the day after Action1 removed the endpoint on request, the tab said that Action1 does not report its
   agent and advised to install the agent again. It now says that the endpoint is leaving Action1 and that the Fleeto agent reports the
   Action1 agent until the uninstall and the next inventory.
+- An agent update that could not be probed was never tried again (found on a Windows 11 endpoint that stayed on 0.9.0-alpha.11 while every
+  other endpoint updated). The installer runs the new binary with `version --short` before it replaces the installed one, within 20
+  seconds; on that slow endpoint the first run of the new file took longer, Go ended the process and reported "exit status 1", and the
+  version was recorded as rolled back for good. Only a binary that reports another version, or no valid version, now counts as a defect of
+  the release; a probe that cannot run or ends with an exit code is a failure for now and is tried again with the backoff of a transient
+  failure, with its cause on the Summary tab. The probe waits 2 minutes and says so when it ran out of time.
+- `GET /api/v1/jobs` and `GET /api/v1/jobs/{jobId}` failed with an error when a job installed updates by Fleeto. Such a job now has the
+  type `patch_install`, and a test checks that every job type has a value in the API.
 
 ### Security
 

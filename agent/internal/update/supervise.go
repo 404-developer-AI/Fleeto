@@ -100,7 +100,11 @@ func (s *Supervisor) Check(ctx context.Context) *agentv1.PeerStatus {
 		if probe == nil {
 			probe = ProbeVersion
 		}
-		if v, err := probe(ctx, s.Exe); err == nil {
+		// The installed binary answers at once; the supervisor holds its lock meanwhile, so it never waits as long as a new binary may.
+		probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		v, err := probe(probeCtx, s.Exe)
+		cancel()
+		if err == nil {
 			s.version = v
 		}
 		s.versionAt = now

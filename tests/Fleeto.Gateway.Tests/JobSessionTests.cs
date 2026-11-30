@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Fleeto.Core.Entities;
+using Fleeto.Core.Domain;
 using Fleeto.Protocol.Agent.V1;
 using Google.Protobuf;
 using Microsoft.EntityFrameworkCore;
@@ -27,18 +28,19 @@ public sealed class JobSessionTests
     private DateTime Now => _fixture.Database.Time.GetUtcNow().UtcDateTime;
 
     private async Task<Job> CreateJobAsync(Endpoint endpoint, JobState state = JobState.Queued, TimeSpan? validity = null, long maxOutput = ScriptRules.DefaultMaxOutputBytes,
-        bool delivered = false, Core.Entities.JobRunAs runAs = Core.Entities.JobRunAs.Service)
+        bool delivered = false, Core.Entities.JobRunAs runAs = Core.Entities.JobRunAs.Service, Core.Entities.JobType type = Core.Entities.JobType.Script)
     {
         var user = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician);
         var (script, version) = await _fixture.Database.CreateScriptAsync(null, user.Id);
         await using var db = _fixture.Database.DbFactory.CreateSystem();
+        var id = Guid.NewGuid();
         var job = new Job
         {
-            Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, BatchId = Guid.NewGuid(), ScriptId = script.Id, ScriptVersionId = version.Id,
+            Id = id, ClientId = endpoint.ClientId, EndpointId = endpoint.Id, BatchId = Guid.NewGuid(), ScriptId = script.Id, ScriptVersionId = version.Id,
             ScriptName = script.Name, ScriptVersionNumber = 1, Language = script.Language, ScriptSha256 = version.Sha256, TimeoutSeconds = 600, MaxOutputBytes = maxOutput,
             CreatedAt = Now, ValidUntil = Now + (validity ?? TimeSpan.FromHours(1)), InitiatedByUserId = user.Id, InitiatedByName = "Tech", State = state,
-            Payload = state == JobState.PendingSignature ? null : [1, 2, 3], Signature = state == JobState.PendingSignature ? null : new byte[64], SigningKeyId = "key",
-            DeliveredAt = delivered ? Now : null, RunAs = runAs
+            Payload = state == JobState.PendingSignature ? null : id.ToByteArray(), Signature = state == JobState.PendingSignature ? null : new byte[64], SigningKeyId = "key",
+            DeliveredAt = delivered ? Now : null, RunAs = runAs, Type = type
         };
         db.Jobs.Add(job);
         await db.SaveChangesAsync();
@@ -75,6 +77,50 @@ public sealed class JobSessionTests
         await harness.Manager.DeliverJobsAsync([agentOnly.Id], CancellationToken.None);
         Assert.DoesNotContain(GatewayHarness.Drain(agentOnlySession), m => m.BodyCase == ServerMessage.BodyOneofCase.Job);
         Assert.Null((await ReadAsync(notManaged.Id)).DeliveredAt);
+    }
+
+    /// <summary>
+    /// Recover agent (0.9.0): a recovery of the agent goes over the watchdog session only, every other job over the agent session only, and
+    /// each service can report only on the jobs that were meant for it.
+    /// </summary>
+    [Fact]
+    public async Task A_recovery_of_the_agent_goes_to_the_watchdog_and_nothing_else_does()
+    {
+        await _fixture.Database.LoadTestLicenseAsync(1000);
+        using var harness = _fixture.CreateHarness();
+        var endpoint = await _fixture.CreateEndpointAsync(EndpointTier.Managed);
+        var watchdogCertificate = await _fixture.IssueAsync(endpoint, role: AgentComponent.Watchdog);
+        Assert.True(await harness.AllowList.ReloadAsync(CancellationToken.None));
+        var recoverAgent = await CreateJobAsync(endpoint, type: Core.Entities.JobType.RecoverAgent);
+        var recoverWatchdog = await CreateJobAsync(endpoint, type: Core.Entities.JobType.RecoverWatchdog);
+        var script = await CreateJobAsync(endpoint);
+
+        var watchdog = harness.NewSession(watchdogCertificate.Identity(endpoint.Id, AgentComponent.Watchdog));
+        Assert.True(await harness.Manager.OpenAsync(watchdog, new Hello { AgentVersion = "0.9.0-alpha.14", Hostname = "WS-01", Component = Component.Watchdog },
+            CancellationToken.None));
+        var toWatchdog = GatewayHarness.Drain(watchdog).Where(m => m.BodyCase == ServerMessage.BodyOneofCase.Job).ToList();
+        Assert.Single(toWatchdog);
+        Assert.Equal(recoverAgent.Payload, toWatchdog[0].Job.Payload.ToByteArray());
+
+        var agent = await harness.OpenAsync(endpoint);
+        await harness.Manager.DeliverJobsAsync([endpoint.Id], CancellationToken.None);
+        var toAgent = GatewayHarness.Drain(agent).Where(m => m.BodyCase == ServerMessage.BodyOneofCase.Job).Select(m => m.Job.Payload.ToByteArray()).ToList();
+        Assert.Equal(2, toAgent.Count);
+        Assert.DoesNotContain(toAgent, p => p.SequenceEqual(recoverAgent.Payload!));
+
+        // The watchdog cannot report on a script job, the agent not on the recovery of itself.
+        await harness.Manager.HandleAsync(watchdog, new AgentMessage { JobStarted = new JobStarted { JobId = script.Id.ToString("D") } }, CancellationToken.None);
+        await harness.Manager.HandleAsync(agent, new AgentMessage { JobStarted = new JobStarted { JobId = recoverAgent.Id.ToString("D") } }, CancellationToken.None);
+        Assert.Equal(JobState.Queued, (await ReadAsync(script.Id)).State);
+        Assert.Equal(JobState.Queued, (await ReadAsync(recoverAgent.Id)).State);
+
+        await harness.Manager.HandleAsync(watchdog, new AgentMessage
+        {
+            JobCompletion = new JobCompletion { JobId = recoverAgent.Id.ToString("D"), Result = JobResult.Exited, ExitCode = 0, Stdout = new JobStreamSummary(), Stderr = new JobStreamSummary() }
+        }, CancellationToken.None);
+        Assert.Equal(JobState.Succeeded, (await ReadAsync(recoverAgent.Id)).State);
+        Assert.Contains(GatewayHarness.Drain(watchdog), m => m.BodyCase == ServerMessage.BodyOneofCase.JobAck && m.JobAck.Kind == JobAckKind.Completion);
+        Assert.NotEqual(JobState.Succeeded, (await ReadAsync(recoverWatchdog.Id)).State);
     }
 
     [Fact]

@@ -23,3 +23,6 @@ func Create(Definition) error { return ErrUnsupported }
 
 // Delete deletes a service.
 func Delete(context.Context, string, time.Duration) error { return ErrUnsupported }
+
+// Kill ends the process of a service.
+func Kill(context.Context, string) error { return ErrUnsupported }

@@ -24,6 +24,40 @@ released as `v0.9.0` once the developer approves it there (decided 2026-11-05). 
 - [open] When a Debian endpoint runs: captures of Debian 12 and 13 (`apt-get -q update`, `apt-get -s dist-upgrade`, `apt-mark
   showhold`) for the parser tests; Debian is supported on the representative output of `agent/internal/patch/testdata` until then.
   Also a Proxmox VE host with the enterprise repository answering 401.
+- [open] `0.9.0-alpha.14` (decided 2026-11-30, built the same day; to test on the VPS): three additions for agents that get stuck.
+  - **Agent updates that failed once are not lost for good.** Found on a Windows 11 endpoint that stayed on `0.9.0-alpha.11`: the
+    watchdog ran the verified `alpha.13` binary with `version --short`, it ended with exit status 1, and the release was recorded as
+    rolled back and never tried again, while every other endpoint updated. Only a binary that reports another version than its
+    manifest (or no valid version), or a version that does not come up after the swap, counts as a defect of the release. A probe
+    that cannot run or ends with an exit code (an antivirus or Smart App Control holding the new file, for example) is a failure for
+    now and is retried with the backoff of a transient failure, with its cause shown on the Summary tab. On that endpoint (Celeron
+    N5105, Smart App Control off, nothing in the Defender or Code Integrity logs) the probe most likely ran past its timeout of 20
+    seconds: Go kills a process on Windows with `TerminateProcess(h, 1)` and then reports the exit code, not the context, so a
+    timeout read as "exit status 1". `ProbeVersion` names a timeout as a timeout, and the timeout is 2 minutes for a slow endpoint
+    whose antivirus scans the new file on its first run.
+  - **Roll an agent update out again.** A user with "Agent updates" (`agentupdates.manage`, an administration permission, so only
+    for a user whose groups give every client: skipping the update ring is a release decision like pausing or releasing one) rolls
+    the current release out again to one endpoint or a selection, managed or agent-only (an agent-only endpoint gets agent updates
+    too, and this changes nothing on it but the agent), from the right-click menu of the endpoint list and from a button next to
+    "Update failed" on the Summary tab. Web stores a retry per endpoint for the current release, valid 24 hours; the gateway offers
+    the release with that retry id, and each installer handles an id once: it forgets a rolled-back mark and the wait for the next
+    attempt of that version and installs it at once, without the random delay and also when the update ring would not offer it yet.
+    Refused for a paused release and for an endpoint that runs it already. The binary is still installed only when the release
+    manifest signed with the Steaan release key lists it, and never an older version. Audited per endpoint with the version; the
+    retry is on `API-WAITLIST.md`.
+  - **Recover agent.** A user with the new permission "Recover agents" (`endpoints.recover`, admins and technicians by default)
+    restarts the Fleeto agent or the Fleeto watchdog of a managed endpoint (managed only, decided by the developer) from the
+    right-click menu of the endpoint list: a dialog asks which one. The other service does it, so the watchdog restarts the agent and
+    the agent restarts the watchdog; a choice whose other service is offline, or older than `0.9.0-alpha.14`, is shown with the
+    reason and cannot be chosen. It is a signed job like every other (job types `RecoverAgent` and `RecoverWatchdog`, no payload, so
+    it can only restart that one service), checked again by fleeto-signer (permission, groups, managed tier, valid for 10 minutes)
+    and limited to 3 per minute per endpoint (decided by the developer), counted by web and again by the signer. The gateway
+    delivers a recovery of the agent over the session of the watchdog, which accepts no other job, and every other job over the
+    session of the agent, which refuses a recovery of itself. The service stops the other one (30 seconds), ends its process when it
+    does not stop (a hung service is what the automatic supervision cannot fix: it only starts a stopped service), starts it and
+    waits up to 2 minutes until it connected again; the job output says each step and the version that came up. Refused while that
+    service is being updated or Fleeto is being uninstalled. Shown on the Jobs tab, in the audit log and in the public API list of
+    jobs.
 
 **Platforms**: Windows and Linux. macOS is not supported for now; it may come later when there is demand (decided
 2026-09-15, see Later).

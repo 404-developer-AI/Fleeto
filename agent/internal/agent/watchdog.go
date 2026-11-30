@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -111,6 +112,24 @@ func newWatchdogManager(a *Agent, opts WatchdogOptions) (*watchdogManager, error
 		TransientRetry: opts.UpdateTransientRetry,
 	})
 	return m, nil
+}
+
+// recoverFunc is the recovery of the watchdog for the job spool (0.9.0, Recover agent): the agent restarts the watchdog. Nil, so every
+// recovery is refused, when the agent does not manage the watchdog (foreground development mode).
+func (a *Agent) recoverFunc(managesWatchdog bool) func(ctx context.Context, out io.Writer) error {
+	if !managesWatchdog {
+		return nil
+	}
+	return func(ctx context.Context, out io.Writer) error {
+		m := a.watchdogReady.Load()
+		if m == nil {
+			return errors.New("the agent is still starting; try again in a minute")
+		}
+		return update.RestartPeer(ctx, update.RestartPeerRequest{
+			Controller: m.opts.Controller, Service: WatchdogServiceName, HealthDir: m.opts.StateDir, StateDir: a.store.Dir(),
+			Pause: m.supervisor.Pause, Out: out,
+		})
+	}
 }
 
 // run supervises the watchdog and acts on offers until ctx is cancelled.
@@ -319,7 +338,7 @@ func (m *watchdogManager) ensureIdentity(ctx context.Context, force bool) error 
 
 // offer hands a release offer to the watchdog updater.
 func (m *watchdogManager) offer(o *agentv1.UpdateOffer) {
-	m.updater.Offer(o.GetManifest(), o.GetSignature(), o.GetUpdateAllowed())
+	m.updater.Offer(o.GetManifest(), o.GetSignature(), o.GetUpdateAllowed(), o.GetRetryId())
 }
 
 func (m *watchdogManager) certificateResponse(r *agentv1.WatchdogCertificateResponse) {

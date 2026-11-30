@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -57,6 +58,10 @@ type Options struct {
 	// AfterPatchInstall is called when an installation of updates ended, also one that outlived its job, and when a patch job
 	// completed after its restart, so a scan reports what was installed.
 	AfterPatchInstall func()
+	// Watchdog is true for the spool of the watchdog (0.9.0): it accepts a recovery of the agent and nothing else.
+	Watchdog bool
+	// Recover restarts the other Fleeto service for a recovery job (0.9.0) and writes its steps to out. Nil refuses every recovery.
+	Recover func(ctx context.Context, out io.Writer) error
 	// MaxConcurrent jobs run at the same time; more wait. Default 4.
 	MaxConcurrent int
 	// FlushInterval sends partial output chunks while a job runs. Default 1 second.
@@ -184,7 +189,7 @@ func (m *Manager) Accept(sj *agentv1.SignedJob) {
 
 // applied is what the applied configuration allows.
 func (m *Manager) applied() Applied {
-	return Applied{Managed: m.opts.Managed(), PatchScanning: m.opts.PatchScanning()}
+	return Applied{Managed: m.opts.Managed(), PatchScanning: m.opts.PatchScanning(), Watchdog: m.opts.Watchdog, Recover: m.opts.Recover != nil}
 }
 
 // remember records a job id until a moment; ids are kept a week past it, longer than any job can be delivered again.
@@ -208,6 +213,11 @@ func (m *Manager) start(id string, payload *agentv1.JobPayload) {
 	m.wg.Add(1)
 	safego.Go(m.opts.Logger, "job "+id, func() {
 		defer m.wg.Done()
+		// A recovery (0.9.0) never waits behind other jobs: it is what a technician uses when the endpoint is stuck.
+		if isRecover(payload.GetType()) {
+			m.runRecover(id, payload)
+			return
+		}
 		select {
 		case m.sem <- struct{}{}:
 		case <-m.ctx.Done():

@@ -330,6 +330,37 @@ public sealed class WatchdogSessionTests
         await harness.Releases.RefreshControlAsync(CancellationToken.None);
         Assert.False((await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.UpdateOffer)).UpdateOffer.UpdateAllowed);
 
+        // A user rolls the release out again to this endpoint (0.9.0): the offer carries the retry id; an expired one or one of another
+        // release is not sent.
+        var retryId = Guid.NewGuid();
+        var now = _fixture.Database.Time.GetUtcNow().UtcDateTime;
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            db.AgentUpdateRetries.Add(new AgentUpdateRetry
+            {
+                Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Version = "0.0.1", RequestedByUserId = Guid.NewGuid(),
+                RequestedByName = "Ann Admin", RequestedAt = now.AddMinutes(-2), ValidUntil = now.AddHours(1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await harness.Manager.RefreshUpdateRetriesAsync(CancellationToken.None);
+        Assert.DoesNotContain(GatewayHarness.Drain(session), m => m.BodyCase == ServerMessage.BodyOneofCase.UpdateOffer && m.UpdateOffer.RetryId.Length > 0);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            db.AgentUpdateRetries.Add(new AgentUpdateRetry
+            {
+                Id = retryId, ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Version = version, RequestedByUserId = Guid.NewGuid(),
+                RequestedByName = "Ann Admin", RequestedAt = now, ValidUntil = now.AddHours(1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await harness.Manager.RefreshUpdateRetriesAsync(CancellationToken.None);
+        var retried = (await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.UpdateOffer)).UpdateOffer;
+        Assert.Equal(retryId.ToString("D"), retried.RetryId);
+        Assert.False(retried.UpdateAllowed);
+
         // Downloads: only with a valid certificate, only files of the verified release.
         var credential = await _fixture.IssueAsync(endpoint);
         Assert.True(await harness.AllowList.ReloadAsync(CancellationToken.None));

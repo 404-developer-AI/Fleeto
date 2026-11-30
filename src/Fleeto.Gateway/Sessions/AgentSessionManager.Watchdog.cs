@@ -99,6 +99,17 @@ public sealed partial class AgentSessionManager
         }
 
         await PublishAsync(NotificationChannels.EndpointStatus, endpointId);
+        try
+        {
+            // A recovery of the agent (0.9.0) waits for the watchdog like other jobs wait for the agent.
+            await DeliverJobsAsync([endpointId], cancellationToken);
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        {
+            // The periodic catch-up delivers it later.
+            _logger.LogWarning(ex, "Endpoint {EndpointId}: could not read pending jobs for the watchdog", endpointId);
+        }
+
         return true;
     }
 
@@ -138,8 +149,9 @@ public sealed partial class AgentSessionManager
     }
 
     /// <summary>
-    /// A watchdog session handles heartbeats (with the state of the agent service), Pong, its own certificate renewal and update reports.
-    /// Everything else is ignored: a watchdog certificate can never deliver check results, inventory or job output.
+    /// A watchdog session handles heartbeats (with the state of the agent service), Pong, its own certificate renewal, update reports and
+    /// the messages of a recovery of the agent (0.9.0), stored only for a job of that type. Everything else is ignored: a watchdog
+    /// certificate can never deliver check results, inventory or the output of any other job.
     /// </summary>
     private async Task HandleWatchdogAsync(AgentSession session, AgentMessage message, CancellationToken cancellationToken)
     {
@@ -162,6 +174,15 @@ public sealed partial class AgentSessionManager
                 break;
             case AgentMessage.BodyOneofCase.RemoteSessionAction:
                 await RecordRemoteActionAsync(session, message.RemoteSessionAction, cancellationToken);
+                break;
+            case AgentMessage.BodyOneofCase.JobStarted:
+                await JobStartedAsync(session, message.JobStarted, cancellationToken);
+                break;
+            case AgentMessage.BodyOneofCase.JobOutput:
+                await JobOutputAsync(session, message.JobOutput, cancellationToken);
+                break;
+            case AgentMessage.BodyOneofCase.JobCompletion:
+                await JobCompletionAsync(session, message.JobCompletion, cancellationToken);
                 break;
             case AgentMessage.BodyOneofCase.Hello:
                 session.Close(DisconnectCode.ProtocolError, "Hello may only be sent once per connection.");
@@ -428,22 +449,66 @@ public sealed partial class AgentSessionManager
         }
 
         var allowed = release.IsAllowed(session.Ring, _time.GetUtcNow().UtcDateTime);
-        if (!force && session.LastOffer is { } last && last.Version == release.Version && last.Allowed == allowed)
+        // A user rolled this release out again to the endpoint (0.9.0): the installers act on the id once, also outside the ring.
+        var retryId = _updateRetries.TryGetValue(session.EndpointId, out var retry) && retry.Version == release.Version ? retry.Id.ToString("D") : string.Empty;
+        if (!force && session.LastOffer is { } last && last.Version == release.Version && last.Allowed == allowed && last.RetryId == retryId)
         {
             return;
         }
 
-        session.LastOffer = (release.Version, allowed);
+        session.LastOffer = (release.Version, allowed, retryId);
         session.Send(new ServerMessage
         {
             UpdateOffer = new UpdateOffer
             {
                 Manifest = ByteString.CopyFrom(release.Manifest),
                 Signature = ByteString.CopyFrom(release.Signature),
-                UpdateAllowed = allowed
+                UpdateAllowed = allowed,
+                RetryId = retryId
             }
         });
     }
+
+    /// <summary>
+    /// Reads the retries of agent updates that are still valid (0.9.0) and offers the release again to the live sessions whose retry
+    /// changed. There are few at a time, so the gateway keeps them all and an offer never waits for the database.
+    /// </summary>
+    internal async Task RefreshUpdateRetriesAsync(CancellationToken cancellationToken)
+    {
+        var current = await _store.ReadUpdateRetriesAsync(_time.GetUtcNow().UtcDateTime, cancellationToken);
+        var changed = new HashSet<Guid>();
+        foreach (var (endpointId, retry) in current)
+        {
+            if (!_updateRetries.TryGetValue(endpointId, out var known) || known != retry)
+            {
+                _updateRetries[endpointId] = retry;
+                changed.Add(endpointId);
+            }
+        }
+
+        foreach (var endpointId in _updateRetries.Keys)
+        {
+            if (!current.ContainsKey(endpointId) && _updateRetries.TryRemove(endpointId, out _))
+            {
+                changed.Add(endpointId);
+            }
+        }
+
+        foreach (var endpointId in changed)
+        {
+            if (_sessions.TryGetValue(endpointId, out var agent))
+            {
+                SendOffer(agent, force: false);
+            }
+
+            if (_watchdogs.TryGetValue(endpointId, out var watchdog))
+            {
+                SendOffer(watchdog, force: false);
+            }
+        }
+    }
+
+    private async Task OnUpdateRetriesAsync(string payload, CancellationToken cancellationToken) => await RefreshUpdateRetriesAsync(cancellationToken);
 
     /// <summary>Re-evaluates the offer of every live session: after a release loads, a control changes or a ring delay passes.</summary>
     internal void EvaluateOffers()

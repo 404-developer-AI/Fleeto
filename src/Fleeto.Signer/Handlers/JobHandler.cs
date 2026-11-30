@@ -63,6 +63,9 @@ public sealed class JobHandler : ISigningRequestHandler
     public const string TaskOrderReason =
         "The step before this one has not ended, or ended in a way that stops the run, so Fleeto did not start this step.";
     public const string RestartUserReason = "Fleeto restarts an endpoint only for a restart step of a task.";
+    public const string RecoverValidityReason = "A recovery of the agent is valid for at most 10 minutes. Start it again.";
+    public const string RecoverRateReason =
+        "This endpoint was recovered 3 times in the last minute, the most Fleeto allows. Wait a minute and try again.";
     public const string PatchDeploymentReason =
         "The deployment of this installation is gone, carried out by Action1, or names another endpoint. Start the deployment again.";
     public const string PatchEngineReason =
@@ -110,7 +113,8 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Completed(null);
         }
 
-        if (job.Type is not (JobType.Script or JobType.Action1Agent or JobType.Action1AgentRemoval or JobType.Restart or JobType.PatchInstall) ||
+        if (job.Type is not (JobType.Script or JobType.Action1Agent or JobType.Action1AgentRemoval or JobType.Restart or JobType.PatchInstall
+                or JobType.RecoverAgent or JobType.RecoverWatchdog) ||
             job.ValidUntil <= now ||
             job.ValidUntil > job.CreatedAt + ScriptRules.MaxValidity + TimeSpan.FromMinutes(5) ||
             job.ValidUntil > now + ScriptRules.MaxValidity + TimeSpan.FromMinutes(5))
@@ -133,6 +137,14 @@ public sealed class JobHandler : ISigningRequestHandler
         if (!automatic && job.Type == JobType.Restart)
         {
             return SigningOutcome.Refused(RestartUserReason);
+        }
+
+        // A recovery (0.9.0) is always a user's, and short-lived: a restart nobody waits for any more is not delivered.
+        if (AgentRecoveryRules.IsRecovery(job.Type) &&
+            (automatic || job.ValidUntil > job.CreatedAt + AgentRecoveryRules.Validity + TimeSpan.FromMinutes(1) ||
+             job.ValidUntil > now + AgentRecoveryRules.Validity + TimeSpan.FromMinutes(1)))
+        {
+            return SigningOutcome.Refused(automatic ? AutomaticTypeReason : RecoverValidityReason);
         }
 
         if (!automatic && !await ScriptCheckResolver.UserHasPermissionAsync(db, job.InitiatedByUserId, now, PermissionFor(job.Type), cancellationToken))
@@ -185,6 +197,12 @@ public sealed class JobHandler : ISigningRequestHandler
         if (job.Type == JobType.PatchInstall)
         {
             return await SignPatchInstallAsync(db, job, license, automatic, now, cancellationToken);
+        }
+
+        // A recovery of the agent or the watchdog (0.9.0) carries nothing: the service that runs it has its steps fixed.
+        if (AgentRecoveryRules.IsRecovery(job.Type))
+        {
+            return await SignRecoveryAsync(db, job, endpoint.Id, endpoint.Hostname, now, cancellationToken);
         }
 
         // The job that removes the Action1 agent (0.6.0) has a fixed body the signer writes; nothing about it comes from web.
@@ -613,6 +631,68 @@ public sealed class JobHandler : ISigningRequestHandler
     }
 
     /// <summary>
+    /// Signs a recovery (0.9.0, Recover agent): the watchdog restarts the agent, or the agent the watchdog. The payload carries no input.
+    /// The service that runs it must be new enough (read again here, never from web), and an endpoint is recovered at most
+    /// <see cref="AgentRecoveryRules.MaxPerWindow"/> times a minute, counted over what this signer signed.
+    /// </summary>
+    private async Task<SigningOutcome> SignRecoveryAsync(Infrastructure.Data.FleetoDbContext db, Job job, Guid endpointId, string hostname,
+        DateTime now, CancellationToken cancellationToken)
+    {
+        var versions = await db.Endpoints.IgnoreQueryFilters().AsNoTracking()
+            .Where(e => e.Id == endpointId)
+            .Select(e => new { e.AgentVersion, e.WatchdogVersion })
+            .SingleAsync(cancellationToken);
+        var runner = job.Type == JobType.RecoverAgent ? versions.WatchdogVersion : versions.AgentVersion;
+        if (!AgentRecoveryRules.Supports(runner))
+        {
+            return SigningOutcome.Refused(job.Type == JobType.RecoverAgent
+                ? "The Fleeto watchdog of this endpoint is too old to restart the agent. It can once it runs Fleeto 0.9.0."
+                : "The Fleeto agent of this endpoint is too old to restart the watchdog. It can once it runs Fleeto 0.9.0.");
+        }
+
+        var since = now - AgentRecoveryRules.RateWindow;
+        var recent = await db.Jobs.IgnoreQueryFilters().AsNoTracking()
+            .CountAsync(j => j.EndpointId == endpointId && j.Id != job.Id && (j.Type == JobType.RecoverAgent || j.Type == JobType.RecoverWatchdog) &&
+                             j.SignedAt != null && j.SignedAt > since, cancellationToken);
+        if (recent >= AgentRecoveryRules.MaxPerWindow)
+        {
+            return SigningOutcome.Refused(RecoverRateReason);
+        }
+
+        var payload = new JobPayload
+        {
+            JobId = job.Id.ToString("D"),
+            InstanceId = _keyRing.InstanceId.ToString("D"),
+            EndpointId = endpointId.ToString("D"),
+            Type = job.Type == JobType.RecoverAgent ? Protocol.Agent.V1.JobType.RecoverAgent : Protocol.Agent.V1.JobType.RecoverWatchdog,
+            ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            InitiatedBy = job.InitiatedByName,
+            TimeoutSeconds = AgentRecoveryRules.TimeoutSeconds,
+            MaxOutputBytes = (ulong)AgentRecoveryRules.MaxOutputBytes,
+            RunAs = Protocol.Agent.V1.JobRunAs.Service,
+            Recover = new RecoverJob()
+        }.ToByteArray();
+
+        job.Payload = payload;
+        job.Signature = _keyRing.Sign(SignatureContexts.Job, payload);
+        job.SigningKeyId = _keyRing.SigningKeyId;
+        job.SignedAt = now;
+        job.ScriptName = AgentRecoveryRules.JobName(job.Type);
+        job.TimeoutSeconds = AgentRecoveryRules.TimeoutSeconds;
+        job.MaxOutputBytes = AgentRecoveryRules.MaxOutputBytes;
+        job.State = JobState.Queued;
+
+        await SignerAudit.WriteAsync(db, new AuditRecord(AuditActions.JobSigned, "Job", job.Id.ToString(), job.ClientId, AuditActorType.System,
+            "fleeto-signer", "fleeto-signer",
+            new { Hostname = hostname, EndpointId = endpointId, Type = job.Type.ToString(), job.ValidUntil, InitiatedBy = job.InitiatedByName }),
+            now, cancellationToken);
+
+        await db.SaveChangesAsync(cancellationToken);
+        _logger.LogInformation("Signed the recovery {JobId} ({Type}) for endpoint {EndpointId}", job.Id, job.Type, endpointId);
+        return SigningOutcome.Completed(null, new PendingNotification(NotificationChannels.Jobs, endpointId.ToString()));
+    }
+
+    /// <summary>
     /// Signs an installation of updates by Fleeto (0.9.0 step 3). Everything is read again from the database, never from what web wrote on
     /// the job alone: the deployment and its endpoint the job is bound to (frozen by TR_Jobs_PatchBinding), the engine of the endpoint
     /// (<see cref="PatchEngineRules"/>, so an endpoint that got an Action1 agent since is never patched twice), the platform and agent
@@ -942,6 +1022,7 @@ public sealed class JobHandler : ISigningRequestHandler
         JobType.Action1AgentRemoval => Permissions.Action1AgentRemove,
         JobType.Restart => Permissions.EndpointsRestart,
         JobType.PatchInstall => Permissions.PatchesDeploy,
+        JobType.RecoverAgent or JobType.RecoverWatchdog => Permissions.EndpointsRecover,
         _ => Permissions.ScriptsRun
     };
 }

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -204,4 +206,67 @@ func Delete(ctx context.Context, name string, timeout time.Duration) error {
 		return fmt.Errorf("delete service %s: %w", name, err)
 	}
 	return nil
+}
+
+// Kill ends the process of a service that does not stop (0.9.0, Recover agent). The process id comes from the service manager, and the
+// process is ended only when its image is the binary the service is configured with, so a process id reused meanwhile is never hit. A
+// service without a process is not an error.
+func Kill(ctx context.Context, name string) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("open the service manager: %w", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(name)
+	if err != nil {
+		return fmt.Errorf("open service %s: %w", name, err)
+	}
+	defer s.Close()
+	status, err := s.Query()
+	if err != nil {
+		return fmt.Errorf("query service %s: %w", name, err)
+	}
+	if status.ProcessId == 0 || status.State == svc.Stopped {
+		return nil
+	}
+	config, err := s.Config()
+	if err != nil {
+		return fmt.Errorf("read the configuration of service %s: %w", name, err)
+	}
+	process, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, status.ProcessId)
+	if err != nil {
+		return fmt.Errorf("open the process of service %s: %w", name, err)
+	}
+	defer windows.CloseHandle(process)
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(process, 0, &buf[0], &size); err != nil {
+		return fmt.Errorf("read the image of the process of service %s: %w", name, err)
+	}
+	image := windows.UTF16ToString(buf[:size])
+	if !strings.EqualFold(filepath.Clean(image), filepath.Clean(ExecutableOf(config.BinaryPathName))) {
+		return fmt.Errorf("the process %d of service %s runs %s, not the binary of the service", status.ProcessId, name, image)
+	}
+	if err := windows.TerminateProcess(process, 1); err != nil {
+		return fmt.Errorf("end the process of service %s: %w", name, err)
+	}
+	return waitFor(ctx, s, svc.Stopped, 30*time.Second)
+}
+
+// ExecutableOf is the binary of a service command line: the quoted first part, or everything up to the first space after ".exe".
+func ExecutableOf(commandLine string) string {
+	commandLine = strings.TrimSpace(commandLine)
+	if strings.HasPrefix(commandLine, `"`) {
+		if end := strings.Index(commandLine[1:], `"`); end >= 0 {
+			return commandLine[1 : end+1]
+		}
+		return strings.Trim(commandLine, `"`)
+	}
+	if i := strings.Index(strings.ToLower(commandLine), ".exe"); i >= 0 {
+		return commandLine[:i+4]
+	}
+	if i := strings.IndexByte(commandLine, ' '); i >= 0 {
+		return commandLine[:i]
+	}
+	return commandLine
 }

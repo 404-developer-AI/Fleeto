@@ -183,6 +183,8 @@ type Agent struct {
 	// signedIn is the latest list of signed-in users; nil until it was read once.
 	signedIn atomic.Pointer[agentv1.SignedInUsers]
 	watchdog *watchdogManager
+	// watchdogReady is watchdog once it exists, for a recovery the job spool may start before (0.9.0).
+	watchdogReady atomic.Pointer[watchdogManager]
 	// remote serves remote control sessions (0.3.0 step 3).
 	remote *remote.Server
 
@@ -298,6 +300,7 @@ func New(opts Options) (*Agent, error) {
 		},
 		PatchIncludeDrivers: a.patchIncludeDrivers,
 		AfterPatchInstall:   a.patch.ScanAfterInstall,
+		Recover:             a.recoverFunc(opts.Watchdog != nil),
 	})
 	if err != nil {
 		patchScans.Close()
@@ -349,6 +352,7 @@ func New(opts Options) (*Agent, error) {
 			return nil, fmt.Errorf("prepare the watchdog: %w", err)
 		}
 		a.watchdog = watchdog
+		a.watchdogReady.Store(watchdog)
 	}
 	return a, nil
 }

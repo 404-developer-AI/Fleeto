@@ -105,6 +105,7 @@ public static class WebServiceRegistration
         services.AddSingleton<AuditQueryService>();
         services.AddSingleton<ApiKeyService>();
         services.AddSingleton<AgentUpdateService>();
+        services.AddSingleton<AgentRecoveryService>();
         services.AddSingleton<AgentUninstallService>();
         services.AddSingleton<RemoteSessionService>();
         services.AddSingleton<RemoteScriptService>();

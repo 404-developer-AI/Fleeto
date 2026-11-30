@@ -150,6 +150,12 @@ public static class NotificationChannels
     public const string AgentReleases = "fleeto_agent_releases";
 
     /// <summary>
+    /// Payload: endpoint id. A user rolled the current agent release out again to the endpoint (0.9.0); the gateway reads the retries and
+    /// offers the release with the retry id.
+    /// </summary>
+    public const string AgentUpdateRetries = "fleeto_agent_update_retries";
+
+    /// <summary>
     /// Payload: the integration type. An admin asked for a connection test, or changed the credentials (0.4.0). Only the
     /// workers can reach an external product, so they do the call and write the result back.
     /// </summary>
@@ -384,6 +390,9 @@ public static class AuditActions
     public const string AgentReleasePaused = "agent_release.paused";
     public const string AgentReleaseResumed = "agent_release.resumed";
     public const string AgentReleaseReleasedToAll = "agent_release.released_to_all";
+
+    /// <summary>A user rolled the current agent release out again to an endpoint (0.9.0); one entry per endpoint, with the version.</summary>
+    public const string AgentReleaseRetried = "agent_release.retried";
 
     public const string ApiKeyCreated = "api_key.created";
     public const string ApiKeyRevoked = "api_key.revoked";

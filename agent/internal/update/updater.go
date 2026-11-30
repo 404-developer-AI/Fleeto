@@ -95,6 +95,8 @@ type offer struct {
 	manifest  []byte
 	signature []byte
 	allowed   bool
+	// retryID is set when a user rolled the release out again to this endpoint (0.9.0).
+	retryID string
 }
 
 // Updater acts on the release offers of the gateway for one target, one installation at a time.
@@ -145,10 +147,10 @@ func NewUpdater(opts UpdaterOptions) *Updater {
 	}
 }
 
-// Offer records the latest offer of the gateway and wakes the updater.
-func (u *Updater) Offer(manifest, signature []byte, allowed bool) {
+// Offer records the latest offer of the gateway and wakes the updater. retryID is the id of a roll-out again by a user, "" when none.
+func (u *Updater) Offer(manifest, signature []byte, allowed bool, retryID string) {
 	u.mu.Lock()
-	u.latest = &offer{manifest: manifest, signature: signature, allowed: allowed}
+	u.latest = &offer{manifest: manifest, signature: signature, allowed: allowed, retryID: retryID}
 	u.mu.Unlock()
 	u.Wake()
 }
@@ -207,14 +209,24 @@ func (u *Updater) Evaluate(ctx context.Context) {
 	if provision && u.opts.Provision == nil || !provision && !release.Newer(m.Version, installed) {
 		return
 	}
-	if reason, until := u.waitReason(m, o.allowed, provision, now); reason != agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_UNSPECIFIED {
+	// A user rolled the release out again (0.9.0): forget that it was rolled back and the wait for the next attempt, once per id. Only
+	// for a release that verified and is newer, so an old id never brings back an older version.
+	if validRetryID(o.retryID) && u.memory.StartRetry(o.retryID, u.opts.Target.Component, m.Version) {
+		u.lastWait = ""
+		u.transientFailures = 0
+		delete(u.notBefore, m.Version)
+		logger.Info("the release was rolled out again by a user; installing it now", "version", m.Version, "installed", installed)
+	}
+	retrying := u.memory.Retrying(u.opts.Target.Component, m.Version)
+	if reason, until := u.waitReason(m, o.allowed || retrying, provision, now); reason != agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_UNSPECIFIED {
 		u.reportWait(logger, m.Version, installed, reason, until, now)
 		return
 	}
 	u.lastWait = ""
 
-	// Spread the downloads of many endpoints over time; a missing service is repaired without waiting.
-	if !provision {
+	// Spread the downloads of many endpoints over time; a missing service is repaired without waiting, and so is a release a user rolled
+	// out again.
+	if !provision && !retrying {
 		at, planned := u.notBefore[m.Version]
 		if !planned {
 			at = now.Add(time.Duration(rand.Int64N(int64(u.opts.MaxDelay) + 1)))
@@ -362,7 +374,7 @@ func (u *Updater) install(ctx context.Context, logger *slog.Logger, m *release.M
 		return
 	}
 	reported, err := ProbeStaged(ctx, staged, binary)
-	if err != nil || reported != m.Version {
+	if err == nil && reported != m.Version || errors.Is(err, ErrInvalidVersion) {
 		if err == nil {
 			err = errors.New("the downloaded binary reports version " + reported + " instead of " + m.Version)
 		}
@@ -370,6 +382,12 @@ func (u *Updater) install(ctx context.Context, logger *slog.Logger, m *release.M
 		u.memory.RecordRollback(t.Component, m.Version)
 		report(agentv1.UpdateState_UPDATE_STATE_FAILED, err.Error())
 		logger.Error("the downloaded binary does not match its release; this version is skipped", "version", m.Version, "error", err)
+		return
+	}
+	if err != nil {
+		// The binary could not be run to read its version (0.9.0): an antivirus holding the new file, a slow first start. That says nothing
+		// about the release, so it is tried again later instead of being skipped for good.
+		fail(Transient(err))
 		return
 	}
 
@@ -422,6 +440,26 @@ func (u *Updater) install(ctx context.Context, logger *slog.Logger, m *release.M
 	default:
 		fail(err)
 	}
+}
+
+// validRetryID accepts a canonical GUID only; anything else is no retry.
+func validRetryID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i, r := range id {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			if !('0' <= r && r <= '9' || 'a' <= r && r <= 'f' || 'A' <= r && r <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // transientWait is the wait after one more transient failure in a row: TransientRetry doubled per earlier failure, at most RetryAfter,

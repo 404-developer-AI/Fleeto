@@ -25,8 +25,15 @@
 //
 // Watchdog (0.2.1): the second service on an endpoint connects to the same /v1/connect with its own certificate (role watchdog,
 // issued through WatchdogCertificateRequest over the agent session). A watchdog session only exchanges Hello, HelloAck, Heartbeat,
-// Ping, Pong, certificate renewal, UpdateOffer, UpdateStatus, remote background sessions (0.3.0) and Disconnect; the gateway ignores
-// anything else it sends and never sends it configurations, jobs, check run or inventory requests.
+// Ping, Pong, certificate renewal, UpdateOffer, UpdateStatus, remote background sessions (0.3.0), the jobs of one type (0.9.0, below)
+// and Disconnect; the gateway ignores anything else it sends and never sends it configurations, other jobs, check run or inventory
+// requests.
+//
+// Recover (0.9.0): a job of JOB_TYPE_RECOVER_AGENT restarts the agent and is delivered only over the watchdog session; it is the only
+// job the watchdog accepts. A job of JOB_TYPE_RECOVER_WATCHDOG restarts the watchdog and is delivered over the agent session like every
+// other job; the agent refuses JOB_TYPE_RECOVER_AGENT. The watchdog verifies, runs once and reports its job like the agent does
+// (JobStarted, JobOutput, JobCompletion, each until JobAck), and the gateway accepts those messages over the watchdog session only for a
+// job of that type.
 //
 // Remote sessions (0.3.0, ARCHITECTURE.md §4 Remote session): the gateway sends RemoteSessionOffer over the session of the service that
 // serves the session (the watchdog for remote background). The service verifies the token (context "fleeto-remote-session-v1"), then
@@ -829,7 +836,13 @@ message JobPayload {
   RestartJob restart = 12;
   // With JOB_TYPE_PATCH_INSTALL (0.9.0 step 3): install missing updates with the Windows Update Agent, apt or dnf of the endpoint.
   PatchInstallJob patch_install = 13;
+  // With JOB_TYPE_RECOVER_AGENT or JOB_TYPE_RECOVER_WATCHDOG (0.9.0): restart the other Fleeto service.
+  RecoverJob recover = 14;
 }
+
+// A recovery has no input (0.9.0): the service that runs it stops the other Fleeto service, ends its process when it does not stop,
+// starts it and waits until it connected again. Everything it does is fixed in the agent and the watchdog.
+message RecoverJob {}
 
 // A restart has no input: everything the agent does is fixed in the agent.
 message RestartJob {}
@@ -936,6 +949,10 @@ enum JobType {
   JOB_TYPE_RESTART = 2;
   // 0.9.0 step 3: PatchInstallJob.
   JOB_TYPE_PATCH_INSTALL = 3;
+  // 0.9.0: the watchdog restarts the agent; delivered over the watchdog session only.
+  JOB_TYPE_RECOVER_AGENT = 4;
+  // 0.9.0: the agent restarts the watchdog.
+  JOB_TYPE_RECOVER_WATCHDOG = 5;
 }
 
 message ScriptJob {
@@ -1069,6 +1086,10 @@ message UpdateOffer {
   // True when the update ring of the endpoint has reached this release and the release is not paused. A missing watchdog may be
   // installed from the release either way; a newer version only replaces an installed binary when this is true.
   bool update_allowed = 3;
+  // A user rolled this release out again to the endpoint (0.9.0): a GUID, empty when not. An installer handles each id once: it forgets
+  // that this version was rolled back and the wait for its next attempt, and installs it now without the random delay, also when
+  // update_allowed is false. The manifest is verified and the version must be newer than the installed one as always.
+  string retry_id = 4;
 }
 
 // Progress of installing a component, reported by the service that installs it.

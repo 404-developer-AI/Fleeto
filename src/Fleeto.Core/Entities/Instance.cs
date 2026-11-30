@@ -152,6 +152,27 @@ public class AgentRelease
 }
 
 /// <summary>
+/// A user rolled the current agent release out again to one endpoint (0.9.0): its installers forget that the version was rolled back
+/// and the wait for its next attempt, and install it now, also outside the update ring. Written by web, read by the gateway, which offers
+/// the release with <see cref="Id"/> while <see cref="ValidUntil"/> has not passed; the installers act on an id once. Deleted with the
+/// endpoint, and by the workers a month after it expired.
+/// </summary>
+public class AgentUpdateRetry
+{
+    public Guid Id { get; set; }
+    public Guid ClientId { get; set; }
+    public Guid EndpointId { get; set; }
+
+    /// <summary>The release rolled out again; the gateway sends the retry only with this release.</summary>
+    public string Version { get; set; } = string.Empty;
+
+    public Guid RequestedByUserId { get; set; }
+    public string RequestedByName { get; set; } = string.Empty;
+    public DateTime RequestedAt { get; set; }
+    public DateTime ValidUntil { get; set; }
+}
+
+/// <summary>
 /// The last reported state of one Fleeto service on an endpoint (0.2.1): its service state as the other service sees it, and the
 /// last update of it as reported by the service that installs it. Written by the gateway, deleted with the endpoint.
 /// </summary>

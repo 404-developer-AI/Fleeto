@@ -24,8 +24,9 @@ public enum JobUpdate
 
 /// <summary>
 /// Job statements of the gateway (0.2.0, ARCHITECTURE.md §4, Job and Job output). Every agent message is matched on job id and
-/// endpoint id, so an agent can only report on its own jobs. Writes are idempotent: a resent message changes nothing and is
-/// acknowledged again.
+/// endpoint id, so an agent can only report on its own jobs, and on the service the job was delivered to (0.9.0): a watchdog only on a
+/// recovery of the agent, the agent on every other job. Writes are idempotent: a resent message changes nothing and is acknowledged
+/// again.
 /// </summary>
 public sealed partial class GatewayStore
 {
@@ -79,17 +80,20 @@ public sealed partial class GatewayStore
     /// The agent started the job. Server time is recorded; a job the workers marked expired meanwhile runs after all. The account the agent
     /// reports is stored only for a job that runs as the signed-in user.
     /// </summary>
-    public async Task<JobUpdate> JobStartedAsync(Guid jobId, Guid endpointId, DateTime now, string runAsAccount, CancellationToken cancellationToken)
+    public async Task<JobUpdate> JobStartedAsync(Guid jobId, Guid endpointId, DateTime now, string runAsAccount, CancellationToken cancellationToken,
+        bool watchdog = false)
     {
         await using var command = _dataSource.CreateCommand("""
             UPDATE "Jobs" SET "State" = 'Running', "StartedAt" = $3,
                 "RunAsAccount" = CASE WHEN "RunAs" = 'LoggedOnUser' THEN NULLIF($4, '') END
             WHERE "Id" = $1 AND "EndpointId" = $2 AND "DeliveredAt" IS NOT NULL AND "State" IN ('Queued', 'Expired') AND "CompletedAt" IS NULL
+              AND ("Type" = 'RecoverAgent') = $5
             """);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = jobId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(runAsAccount, 256) });
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = watchdog });
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0 ? JobUpdate.Changed : JobUpdate.None;
     }
 
@@ -98,7 +102,7 @@ public sealed partial class GatewayStore
     /// so the agent stops sending it). When the completion is already known, completeness is checked.
     /// </summary>
     public async Task<JobUpdate> StoreJobOutputAsync(Guid jobId, Guid endpointId, JobStream stream, ulong sequence, byte[] data, DateTime now,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool watchdog = false)
     {
         if (data.Length is 0 or > ScriptRules.MaxChunkBytes || sequence >= MaxChunkSequence || stream is not (JobStream.Stdout or JobStream.Stderr))
         {
@@ -114,12 +118,14 @@ public sealed partial class GatewayStore
             UPDATE "Jobs" SET "ReceivedOutputBytes" = "ReceivedOutputBytes" + $3,
                               "OutputState" = CASE WHEN "OutputState" = 'None' THEN 'Receiving' ELSE "OutputState" END
             WHERE "Id" = $1 AND "EndpointId" = $2 AND "DeliveredAt" IS NOT NULL AND "ReceivedOutputBytes" + $3 <= "MaxOutputBytes" + 65536
+              AND ("Type" = 'RecoverAgent') = $4
             RETURNING "ClientId", "CompletedAt" IS NOT NULL
             """, connection, transaction))
         {
             counter.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = jobId });
             counter.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
             counter.Parameters.Add(new NpgsqlParameter<long> { TypedValue = data.Length });
+            counter.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = watchdog });
             await using var reader = await counter.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
@@ -156,7 +162,8 @@ public sealed partial class GatewayStore
     /// Records the job's result once. A result for a job marked lost meanwhile is the real outcome and replaces it. For a script that
     /// exited, the exit code rules of its script as they are now decide whether it succeeded (0.6.0), and the job keeps what they said.
     /// </summary>
-    public async Task<JobUpdate> CompleteJobAsync(Guid jobId, Guid endpointId, JobCompletion completion, DateTime now, CancellationToken cancellationToken)
+    public async Task<JobUpdate> CompleteJobAsync(Guid jobId, Guid endpointId, JobCompletion completion, DateTime now, CancellationToken cancellationToken,
+        bool watchdog = false)
     {
         ExitStatus? exitStatus = completion.Result == JobResult.Exited
             ? ScriptExitCodes.StatusForJob(await ExitCodeRulesAsync(jobId, endpointId, cancellationToken), completion.ExitCode)
@@ -178,7 +185,7 @@ public sealed partial class GatewayStore
                 "RefusalReason" = CASE WHEN $3 = 'Refused' THEN $6 ELSE "RefusalReason" END,
                 "OutputState" = CASE WHEN $9 = 0 AND $12 = 0 THEN 'Complete' WHEN "OutputState" = 'None' THEN 'Receiving' ELSE "OutputState" END
             WHERE "Id" = $1 AND "EndpointId" = $2 AND "DeliveredAt" IS NOT NULL AND "CompletedAt" IS NULL
-              AND "State" IN ('Queued', 'Running', 'Expired', 'Lost')
+              AND "State" IN ('Queued', 'Running', 'Expired', 'Lost') AND ("Type" = 'RecoverAgent') = $16
             """);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = jobId });
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
@@ -192,6 +199,7 @@ public sealed partial class GatewayStore
         AddSummary(command, completion.Stdout);
         AddSummary(command, completion.Stderr);
         command.Parameters.Add(new NpgsqlParameter { Value = exitStatus?.ToString() ?? (object)DBNull.Value, NpgsqlDbType = NpgsqlDbType.Varchar });
+        command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = watchdog });
         if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
         {
             return JobUpdate.None;

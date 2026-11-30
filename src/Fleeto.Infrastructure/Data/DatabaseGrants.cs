@@ -166,6 +166,8 @@ public static class DatabaseGrants
             ["AgentReleases"] = Grants(web: "SELECT, UPDATE", gateway: "SELECT, INSERT, UPDATE", workers: Read),
             // Service and update state of agent and watchdog as the endpoint reports it; written by the gateway only.
             ["EndpointComponentStates"] = Grants(web: Read, gateway: "SELECT, INSERT, UPDATE", workers: Read),
+            // Rolling an agent release out again to an endpoint (0.9.0): web writes it, the gateway offers it, the workers remove old rows.
+            ["AgentUpdateRetries"] = Grants(web: "SELECT, INSERT", gateway: Read, workers: "SELECT, DELETE"),
             ["AuditEntries"] = Grants(web: "SELECT, INSERT", gateway: "INSERT", signer: "INSERT", workers: "SELECT, INSERT"),
             ["NotificationChannels"] = Grants(web: ReadWrite, workers: Read),
             ["OutboxEmails"] = Grants(web: "SELECT, INSERT", workers: ReadWrite),

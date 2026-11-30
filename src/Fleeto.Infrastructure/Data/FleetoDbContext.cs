@@ -107,6 +107,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<ApiKey> ApiKeys => Set<ApiKey>();
     public DbSet<AgentRelease> AgentReleases => Set<AgentRelease>();
     public DbSet<EndpointComponentState> EndpointComponentStates => Set<EndpointComponentState>();
+    public DbSet<AgentUpdateRetry> AgentUpdateRetries => Set<AgentUpdateRetry>();
     public DbSet<ApiKeyClient> ApiKeyClients => Set<ApiKeyClient>();
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
     public DbSet<NotificationChannel> NotificationChannels => Set<NotificationChannel>();
@@ -1428,6 +1429,18 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(r => r.PausedByName).HasMaxLength(200);
             entity.Property(r => r.ReleasedToAllByName).HasMaxLength(200);
             entity.HasIndex(r => r.IsCurrent).IsUnique().HasFilter("\"IsCurrent\"").HasDatabaseName("IX_AgentReleases_Current");
+        });
+
+        builder.Entity<AgentUpdateRetry>(entity =>
+        {
+            entity.Property(r => r.Version).HasMaxLength(50);
+            entity.Property(r => r.RequestedByName).HasMaxLength(200);
+            entity.HasIndex(r => new { r.EndpointId, r.RequestedAt });
+            entity.HasIndex(r => r.ValidUntil);
+            entity.ToTable(t => t.HasCheckConstraint("CK_AgentUpdateRetries_Validity",
+                "\"ValidUntil\" > \"RequestedAt\" AND \"ValidUntil\" <= \"RequestedAt\" + interval '1 day'"));
+            EndpointChild(entity, r => new { r.EndpointId, r.ClientId });
+            EndpointOwned(entity);
         });
 
         builder.Entity<EndpointComponentState>(entity =>

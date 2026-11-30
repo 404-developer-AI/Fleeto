@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/enroll"
 	"github.com/404-developer-AI/Fleeto/agent/internal/gatewaynet"
 	"github.com/404-developer-AI/Fleeto/agent/internal/inventory"
+	"github.com/404-developer-AI/Fleeto/agent/internal/jobs"
 	"github.com/404-developer-AI/Fleeto/agent/internal/keystore"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
@@ -90,7 +92,12 @@ type Watchdog struct {
 	supervisor *update.Supervisor
 	updater    *update.Updater
 	remote     *remote.Server
+	// jobs runs the one job the watchdog accepts (0.9.0): a recovery of the agent.
+	jobs *jobs.Manager
 }
+
+// JobsDirName is the spool of the recovery jobs of the watchdog, in its state directory.
+const JobsDirName = "jobs"
 
 // New loads the identity the agent provisioned.
 func New(opts Options) (*Watchdog, error) {
@@ -148,6 +155,32 @@ func New(opts Options) (*Watchdog, error) {
 		Pause:    w.supervisor.Pause,
 		MaxDelay: opts.UpdateMaxDelay,
 	})
+	// Recover agent (0.9.0): the watchdog verifies, runs once and reports a recovery of the agent like the agent does its jobs, so a
+	// restart of the watchdog never runs it twice or loses its result.
+	manager, err := jobs.NewManager(jobs.Options{
+		Dir:      filepath.Join(opts.Store.Dir(), JobsDirName),
+		Access:   opts.Store.Access(),
+		Logger:   opts.Logger,
+		Now:      opts.Now,
+		Watchdog: true,
+		Trust: func() signedconfig.Trust {
+			trust, _ := w.trust()
+			return trust
+		},
+		Managed: w.agentManaged,
+		Recover: func(ctx context.Context, out io.Writer) error {
+			return update.RestartPeer(ctx, update.RestartPeerRequest{
+				Controller: opts.Controller, Service: AgentServiceName, HealthDir: opts.AgentStateDir, StateDir: opts.Store.Dir(),
+				Pause: w.supervisor.Pause, Out: out,
+			})
+		},
+		MaxConcurrent: 1,
+	})
+	if err != nil {
+		_ = key.Close()
+		return nil, fmt.Errorf("open the job spool of the watchdog: %w", err)
+	}
+	w.jobs = manager
 	// Library scripts run in a remote background terminal (0.6.0) are staged here; nothing runs yet, so what is left from before a restart
 	// is removed.
 	scriptsDir := filepath.Join(opts.Store.Dir(), RemoteScriptsDirName)
@@ -244,8 +277,11 @@ func (w *Watchdog) remoteSession(ctx context.Context, offer *agentv1.RemoteSessi
 	}
 }
 
-// Close releases the key.
-func (w *Watchdog) Close() error { return w.key.Close() }
+// Close stops a running recovery and releases the key.
+func (w *Watchdog) Close() error {
+	w.jobs.Close()
+	return w.key.Close()
+}
 
 // Run supervises the agent and keeps the gateway session until ctx is cancelled. A revoked or expired certificate stops the session
 // but not the supervision: the agent gives the watchdog a new identity and restarts it.
@@ -405,6 +441,20 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 	}
 
 	acked := false
+	// jobsSent are the job messages sent on this connection; the rest is sent again after a reconnect until acknowledged.
+	jobsSent := map[string]bool{}
+	sendJobs := func() error {
+		if !acked {
+			return nil
+		}
+		for _, message := range w.jobs.Pending(func(key string) bool { return jobsSent[key] }) {
+			if err := send(message.Msg); err != nil {
+				return err
+			}
+			jobsSent[message.Key] = true
+		}
+		return nil
+	}
 	helloTimer := time.NewTimer(w.opts.HandshakeTimeout)
 	defer helloTimer.Stop()
 	ticker := time.NewTicker(time.Hour)
@@ -432,6 +482,10 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 			}
 		case msg := <-outbox:
 			if err := send(msg); err != nil {
+				return false, err
+			}
+		case <-w.jobs.Notify():
+			if err := sendJobs(); err != nil {
 				return false, err
 			}
 		case <-ticker.C:
@@ -470,12 +524,21 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 				if err := heartbeat(); err != nil {
 					return false, err
 				}
+				if err := sendJobs(); err != nil {
+					return false, err
+				}
+			case *agentv1.ServerMessage_Job:
+				// Only a recovery of the agent runs here; the spool refuses every other job with a completion.
+				w.jobs.Accept(body.Job)
+			case *agentv1.ServerMessage_JobAck:
+				w.jobs.Ack(body.JobAck)
 			case *agentv1.ServerMessage_Ping:
 				if err := send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_Pong{Pong: &agentv1.Pong{Nonce: body.Ping.GetNonce()}}}); err != nil {
 					return false, err
 				}
 			case *agentv1.ServerMessage_UpdateOffer:
-				w.updater.Offer(body.UpdateOffer.GetManifest(), body.UpdateOffer.GetSignature(), body.UpdateOffer.GetUpdateAllowed())
+				w.updater.Offer(body.UpdateOffer.GetManifest(), body.UpdateOffer.GetSignature(), body.UpdateOffer.GetUpdateAllowed(),
+					body.UpdateOffer.GetRetryId())
 			case *agentv1.ServerMessage_RemoteSessionOffer:
 				// In the background with the service's context: a session outlives a reconnect of this control connection.
 				offer := body.RemoteSessionOffer

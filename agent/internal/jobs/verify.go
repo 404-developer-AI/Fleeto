@@ -66,6 +66,10 @@ type Applied struct {
 	// PatchScanning: the configuration scans for missing updates (patch_scan_interval_hours above 0), so patch management by
 	// Fleeto is on and a patch installation may run.
 	PatchScanning bool
+	// Watchdog is true in the watchdog (0.9.0): it runs a recovery of the agent and nothing else, and the agent never runs that.
+	Watchdog bool
+	// Recover reports that this service can restart the other one; without it a recovery is refused.
+	Recover bool
 }
 
 // Verify checks a signed job against the pinned trust and returns the payload. managed is the tier of the applied configuration;
@@ -118,7 +122,23 @@ func VerifyApplied(sj *agentv1.SignedJob, trust signedconfig.Trust, applied Appl
 	if !applied.Managed {
 		return nil, errors.New("the endpoint is agent-only: jobs do not run")
 	}
+	// Which service runs what (0.9.0): the watchdog only restarts the agent, and the agent never restarts itself.
+	if applied.Watchdog != (payload.GetType() == agentv1.JobType_JOB_TYPE_RECOVER_AGENT) {
+		if applied.Watchdog {
+			return nil, errors.New("the watchdog runs no job but a recovery of the agent")
+		}
+		return nil, errors.New("the agent does not recover itself: the watchdog restarts the agent")
+	}
 	switch payload.GetType() {
+	case agentv1.JobType_JOB_TYPE_RECOVER_AGENT, agentv1.JobType_JOB_TYPE_RECOVER_WATCHDOG:
+		// A recovery carries nothing to run: the service restarts the other Fleeto service with its own fixed steps.
+		if payload.GetRecover() == nil || payload.GetScript() != nil || payload.GetRestart() != nil || payload.GetPatchInstall() != nil {
+			return nil, errors.New("the recovery job is malformed")
+		}
+		if !applied.Recover {
+			return nil, fmt.Errorf("Fleeto does not restart its services on %s endpoints", runtime.GOOS)
+		}
+		return &payload, nil
 	case agentv1.JobType_JOB_TYPE_PATCH_INSTALL:
 		return verifyPatchInstall(&payload, applied)
 	case agentv1.JobType_JOB_TYPE_RESTART:
