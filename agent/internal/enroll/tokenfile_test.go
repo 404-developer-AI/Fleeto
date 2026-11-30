@@ -8,7 +8,7 @@ import (
 	"unicode/utf16"
 )
 
-const sampleToken = "fet_0123456789abcdef_SECRETsecretSECRETsecret"
+const sampleToken = "fet_0123456789abcdef_SECRETsecretSECRETsecret" // gitleaks:allow (test value, never a real token)
 
 func writeTokenFile(t *testing.T, content []byte) string {
 	t.Helper()
