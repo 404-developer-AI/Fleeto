@@ -120,7 +120,8 @@ When a third released version is added, the oldest entry moves to the top of
   below the templates counts and lists the clients that follow none. The header of a client says when it follows no client template.
 - Postponing the restart after updates by Fleeto (0.9.0, `PATCHING.md` §17). The restart notice is now a window of Fleeto, in the style of
   the consent prompt of remote control, on every signed-in session: a countdown bar, "Postpone for" with 1, 5, 15 or 30 minutes or 1 hour,
-  Postpone and Restart now. Without an answer the endpoint restarts when the bar ends, after a final minute that cannot be postponed. A
+  Postpone and Restart now. Without an answer the endpoint restarts when the bar ends, after a final minute that cannot be postponed;
+  Restart now restarts at once, as from the Start menu, so an application with unsaved work can still ask the user. A
   patch policy for patching by Fleeto sets how long the countdown runs ("Restart without an answer after") and how long the user can
   postpone in total, at most a day together, and the title and button labels of the notice; a new policy starts with 15 minutes and 2
   hours, an existing one keeps today's notice without postponing. A deployment by hand follows the patch policy of the endpoint, or 15

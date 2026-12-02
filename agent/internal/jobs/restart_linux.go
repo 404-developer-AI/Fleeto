@@ -51,8 +51,11 @@ func osRequestRestartAfter(ctx context.Context, delay time.Duration, message str
 	if err != nil {
 		return err
 	}
-	minutes := noticeMinutes(uint32(min(max(delay, 0)/time.Second, time.Duration(MaxNoticeSeconds))))
-	out, err := exec.CommandContext(ctx, path, "-r", "+"+strconv.FormatUint(uint64(minutes), 10), message).CombinedOutput()
+	when := "now" // Restart now: at once
+	if delay > 0 {
+		when = "+" + strconv.FormatUint(uint64(noticeMinutes(uint32(min(delay/time.Second, time.Duration(MaxNoticeSeconds))))), 10)
+	}
+	out, err := exec.CommandContext(ctx, path, "-r", when, message).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}

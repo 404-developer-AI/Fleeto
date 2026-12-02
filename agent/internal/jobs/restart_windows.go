@@ -36,7 +36,8 @@ func osCancelRestart() error {
 
 // osRequestRestartAfter plans a restart after the notice for updates, with the reason "planned, operating system hot fix". Windows
 // shows the message with the time left to every signed-in user. The message is one argument of the vector, never a command line of
-// its own.
+// its own. With a delay of 0 (Restart now) shutdown does not imply /f, so Windows restarts as from the Start menu: an application with
+// unsaved work can still ask the user.
 func osRequestRestartAfter(ctx context.Context, delay time.Duration, message string) error {
 	seconds := strconv.Itoa(int(max(delay, 0) / time.Second))
 	out, err := exec.CommandContext(ctx, shutdownExe(), "/r", "/t", seconds, "/d", "p:2:17", "/c", message).CombinedOutput()

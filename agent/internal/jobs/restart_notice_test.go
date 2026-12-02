@@ -251,7 +251,10 @@ func TestAnswersThatDoNotCountAreIgnored(t *testing.T) {
 	// With one user left on the server, Restart now counts.
 	scr.setUsers(1)
 	card.answers <- restartnotice.Answer{Answer: restartnotice.AnswerRestartNow, DueAt: state.DueAt}
-	waitFor(t, "the final minute", func() bool { return len(fake.restartCalls()) == 1 })
+	waitFor(t, "the restart", func() bool { return len(fake.restartCalls()) == 1 })
+	if got := fake.restartCalls()[0]; got != "0s|"+restartnotice.FinalMessage {
+		t.Fatalf("Restart now restarts at once, without the final minute: %q", got)
+	}
 	if out := pendingOutput(m, id); !strings.HasSuffix(out, "fleeto-patch: restart now\n") {
 		t.Fatalf("output %q", out)
 	}
@@ -276,7 +279,10 @@ func TestRestartNowIsAlwaysOfferedOnAWorkstationAndALimitOfZeroOffersNoPostpone(
 		t.Fatal("a restart that cannot be postponed ignores a postpone")
 	}
 	card.answers <- restartnotice.Answer{Answer: restartnotice.AnswerRestartNow, DueAt: state.DueAt}
-	waitFor(t, "the final minute", func() bool { return len(fake.restartCalls()) == 1 })
+	waitFor(t, "the restart", func() bool { return len(fake.restartCalls()) == 1 })
+	if got := fake.restartCalls()[0]; !strings.HasPrefix(got, "0s|") {
+		t.Fatalf("Restart now restarts at once: %q", got)
+	}
 }
 
 func TestTheNoticeContinuesFromItsRecordAfterTheAgentStarted(t *testing.T) {

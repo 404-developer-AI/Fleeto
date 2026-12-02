@@ -19,8 +19,8 @@ import (
 // The restart notice of Fleeto after updates (0.9.0, PATCHING.md section 17, decided 2026-11-30). The agent keeps the timer, not the
 // operating system: when the updates need a restart it fixes the latest restart (now plus the answer time plus the postpone limit of the
 // job), shows a card on every signed-in session and waits. The user can postpone by a duration of the list while it fits; without an
-// answer, or after Restart now, the agent asks the operating system for the final minute with a fixed text, which nothing from the card
-// ever becomes part of. The record next to the job holds every time, so an agent that restarts in between keeps them. The wait runs
+// answer the agent asks the operating system for the final minute with a fixed text, which nothing from the card ever becomes part of;
+// after Restart now it asks for the restart at once. The record next to the job holds every time, so an agent that restarts in between keeps them. The wait runs
 // outside the job slots: a restart that is put off for hours never holds up scripts and tasks.
 
 // noticeRescan is how often the agent looks for sessions without a card while the card shows, and the longest it sleeps.
@@ -171,7 +171,7 @@ func (m *Manager) waitForNotice(id string, record restartRecord) {
 		now := m.opts.Now().UTC()
 		if !now.Before(n.Plan.DueAt) {
 			closeCards()
-			m.finalMinute(id, record, noticeLine("no-answer"))
+			m.restartAfter(id, record, finalNotice, noticeLine("no-answer"))
 			return
 		}
 		if !now.Before(n.Plan.ShowAt) && now.Sub(lastScan) >= noticeRescan {
@@ -238,7 +238,7 @@ func (m *Manager) waitForNotice(id string, record restartRecord) {
 				}
 				closeCards()
 				logger.Info("the user chose to restart now for updates", "jobId", id)
-				m.finalMinute(id, record, noticeLine("now"))
+				m.restartAfter(id, record, 0, noticeLine("now"))
 				return
 			}
 		}
@@ -318,18 +318,20 @@ func (m *Manager) noticeOutput(id string, record restartRecord, lines string) re
 	return record
 }
 
-// finalMinute writes the line, asks the operating system to restart after the final minute with its fixed text, and waits for the
-// restart.
-func (m *Manager) finalMinute(id string, record restartRecord, line string) {
+// restartAfter writes the line, asks the operating system to restart after delay with its fixed text, and waits for the restart. The
+// delay is the final minute when the bar ended, and 0 after Restart now (decided 2026-12-02): the user asked for it, and a minute in which
+// nothing seems to happen made users think it failed and carry on working. With 0 the operating system restarts as from its own menu: an
+// application with unsaved work can still ask the user, and nothing is closed by force.
+func (m *Manager) restartAfter(id string, record restartRecord, delay time.Duration, line string) {
 	now := m.opts.Now().UTC()
 	record.Notice.Final = true
-	record.Deadline = now.Add(finalNotice + patchRestartGrace)
+	record.Deadline = now.Add(delay + patchRestartGrace)
 	record = m.noticeOutput(id, record, line)
-	if err := requestRestartAfter(m.ctx, finalNotice, restartnotice.FinalMessage); err != nil {
+	if err := requestRestartAfter(m.ctx, delay, restartnotice.FinalMessage); err != nil {
 		m.notRestartedAfterNotice(id, record, "The endpoint could not be restarted: "+err.Error())
 		return
 	}
-	m.opts.Logger.Info("asked the operating system to restart the endpoint for updates after the final minute", "jobId", id)
+	m.opts.Logger.Info("asked the operating system to restart the endpoint for updates", "jobId", id, "after", delay.String())
 	m.waitForRestart(id, record)
 }
 

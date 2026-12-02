@@ -688,13 +688,16 @@ the same day (§17.7); it is built in a new alpha of 0.9.0, before the release.
   Postpone are gone; the bar runs on to the restart.
 - **After a postpone** the card closes and comes back when the chosen time has passed, with a full countdown bar again (or a shorter one at
   the end, §17.3), and the user can postpone again with what is left.
-- **Restart now** restarts after the final minute (below). On a workstation it is always shown (decided 2026-11-30), also with more than
+- **Restart now** restarts at once, without the final minute (decided 2026-12-02: a minute in which nothing seemed to happen made users
+  think it had failed and carry on working). The agent asks the operating system for a restart without delay (`shutdown /r /t 0`, which
+  does not imply `/f`, and `shutdown -r now` on Linux), so Windows restarts as from the Start menu and an application with unsaved work
+  can still ask the user. On a workstation it is always shown (decided 2026-11-30), also with more than
   one user signed in. On a server it is shown only when one user is signed in, so one user never ends the RDP sessions of others on a
   terminal server.
 - **Hiding**: the close button (and Escape) hides the card; hiding is not an answer and the bar runs on. The card comes back 5 minutes before
   the end of the bar and then stays on top of every window, as the consent prompt does. With an answer time of 5 minutes or less it cannot be
   hidden.
-- **The final minute cannot be postponed**: when the bar ends or after Restart now, the agent runs the fixed restart command with 60 seconds
+- **The final minute cannot be postponed**: when the bar ends, the agent runs the fixed restart command with 60 seconds
   and a fixed message ("This computer restarts in one minute to finish installing updates."), shown by the operating system as today. A user
   who stops that restart with `shutdown /a` gets what happens today: the job ends with "Restart required" after the grace time
   (`patchRestartGrace`), and the "Pending restart" check follows it.
@@ -830,3 +833,4 @@ Taken with the developer on 2026-11-30, on the proposal of the same day:
 7. The dropdown is drawn in the style of Fleeto, like the rest of the card (§17.3).
 8. The latest restart is fixed (answer time plus postpone limit after the updates), so the time a card stands open counts against what is
    left (§17.3).
+9. *Changed 2026-12-02*, after the test VPS: Restart now restarts at once instead of after the final minute (§17.1).
