@@ -124,20 +124,4 @@ public sealed class ServiceAlertTests
         Assert.Equal(AlertState.Resolved, resolved.State);
         Assert.Equal(EndpointHealthService.ResolvedReasonWatchdogBack, resolved.ResolvedReason);
     }
-
-    [Fact]
-    public async Task A_silent_watchdog_is_marked_offline()
-    {
-        var (_, site) = await _fixture.CreateClientAndSiteAsync();
-        var endpoint = await _fixture.Db.CreateEndpointAsync(site, hostname: "WS-SILENT-WATCHDOG");
-        await SetAsync(endpoint.Id, true, _fixture.Now, true, _fixture.Now.AddMinutes(-10));
-
-        var marked = await _fixture.EndpointHealth().MarkStaleEndpointsOfflineAsync(CancellationToken.None);
-
-        Assert.Contains(endpoint.Id, marked);
-        await using var db = _fixture.Db.DbFactory.CreateSystem();
-        var stored = await db.Endpoints.AsNoTracking().SingleAsync(e => e.Id == endpoint.Id);
-        Assert.False(stored.WatchdogOnline);
-        Assert.True(stored.IsOnline);
-    }
 }

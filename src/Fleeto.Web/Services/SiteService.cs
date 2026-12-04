@@ -107,7 +107,10 @@ public sealed class SiteService
     {
         caller.Ensure(Permissions.ClientsView);
         await using var db = _dbFactory.Create(caller.Scope);
-        return await ListEndpointsQuery(db, siteId, _time.GetUtcNow().UtcDateTime).ToListAsync(cancellationToken);
+        var now = _time.GetUtcNow().UtcDateTime;
+        var sweptAt = await GatewayLiveness.LiveSweptAtAsync(db, now, cancellationToken);
+        return (await ListEndpointsQuery(db, siteId, now).ToListAsync(cancellationToken))
+            .Select(e => e with { LastSeenAt = GatewayOutageRules.LastSeen(e.IsOnline, e.LastSeenAt, sweptAt) }).ToList();
     }
 
     private static IQueryable<EndpointListItem> ListEndpointsQuery(FleetoDbContext db, Guid siteId, DateTime now) =>

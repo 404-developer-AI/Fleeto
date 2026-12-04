@@ -1,28 +1,29 @@
 @* The steps of a run of a task on one endpoint (0.6.0): per step its name, how it ended and a link to its output. Used on the task
-   page and on the Tasks tab of an endpoint. With OnRetry (0.9.0, the last run on the Tasks tab) a step that did not pass, or did not
-   run, can be run again on its own; the step is judged on its newest job. *@
+   page and on the Tasks tab of an endpoint. With OnRetry (0.9.0, the last run on the Tasks tab) every step, also one that passed or did
+   not run, can be run again on its own (decided 2026-12-04); the step is judged on its newest job. *@
 @if (Steps.Count == 0 && NotRun.Count == 0)
 {
     <span class="muted">No step started</span>
 }
 else
 {
-    <div class="d-flex flex-column gap-1">
+    @* One grid for every step, so position, name, state and actions each keep their own column (branding §10). *@
+    <div class="state-steps">
         @foreach (var item in Items())
         {
             @if (item.Step is { } step)
             {
-                <div class="d-flex align-center gap-1 flex-wrap" style="font-size:0.8rem">
-                    <span class="muted">@step.Position.</span>
-                    <span>@step.Name</span>
-                    <StatusChip Text="@TaskService.StepStateText(step)" Kind="@Kind(step)" />
+                <span class="step-position">@step.Position</span>
+                <span class="state-clip" title="@step.Name">@step.Name</span>
+                <StatusChip Text="@TaskService.StepStateText(step)" Kind="@Kind(step)" Plain="true" />
+                <span class="step-actions">
                     @if (step.Attempt > 1)
                     {
-                        <span class="muted">attempt @step.Attempt</span>
+                        <span class="state-meta">attempt @step.Attempt</span>
                     }
                     @if (OnOutput.HasDelegate)
                     {
-                        <span @onclick:stopPropagation="true"><MudLink Typo="Typo.caption" OnClick="@(() => OnOutput.InvokeAsync(step.JobId))">output</MudLink></span>
+                        <span @onclick:stopPropagation="true"><MudLink Typo="Typo.caption" OnClick="@(() => OnOutput.InvokeAsync(step.JobId))">Output</MudLink></span>
                         @for (var i = 0; i < step.EarlierJobIds.Count; i++)
                         {
                             var jobId = step.EarlierJobIds[i];
@@ -32,24 +33,22 @@ else
                             </span>
                         }
                     }
-                    @if (!step.Passed && step.StepId is { } stepId && !IsBusy(step))
+                    @if (step.StepId is { } stepId && !IsBusy(step))
                     {
                         @RetryButton(stepId, step.Kind)
                     }
-                    @if (!step.Passed && !string.IsNullOrEmpty(step.Problem))
-                    {
-                        <div class="muted" style="font-size:0.75rem;flex-basis:100%">@step.Problem</div>
-                    }
-                </div>
+                </span>
+                @if (!step.Passed && !string.IsNullOrEmpty(step.Problem))
+                {
+                    <span class="step-problem">@step.Problem</span>
+                }
             }
             else if (item.NotRun is { } notRun)
             {
-                <div class="d-flex align-center gap-1 flex-wrap" style="font-size:0.8rem">
-                    <span class="muted">@notRun.Position.</span>
-                    <span>@notRun.Name</span>
-                    <StatusChip Text="Not run" Kind="StatusKind.Neutral" />
-                    @RetryButton(notRun.StepId, notRun.Kind)
-                </div>
+                <span class="step-position">@notRun.Position</span>
+                <span class="state-clip" title="@notRun.Name">@notRun.Name</span>
+                <StatusChip Text="Not run" Kind="StatusKind.Neutral" Plain="true" />
+                <span class="step-actions">@RetryButton(notRun.StepId, notRun.Kind)</span>
             }
         }
     </div>

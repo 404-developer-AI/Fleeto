@@ -70,9 +70,11 @@ When a third released version is added, the oldest entry moves to the top of
   `/etc/apt/apt.conf.d`) or the dnf-automatic timers off the same way, never touching what somebody else configured, and reports
   where they stand.
 
-- A step of a task can be run again on one endpoint, from its Tasks tab (decided 2026-11-05): a step that failed, or one that did not
-  run because an earlier step stopped the run, runs on its own in the same run, as the user who asked, without the steps after it.
-  The run is judged on the newest attempt of every step, so it succeeds once every step passed, and the alert of the task resolves.
+- A step of a task can be run again on one endpoint, from its Tasks tab (decided 2026-11-05): any step of the last run there, one
+  that failed, one that did not run because an earlier step stopped the run, or one that succeeded (decided 2026-12-04), runs on its
+  own in the same run, as the user who asked, without the steps after it. The run is judged on the newest attempt of every step, so it
+  succeeds once every step passed, and the alert of the task resolves; a step that fails when run again turns the run into a failure
+  and opens the alert again.
   The Tasks tab also starts a new run of a task on that endpoint only (Run now), and shows every attempt of a step with its output.
 
 - The whole output of a script check (0.9.0). Clicking the status of a script check on the Checks tab shows the output of its
@@ -154,6 +156,10 @@ When a third released version is added, the oldest entry moves to the top of
   or rejects them, which deletes them with their certificates. Revoking a deployment token rejects what waits from it. Nobody approves
   within 14 days: the endpoint is rejected. The endpoint list, the Summary tab and a new dashboard tile (on the default dashboard while
   something waits) show it, and a notification channel can choose to hear about new ones. Fleeto never approves by itself.
+- Copy script: a script can be copied for every client or for another client, from its page in Settings, Scripts. Who a script is
+  available for never changes, so this is how a script written for one client becomes available to all of them. The copy gets the
+  name, description, language, exit codes and current version of the original as its version 1, written by the user who copied it
+  and not approved; the original keeps its tasks and checks.
 
 ### Changed
 
@@ -179,9 +185,37 @@ When a third released version is added, the oldest entry moves to the top of
   an error, and an endpoint whose installation failed says how many of its updates could not be installed.
 - The file explorer of remote background no longer merges a copied folder into a folder of the same name in the destination; it
   says that the folder exists, so the technician renames or deletes it first.
+- The Tasks tab of an endpoint has a column Alert, in the list of tasks and in the history: the alert of the task while it is open, and
+  for a failed run whose alert was resolved "Alert resolved" with when, who and their comment, so the next technician sees at a
+  glance that the failure was handled. Before, the alert disappeared from the tab once resolved and only "Failed" remained.
+- The Tasks tab follows new rules for states in tables (`MD-Files/branding-fleeto.md` §10): one chip per row with one width, the exit
+  code and an Output link on the same line, the steps of a run in an aligned grid with a dot per state, cells that start at the top and
+  "—" for an empty value.
+- The gateway no longer writes the last seen of every endpoint every 10 seconds (a quarter of the database time of the instance in the
+  performance export of the first VPS, 2026-12-04). It writes an endpoint only when it connects or disconnects, with the exact time
+  of its last message, and once every 10 seconds a heartbeat of its own that vouches for every connection it holds. The workers watch
+  that heartbeat instead of every endpoint: when it stops for 45 seconds, every agent and watchdog is shown offline with the last
+  moment the gateway vouched for it as last seen. A disconnect that could not be written is tried again, and once a minute the gateway
+  makes the online state in the database agree with its connections. The endpoint list, the detail, the dashboard and the public API
+  show the heartbeat of the gateway as last seen of an online endpoint.
+- A gateway that stopped or restarted, or a mass disconnect (at least 50 endpoints of at least 3 clients, 30% of what was connected,
+  within a minute: the host proxy or the network of the VPS), is one problem in instance health with its cause, how many agents are
+  back and when the alerts open, instead of an offline alert for every endpoint. The Offline, Agent service stopped and Watchdog
+  stopped alerts of the endpoints it disconnected wait while it lasts and 5 minutes after it, then open with their real offline time
+  for the endpoints that did not come back. An endpoint that drops on its own gets its alert as before.
 
 ### Fixed
 
+- Retention removed nothing on an instance with TimescaleDB once check results were compressed (found in the performance export of
+  the first VPS, 2026-12-04: 2,049 of 2,049 runs failed with "tuple decompression limit exceeded"). Its delete of the check results of
+  deleted endpoints reached the compressed chunks of every endpoint, and every data type after it waited. That delete now stays
+  within the endpoint and a day at a time (also in a compressed chunk), the search for results without an endpoint stays within the
+  last two days, and every data type is a step of its own: one that fails is logged by name and the others still run.
+- Vulnerability reporting used far more database time than it needed (performance export of the first VPS, 2026-12-04). The workers
+  looked every minute for findings of endpoints that are no longer managed Linux endpoints by reading every finding (a tenth of all
+  database time, deleting nothing); they now start from the summaries, one per Linux endpoint. Every patch scan read the whole table of
+  feed records (174 MB) for the publication date of its advisories; an index on the advisory answers it. A new download of a feed
+  deleted and copied all of its records (130,000 for Debian, several times a day); now only the records that changed are written.
 - An agent update could leave a Windows endpoint without a running agent or watchdog (found on a test endpoint with 0.9.0-alpha.7).
   The watchdog installs the new agent and waits until it connects; the new agent then updated the watchdog at once, which stopped
   the watchdog during that wait. The watchdog read the stop as a failed update and rolled the agent back halfway, and both services

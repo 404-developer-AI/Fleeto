@@ -49,7 +49,10 @@ public class VulnerabilityFeed
     public DateTime? RefreshRequestedAt { get; set; }
 }
 
-/// <summary>One statement of a feed: a CVE on one package of one release (<see cref="VulnerabilityRecord"/>). Replaced as a whole per feed.</summary>
+/// <summary>
+/// One statement of a feed: a CVE on one package of one release (<see cref="VulnerabilityRecord"/>). A new download of the feed deletes the
+/// records it no longer holds and adds the new ones (0.9.0); a record that did not change keeps its row.
+/// </summary>
 public class VulnerabilityFeedRecord
 {
     public long Id { get; set; }

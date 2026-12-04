@@ -53,7 +53,9 @@ public static class GatewayApplication
         builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentSessionManager>());
         builder.Services.AddSingleton<RemoteRelay>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<RemoteRelay>());
-        builder.Services.AddHostedService<LastSeenFlusher>();
+        builder.Services.AddSingleton<GatewayHeartbeatWriter>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<GatewayHeartbeatWriter>());
+        builder.Services.AddHostedService<OnlineStateWriter>();
         builder.Services.AddHostedService<GatewaySummaryLogger>();
 
         var gatewayOptions = builder.Configuration.GetSection(GatewayOptions.SectionName).Get<GatewayOptions>() ?? new GatewayOptions();

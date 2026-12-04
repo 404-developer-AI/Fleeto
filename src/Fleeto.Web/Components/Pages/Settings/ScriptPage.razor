@@ -3,6 +3,7 @@
 @inherits FleetoPageBase
 @using Fleeto.Core.Domain
 @inject ScriptService ScriptSvc
+@inject ClientService ClientSvc
 @inject IDialogService DialogService
 
 <PageTitle>@(_script?.Name ?? "Script") - Fleeto</PageTitle>
@@ -26,6 +27,9 @@
             {
                 <div class="d-flex gap-2">
                     <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Edit" OnClick="EditAsync">Edit</MudButton>
+                    <MudTooltip Text="A copy for every client or another client. Who a script is available for cannot change.">
+                        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.ContentCopy" OnClick="CopyAsync">Copy</MudButton>
+                    </MudTooltip>
                     <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Outlined.Delete" OnClick="DeleteAsync">Delete</MudButton>
                 </div>
             }
@@ -160,6 +164,34 @@
         if (!(await dialog.Result)!.Canceled)
         {
             await ReloadAsync();
+        }
+    }
+
+    private async Task CopyAsync()
+    {
+        IReadOnlyList<ClientOption> clients = [];
+        await LoadAsync(async caller => clients = await ClientSvc.ListOptionsAsync(caller));
+        Guid? copyId = null;
+        var parameters = new DialogParameters<ScriptCopyDialog>
+        {
+            { d => d.SourceName, _script!.Name },
+            { d => d.SourceClientId, _script.ClientId },
+            { d => d.Clients, clients },
+            { d => d.MayChooseGlobal, Caller?.Scope.AllClients == true },
+            {
+                d => d.OnSubmit, async (name, clientId) =>
+                {
+                    var result = await RunForValueAsync(caller => ScriptSvc.CopyAsync(caller, ScriptId, clientId, name), "The script was copied.");
+                    copyId = result?.Value;
+                    return result is not null;
+                }
+            }
+        };
+        var dialog = await DialogService.ShowAsync<ScriptCopyDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        await dialog.Result;
+        if (copyId is { } id)
+        {
+            Navigation.NavigateTo($"/settings/scripts/{id}");
         }
     }
 

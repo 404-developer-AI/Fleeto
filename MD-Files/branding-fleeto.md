@@ -161,3 +161,25 @@ honest about limits, no emoji, no exclamation marks. Fleeto additions:
 Company guide §9 and §10 apply unchanged: sender name **Fleeto**, no subject prefixes,
 same email card layout and hard-coded color constants, plain-text alternative always,
 anonymised screenshots only (no real endpoint names, sites or tenants), no stock photos.
+
+## 10. States in tables
+
+A table that shows states (runs, jobs, checks, alerts) follows these rules, so every row reads the same way and the columns
+line up (decided 2026-12-04, first on the Tasks tab of an endpoint in 0.9.0):
+
+1. **One kind of information per column.** The result of a run, its steps and its alert are three things: the alert gets a
+   column of its own. Whatever a user looks for is always in the same place.
+2. **One chip per row, first in its cell.** The chip is the main state of the row. Details (exit code, time, an Output link)
+   follow it on the same line in small secondary text, never below it.
+3. **The main chip has one width** (`StatusChip Fixed`, at least 88px, text centred), so Succeeded, Failed and Running line up.
+4. **Two levels.** Below the main state, a state (a step, the alert of a run) is a colored dot with text and no background
+   (`StatusChip Plain`), so a row never asks for attention more than once.
+5. **Lists inside a cell are a grid**: position, name (cut with "…" and the full name as tooltip), state, actions. Every
+   state of the list then sits at the same place, however long the name.
+6. **Cells start at the top** (`state-table`): the first lines of a row line up, also in a tall row.
+7. **An empty value is "—"** in secondary text, with what it means as tooltip ("Not scheduled", "No alert"), never a
+   sentence that wraps in a narrow column.
+8. **State columns have a fixed width**; only the name column grows. Text that does not fit is cut with "…", not wrapped.
+9. **Colors keep one meaning** (§4): green good or handled, red failed or an open problem, amber a warning, blue busy or
+   info, gray not applicable. Never color as decoration.
+10. **Actions are not chips.** Output is a link, run and unlink are icon buttons at the right of the row.

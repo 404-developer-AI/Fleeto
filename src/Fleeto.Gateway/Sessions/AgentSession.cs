@@ -23,8 +23,8 @@ public sealed class AgentSession : IDisposable
     private int _closing;
     private int _tier;
     private long _knownConfigVersion;
+    // The time of the last message, kept in memory only: written to the endpoint when the session ends (0.9.0).
     private long _lastSeenTicks;
-    private long _flushedTicks;
     private long _lastReceiveTicks;
     private long _sendStartedTicks;
     private int _renewalInFlight;
@@ -254,27 +254,6 @@ public sealed class AgentSession : IDisposable
     }
 
     internal DateTime LastReceive => new(Interlocked.Read(ref _lastReceiveTicks), DateTimeKind.Utc);
-
-    /// <summary>True when LastSeen changed since the last flush; returns the value to flush.</summary>
-    internal bool TryGetUnflushedLastSeen(out long ticks)
-    {
-        ticks = Interlocked.Read(ref _lastSeenTicks);
-        return ticks > Interlocked.Read(ref _flushedTicks);
-    }
-
-    internal void MarkFlushed(long ticks)
-    {
-        long current;
-        do
-        {
-            current = Interlocked.Read(ref _flushedTicks);
-            if (ticks <= current)
-            {
-                return;
-            }
-        }
-        while (Interlocked.CompareExchange(ref _flushedTicks, ticks, current) != current);
-    }
 
     internal void MarkSendStarted(DateTime now) => Interlocked.Exchange(ref _sendStartedTicks, now.Ticks);
 

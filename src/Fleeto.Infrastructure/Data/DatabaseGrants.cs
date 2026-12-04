@@ -219,6 +219,10 @@ public static class DatabaseGrants
             ["InstanceHealthIssues"] = Grants(web: Read, workers: ReadWrite),
             // Web reads how far the performance rollup got (0.7.0), so a long period takes hours up to it and minutes after it.
             ["WorkerWatermarks"] = Grants(web: Read, workers: ReadWrite),
+            // Online state and last seen (0.9.0): only the gateway writes its heartbeat; the workers watch it, web shows the last seen
+            // of online endpoints from it. Only the workers record central outages; web reads them for instance health.
+            ["GatewayHeartbeats"] = Grants(web: Read, gateway: "SELECT, INSERT, UPDATE", workers: Read),
+            ["GatewayOutages"] = Grants(web: Read, workers: ReadWrite),
 
             // The performance monitor (0.7.0): every component writes its own minute rows (TR_PerfMinutes_Component and
             // TR_PerfRuntimeMinutes_Component refuse another component's), web reads them for the page, the workers roll them up

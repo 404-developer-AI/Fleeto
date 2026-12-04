@@ -250,13 +250,15 @@ public sealed class PublicApiQueries
 
         var license = await _licenses.GetStatusAsync(db, cancellationToken);
         var windows = await MaintenanceWindowSchedule.RunningByEndpointAsync(db, rows.Select(r => r.Endpoint.Id).ToList(), now, cancellationToken);
+        // The last seen of an online endpoint is the sweep of the live gateway heartbeat (0.9.0).
+        var sweptAt = await GatewayLiveness.LiveSweptAtAsync(db, now, cancellationToken);
         return rows.Select(r =>
         {
             var e = r.Endpoint;
             var maintenance = MaintenanceRules.Effective(e.Maintenance, r.Site, r.Client, now,
                 MaintenanceWindowSchedule.PeriodFor(windows, e.Id, e.EffectiveClass));
             return new ApiEndpoint(e.Id, e.ClientId, e.SiteId, e.Hostname, Map(e.EffectiveClass), Map(e.DetectedClass), e.ClassOverride is not null,
-                Map(e.Tier), Map(TierRules.EffectiveTier(e.Tier, license)), Map(e.Source), e.IsOnline, UtcOrNull(e.LastSeenAt),
+                Map(e.Tier), Map(TierRules.EffectiveTier(e.Tier, license)), Map(e.Source), e.IsOnline, UtcOrNull(GatewayOutageRules.LastSeen(e.IsOnline, e.LastSeenAt, sweptAt)),
                 new ApiOperatingSystem(e.OsPlatform, e.OsName, e.OsVersion), e.Architecture, e.AgentVersion, Utc(e.EnrolledAt), e.PublicIpAddress,
                 UtcOrNull(e.PublicIpSeenAt), r.OpenAlerts, r.HeldAlerts, maintenance is null ? null : Map(maintenance), Utc(e.CreatedAt), Utc(e.UpdatedAt),
                 e.Description);

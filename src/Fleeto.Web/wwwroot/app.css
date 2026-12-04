@@ -162,7 +162,23 @@ html, body {
 .status-error { background: #FEE2E2; color: var(--fl-error); }
 .status-neutral { background: #F5F5F4; color: #57534E; }
 .status-info { background: #DBEAFE; color: #1E40AF; }
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+/* The main state of a row: one width per column, so the chips line up (branding §10). */
+.status-chip-fixed { min-width: 88px; justify-content: center; }
+/* A state below the main one: dot and text, no background. */
+.status-chip.status-plain { background: transparent; padding: 0; font-weight: 500; }
+
+/* Tables of states (branding §10): every cell starts at the top, so the first lines of a row line up. */
+.state-table td { vertical-align: top; }
+.state-line { display: flex; align-items: center; gap: 8px; min-height: 24px; white-space: nowrap; }
+.state-meta { font-size: 0.75rem; color: var(--fl-text-secondary); }
+.state-clip { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.state-table td > .state-clip { max-width: 220px; }
+.state-steps { display: grid; grid-template-columns: auto minmax(0, 220px) auto auto; column-gap: 10px; row-gap: 2px; align-items: center;
+    margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--mud-palette-lines-default); font-size: 0.8rem; }
+.state-steps .step-position { color: var(--fl-text-secondary); text-align: right; }
+.state-steps .step-actions { display: flex; align-items: center; gap: 6px; white-space: nowrap; min-height: 24px; }
+.state-steps .step-problem { grid-column: 2 / -1; font-size: 0.75rem; color: var(--fl-text-secondary); }
 
 /* Typography helpers */
 .page-title { font-size: 1.625rem !important; font-weight: 600 !important; letter-spacing: -0.02em; line-height: 1.3; }

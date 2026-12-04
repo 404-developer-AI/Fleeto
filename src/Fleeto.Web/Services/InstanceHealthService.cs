@@ -202,7 +202,9 @@ public sealed class InstanceHealthService
             Component(HealthComponent.Advisories, "Security advisories", s is null ? null
                 : "A source that cannot be fetched for 48 hours opens a problem here"),
             Component(HealthComponent.Vulnerabilities, "Vulnerability feeds", s is null ? null
-                : "A feed that cannot be fetched for 48 hours opens a problem here")
+                : "A feed that cannot be fetched for 48 hours opens a problem here"),
+            Component(HealthComponent.Gateway, "Gateway", s is null ? null
+                : $"{fleeto.EndpointsOnline} of {fleeto.Endpoints} endpoints online · a stopped gateway or a mass disconnect opens a problem here")
         ];
     }
 

@@ -28,8 +28,8 @@ public enum IngestOutcome
 /// Hot-path SQL of the gateway, written directly against Npgsql. Touches only what the <c>fleeto_gateway</c> role is
 /// granted (DatabaseGrants): Endpoints (select, update), InventorySnapshots, CheckResults (insert), IngestBatches,
 /// EndpointEvents (insert), EndpointConfigs and AgentCertificates (select), CheckRunRequests (select, update), StorageScans
-/// (select, insert), StorageScanRequests (select, update), PatchScans (select, insert) and PatchScanRequests (select, update). Every
-/// statement is a constant.
+/// (select, insert), StorageScanRequests (select, update), PatchScans (select, insert), PatchScanRequests (select, update) and its own
+/// GatewayHeartbeats row (select, insert, update; 0.9.0). Every statement is a constant.
 /// </summary>
 public sealed partial class GatewayStore
 {
@@ -43,14 +43,160 @@ public sealed partial class GatewayStore
         _dataSource = dataSource;
     }
 
-    /// <summary>One gateway per instance: at start no endpoint can have a live connection.</summary>
-    public async Task<int> MarkAllOfflineAsync(DateTime now, CancellationToken cancellationToken)
+    /// <summary>
+    /// Starts a run of the gateway (0.9.0, ARCHITECTURE.md §4, Online state and last seen). One gateway per instance, so at start no endpoint
+    /// can have a live connection: every endpoint is marked offline, and one that the previous run left online gets the last sweep of that
+    /// run as its last seen, the latest moment the previous run vouched for it. Then the heartbeat row is taken over with a new boot id, the
+    /// previous run copied into it. One transaction. Returns the number of endpoints marked offline.
+    /// </summary>
+    public async Task<int> StartRunAsync(Guid bootId, DateTime now, CancellationToken cancellationToken)
     {
-        await using var command = _dataSource.CreateCommand("""
-            UPDATE "Endpoints" SET "IsOnline" = false, "WatchdogOnline" = false, "UpdatedAt" = $1 WHERE "IsOnline" OR "WatchdogOnline"
-            """);
+        await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        Guid? previousBoot = null;
+        DateTime? previousSweptAt = null;
+        var previousAgents = 0;
+        await using (var read = new NpgsqlCommand("""
+            SELECT "BootId", "SweptAt", "Agents" FROM "GatewayHeartbeats" WHERE "Id" = 1 FOR UPDATE
+            """, connection, transaction))
+        await using (var reader = await read.ExecuteReaderAsync(cancellationToken))
+        {
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                previousBoot = reader.GetGuid(0);
+                previousSweptAt = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
+                previousAgents = reader.GetInt32(2);
+            }
+        }
+
+        int marked;
+        await using (var offline = new NpgsqlCommand("""
+            UPDATE "Endpoints" SET
+              "LastSeenAt" = CASE WHEN "IsOnline" AND $2::timestamptz IS NOT NULL THEN GREATEST("LastSeenAt", $2) ELSE "LastSeenAt" END,
+              "WatchdogLastSeenAt" = CASE WHEN "WatchdogOnline" AND $2::timestamptz IS NOT NULL THEN GREATEST("WatchdogLastSeenAt", $2) ELSE "WatchdogLastSeenAt" END,
+              "IsOnline" = false, "WatchdogOnline" = false, "UpdatedAt" = $1
+            WHERE "IsOnline" OR "WatchdogOnline"
+            """, connection, transaction))
+        {
+            offline.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+            offline.Parameters.Add(new NpgsqlParameter { Value = (object?)previousSweptAt ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.TimestampTz });
+            marked = await offline.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var heartbeat = new NpgsqlCommand("""
+            INSERT INTO "GatewayHeartbeats" ("Id", "BootId", "StartedAt", "SweptAt", "Agents", "Watchdogs", "PreviousBootId", "PreviousSweptAt", "PreviousAgents")
+            VALUES (1, $1, $2, $2, 0, 0, $3, $4, $5)
+            ON CONFLICT ("Id") DO UPDATE SET "BootId" = EXCLUDED."BootId", "StartedAt" = EXCLUDED."StartedAt", "SweptAt" = EXCLUDED."SweptAt",
+              "Agents" = 0, "Watchdogs" = 0, "PreviousBootId" = EXCLUDED."PreviousBootId", "PreviousSweptAt" = EXCLUDED."PreviousSweptAt",
+              "PreviousAgents" = EXCLUDED."PreviousAgents"
+            """, connection, transaction))
+        {
+            heartbeat.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = bootId });
+            heartbeat.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+            heartbeat.Parameters.Add(new NpgsqlParameter { Value = (object?)previousBoot ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Uuid });
+            heartbeat.Parameters.Add(new NpgsqlParameter { Value = (object?)previousSweptAt ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.TimestampTz });
+            heartbeat.Parameters.Add(new NpgsqlParameter<int> { TypedValue = previousAgents });
+            await heartbeat.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return marked;
+    }
+
+    /// <summary>
+    /// Writes the heartbeat of this run on the given connection, which the gateway keeps for it alone, so a full pool never delays it.
+    /// Returns false when another run took the row over.
+    /// </summary>
+    public static async Task<bool> WriteHeartbeatAsync(NpgsqlConnection connection, Guid bootId, DateTime sweptAt, int agents, int watchdogs,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            UPDATE "GatewayHeartbeats" SET "SweptAt" = GREATEST("SweptAt", $2), "Agents" = $3, "Watchdogs" = $4 WHERE "Id" = 1 AND "BootId" = $1
+            """, connection);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = bootId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = sweptAt });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = agents });
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = watchdogs });
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
+    }
+
+    /// <summary>Opens the connection the heartbeat keeps for itself.</summary>
+    public ValueTask<NpgsqlConnection> OpenHeartbeatConnectionAsync(CancellationToken cancellationToken) =>
+        _dataSource.OpenConnectionAsync(cancellationToken);
+
+    /// <summary>
+    /// Reconciling (0.9.0): of the given connected agents (or watchdogs), the ones the database has offline, for example after the workers
+    /// marked them offline while only the heartbeat could not be written.
+    /// </summary>
+    public async Task<List<Guid>> ReadConnectedButOfflineAsync(Guid[] endpointIds, AgentComponent component, CancellationToken cancellationToken)
+    {
+        if (endpointIds.Length == 0)
+        {
+            return [];
+        }
+
+        await using var command = _dataSource.CreateCommand(component == AgentComponent.Watchdog
+            ? """SELECT "Id" FROM "Endpoints" WHERE "Id" = ANY($1) AND NOT "WatchdogOnline" """
+            : """SELECT "Id" FROM "Endpoints" WHERE "Id" = ANY($1) AND NOT "IsOnline" """);
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = endpointIds });
+        return await ReadIdsAsync(command, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reconciling (0.9.0): endpoints the database has online without a connection of this gateway, for example after a disconnect that
+    /// could not be written. One whose agent (or watchdog) connected at or after <paramref name="before"/> is left out: its session may have
+    /// opened after the gateway took the list of its connections.
+    /// </summary>
+    public async Task<List<Guid>> ReadOnlineWithoutConnectionAsync(Guid[] connected, AgentComponent component, DateTime before,
+        CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(component == AgentComponent.Watchdog
+            ? """
+              SELECT "Id" FROM "Endpoints"
+              WHERE "WatchdogOnline" AND NOT ("Id" = ANY($1)) AND ("WatchdogLastSeenAt" IS NULL OR "WatchdogLastSeenAt" < $2)
+              """
+            : """
+              SELECT "Id" FROM "Endpoints"
+              WHERE "IsOnline" AND NOT ("Id" = ANY($1)) AND ("LastSeenAt" IS NULL OR "LastSeenAt" < $2)
+              """);
+        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = connected });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = before });
+        return await ReadIdsAsync(command, cancellationToken);
+    }
+
+    /// <summary>Sets the agent (or watchdog) of one endpoint online again without touching its last seen (reconciling).</summary>
+    public async Task SetOnlineAsync(Guid endpointId, AgentComponent component, DateTime now, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(component == AgentComponent.Watchdog
+            ? """UPDATE "Endpoints" SET "WatchdogOnline" = true, "UpdatedAt" = $2 WHERE "Id" = $1 AND NOT "WatchdogOnline" """
+            : """UPDATE "Endpoints" SET "IsOnline" = true, "UpdatedAt" = $2 WHERE "Id" = $1 AND NOT "IsOnline" """);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
-        return await command.ExecuteNonQueryAsync(cancellationToken);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Sets the agent (or watchdog) of one endpoint offline, keeping the last seen it has (reconciling).</summary>
+    public async Task SetOfflineAsync(Guid endpointId, AgentComponent component, DateTime now, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(component == AgentComponent.Watchdog
+            ? """UPDATE "Endpoints" SET "WatchdogOnline" = false, "UpdatedAt" = $2 WHERE "Id" = $1 AND "WatchdogOnline" """
+            : """UPDATE "Endpoints" SET "IsOnline" = false, "UpdatedAt" = $2 WHERE "Id" = $1 AND "IsOnline" """);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task<List<Guid>> ReadIdsAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var ids = new List<Guid>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ids.Add(reader.GetGuid(0));
+        }
+
+        return ids;
     }
 
     /// <summary>
@@ -179,8 +325,8 @@ public sealed partial class GatewayStore
         await batch.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>Marks many endpoints offline in one round trip (gateway shutdown).</summary>
-    public async Task MarkOfflineAsync(Guid[] endpointIds, string detail, DateTime now, CancellationToken cancellationToken)
+    /// <summary>Marks many endpoints offline in one round trip, each with the time of its last message (gateway shutdown).</summary>
+    public async Task MarkOfflineAsync(Guid[] endpointIds, DateTime[] lastSeen, string detail, DateTime now, CancellationToken cancellationToken)
     {
         if (endpointIds.Length == 0)
         {
@@ -189,10 +335,17 @@ public sealed partial class GatewayStore
 
         await using var batch = _dataSource.CreateBatch();
         batch.BatchCommands.Add(new NpgsqlBatchCommand("""
-            UPDATE "Endpoints" SET "IsOnline" = false, "UpdatedAt" = $2 WHERE "Id" = ANY($1)
+            UPDATE "Endpoints" AS e SET "IsOnline" = false, "LastSeenAt" = GREATEST(e."LastSeenAt", u.t), "UpdatedAt" = $3
+            FROM unnest($1::uuid[], $2::timestamptz[]) AS u(id, t)
+            WHERE e."Id" = u.id
             """)
         {
-            Parameters = { new NpgsqlParameter<Guid[]> { TypedValue = endpointIds }, new NpgsqlParameter<DateTime> { TypedValue = now } }
+            Parameters =
+            {
+                new NpgsqlParameter<Guid[]> { TypedValue = endpointIds },
+                new NpgsqlParameter<DateTime[]> { TypedValue = lastSeen },
+                new NpgsqlParameter<DateTime> { TypedValue = now }
+            }
         });
         batch.BatchCommands.Add(new NpgsqlBatchCommand("""
             INSERT INTO "EndpointEvents" ("ClientId", "EndpointId", "Kind", "Detail", "Time")
@@ -220,19 +373,6 @@ public sealed partial class GatewayStore
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = kind.ToString() });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(detail, 1000) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    /// <summary>Writes LastSeenAt for many endpoints in one statement (heartbeats never cause a write each).</summary>
-    public async Task FlushLastSeenAsync(Guid[] endpointIds, DateTime[] lastSeen, CancellationToken cancellationToken)
-    {
-        await using var command = _dataSource.CreateCommand("""
-            UPDATE "Endpoints" AS e SET "LastSeenAt" = u.t
-            FROM unnest($1::uuid[], $2::timestamptz[]) AS u(id, t)
-            WHERE e."Id" = u.id AND (e."LastSeenAt" IS NULL OR e."LastSeenAt" < u.t)
-            """);
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = endpointIds });
-        command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = lastSeen });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 

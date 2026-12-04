@@ -242,7 +242,42 @@ public sealed class ScriptService
         return (View(version, currentId), version.Body);
     }
 
-    public async Task<ServiceResult<Guid>> CreateAsync(Caller caller, ScriptInput input, CancellationToken cancellationToken = default)
+    public Task<ServiceResult<Guid>> CreateAsync(Caller caller, ScriptInput input, CancellationToken cancellationToken = default) =>
+        CreateCoreAsync(caller, input, null, cancellationToken);
+
+    /// <summary>
+    /// Copies a script as a new script (0.9.0, decided 2026-12-04) for every client or for one client: its name, description, language,
+    /// exit codes and current version, which becomes version 1 of the copy, by the caller and not approved. Who a script is available for
+    /// never changes (a database trigger), so this is the way to give a script of one client to every client or to another client. The
+    /// original stays as it is, with its tasks and checks; the copy is independent from then on. Needs what creating a script needs,
+    /// for the client of the copy.
+    /// </summary>
+    public async Task<ServiceResult<Guid>> CopyAsync(Caller caller, Guid scriptId, Guid? clientId, string? name, CancellationToken cancellationToken = default)
+    {
+        if (!caller.Has(Permissions.ScriptsEdit) || !caller.Has(Permissions.ScriptsView))
+        {
+            return ServiceResult<Guid>.Forbidden();
+        }
+
+        ScriptInput input;
+        await using (var db = _dbFactory.Create(caller.Scope))
+        {
+            var source = await db.Scripts.AsNoTracking().SingleOrDefaultAsync(s => s.Id == scriptId, cancellationToken);
+            var current = source?.CurrentVersionId is { } versionId
+                ? await db.ScriptVersions.AsNoTracking().SingleOrDefaultAsync(v => v.Id == versionId, cancellationToken)
+                : null;
+            if (source is null || current is null)
+            {
+                return ServiceResult<Guid>.NotFound("script");
+            }
+
+            input = new ScriptInput(name, source.Description, source.Language, clientId, current.Body, current.TimeoutSeconds, source.ExitCodes);
+        }
+
+        return await CreateCoreAsync(caller, input, scriptId, cancellationToken);
+    }
+
+    private async Task<ServiceResult<Guid>> CreateCoreAsync(Caller caller, ScriptInput input, Guid? copiedFrom, CancellationToken cancellationToken)
     {
         if (!caller.Has(Permissions.ScriptsEdit))
         {
@@ -289,7 +324,11 @@ public sealed class ScriptService
         db.Scripts.Add(script);
         db.ScriptVersions.Add(version);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.ScriptCreated, "Script", script.Id.ToString(), script.ClientId,
-            new { script.Name, Language = script.Language.ToString(), Version = 1, version.Sha256, version.TimeoutSeconds, ExitCodes = AuditExitCodes(script) }), now));
+            new
+            {
+                script.Name, Language = script.Language.ToString(), Version = 1, version.Sha256, version.TimeoutSeconds, ExitCodes = AuditExitCodes(script),
+                CopiedFrom = copiedFrom
+            }), now));
         await db.SaveChangesAsync(cancellationToken);
         return ServiceResult<Guid>.Ok(script.Id);
     }

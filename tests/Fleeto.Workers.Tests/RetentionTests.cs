@@ -150,4 +150,81 @@ public sealed class RetentionTests
         Assert.Equal(["expired-recent"], await check.AgentCertificates.Where(c => c.EndpointId == endpoint.Id).Select(c => c.SerialNumber).ToListAsync());
         Assert.Equal(["used-recent", "valid"], (await check.EnrollmentTokens.Where(t => t.SiteId == site.Id).Select(t => t.Name).ToListAsync()).Order().ToArray());
     }
+
+    private const string SetDecompressionLimitSql = """
+        DO $$ BEGIN
+          EXECUTE format('ALTER DATABASE %I SET timescaledb.max_tuples_decompressed_per_dml_transaction = 10', current_database());
+        END $$
+        """;
+
+    private const string ResetDecompressionLimitSql = """
+        DO $$ BEGIN
+          EXECUTE format('ALTER DATABASE %I RESET timescaledb.max_tuples_decompressed_per_dml_transaction', current_database());
+        END $$
+        """;
+
+    /// <summary>
+    /// Found on the first VPS (2026-12-04): every run failed with "tuple decompression limit exceeded", because the deletes of
+    /// check results reached the compressed chunks of other endpoints, and nothing after them ran. The limit is lowered here so a
+    /// handful of rows shows what 100,000 rows did there.
+    /// </summary>
+    [Fact]
+    public async Task Retention_purges_a_deleted_endpoint_from_compressed_check_results_without_decompressing_the_others()
+    {
+        await using (var probe = _fixture.Db.DbFactory.CreateSystem())
+        {
+            if (!await probe.Database.SqlQueryRaw<bool>("""SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') AS "Value" """).SingleAsync())
+            {
+                return; // Without TimescaleDB nothing is compressed; the test above covers plain deletes.
+            }
+        }
+
+        await _fixture.Db.LoadTestLicenseAsync(1000);
+        var (client, site) = await _fixture.CreateClientAndSiteAsync();
+        var keep = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "SRV-COMPRESSED-KEEP");
+        var gone = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "SRV-COMPRESSED-GONE");
+        var cpu = await _fixture.CreateCheckAsync(site, CheckType.CpuUsage, 80, 90);
+        var now = _fixture.Now;
+
+        await _fixture.InsertResultAsync(gone, cpu, 50);
+        await _fixture.CheckEvaluation().EvaluateEndpointAsync(gone.Id, CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            foreach (var endpoint in new[] { keep, gone })
+            {
+                for (var i = 0; i < 50; i++)
+                {
+                    var time = now.AddDays(-10).AddMinutes(i);
+                    db.CheckResults.Add(new CheckResult
+                    {
+                        Time = time, ClientId = client.Id, EndpointId = endpoint.Id, CheckDefinitionId = cpu.Id, AgentTime = time, Value = i, ConfigVersion = 1
+                    });
+                }
+            }
+
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlRawAsync("""SELECT compress_chunk(c, true) FROM show_chunks('"CheckResults"', older_than => @cutoff) c""",
+                new Npgsql.NpgsqlParameter("cutoff", now.AddDays(-3)));
+            await db.Endpoints.Where(e => e.Id == gone.Id).ExecuteDeleteAsync();
+            await db.Database.ExecuteSqlRawAsync(SetDecompressionLimitSql);
+        }
+
+        _fixture.Db.DataSource.Clear();
+        try
+        {
+            var deleted = await _fixture.Retention().RunAsync(CancellationToken.None);
+            Assert.True(deleted["CheckResults (deleted endpoints)"] >= 51);
+        }
+        finally
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.Database.ExecuteSqlRawAsync(ResetDecompressionLimitSql);
+            _fixture.Db.DataSource.Clear();
+        }
+
+        await using var check = _fixture.Db.DbFactory.CreateSystem();
+        Assert.False(await check.CheckResults.AnyAsync(r => r.EndpointId == gone.Id));
+        Assert.Equal(50, await check.CheckResults.CountAsync(r => r.EndpointId == keep.Id));
+        Assert.False(await check.WorkerWatermarks.AnyAsync(w => w.Name == CheckEvaluationService.WatermarkName(gone.Id)));
+    }
 }

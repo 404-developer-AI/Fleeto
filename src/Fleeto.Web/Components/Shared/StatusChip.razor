@@ -1,5 +1,7 @@
-<span class="status-chip @Ui.CssClass(Kind)" title="@Title">
-    @if (Dot)
+@* A state as a chip. Fixed gives the chip one width, so the chips of a column line up (the main state of a row); Plain shows it as a
+   colored dot with text and no background, for a state below the main one (a step, the alert of a run). See branding-fleeto.md §10. *@
+<span class="status-chip @Ui.CssClass(Kind) @(Fixed ? "status-chip-fixed" : null) @(Plain ? "status-plain" : null)" title="@Title">
+    @if (Dot || Plain)
     {
         <span class="status-dot"></span>
     }
@@ -18,4 +20,12 @@
 
     [Parameter]
     public string? Title { get; set; }
+
+    /// <summary>One width for every chip of a column, with the text centred.</summary>
+    [Parameter]
+    public bool Fixed { get; set; }
+
+    /// <summary>A dot and text without background: a state below the main state of a row.</summary>
+    [Parameter]
+    public bool Plain { get; set; }
 }

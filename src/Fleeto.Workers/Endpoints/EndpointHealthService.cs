@@ -16,8 +16,9 @@ namespace Fleeto.Workers.Endpoints;
 /// <summary>
 /// Keeps endpoint online state honest and raises offline alerts, every 30 seconds.
 /// <list type="bullet">
-/// <item>An endpoint (or its watchdog) marked online whose last message is older than three heartbeat intervals of its policy is marked
-/// offline. This covers a crashed gateway that could not mark its connections closed (never lie about endpoint state).</item>
+/// <item>The gateway writes an endpoint only when a session opens or ends, and proves with a heartbeat of its own that the endpoints it left
+/// online are connected (0.9.0). When that heartbeat stops, every endpoint is marked offline (never lie about endpoint state), and central
+/// outages hold the offline alerts of the endpoints they disconnected back (<see cref="CheckGatewayAsync"/>).</item>
 /// <item>A managed endpoint whose agent and watchdog are both offline for longer than its policy's <c>OfflineAlertAfterMinutes</c> gets an
 /// offline alert, resolved when the agent or the watchdog comes back, when it stops being managed or when the policy turns offline alerts
 /// off. No offline alert opens while the endpoint is in maintenance; one still offline afterwards gets it on the next pass.</item>
@@ -35,32 +36,27 @@ public sealed class EndpointHealthService : WorkerLoop
     public const string ResolvedReasonWatchdogBack = "The watchdog is online again";
     public const string ResolvedReasonBothOffline = "The agent and the watchdog are both offline; the offline alert applies";
 
-    /// <summary>Heartbeat interval bounds, identical to the clamp in AgentConfigBuilder.</summary>
-    private const string EffectiveHeartbeatSeconds = """
-        LEAST(300, GREATEST(10, COALESCE(
-          (SELECT hp."HeartbeatIntervalSeconds" FROM "Policies" hp WHERE hp."Id" =
-        """ + " " + EffectivePolicyRules.PolicyIdSql + " " + """
-          ), 30)))
-        """;
-
-    private const string MarkStaleOfflineSql = """
-        UPDATE "Endpoints" e
-        SET "IsOnline" = false, "UpdatedAt" = @now
-        WHERE e."IsOnline" AND e."Source" = 'Agent'
-          AND (e."LastSeenAt" IS NULL OR e."LastSeenAt" < @now - make_interval(secs => 3 *
-        """ + " " + EffectiveHeartbeatSeconds + " " + """
-        ))
+    /// <summary>
+    /// The gateway stopped (0.9.0): every agent and watchdog it left online goes offline, last seen at the last sweep of its heartbeat, the
+    /// latest moment it vouched for them.
+    /// </summary>
+    private const string MarkAllOfflineSql = """
+        UPDATE "Endpoints" e SET
+          "LastSeenAt" = CASE WHEN e."IsOnline" THEN GREATEST(e."LastSeenAt", @sweptAt) ELSE e."LastSeenAt" END,
+          "WatchdogLastSeenAt" = CASE WHEN e."WatchdogOnline" THEN GREATEST(e."WatchdogLastSeenAt", @sweptAt) ELSE e."WatchdogLastSeenAt" END,
+          "IsOnline" = false, "WatchdogOnline" = false, "UpdatedAt" = @now
+        WHERE e."IsOnline" OR e."WatchdogOnline"
         RETURNING e."Id" AS "Value"
         """;
 
-    private const string MarkStaleWatchdogsOfflineSql = """
-        UPDATE "Endpoints" e
-        SET "WatchdogOnline" = false, "UpdatedAt" = @now
-        WHERE e."WatchdogOnline"
-          AND (e."WatchdogLastSeenAt" IS NULL OR e."WatchdogLastSeenAt" < @now - make_interval(secs => 3 *
-        """ + " " + EffectiveHeartbeatSeconds + " " + """
-        ))
-        RETURNING e."Id" AS "Value"
+    /// <summary>Agents that disconnected within the window (their row changed then and their last message is recent) and agents online.</summary>
+    private const string RecentDisconnectsSql = """
+        SELECT count(*) FILTER (WHERE NOT e."IsOnline" AND e."UpdatedAt" >= @since AND e."LastSeenAt" >= @since - make_interval(secs => @tolerance))::int AS "Dropped",
+               count(DISTINCT e."ClientId") FILTER (WHERE NOT e."IsOnline" AND e."UpdatedAt" >= @since AND e."LastSeenAt" >= @since - make_interval(secs => @tolerance))::int AS "Clients",
+               min(e."UpdatedAt") FILTER (WHERE NOT e."IsOnline" AND e."UpdatedAt" >= @since AND e."LastSeenAt" >= @since - make_interval(secs => @tolerance)) AS "Since",
+               count(*) FILTER (WHERE e."IsOnline")::int AS "Online"
+        FROM "Endpoints" e
+        WHERE e."Source" = 'Agent'
         """;
 
     private const string EffectivePolicyJoin = """
@@ -72,7 +68,7 @@ public sealed class EndpointHealthService : WorkerLoop
         ) pol
         """;
 
-    private const string OfflineCandidatesSql = """
+    private static readonly string OfflineCandidatesSql = """
         SELECT e."Id" AS "EndpointId", e."ClientId" AS "ClientId", e."Hostname" AS "Hostname",
                COALESCE(e."LastSeenAt", e."EnrolledAt") AS "OfflineSince", pol."OfflineAlertSeverity" AS "Severity"
         FROM "Endpoints" e
@@ -82,7 +78,7 @@ public sealed class EndpointHealthService : WorkerLoop
           AND COALESCE(e."LastSeenAt", e."EnrolledAt") < @now - make_interval(mins => pol."OfflineAlertAfterMinutes")
           AND NOT EXISTS (SELECT 1 FROM "Alerts" a WHERE a."EndpointId" = e."Id" AND a."Kind" = 'Offline' AND a."State" <> 'Resolved')
           AND NOT
-        """ + " " + MaintenanceSql.EndpointInMaintenance + " " + """
+        """ + " " + GatewayOutageRules.HoldsAlertSql("COALESCE(e.\"LastSeenAt\", e.\"EnrolledAt\")") + " AND NOT " + MaintenanceSql.EndpointInMaintenance + " " + """
         ORDER BY e."Id"
         LIMIT 2000
         """;
@@ -129,7 +125,7 @@ public sealed class EndpointHealthService : WorkerLoop
                pol."OfflineAlertSeverity" AS "Severity",
         """;
 
-    private const string AgentStoppedCandidatesSql = ServiceCandidatesSelect + """
+    private static readonly string AgentStoppedCandidatesSql = ServiceCandidatesSelect + """
                COALESCE(e."LastSeenAt", e."EnrolledAt") AS "Since"
         FROM "Endpoints" e
         LEFT JOIN "EndpointComponentStates" cs ON cs."EndpointId" = e."Id" AND cs."Component" = 'Agent'
@@ -139,12 +135,12 @@ public sealed class EndpointHealthService : WorkerLoop
           AND COALESCE(e."LastSeenAt", e."EnrolledAt") < @now - make_interval(mins => pol."OfflineAlertAfterMinutes")
           AND NOT EXISTS (SELECT 1 FROM "Alerts" a WHERE a."EndpointId" = e."Id" AND a."Kind" = 'AgentStopped' AND a."State" <> 'Resolved')
           AND NOT
-        """ + " " + MaintenanceSql.EndpointInMaintenance + " " + """
+        """ + " " + GatewayOutageRules.HoldsAlertSql("COALESCE(e.\"LastSeenAt\", e.\"EnrolledAt\")") + " AND NOT " + MaintenanceSql.EndpointInMaintenance + " " + """
         ORDER BY e."Id"
         LIMIT 2000
         """;
 
-    private const string WatchdogStoppedCandidatesSql = ServiceCandidatesSelect + """
+    private static readonly string WatchdogStoppedCandidatesSql = ServiceCandidatesSelect + """
                COALESCE(e."WatchdogLastSeenAt", e."EnrolledAt") AS "Since"
         FROM "Endpoints" e
         LEFT JOIN "EndpointComponentStates" cs ON cs."EndpointId" = e."Id" AND cs."Component" = 'Watchdog'
@@ -154,7 +150,7 @@ public sealed class EndpointHealthService : WorkerLoop
           AND COALESCE(e."WatchdogLastSeenAt", e."EnrolledAt") < @now - make_interval(mins => pol."OfflineAlertAfterMinutes")
           AND NOT EXISTS (SELECT 1 FROM "Alerts" a WHERE a."EndpointId" = e."Id" AND a."Kind" = 'WatchdogStopped' AND a."State" <> 'Resolved')
           AND NOT
-        """ + " " + MaintenanceSql.EndpointInMaintenance + " " + """
+        """ + " " + GatewayOutageRules.HoldsAlertSql("COALESCE(e.\"WatchdogLastSeenAt\", e.\"EnrolledAt\")") + " AND NOT " + MaintenanceSql.EndpointInMaintenance + " " + """
         ORDER BY e."Id"
         LIMIT 2000
         """;
@@ -187,40 +183,188 @@ public sealed class EndpointHealthService : WorkerLoop
 
     protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
-        await MarkStaleEndpointsOfflineAsync(cancellationToken);
+        await CheckGatewayAsync(cancellationToken);
         var opened = await UpdateOfflineAlertsAsync(cancellationToken);
         var serviceAlerts = await UpdateServiceAlertsAsync(cancellationToken);
         return opened >= 2000 || serviceAlerts >= 2000;
     }
 
-    /// <summary>Marks endpoints offline whose agent stopped sending. Returns their ids.</summary>
-    public async Task<IReadOnlyList<Guid>> MarkStaleEndpointsOfflineAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Watches the gateway instead of every endpoint (0.9.0, ARCHITECTURE.md §4, Online state and last seen) and records central outages:
+    /// <list type="bullet">
+    /// <item>A heartbeat whose sweep is older than <see cref="GatewayOutageRules.HeartbeatStaleAfter"/>: the gateway stopped or hangs. Every
+    /// agent and watchdog it left online goes offline, last seen at that sweep, and an outage opens.</item>
+    /// <item>A live heartbeat ends such an outage: when the gateway started again, at its start, otherwise now.</item>
+    /// <item>A heartbeat of a new run whose restart no outage recorded yet (the workers did not notice it, or were down themselves): a
+    /// restart, from the last sweep of the previous run to the start of this one.</item>
+    /// <item>Many agents of several clients disconnecting within a minute while the gateway runs: a mass disconnect, ended once most are
+    /// back or after at most 30 minutes.</item>
+    /// </list>
+    /// Without a heartbeat row (no gateway of this version ran yet) nothing is judged. Returns the endpoints it marked offline.
+    /// </summary>
+    public async Task<IReadOnlyList<Guid>> CheckGatewayAsync(CancellationToken cancellationToken)
     {
-        List<Guid> ids;
+        var now = Time.GetUtcNow().UtcDateTime;
+        List<Guid> marked = [];
+        var changed = false;
         await using (var db = _dbFactory.CreateSystem())
         {
-            ids = await db.Database.SqlQueryRaw<Guid>(MarkStaleOfflineSql, new NpgsqlParameter("now", Time.GetUtcNow().UtcDateTime))
-                .ToListAsync(cancellationToken);
-            var watchdogs = await db.Database.SqlQueryRaw<Guid>(MarkStaleWatchdogsOfflineSql, new NpgsqlParameter("now", Time.GetUtcNow().UtcDateTime))
-                .ToListAsync(cancellationToken);
-            if (watchdogs.Count > 0)
+            var heartbeat = await db.GatewayHeartbeats.AsNoTracking().SingleOrDefaultAsync(h => h.Id == GatewayHeartbeat.SingletonId, cancellationToken);
+            if (heartbeat is null)
             {
-                Logger.LogInformation("Marked the watchdog of {Count} endpoint(s) offline: no message within three heartbeat intervals", watchdogs.Count);
-                ids = ids.Union(watchdogs).ToList();
+                return [];
+            }
+
+            var sweptAt = Utc(heartbeat.SweptAt);
+            var open = await db.GatewayOutages.Where(o => o.EndedAt == null).ToListAsync(cancellationToken);
+            if (!GatewayOutageRules.IsAlive(sweptAt, now))
+            {
+                if (!open.Any(o => o.Cause == GatewayOutageCause.GatewayStopped && o.BootId == heartbeat.BootId))
+                {
+                    db.GatewayOutages.Add(new GatewayOutage
+                    {
+                        Cause = GatewayOutageCause.GatewayStopped,
+                        StartedAt = sweptAt,
+                        ConnectedBefore = heartbeat.Agents,
+                        BootId = heartbeat.BootId
+                    });
+                    changed = true;
+                    Logger.LogWarning("The gateway has not reported since {SweptAt:u}; marking every agent offline", sweptAt);
+                }
+
+                marked = await db.Database.SqlQueryRaw<Guid>(MarkAllOfflineSql,
+                    new NpgsqlParameter("now", now), new NpgsqlParameter("sweptAt", sweptAt)).ToListAsync(cancellationToken);
+            }
+            else
+            {
+                foreach (var outage in open.Where(o => o.Cause == GatewayOutageCause.GatewayStopped))
+                {
+                    var restarted = outage.BootId != heartbeat.BootId;
+                    var ended = restarted ? Utc(heartbeat.StartedAt) : now;
+                    outage.EndedAt = ended < outage.StartedAt ? outage.StartedAt : ended;
+                    outage.AlertsFrom = now > outage.EndedAt ? now + GatewayOutageRules.AlertMargin : outage.EndedAt + GatewayOutageRules.AlertMargin;
+                    outage.EndedByBootId = restarted ? heartbeat.BootId : null;
+                    changed = true;
+                    Logger.LogInformation("The gateway reports again; offline alerts of the endpoints it disconnected wait until {AlertsFrom:u}", outage.AlertsFrom);
+                }
+
+                var startedAt = Utc(heartbeat.StartedAt);
+                if (heartbeat.PreviousSweptAt is { } previous && now - startedAt < TimeSpan.FromDays(1)
+                    && !open.Any(o => o.EndedByBootId == heartbeat.BootId)
+                    && !await db.GatewayOutages.AnyAsync(o => o.EndedByBootId == heartbeat.BootId, cancellationToken))
+                {
+                    var from = Utc(previous);
+                    db.GatewayOutages.Add(new GatewayOutage
+                    {
+                        Cause = GatewayOutageCause.GatewayRestarted,
+                        StartedAt = from < startedAt ? from : startedAt,
+                        EndedAt = startedAt,
+                        AlertsFrom = startedAt + GatewayOutageRules.AlertMargin,
+                        ConnectedBefore = heartbeat.PreviousAgents,
+                        BootId = heartbeat.PreviousBootId,
+                        EndedByBootId = heartbeat.BootId
+                    });
+                    changed = true;
+                    Logger.LogInformation("The gateway restarted at {StartedAt:u}", startedAt);
+                }
+
+                // A restart recorded in this pass explains the disconnects of this minute; the next pass judges the rest.
+                if (!changed)
+                {
+                    changed = await CheckMassDisconnectAsync(db, open, now, cancellationToken);
+                }
+            }
+
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+            {
+                // Another pass recorded this restart first.
+                Logger.LogInformation("A gateway outage was recorded by another pass; judging again on the next pass");
+                changed = false;
             }
         }
 
-        if (ids.Count > 0)
+        if (marked.Count > 0)
         {
-            Logger.LogInformation("Marked {Count} endpoint(s) offline: no message within three heartbeat intervals", ids.Count);
+            Logger.LogWarning("Marked {Count} endpoint(s) offline because the gateway stopped reporting", marked.Count);
         }
 
-        foreach (var id in ids)
+        foreach (var id in marked)
         {
             await _bus.PublishAsync(NotificationChannels.EndpointStatus, id.ToString(), cancellationToken);
         }
 
-        return ids;
+        if (changed)
+        {
+            // Instance health states the outage at once rather than with its next sample.
+            await _bus.PublishAsync(NotificationChannels.InstanceHealth, string.Empty, cancellationToken);
+        }
+
+        return marked;
+    }
+
+    /// <summary>Opens or ends a mass disconnect; returns whether it changed one. Only while the gateway runs and no outage of it lasts.</summary>
+    private async Task<bool> CheckMassDisconnectAsync(FleetoDbContext db, List<GatewayOutage> open, DateTime now, CancellationToken cancellationToken)
+    {
+        var recent = await db.Database.SqlQueryRaw<RecentDisconnects>(RecentDisconnectsSql,
+                new NpgsqlParameter("since", now - GatewayOutageRules.MassDisconnectWindow),
+                new NpgsqlParameter("tolerance", (int)GatewayOutageRules.MatchTolerance.TotalSeconds))
+            .SingleAsync(cancellationToken);
+
+        if (open.FirstOrDefault(o => o.Cause == GatewayOutageCause.MassDisconnect) is { } mass)
+        {
+            if (!GatewayOutageRules.MassDisconnectEnded(State(mass), recent.Online, now))
+            {
+                return false;
+            }
+
+            mass.EndedAt = now;
+            mass.AlertsFrom = now + GatewayOutageRules.AlertMargin;
+            Logger.LogInformation("The mass disconnect of {StartedAt:u} ended; {Online} agents are connected", mass.StartedAt, recent.Online);
+            return true;
+        }
+
+        if (!GatewayOutageRules.IsMassDisconnect(recent.Dropped, recent.Clients, recent.Online)
+            || await db.GatewayOutages.AnyAsync(o => o.Cause != GatewayOutageCause.MassDisconnect && (o.EndedAt == null || o.AlertsFrom > now), cancellationToken))
+        {
+            return false;
+        }
+
+        db.GatewayOutages.Add(new GatewayOutage
+        {
+            Cause = GatewayOutageCause.MassDisconnect,
+            StartedAt = recent.Since is { } since ? Utc(since) : now,
+            ConnectedBefore = recent.Dropped + recent.Online,
+            Endpoints = recent.Dropped,
+            Clients = recent.Clients
+        });
+        Logger.LogWarning("{Count} endpoints of {Clients} clients disconnected within a minute; their offline alerts wait", recent.Dropped, recent.Clients);
+        return true;
+    }
+
+    /// <summary>The outages that lasted or held alerts back within the last day, for instance health.</summary>
+    public static async Task<IReadOnlyList<OutageState>> RecentOutagesAsync(FleetoDbContext db, DateTime now, CancellationToken cancellationToken)
+    {
+        var since = now - TimeSpan.FromDays(1);
+        return (await db.GatewayOutages.AsNoTracking().Where(o => o.EndedAt == null || o.AlertsFrom > since).ToListAsync(cancellationToken))
+            .Select(State).ToList();
+    }
+
+    private static OutageState State(GatewayOutage o) => new(o.Cause, Utc(o.StartedAt), o.EndedAt is { } e ? Utc(e) : null,
+        o.AlertsFrom is { } a ? Utc(a) : null, o.ConnectedBefore, o.Endpoints, o.Clients);
+
+    private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+    /// <summary>Row of <see cref="RecentDisconnectsSql"/>.</summary>
+    public sealed class RecentDisconnects
+    {
+        public int Dropped { get; set; }
+        public int Clients { get; set; }
+        public DateTime? Since { get; set; }
+        public int Online { get; set; }
     }
 
     /// <summary>Resolves offline alerts that no longer apply and opens new ones. Returns the number opened.</summary>

@@ -34,25 +34,6 @@ public sealed class EndpointHealthTests
     }
 
     [Fact]
-    public async Task An_online_endpoint_without_recent_messages_is_marked_offline()
-    {
-        var (_, site) = await _fixture.CreateClientAndSiteAsync();
-        var silent = await _fixture.Db.CreateEndpointAsync(site, hostname: "WS-SILENT");
-        var healthy = await _fixture.Db.CreateEndpointAsync(site, hostname: "WS-HEALTHY");
-        await SetOnlineAsync(silent.Id, true, _fixture.Now.AddMinutes(-5));
-        await SetOnlineAsync(healthy.Id, true, _fixture.Now.AddSeconds(-30));
-
-        var marked = await _fixture.EndpointHealth().MarkStaleEndpointsOfflineAsync(CancellationToken.None);
-
-        Assert.Contains(silent.Id, marked);
-        Assert.DoesNotContain(healthy.Id, marked);
-        await using var db = _fixture.Db.DbFactory.CreateSystem();
-        Assert.False(await db.Endpoints.Where(e => e.Id == silent.Id).Select(e => e.IsOnline).SingleAsync());
-        Assert.True(await db.Endpoints.Where(e => e.Id == healthy.Id).Select(e => e.IsOnline).SingleAsync());
-        Assert.Contains(silent.Id.ToString(), _fixture.Db.Bus.PayloadsFor(NotificationChannels.EndpointStatus));
-    }
-
-    [Fact]
     public async Task A_managed_endpoint_offline_past_the_policy_delay_gets_an_alert_that_resolves_when_it_returns()
     {
         await _fixture.Db.LoadTestLicenseAsync(1000);

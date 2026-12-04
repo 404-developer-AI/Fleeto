@@ -211,6 +211,9 @@ public sealed class DashboardService
 
         var rows = await Rows(db, endpoints.Where(e => olderVersions.Contains(e.AgentVersion)).OrderBy(e => e.Hostname).Take(200))
             .ToListAsync(cancellationToken);
+        // The last seen of an online endpoint is the sweep of the live gateway heartbeat (0.9.0).
+        var sweptAt = await GatewayLiveness.LiveSweptAtAsync(db, _time.GetUtcNow().UtcDateTime, cancellationToken);
+        rows = rows.Select(r => r with { LastSeenAt = GatewayOutageRules.LastSeen(r.IsOnline, r.LastSeenAt, sweptAt) }).ToList();
         return rows.OrderBy(r => r.AgentVersion, Comparer<string>.Create((a, b) =>
                 SemanticVersion.IsOlder(a, b) ? -1 : SemanticVersion.IsOlder(b, a) ? 1 : 0))
             .ThenBy(r => r.Hostname, StringComparer.OrdinalIgnoreCase)

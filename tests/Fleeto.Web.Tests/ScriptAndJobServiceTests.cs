@@ -120,6 +120,50 @@ public sealed class ScriptAndJobServiceTests
     }
 
     [Fact]
+    public async Task A_copy_of_a_script_is_a_new_unapproved_script_for_every_client_or_another_client_and_the_original_stays()
+    {
+        var admin = await _fixture.Database.CreateUserAsync(FleetoRoles.Admin);
+        var client = await _fixture.Database.CreateClientAsync();
+        var other = await _fixture.Database.CreateClientAsync();
+        var name = "Copy me " + Guid.NewGuid().ToString("N")[..6];
+        var created = await Scripts.CreateAsync(As(admin, FleetoRoles.Admin),
+            new ScriptInput(name, "Described", ScriptLanguage.PowerShell, client.Id, "Get-Date", 600, new ExitCodeRules([], [], [1], [])));
+        Assert.True(created.Success, created.Problem);
+        await Scripts.SaveVersionAsync(As(admin, FleetoRoles.Admin), created.Value, "Get-Date -Format o", 600);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.ScriptVersions.Where(v => v.ScriptId == created.Value).ExecuteUpdateAsync(u => u.SetProperty(v => v.ApprovedAt, DateTime.UtcNow)
+                .SetProperty(v => v.ApprovedByName, "Approver").SetProperty(v => v.ApprovedByUserId, Guid.NewGuid()).SetProperty(v => v.ApprovedSha256, v => v.Sha256));
+            Assert.True((await Scripts.GetAsync(As(admin, FleetoRoles.Admin), created.Value))!.Versions.All(v => v.IsApproved));
+        }
+
+        var copied = await Scripts.CopyAsync(As(admin, FleetoRoles.Admin), created.Value, null, name);
+
+        Assert.True(copied.Success, copied.Problem);
+        var copy = (await Scripts.GetAsync(As(admin, FleetoRoles.Admin), copied.Value))!;
+        Assert.Equal((null, name, "Described", ScriptLanguage.PowerShell, "Get-Date -Format o", 600), (copy.ClientId, copy.Name, copy.Description, copy.Language, copy.Body, copy.TimeoutSeconds));
+        Assert.Equal([1], copy.ExitCodes.Warning);
+        var version = Assert.Single(copy.Versions);
+        Assert.Equal(1, version.Number);
+        Assert.False(version.IsApproved);
+        var original = (await Scripts.GetAsync(As(admin, FleetoRoles.Admin), created.Value))!;
+        Assert.Equal((client.Id, 2), (original.ClientId, original.Versions.Count));
+
+        // A user limited to clients copies only within what it has: never for every client, never a script it cannot see.
+        var limited = WebFixture.CallerWith(new RestrictedClientScope([client.Id]), FleetoRoles.Technician);
+        Assert.Equal(TemplateAccess.GlobalScriptProblem, (await Scripts.CopyAsync(limited, created.Value, null, name + " global")).Problem);
+        Assert.True((await Scripts.CopyAsync(limited, created.Value, client.Id, name + " again")).Success);
+        var outsider = WebFixture.CallerWith(new RestrictedClientScope([other.Id]), FleetoRoles.Technician);
+        Assert.False((await Scripts.CopyAsync(outsider, created.Value, other.Id, name)).Success);
+        // The same name for the same client is taken.
+        Assert.Contains("already exists", (await Scripts.CopyAsync(As(admin, FleetoRoles.Admin), created.Value, client.Id, name)).Problem);
+
+        await using var check = _fixture.Database.DbFactory.CreateSystem();
+        var audit = await check.AuditEntries.AsNoTracking().SingleAsync(a => a.Action == AuditActions.ScriptCreated && a.TargetId == copied.Value.ToString());
+        Assert.Contains(created.Value.ToString(), audit.DetailsJson);
+    }
+
+    [Fact]
     public async Task Versions_follow_the_body_and_approval_needs_a_second_admin_with_a_fresh_code()
     {
         var author = await _fixture.Database.CreateUserAsync(FleetoRoles.Admin, displayName: "Author");

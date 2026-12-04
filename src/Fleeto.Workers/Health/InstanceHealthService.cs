@@ -168,6 +168,8 @@ public sealed class InstanceHealthService : WorkerLoop
                 .Select(f => (f.Key, f.LastSuccessAt, f.FailingSince, f.Problem)), now))
             .Concat(EndOfLife.HealthFindings(await db.EndOfLifeSources.AsNoTracking()
                 .Select(s => new EndOfLifeSourceState(s.Product.ToString(), s.LastSuccessAt, s.FailingSince, s.Problem)).ToListAsync(cancellationToken), now))
+            .Concat(GatewayOutageRules.Finding(await Endpoints.EndpointHealthService.RecentOutagesAsync(db, now, cancellationToken),
+                detail.Fleeto.EndpointsOnline, now) is { } outage ? [outage] : [])
             .ToList();
         await ApplyAsync(db, findings, now, cancellationToken);
         return findings;

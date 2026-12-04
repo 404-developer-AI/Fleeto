@@ -119,6 +119,10 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<InstanceHealthIssue> InstanceHealthIssues => Set<InstanceHealthIssue>();
     public DbSet<WorkerWatermark> WorkerWatermarks => Set<WorkerWatermark>();
 
+    // Online state and last seen (0.9.0): instance-wide, no client.
+    public DbSet<GatewayHeartbeat> GatewayHeartbeats => Set<GatewayHeartbeat>();
+    public DbSet<GatewayOutage> GatewayOutages => Set<GatewayOutage>();
+
     // The security monitor (0.7.0): instance-wide, no client.
     public DbSet<SecuritySignal> SecuritySignals => Set<SecuritySignal>();
     public DbSet<IpBlock> IpBlocks => Set<IpBlock>();
@@ -1947,6 +1951,10 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.HasOne<VulnerabilityFeed>().WithMany().HasForeignKey(r => r.Feed).OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(r => new { r.Distribution, r.Release, r.Package });
             entity.HasIndex(r => r.Feed);
+            // The publication date of the advisories a patch scan of an endpoint found (0.9.0). Without it every scan read the whole table
+            // (174 MB on the first VPS, performance export of 2026-12-04); the date is in the index, so the table itself is not read.
+            entity.HasIndex(r => new { r.Advisory, r.PublishedAt }).HasFilter("\"Advisory\" IS NOT NULL AND \"PublishedAt\" IS NOT NULL")
+                .HasDatabaseName("IX_VulnerabilityFeedRecords_Advisory");
         });
 
         builder.Entity<VulnerabilityCve>(entity =>
@@ -2110,6 +2118,21 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
         {
             entity.HasKey(w => w.Name);
             entity.Property(w => w.Name).HasMaxLength(100);
+        });
+
+        builder.Entity<GatewayHeartbeat>(entity =>
+        {
+            entity.Property(h => h.Id).ValueGeneratedNever();
+            // One gateway per instance: one row.
+            entity.ToTable(t => t.HasCheckConstraint("CK_GatewayHeartbeats_Singleton", "\"Id\" = 1"));
+        });
+
+        builder.Entity<GatewayOutage>(entity =>
+        {
+            entity.Property(o => o.Id).UseIdentityAlwaysColumn();
+            entity.Property(o => o.Cause).HasConversion<string>().HasMaxLength(30);
+            entity.HasIndex(o => o.EndedByBootId).IsUnique().HasFilter("\"EndedByBootId\" IS NOT NULL");
+            entity.HasIndex(o => o.StartedAt);
         });
 
         ConfigurePerformance(builder);

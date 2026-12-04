@@ -82,8 +82,8 @@ public sealed partial class GatewayStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    /// <summary>Marks the watchdogs of many endpoints offline in one round trip (gateway shutdown).</summary>
-    public async Task MarkWatchdogsOfflineAsync(Guid[] endpointIds, DateTime now, CancellationToken cancellationToken)
+    /// <summary>Marks the watchdogs of many endpoints offline in one round trip, each with the time of its last message (gateway shutdown).</summary>
+    public async Task MarkWatchdogsOfflineAsync(Guid[] endpointIds, DateTime[] lastSeen, DateTime now, CancellationToken cancellationToken)
     {
         if (endpointIds.Length == 0)
         {
@@ -91,23 +91,13 @@ public sealed partial class GatewayStore
         }
 
         await using var command = _dataSource.CreateCommand("""
-            UPDATE "Endpoints" SET "WatchdogOnline" = false, "UpdatedAt" = $2 WHERE "Id" = ANY($1)
-            """);
-        command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = endpointIds });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    /// <summary>Writes WatchdogLastSeenAt for many endpoints in one statement.</summary>
-    public async Task FlushWatchdogLastSeenAsync(Guid[] endpointIds, DateTime[] lastSeen, CancellationToken cancellationToken)
-    {
-        await using var command = _dataSource.CreateCommand("""
-            UPDATE "Endpoints" AS e SET "WatchdogLastSeenAt" = u.t
+            UPDATE "Endpoints" AS e SET "WatchdogOnline" = false, "WatchdogLastSeenAt" = GREATEST(e."WatchdogLastSeenAt", u.t), "UpdatedAt" = $3
             FROM unnest($1::uuid[], $2::timestamptz[]) AS u(id, t)
-            WHERE e."Id" = u.id AND (e."WatchdogLastSeenAt" IS NULL OR e."WatchdogLastSeenAt" < u.t)
+            WHERE e."Id" = u.id
             """);
         command.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = endpointIds });
         command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = lastSeen });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 

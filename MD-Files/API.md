@@ -944,7 +944,7 @@ maintenance window of its policy) the one that lasts longest is shown.
 | `effectiveTier` | [tier](#tier) | The tier the endpoint behaves as: `agent_only` for every endpoint once the license has expired past its grace period. |
 | `source` | [endpoint source](#endpoint-source) | |
 | `online` | boolean | `true` while the agent has a live connection. |
-| `lastSeenAt` | timestamp, nullable | Last message from the agent; `null` if it never connected. |
+| `lastSeenAt` | timestamp, nullable | Last message from the agent; `null` if it never connected. For an online endpoint (from 0.9.0) the last moment the gateway confirmed the connection, at most some 10 seconds old; for an offline endpoint the exact time of its last message. |
 | `os` | object | `platform` (`windows`, `linux`), `name` (for example `Windows Server 2022 Standard`), `version`. |
 | `architecture` | string | For example `amd64` or `arm64`. |
 | `agentVersion` | string | Version of the Fleeto agent. |

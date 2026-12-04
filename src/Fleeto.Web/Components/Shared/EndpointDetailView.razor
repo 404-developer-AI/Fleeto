@@ -946,13 +946,17 @@
         }
         else
         {
-            <MudTable Items="_tasks.Tasks" Dense="true" Hover="true" Elevation="0" Class="mb-4">
+            <MudTable Items="_tasks.Tasks" Dense="true" Hover="true" Elevation="0" Class="mb-4 state-table">
                 <HeaderContent>
                     <MudTh>Task</MudTh>
-                    <MudTh>Runs</MudTh>
-                    <MudTh>Next run</MudTh>
-                    <MudTh>Last run</MudTh>
+                    <MudTh Style="width:170px">Runs</MudTh>
+                    <MudTh Style="width:130px">Next run</MudTh>
+                    <MudTh Style="width:150px">Last run</MudTh>
                     <MudTh>Last result</MudTh>
+                    @if (Can(Permissions.AlertsView))
+                    {
+                        <MudTh Style="width:220px">Alert</MudTh>
+                    }
                     @if (HasTaskActions)
                     {
                         <MudTh Style="width:120px"></MudTh>
@@ -990,7 +994,7 @@
                         }
                         else
                         {
-                            <span class="muted">Not scheduled</span>
+                            <span class="muted" title="Not scheduled">—</span>
                         }
                     </MudTd>
                     <MudTd>
@@ -1007,27 +1011,38 @@
                     <MudTd>
                         @if (context.LastRun is { } lastRun)
                         {
-                            <div style="@(CanOpenOutput(lastRun) ? "cursor:pointer" : "")"
-                                 title="@(CanOpenOutput(lastRun) ? "Show the output of the script" : null)" @onclick="@(() => ShowTaskOutputAsync(lastRun))">
-                                @TaskResult(lastRun)
-                            </div>
+                            @TaskResult(lastRun, showOutput: true)
                             @if (lastRun.Target.StepCount > 1 && (lastRun.Target.Steps.Count > 0 || lastRun.Target.NotRun.Count > 0))
                             {
-                                <div class="mt-1">
-                                    <TaskRunSteps Steps="lastRun.Target.Steps" NotRun="lastRun.Target.NotRun"
-                                                  OnOutput="@(Can(Permissions.JobsView) ? ShowStepOutputAsync : default(EventCallback<Guid>))"
-                                                  OnRetry="@(Can(Permissions.TasksRun) ? RetryStepCallback(context, lastRun) : default(EventCallback<Guid>))"
-                                                  MayRetry="MayRetryStep" RetryBlocked="@RetryBlocked(context, lastRun)" />
-                                </div>
+                                <TaskRunSteps Steps="lastRun.Target.Steps" NotRun="lastRun.Target.NotRun"
+                                              OnOutput="@(Can(Permissions.JobsView) ? ShowStepOutputAsync : default(EventCallback<Guid>))"
+                                              OnRetry="@(Can(Permissions.TasksRun) ? RetryStepCallback(context, lastRun) : default(EventCallback<Guid>))"
+                                              MayRetry="MayRetryStep" RetryBlocked="@RetryBlocked(context, lastRun)" />
                             }
                         }
-                        @if (_tasks.Alerts.GetValueOrDefault(context.Id) is { } taskAlert)
+                        else
                         {
-                            <div class="mt-1">
-                                <StatusChip Text="@TaskAlertText(taskAlert)" Kind="@(taskAlert.IsHeld(Clock.GetUtcNow().UtcDateTime) ? StatusKind.Neutral : Ui.AlertStateKind(taskAlert.State))" />
-                            </div>
+                            <span class="muted" title="No run yet">—</span>
                         }
                     </MudTd>
+                    @if (Can(Permissions.AlertsView))
+                    {
+                        <MudTd>
+                            @* The unresolved alert of the task, else the alert the last run opened and somebody (or a later run) resolved. *@
+                            @if (_tasks.Alerts.GetValueOrDefault(context.Id) is { } openAlert)
+                            {
+                                @TaskAlert(new TaskRunAlert(openAlert, null, null))
+                            }
+                            else if (context.LastRun is { } runOfAlert && _tasks.AlertOf(runOfAlert) is { } runAlert)
+                            {
+                                @TaskAlert(runAlert)
+                            }
+                            else
+                            {
+                                <span class="muted" title="No alert">—</span>
+                            }
+                        </MudTd>
+                    }
                     @if (HasTaskActions)
                     {
                         <MudTd>
@@ -1069,7 +1084,7 @@
         <MudText Typo="Typo.body2" Class="muted mb-2">
             Newest first@(Can(Permissions.JobsView) ? ". Click a run for the output of the script." : ".")
         </MudText>
-        <MudTable Items="_tasks.History" Dense="true" Hover="true" Elevation="0" RowsPerPage="25"
+        <MudTable Items="_tasks.History" Dense="true" Hover="true" Elevation="0" RowsPerPage="25" Class="state-table"
                   OnRowClick="@((TableRowClickEventArgs<EndpointTaskRunItem> args) => ShowTaskOutputAsync(args.Item!))"
                   RowStyleFunc="@((EndpointTaskRunItem run, int _) => CanOpenOutput(run) ? "cursor:pointer" : "")">
             <HeaderContent>
@@ -1077,20 +1092,37 @@
                 <MudTh>Task</MudTh>
                 <MudTh>Started by</MudTh>
                 <MudTh>Result</MudTh>
+                @if (Can(Permissions.AlertsView))
+                {
+                    <MudTh Style="width:220px">Alert</MudTh>
+                }
             </HeaderContent>
             <RowTemplate>
                 <MudTd><TimeText Value="context.At" /></MudTd>
                 <MudTd>@context.TaskName</MudTd>
                 <MudTd>@Ui.TaskTriggerText(context.Trigger, context.CheckName, context.InitiatedByName)</MudTd>
                 <MudTd>
-                    @TaskResult(context)
+                    @TaskResult(context, showOutput: false)
                     @if (context.Target.StepCount > 1 && context.Target.Steps.Count > 0)
                     {
-                        <div class="mt-1" @onclick:stopPropagation="true">
+                        <div @onclick:stopPropagation="true">
                             <TaskRunSteps Steps="context.Target.Steps" OnOutput="@(Can(Permissions.JobsView) ? ShowStepOutputAsync : default(EventCallback<Guid>))" />
                         </div>
                     }
                 </MudTd>
+                @if (Can(Permissions.AlertsView))
+                {
+                    <MudTd>
+                        @if (_tasks.AlertOf(context) is { } runAlert)
+                        {
+                            @TaskAlert(runAlert)
+                        }
+                        else
+                        {
+                            <span class="muted" title="No alert">—</span>
+                        }
+                    </MudTd>
+                }
             </RowTemplate>
             <PagerContent>
                 <MudTablePager PageSizeOptions="new[] { 25, 50 }" />
@@ -1098,22 +1130,60 @@
         </MudTable>
     };
 
-    /// <summary>The result of a run of a task on this endpoint: the state, the exit code and why it did not run or failed.</summary>
-    private RenderFragment TaskResult(EndpointTaskRunItem run) => __builder =>
+    /// <summary>
+    /// The result of a run of a task on this endpoint (branding §10): the state as the one chip of the row, then on the same line the exit
+    /// code and, with <paramref name="showOutput"/>, a link to the output; below it why it did not run or failed.
+    /// </summary>
+    private RenderFragment TaskResult(EndpointTaskRunItem run, bool showOutput) => __builder =>
     {
         var target = run.Target;
-        <StatusChip Text="@TaskService.StateText(target)" Kind="@Ui.TaskStateKind(target)" />
-        @if (target.ExitCode is { } exitCode)
-        {
-            <span class="muted ml-1">exit @exitCode</span>
-        }
+        <div class="state-line">
+            <StatusChip Text="@TaskService.StateText(target)" Kind="@Ui.TaskStateKind(target)" Fixed="true" />
+            @if (target.ExitCode is { } exitCode)
+            {
+                <span class="state-meta">exit @exitCode</span>
+            }
+            @if (showOutput && CanOpenOutput(run))
+            {
+                <MudLink Typo="Typo.caption" OnClick="@(() => ShowTaskOutputAsync(run))">Output</MudLink>
+            }
+        </div>
         @if ((target.Reason ?? target.Problem) is { } why)
         {
-            <div class="muted" style="font-size:0.75rem">@why</div>
+            <div class="state-meta">@why</div>
         }
         @if (target.State == TaskTargetState.Pending)
         {
-            <div class="muted" style="font-size:0.75rem">Due @Time.Absolute(target.DueAt)</div>
+            <div class="state-meta">Due @Time.Absolute(target.DueAt)</div>
+        }
+    };
+
+    /// <summary>
+    /// The alert of a task on this endpoint as a dot and text below the result (branding §10): open, acknowledged or on hold, or resolved with
+    /// when, by whom and their comment (0.9.0), so the next technician sees at a glance that a failed run was handled.
+    /// </summary>
+    private RenderFragment TaskAlert(TaskRunAlert item) => __builder =>
+    {
+        var alert = item.Alert;
+        if (alert.State == AlertState.Resolved)
+        {
+            var who = item.ResolvedBy ?? alert.ResolvedReason;
+            var full = string.Join(" · ", new[] { who, item.Comment is { } c ? $"“{c}”" : null }.Where(s => !string.IsNullOrEmpty(s)));
+            <div class="state-line">
+                <StatusChip Text="Alert resolved" Kind="StatusKind.Ok" Plain="true" />
+                <span class="state-meta">@Time.Absolute(alert.ResolvedAt)</span>
+            </div>
+            @if (full.Length > 0)
+            {
+                <span class="state-meta state-clip" title="@full">@full</span>
+            }
+        }
+        else
+        {
+            <div class="state-line">
+                <StatusChip Text="@TaskAlertText(alert)"
+                            Kind="@(alert.IsHeld(Clock.GetUtcNow().UtcDateTime) ? StatusKind.Neutral : Ui.AlertStateKind(alert.State))" Plain="true" />
+            </div>
         }
     };
 
@@ -1235,7 +1305,7 @@
             {
                 d => d.Message, kind == TaskStepKind.Restart
                     ? $"Restarts {_endpoint?.Hostname ?? "this endpoint"} as step {position} of this run, as you. The steps after it do not run by themselves."
-                    : $"Runs {name} on {_endpoint?.Hostname ?? "this endpoint"} as step {position} of this run, as you. The steps after it do not run by themselves. Once every step of the run passed, the run succeeds and the alert of the task resolves."
+                    : $"Runs {name} on {_endpoint?.Hostname ?? "this endpoint"} as step {position} of this run, as you. The steps after it do not run by themselves. The run is judged on the newest result of every step: once every step passed it succeeds and the alert of the task resolves, and when this step fails now the run fails and the alert of the task opens again."
             },
             { d => d.ConfirmText, "Run step" }
         };

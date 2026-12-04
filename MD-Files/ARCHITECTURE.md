@@ -136,7 +136,7 @@ AuditEntry (append-only)
 | **CheckState** | `EndpointId`, `CheckDefinitionId`, `Target`, `ClientId`, `Status`, `Value?`, `ConsecutiveNonOk`, `LastResultAt`, `ResetAt?` | Current evaluated state per check and target, maintained by the workers. "Re-run requested" while `ResetAt` is later than `LastResultAt`. States of checks that no longer apply are removed on the hourly sweep. |
 | **CheckRunRequest** | `Id`, `ClientId`, `EndpointId`, `CheckDefinitionId`, `Reset`, `RequestedBy`, `RequestedAt`, `ExpiresAt`, `ResetAppliedAt?`, `DeliveredAt?`, `Outcome?` (`expired`, `not_applicable`, `not_managed`) | A technician's "Run now" or "Reset and run" (§4). Kept 7 days. |
 | **ClientTemplate** | `Id`, `Name`, `PolicyId?`, `ServerPolicyId?`, `WorkstationPolicyId?`, `PatchPolicyId?`, `ServerPatchPolicyId?`, `WorkstationPatchPolicyId?`, monitoring templates of the client (**ClientTemplateMonitoringTemplate**), sites (**ClientTemplateSite**) each with the same six and monitoring templates | Blueprint used at client creation. Linked, not copied: later changes apply to every client using it; a technician can make an independent copy. Global policies, patch policies and monitoring templates only (constraint triggers). Its links on the client and its sites carry `Source = ClientTemplate`: a technician can replace them (the link becomes their own), not remove them, and detaching the client makes them all manual. |
-| **Script**, **ScriptVersion** | `Id`, `ClientId?`, `Name`, `Description`, `Language` (`PowerShell`, `Batch`, `Shell`, `Bash`), `CurrentVersionId`, `SuccessExitCodes[]`, `InfoExitCodes[]`, `WarningExitCodes[]`, `ErrorExitCodes[]` (0.6.0: what its exit codes mean; a code in one list at most, at most 100 together, check constraint; not versioned or approved); version: `ClientId?`, `Number`, `Body`, `Sha256`, `TimeoutSeconds`, `AuthorUserId`, `ApprovedByUserId?`, `ApprovedAt?`, `ApprovedSha256?` | `ClientId` null = global, immutable (trigger); a version carries the client of its script (constraint trigger). Saving a changed body or timeout creates a new version; the language is fixed. A version is approved only when approver and author differ and `ApprovedSha256` equals `Sha256` (check constraint). |
+| **Script**, **ScriptVersion** | `Id`, `ClientId?`, `Name`, `Description`, `Language` (`PowerShell`, `Batch`, `Shell`, `Bash`), `CurrentVersionId`, `SuccessExitCodes[]`, `InfoExitCodes[]`, `WarningExitCodes[]`, `ErrorExitCodes[]` (0.6.0: what its exit codes mean; a code in one list at most, at most 100 together, check constraint; not versioned or approved); version: `ClientId?`, `Number`, `Body`, `Sha256`, `TimeoutSeconds`, `AuthorUserId`, `ApprovedByUserId?`, `ApprovedAt?`, `ApprovedSha256?` | `ClientId` null = global, immutable (trigger); a version carries the client of its script (constraint trigger). To give a script to every client or another client, a user copies it (0.9.0, decided 2026-12-04, `ScriptService.CopyAsync`): a new script with the name, description, language, exit codes and current version of the original as its version 1, by that user and not approved; the original keeps its tasks and checks. Saving a changed body or timeout creates a new version; the language is fixed. A version is approved only when approver and author differ and `ApprovedSha256` equals `Sha256` (check constraint). |
 | **AutomationTask** (0.6.0) | `Id`, `ClientId?`, `Name`, `Description?`, `ScriptId`, `RunAs`, `AppliesTo`, `Enabled`, `ScheduleKind` (`None`, `Once`, `Daily`, `Weekly`, `Monthly`), `TimeZone`, `StartDate`, `StartMinute`, `EndDate?`, `Every` (1-365), `WeekDays`, `MonthDay` (1-31), `RepeatMinutes?` (15-720), `TriggerCheckIds[]` (at most 20), `OnManaged`, `RandomDelayMinutes` (0-720), `CatchUp`, `Overlap` (`Skip`, `Wait`), `AlertOnFailure`, `AlertSeverity`, `UpdatedByName` | Library scripts that run by themselves as steps (§4, Tasks). `ClientId` null = global; a task of a client runs global scripts or ones of its client (constraint trigger) and is linked within its client. `ScriptId` and `RunAs` are kept equal to the first script step, so the build before steps still runs on the schema (expand; dropped in a later release). A script a task or a step runs cannot be deleted (foreign keys, checked at the end of the statement). Written by web only. |
 | **AutomationTaskStep** (0.6.0, steps) | `Id`, `AutomationTaskId`, `ClientId?` (the task's, trigger), `Position` (1-20, unique per task), `Kind` (`Script`, `Restart`), `ScriptId?`, `RunAs`, `ContinueOnFailure`, `SuccessExitCodes[]` (alpha.23, no longer written: moved to the script by the migration `ScriptExitCodes` and read only for a job without an exit status; dropped later), `RestartWaitMinutes?` (5-240) | The steps of a task in order. A script step has a script and no wait; a restart step a wait and no script (check constraint). Written by web only; the ids stay when steps are reordered, so a run in progress follows them. |
 | **ClientAutomationTask**, **SiteAutomationTask**, **EndpointAutomationTask** (0.6.0) | `ClientId` / `SiteId`, `ClientId` / `EndpointId`, `ClientId`, `AutomationTaskId` | Where a task runs; the links add up. Never a task of another client (constraint triggers). |
@@ -179,6 +179,8 @@ AuditEntry (append-only)
 | **PatchScanRequest** | `Id`, `ClientId`, `EndpointId`, `RequestedByUserId`, `RequestedByName`, `RequestedAt`, `ExpiresAt`, `DeliveredAt?`, `CompletedAt?` | "Scan now" on the Patches tab (0.9.0): a trigger notifies `fleeto_patch_scan_requests`, the gateway delivers it once to a live managed agent within 15 minutes, and the workers complete it when a scan arrives after its delivery. Kept a day. |
 | **InstanceHealthSample** | `Id`, `Time`, `CpuPercent?`, `Load1?`, `Cores?`, `MemoryTotalBytes?`, `MemoryAvailableBytes?`, `SwapTotalBytes?`, `SwapFreeBytes?`, `DiskTotalBytes?`, `DiskFreeBytes?`, `DatabaseBytes`, `DatabaseConnections`, `DatabaseMaxConnections`, `DetailJson` | Instance health (0.6.0, §4): one measurement every 5 minutes, kept 30 days. Host values are of the whole VPS and null where the platform has no /proc. `DetailJson`: the 15 largest tables and the instance facts. No personal data. Workers write, web reads. |
 | **InstanceHealthIssue** | `Id`, `Key`, `Component`, `Severity`, `Title`, `Detail`, `OpenedAt`, `UpdatedAt`, `ResolvedAt?` | A problem of the VPS or the instance (0.6.0, §4). At most one open per `Key` (unique partial index). Not an `Alert`: it has no client or endpoint. Resolved issues are kept 90 days. |
+| **GatewayHeartbeat** | `Id` (1), `BootId`, `StartedAt`, `SweptAt`, `Agents`, `Watchdogs`, `PreviousBootId?`, `PreviousSweptAt?`, `PreviousAgents` | The heartbeat of the gateway (0.9.0, §4 Online state and last seen): one row, updated every 10 seconds by the running gateway with the time of its last sweep, taken over by a new run. Web and the workers read it to show last seen and to find a stopped gateway. |
+| **GatewayOutage** | `Id`, `Cause` (`GatewayStopped`, `GatewayRestarted`, `MassDisconnect`), `StartedAt`, `EndedAt?`, `AlertsFrom?`, `ConnectedBefore`, `Endpoints`, `Clients`, `BootId?`, `EndedByBootId?` (unique) | A central outage (0.9.0, §4): written only by the workers; holds back the offline and service alerts of the endpoints it disconnected until `AlertsFrom`, and is one instance health problem. Kept 90 days after it ended. |
 | **PerfMinute** | `Minute`, `Id`, `Component`, `Kind`, `Key`, `SubKey`, `Count`, `Errors`, `Sum`, `Min`, `Max`, `Histogram` (`integer[]`), `Bytes`, `DbCount`, `DbMs`, `ExternalMs` | The performance monitor (0.7.0, §4): one flow of one component in one minute, written by the component itself in one binary COPY per minute. A TimescaleDB hypertable (1-day chunks, retention policy at 31 days as a ceiling) where the extension is installed. `Kind`: Interaction, Http, Db, WorkerRun, External, AgentMessage, JobDispatch, Relay, Signing, Broadcast, Notification, Exception, Connection, Circuit, Batch, and in Diagnose Statement (key: fingerprint, sub key: source) and NPlusOne (key: source, sub key: fingerprint, value: repeats in one unit of work). `Key` is a route template, type name or fixed name, never a value; at most 300 keys per kind and minute per process, the rest under `__other__`. `Histogram`: counts per bucket of the fixed log-linear set in `PerfHistogram`, trailing zeros left out, so histograms add up. `TR_PerfMinutes_Component` lets each role write only rows of its own name. Kept 7 days (setting). |
 | **PerfHour** | as **PerfMinute** with `Hour` and `PeakCount` | The minutes of a finished hour added up by the workers, rebuilt whole per hour (idempotent), watermark `perf-rollup`. Kept 90 days (setting). |
 | **PerfRuntimeMinute** | `Id`, `Minute`, `Component`, `Version`, `Level`, `CpuPercent`, `CpuPercentMax`, `Cores`, `WorkingSetBytes`, `HeapBytes`, `GcPauseMs`, `AllocatedBytes`, `ThreadPoolThreads`, `ThreadPoolQueue`, `LockContentions`, `Exceptions`, `Connections`, `DbPoolBusy`, `DbPoolIdle`, `DbPoolMax`, `DbPoolTimeouts`, `OverheadMs` | The runtime of one component in one minute (0.7.0), from samples every 10 seconds. CPU is a share of the whole machine. `Connections`: open circuits (web) or connected agents and watchdogs (gateway). `OverheadMs`: what the monitor itself cost. Own rows only (trigger). |
@@ -627,6 +629,91 @@ technician revokes the certificate and enrolls the copies again, each with its o
 identity. The alert resolves on its own once it has been open for 24 hours without a new
 duplicate connection (0.6.0): a copy that still runs keeps reconnecting and keeps it open.
 
+**Online state and last seen (0.9.0, decided 2026-12-04).** Found in the performance report of 0.9.0-alpha.16: the two last-seen updates
+of the gateway (`LastSeenFlusher`, every 10 seconds for every endpoint that sent something) took a quarter of the database time of the
+instance, some 670 row updates a second at 10,000 endpoints. The gateway still follows every heartbeat in memory, but writes the row of
+an endpoint only when its state changes, and proves with one heartbeat of its own that the endpoints it left online are still connected.
+At rest there is no write per endpoint at all.
+
+- **The endpoint row is written on a change of state only** (`AgentSessionManager`).
+  - On connect: `IsOnline` (or `WatchdogOnline`) and the time.
+  - When a session ends, by a closed connection or by silence (`heartbeat × 3 + 30 s`): offline, with the exact time of its last message
+    as `LastSeenAt` or `WatchdogLastSeenAt`. Shutting down writes the exact last message of every session in one statement.
+  - A disconnect whose write fails (database unreachable, pool exhausted) stays queued in memory and `OnlineStateWriter` tries it again
+    every 10 seconds, under the lock of the endpoint; a session of the same service that connected meanwhile wins and drops it.
+  - On start (`GatewayStore.StartRunAsync`), in one transaction: the heartbeat row is taken over by the new run, and every endpoint the
+    previous run left online goes offline with the last sweep of that run as last seen (never earlier than what was stored).
+- **The gateway heartbeat** (`GatewayHeartbeatWriter`). Every 10 seconds the gateway updates its row in `GatewayHeartbeats` (boot id,
+  started at, swept at, connected agents and watchdogs; the previous run's boot id, last sweep and agents).
+  - `SweptAt` is the time of the last sweep that closed silent sessions, set only at the end of that sweep: a gateway whose sweep hangs
+    stops vouching, however well its timer ticks.
+  - It goes over a connection the writer keeps open, outside the pool, so a full pool never makes the workers believe the gateway is
+    gone. A failed write closes that connection, opens a new one on the next tick and asks for a reconcile.
+  - The update names its boot id: a second gateway that took the row over makes the first one stop vouching (it logs an error).
+  - The promise it carries: every endpoint that is online in the database had a message within its silence limit at the time of the
+    sweep; one that had not, the gateway has marked offline itself.
+  - The gateway role may insert and update this row (`DatabaseGrants`); web and the workers read it.
+- **The workers check the gateway, not every endpoint** (`EndpointHealthService.CheckGatewayAsync`, every 30 seconds). The per-endpoint
+  stale check is gone.
+  - Without a heartbeat row (no gateway of 0.9.0 ran yet) nothing is judged.
+  - A heartbeat older than 45 seconds (`GatewayOutageRules.HeartbeatStaleAfter`: four missed writes plus slack): every agent and watchdog
+    still online goes offline, its last seen the `SweptAt` of the last heartbeat. That is the latest moment anyone can know of, and at
+    most one silence limit later than the true last message: the honest upper bound.
+- **Reconciling** (`AgentSessionManager.ReconcileAsync`, every minute and after a failed heartbeat). Both ways, for agents and
+  watchdogs: a connected session the database has offline is set online again (the workers marked it while only the heartbeat could
+  not be written), and an endpoint the database has online without a connection is set offline (a disconnect whose write was lost).
+  Each change is made under the lock of its endpoint after checking the connection again, and only for rows whose last seen precedes the
+  start of the pass, so it never races a session that opens or ends. A disconnect still queued is left to its own exact write.
+- **What UI and API show as last seen** (`GatewayOutageRules.LastSeen`, `GatewayLiveness`).
+  - An offline endpoint: the stored `LastSeenAt`, exact.
+  - An online endpoint: the `SweptAt` of the live gateway heartbeat, at most some 10 seconds old, which the promise above makes true;
+    read from one row. Without a live heartbeat nobody vouches for the connection and the stored value is shown.
+  - The public API field `lastSeenAt` keeps its meaning; its description in `API.md` states this rule.
+  - Not built: a coarse per-endpoint checkpoint for when the exact last message of an online endpoint must be known later. It would cost
+    about 11 updates a second at 10,000 endpoints and is not needed for correctness.
+
+*Central outages: one problem, not thousands of alerts.* When the cause of the disconnection is central, Fleeto opens one problem and no
+offline alert for each endpoint it took down. The state itself is never hidden: an endpoint without a connection is offline at once,
+with its honest last seen. Only the opening of its alert waits.
+
+- **What counts as central.** Each outage is a row in `GatewayOutages` (cause, started at, ended at, alerts from, connected before,
+  endpoints and clients affected, the boot ids), written only by the workers:
+  - *Gateway stopped*: the heartbeat went stale. One per boot id. It ends when a heartbeat is alive again: at the start of the new run
+    when the boot id changed, otherwise at that moment.
+  - *Gateway restarted*: a run started within the last day whose restart no outage recorded yet (the workers did not see the gap, or
+    were down themselves), from the last sweep of the previous run to the start of this one. A unique index on the boot id that ended it
+    records each restart once. An update by `install.sh` restarts the whole stack and is recorded this way, so there is no separate update
+    marker.
+  - *Mass disconnect*: at least 50 endpoints of at least 3 clients, and at least 30% of what was connected, lose their connection within
+    one minute while the gateway lives and no other outage lasts. This covers the host Caddy (agent traffic passes through it), the
+    network of the VPS provider and anything else between the agents and the gateway; one or two clients losing their line is their own
+    problem. It ends when 70% of what was connected is back, or after 30 minutes. Found from the endpoint rows (`UpdatedAt` within the
+    minute, `LastSeenAt` within 6 minutes before it). The thresholds are a first choice, to be confirmed with the load test.
+- **Its alerts wait** (`GatewayOutageRules.HoldsAlertSql`, in the candidate queries of Offline, Agent service stopped and Watchdog
+  stopped, with a C# twin a test keeps equal). An endpoint whose offline time falls inside an outage (from 6 minutes before its start, as
+  the last message precedes the disconnection, to its end) gets none of these alerts while the outage lasts, however long that is.
+  - Once it ended, its alerts wait 5 more minutes (`AlertMargin`, from when the workers saw the end) for the agents to connect again
+    with their backoff and jitter. The load test confirms the margin.
+  - After the margin the usual rule applies (`OfflineAlertAfterMinutes` since `LastSeenAt`, maintenance), and the alert keeps the real
+    offline time. The endpoints left are the ones with a problem of their own. An endpoint that drops on its own outside an outage gets
+    its alert as always.
+- **The problem.** An outage of the last day is one instance health problem (`gateway.outage`, component Gateway) that states its cause,
+  how many agents came back and when the held alerts open, for example "The gateway was unavailable from 2026-12-04 14:01 to 2026-12-04
+  14:02 UTC. 9,812 of 10,000 agents are connected again." Critical while a stopped gateway or a mass disconnect lasts, a warning until
+  its margin passed. The workers notify `fleeto_instance_health` at once, rather than waiting for the 5-minute measurement, and it goes to
+  the notification channels an admin chose for instance health. It belongs to no client or endpoint, so it is not an alert. Outages are
+  kept 90 days after they ended.
+
+*Trust.* A compromised gateway could keep writing its heartbeat while endpoints are gone, or mark them offline. That is no new power: the
+gateway already decides `IsOnline` (accepted, §5, What a compromised gateway cannot do). It still cannot change tier, client, site or
+class, and it cannot write `GatewayOutages`.
+
+*Tests.* `GatewayOutageRuleTests` (the rules), `GatewayOutageTests` (workers: a stopped gateway, a live one, held alerts and their
+margin, a restart, a mass disconnect, the SQL and C# hold rule) and `OnlineStateTests` (gateway: taking the row over, no write per
+heartbeat, the exact disconnect time, the heartbeat row and its owner, reconciling both ways, shutdown). Still to measure with
+`Fleeto.LoadTest` on the VPS: 10,000 simulated agents, the gateway killed and the host proxy restarted, how fast every endpoint is
+offline and back, and the writes at rest.
+
 **Agent update (0.2.1).** `install.sh` places the release manifest it verified, with its signature, in the instance
 directory; the gateway reads it read-only (`Gateway:ReleaseDirectory`), verifies the signature against the release keys it
 was built with, checks every listed binary in its image (`Gateway:AgentBinariesDirectory`) against size and SHA-256, and
@@ -862,7 +949,7 @@ Fleeto `PERFORMANCE.md`.
 - *Gateway.* Every agent and watchdog message per type: size and time from receiving it to its durable write and
   acknowledgement, with its database time; connections accepted, refused, duplicate and closed per minute; connected agents;
   job delivery from the moment a job could be delivered (signed, agent online); relayed connections with their bytes each way;
-  the last-seen batch.
+  the online-state batch (0.9.0: retried disconnects and reconciled rows).
 - *Workers.* `WorkerLoop` measures every run of every loop as `worker:<Name>` with its interval as sub key, leaving out idle
   runs (under 25 ms, no query, nothing waiting). After a start each loop waits a share of 20 seconds fixed by its name (at most its
   interval) before its first run, so some 40 first runs do not queue on the thread pool at once; a notification runs it at once. `PerfHostService` writes the VPS every minute (`PerfHostReader`: CPU busy,
@@ -1297,14 +1384,15 @@ endpoint; the output opens with the permission View jobs.
 
 *A step run again (0.9.0, decided 2026-11-05).* On the Tasks tab a user with Run tasks and Run scripts starts a new run of a task on
 that endpoint only (Run now, `TaskService.RunNowAsync` with the endpoint), acts on the alert of the task there (acknowledge, hold,
-resolve, each with its comment), and runs one step of the last run there again: a step that did not pass, or one that did not run
-(Restart endpoints for a restart step). Web writes an `AutomationTaskStepRetry` only when the run ended there, it is the last run of
+resolve, each with its comment), and runs one step of the last run there again: any step, one that did not pass, did not run or
+passed (decided 2026-12-04; Restart endpoints for a restart step). Web writes an `AutomationTaskStepRetry` only when the run ended there, it is the last run of
 the task on the endpoint, nothing of the task is busy there and the endpoint can still run the task; the workers write the job of
 that step in the same run with `TaskRetryId` and the user's name, point the target at it and clear its outcome, and close the retry
 with its reason when it cannot start. No next step follows a step run again. The run is judged on the newest job of every step: it
 succeeds once every step of the task has a job that passed, which resolves its alert; a step that passes while later steps never ran
 leaves the run failed with "Step 5 has not run in this run", and those steps can be run one by one. A retry that fails again keeps
-the alert open, or opens one when the alert was resolved by hand. Every request is audited as `task.step_retried`.
+the alert open, or opens one when the alert was resolved by hand; so does a step that passed before and fails when run again, which
+turns the run into a failure. Every request is audited as `task.step_retried`.
 
 Only the workers write a job without a user (§5): a trigger lets them write one only for a step of an enabled task as the step says
 (its script and account, or a restart for a restart step) in a run of that task that Fleeto started or that names the user who
@@ -2169,7 +2257,8 @@ Which known vulnerabilities affect the distribution packages of a managed Linux 
   kernel flavours in use change; conditional requests, no redirects, at most 256 MB, a circuit breaker. A feed that shrinks below half
   is refused. A download whose records (with Ubuntu's priorities, in a fixed order) hash to the stored `VulnerabilityFeeds.ContentHash`
   changes nothing but the state of the fetch: the files change several times a day, mostly outside the releases in use. Otherwise its
-  records replace the previous ones in `VulnerabilityFeedRecords` in one transaction (DELETE and binary COPY), Ubuntu's
+  records replace the previous ones in `VulnerabilityFeedRecords` in one transaction: a binary COPY into a temporary table, then only
+  the records that are gone are deleted and only the new ones inserted (compared on a hash of the whole row, 0.9.0), Ubuntu's
   priorities are upserted into `VulnerabilityCves`, and `VulnerabilityFeeds.Version` rises. A feed failing for 48 hours is an instance
   health problem of the component Vulnerability feeds.
 - **Matching** (`VulnerabilityMatchService`, rules in `Fleeto.Core.Domain.Vulnerabilities`, versions in `PackageVersions`): every minute,

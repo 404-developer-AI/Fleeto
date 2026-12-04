@@ -141,12 +141,23 @@ public sealed record EndpointTaskRunItem(Guid RunId, Guid TaskId, string TaskNam
 }
 
 /// <summary>
+/// An alert of a task on an endpoint as the Tasks tab shows it (0.9.0): with, once a user resolved it, who did and the comment they gave.
+/// </summary>
+public sealed record TaskRunAlert(AlertView Alert, string? ResolvedBy, string? Comment);
+
+/// <summary>
 /// The Tasks tab of an endpoint: the tasks that apply to it and the newest runs on it, and the unresolved alert of each task on the endpoint
-/// by task id (0.9.0; empty without the permission to view alerts), so the tab can act on it.
+/// by task id (0.9.0; empty without the permission to view alerts), so the tab can act on it. <see cref="TaskAlerts"/> also holds the alerts
+/// resolved since the oldest run shown, so a failed run whose alert was handled says so.
 /// </summary>
 public sealed record EndpointTasksView(IReadOnlyList<EndpointTaskItem> Tasks, IReadOnlyList<EndpointTaskRunItem> History)
 {
     public IReadOnlyDictionary<Guid, AlertView> Alerts { get; init; } = new Dictionary<Guid, AlertView>();
+
+    public IReadOnlyList<TaskRunAlert> TaskAlerts { get; init; } = [];
+
+    /// <summary>The alert this run opened or kept open, or null: see <see cref="TaskService.AlertOfRun"/>.</summary>
+    public TaskRunAlert? AlertOf(EndpointTaskRunItem run) => TaskService.AlertOfRun(TaskAlerts, run);
 }
 
 /// <summary>Where one endpoint of a run stands, as a filter of the task history (0.9.0, public API).</summary>
@@ -976,8 +987,8 @@ public sealed class TaskService
     }
 
     /// <summary>
-    /// Runs one step of the last run of a task on one endpoint again (0.9.0, decided 2026-11-05): a step that failed, or one that did not
-    /// run. The workers write its job in the same run, and no next step follows it; the run is then judged on the newest job of every
+    /// Runs one step of the last run of a task on one endpoint again (0.9.0, decided 2026-11-05): any step, one that failed, did not run
+    /// or passed (decided 2026-12-04). The workers write its job in the same run, and no next step follows it; the run is then judged on the newest job of every
     /// step, so it ends as a success once every step passed, and its alert resolves. Needs Run tasks and Run scripts, or Restart endpoints
     /// for a restart step, like Run now; fleeto-signer checks the caller again before it signs.
     /// </summary>
@@ -1436,21 +1447,52 @@ public sealed class TaskService
             .OrderByDescending(t => t.DueAt).Take(Math.Clamp(limit, 1, 200));
         var history = await WithRunStepsAsync(db, await Runs(db, newest, endpoint.Hostname).ToListAsync(cancellationToken), cancellationToken);
         var alerts = new Dictionary<Guid, AlertView>();
+        var taskAlerts = new List<TaskRunAlert>();
         if (caller.Has(Permissions.AlertsView))
         {
-            var unresolved = await AlertService.Project(db, db.Alerts.AsNoTracking()
-                    .Where(a => a.EndpointId == endpointId && a.Kind == AlertKind.Task && a.State != AlertState.Resolved))
+            // Resolved alerts only as far back as the oldest run the tab shows: older ones belong to no run on it.
+            var since = history.Concat(items.Select(i => i.LastRun).OfType<EndpointTaskRunItem>())
+                .Select(r => r.Target.FinishedAt).Min();
+            var found = await AlertService.Project(db, db.Alerts.AsNoTracking()
+                    .Where(a => a.EndpointId == endpointId && a.Kind == AlertKind.Task &&
+                                (a.State != AlertState.Resolved || (since != null && a.ResolvedAt >= since))))
                 .ToListAsync(cancellationToken);
-            foreach (var alert in unresolved)
+            var resolvedIds = found.Where(a => a.State == AlertState.Resolved).Select(a => a.Id).ToArray();
+            var resolvedBy = (await db.AlertActivities.AsNoTracking()
+                    .Where(a => resolvedIds.Contains(a.AlertId) && a.Kind == AlertActivityKind.Resolved)
+                    .Select(a => new { a.AlertId, a.Id, a.UserName, a.Comment })
+                    .ToListAsync(cancellationToken))
+                .GroupBy(a => a.AlertId).ToDictionary(g => g.Key, g => g.MaxBy(a => a.Id)!);
+            foreach (var alert in found)
             {
-                if (Guid.TryParse(alert.Target, out var taskId))
+                var activity = resolvedBy.GetValueOrDefault(alert.Id);
+                taskAlerts.Add(new TaskRunAlert(alert, activity?.UserName, string.IsNullOrEmpty(activity?.Comment) ? null : activity.Comment));
+                if (alert.State != AlertState.Resolved && Guid.TryParse(alert.Target, out var taskId))
                 {
                     alerts[taskId] = alert;
                 }
             }
         }
 
-        return new EndpointTasksView(items, history) { Alerts = alerts };
+        return new EndpointTasksView(items, history) { Alerts = alerts, TaskAlerts = taskAlerts };
+    }
+
+    /// <summary>
+    /// The alert a run of a task on an endpoint opened or kept open (0.9.0), or null. Only a run that ended as failed or with a warning
+    /// has one: the alert of its task that was opened at or before the run ended (the workers open it in the same pass) and was still
+    /// unresolved then. A later run that succeeded and resolved it has none, and a new alert after a resolved one belongs only to the
+    /// runs after it.
+    /// </summary>
+    public static TaskRunAlert? AlertOfRun(IEnumerable<TaskRunAlert> alerts, EndpointTaskRunItem run)
+    {
+        if (run.Target.FinishedAt is not { } finished || (run.Target.Outcome != TaskTargetOutcome.Failed && !run.Target.HasWarning))
+        {
+            return null;
+        }
+
+        var target = run.TaskId.ToString();
+        return alerts.Where(a => a.Alert.Target == target && a.Alert.OpenedAt <= finished && (a.Alert.ResolvedAt is not { } resolved || resolved >= finished))
+            .MaxBy(a => a.Alert.OpenedAt);
     }
 
     /// <summary>The runs of tasks on one endpoint with their steps.</summary>

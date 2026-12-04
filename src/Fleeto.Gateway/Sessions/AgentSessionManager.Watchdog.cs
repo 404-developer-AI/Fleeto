@@ -74,6 +74,7 @@ public sealed partial class AgentSessionManager
                     return false;
                 }
 
+                _pendingOffline.TryRemove((endpointId, AgentComponent.Watchdog), out _);
                 session.ClientId = start.ClientId;
                 session.Tier = start.Tier;
                 session.Ring = start.Ring;
@@ -133,7 +134,8 @@ public sealed partial class AgentSessionManager
             }
             catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
             {
-                _logger.LogWarning(ex, "Endpoint {EndpointId}: could not record that the watchdog disconnected", endpointId);
+                _pendingOffline[(endpointId, AgentComponent.Watchdog)] = new PendingOffline(session.LastSeen, string.Empty);
+                _logger.LogWarning(ex, "Endpoint {EndpointId}: could not record that the watchdog disconnected; trying again with the next pass", endpointId);
             }
         }
         finally

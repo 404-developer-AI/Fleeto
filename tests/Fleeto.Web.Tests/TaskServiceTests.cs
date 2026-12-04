@@ -487,6 +487,16 @@ public sealed class TaskServiceTests
         Assert.Equal(steps[1].Id, Assert.Single(last.Target.NotRun).StepId);
         Assert.Equal(steps[0].Id, Assert.Single(last.Target.Steps).StepId);
         Assert.Equal(AlertKind.Task, view.Alerts[created.Value].Kind);
+        Assert.Equal(AlertState.Open, view.AlertOf(last)!.Alert.State);
+
+        // Resolved by hand, the failed run keeps saying so, with who resolved it and why.
+        var alertId = view.Alerts[created.Value].Id;
+        Assert.True((await _fixture.Services.GetRequiredService<AlertService>().ResolveAsync(technician, alertId, "Updated by hand")).Success);
+        var resolvedView = await Tasks.GetForEndpointAsync(technician, endpoint.Id);
+        Assert.Empty(resolvedView!.Alerts);
+        var resolved = resolvedView.AlertOf(resolvedView.Tasks[0].LastRun!)!;
+        Assert.Equal((alertId, AlertState.Resolved, technician.Name, "Updated by hand"), (resolved.Alert.Id, resolved.Alert.State, resolved.ResolvedBy, resolved.Comment));
+        Assert.Same(resolved, resolvedView.AlertOf(Assert.Single(resolvedView.History)));
 
         var retried = await Tasks.RetryStepAsync(technician, runId, endpoint.Id, steps[1].Id);
         Assert.True(retried.Success, retried.Problem);
@@ -510,5 +520,75 @@ public sealed class TaskServiceTests
         }
 
         Assert.False((await Tasks.RetryStepAsync(technician, runId, endpoint.Id, steps[0].Id)).Success);
+    }
+
+    [Fact]
+    public async Task A_step_that_passed_in_the_last_run_can_run_again_on_its_own()
+    {
+        await _fixture.Database.LoadTestLicenseAsync(1000);
+        var client = await _fixture.Database.CreateClientAsync();
+        var site = await _fixture.Database.CreateSiteAsync(client.Id);
+        var endpoint = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.Managed, "WS-RERUN");
+        var (_, script, _) = await _fixture.Database.CreateTaskAsync();
+        var technician = WebFixture.Technician();
+        var created = await Tasks.SaveAsync(technician, null, Input(script.Id) with { Steps = [TaskStepInput.Script(script.Id), TaskStepInput.Script(script.Id)] });
+        Assert.True(created.Success, created.Problem);
+        Assert.True((await Tasks.LinkAsync(technician, created.Value, LinkLevel.Site, site.Id)).Success);
+        Assert.True((await Tasks.RunNowAsync(technician, created.Value, [endpoint.Id])).Success);
+        var job = await StartFirstStepAsync(created.Value, endpoint.Id);
+        Guid runId;
+        Guid firstStep;
+        var now = _fixture.Database.Time.GetUtcNow().UtcDateTime;
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            firstStep = (await db.AutomationTaskSteps.AsNoTracking().Where(s => s.AutomationTaskId == created.Value).OrderBy(s => s.Position).FirstAsync()).Id;
+            runId = (await db.AutomationTaskRunTargets.SingleAsync(t => t.AutomationTaskId == created.Value)).RunId;
+            await db.Jobs.Where(j => j.Id == job.Id).ExecuteUpdateAsync(u => u.SetProperty(j => j.Signature, new byte[64])
+                .SetProperty(j => j.State, JobState.Succeeded).SetProperty(j => j.Result, JobResult.Exited).SetProperty(j => j.ExitCode, 0)
+                .SetProperty(j => j.ExitStatus, ExitStatus.Success).SetProperty(j => j.CompletedAt, now));
+            await db.AutomationTaskRunTargets.Where(t => t.RunId == runId).ExecuteUpdateAsync(u => u.SetProperty(t => t.FinishedAt, now)
+                .SetProperty(t => t.Outcome, TaskTargetOutcome.Succeeded).SetProperty(t => t.OutcomeHandledAt, now));
+        }
+
+        var view = await Tasks.GetForEndpointAsync(technician, endpoint.Id);
+        Assert.True(Assert.Single(view!.Tasks[0].LastRun!.Target.Steps).Passed);
+
+        var retried = await Tasks.RetryStepAsync(technician, runId, endpoint.Id, firstStep);
+
+        Assert.True(retried.Success, retried.Problem);
+        await using var check = _fixture.Database.DbFactory.CreateSystem();
+        Assert.Equal(firstStep, (await check.AutomationTaskStepRetries.AsNoTracking().SingleAsync(r => r.RunId == runId)).TaskStepId);
+    }
+
+    [Fact]
+    public void A_run_shows_the_alert_it_opened_or_kept_open_and_never_one_of_another_run()
+    {
+        var taskId = Guid.NewGuid();
+        var start = new DateTime(2026, 11, 17, 18, 5, 0, DateTimeKind.Utc);
+
+        EndpointTaskRunItem Run(DateTime? finished, TaskTargetOutcome outcome, Guid? task = null, bool warning = false) =>
+            new(Guid.NewGuid(), task ?? taskId, "Update", TaskTrigger.Schedule, "Schedule", null, start,
+                new TaskRunTargetItem(Guid.NewGuid(), "WS-SQL-00", TaskTargetState.Started, start, null, null, JobState.Failed, 1, null, start, finished,
+                    string.Empty, 0, JobResult.Exited, outcome, finished, warning));
+
+        TaskRunAlert Alert(DateTime opened, DateTime? resolved) => new(new AlertView(Guid.NewGuid(), Guid.NewGuid(), "WS-SQL-00", Guid.NewGuid(), "AMX",
+            AlertKind.Task, AlertSeverity.Warning, resolved is null ? AlertState.Open : AlertState.Resolved, "Task failed", string.Empty, opened, opened, null,
+            resolved, resolved is null ? null : "Resolved manually by Christiaan", null, null, taskId.ToString()), resolved is null ? null : "Christiaan", "Done by hand");
+
+        // The first failure opened the alert in the same pass; a second one kept it open; a user resolved it the next morning.
+        var first = Alert(start.AddMinutes(1), start.AddHours(13));
+        // A new failure after that opened a new one.
+        var second = Alert(start.AddDays(1), null);
+        TaskRunAlert[] alerts = [first, second];
+
+        Assert.Same(first, TaskService.AlertOfRun(alerts, Run(start.AddMinutes(1), TaskTargetOutcome.Failed)));
+        Assert.Same(first, TaskService.AlertOfRun(alerts, Run(start.AddHours(2), TaskTargetOutcome.Failed)));
+        Assert.Same(second, TaskService.AlertOfRun(alerts, Run(start.AddDays(1), TaskTargetOutcome.Failed)));
+        Assert.Same(first, TaskService.AlertOfRun(alerts, Run(start.AddHours(3), TaskTargetOutcome.Succeeded, warning: true)));
+        // Before the alert, a run that succeeded, one still busy, or a run of another task: none.
+        Assert.Null(TaskService.AlertOfRun(alerts, Run(start, TaskTargetOutcome.Failed)));
+        Assert.Null(TaskService.AlertOfRun(alerts, Run(start.AddHours(13), TaskTargetOutcome.Succeeded)));
+        Assert.Null(TaskService.AlertOfRun(alerts, Run(null, TaskTargetOutcome.Failed)));
+        Assert.Null(TaskService.AlertOfRun(alerts, Run(start.AddHours(2), TaskTargetOutcome.Failed, Guid.NewGuid())));
     }
 }

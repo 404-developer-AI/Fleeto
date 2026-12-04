@@ -251,8 +251,10 @@ public sealed class EndpointService
         var ids = rows.Take(ListLimit).Select(r => r.Row.Id).ToList();
         var windows = await MaintenanceWindowSchedule.RunningByEndpointAsync(db, ids, now, cancellationToken);
         var extras = await LoadExtrasAsync(db, ids, columns, cancellationToken);
+        var sweptAt = await GatewayLiveness.LiveSweptAtAsync(db, now, cancellationToken);
         var page = rows.Take(ListLimit).Select(r => r.Row with
         {
+            LastSeenAt = GatewayOutageRules.LastSeen(r.Row.IsOnline, r.Row.LastSeenAt, sweptAt),
             Extras = extras.GetValueOrDefault(r.Row.Id),
             Maintenance = MaintenanceRules.Effective(r.Own, r.Site, r.Client, now, MaintenanceWindowSchedule.PeriodFor(windows, r.Row.Id, r.Row.EffectiveClass)),
             OwnMaintenanceActive = r.Own.IsActive(now),
@@ -405,9 +407,10 @@ public sealed class EndpointService
             releaseRing = new ReleaseRingTiming(ring, UpdateRings.AvailableAt(release, ring), release.PausedAt is not null);
         }
 
+        var lastSeen = GatewayOutageRules.LastSeen(e.IsOnline, e.LastSeenAt, await GatewayLiveness.LiveSweptAtAsync(db, now, cancellationToken));
         return new EndpointDetail(e.Id, e.Hostname, e.ClientId, endpoint.ClientCode ?? string.Empty, endpoint.ClientName ?? string.Empty, e.SiteId,
             endpoint.SiteName, e.IsOnline, e.Tier, e.Source, e.DetectedClass, e.ClassOverride, e.OsPlatform, e.OsName, e.OsVersion, e.Architecture,
-            e.AgentVersion, e.EnrolledAt, e.LastSeenAt, e.ConfigVersion, e.AppliedConfigVersion, endpoint.ActiveCertificates,
+            e.AgentVersion, e.EnrolledAt, lastSeen, e.ConfigVersion, e.AppliedConfigVersion, endpoint.ActiveCertificates,
             endpoint.CertificateExpiresAt, endpoint.OpenAlerts, endpoint.HeldAlerts, sites, e.PublicIpAddress, e.PublicIpSeenAt,
             MaintenanceRules.Effective(e.Maintenance, endpoint.Site, endpoint.Client, now, MaintenanceWindowSchedule.PeriodFor(windows, e.Id, e.EffectiveClass)),
             e.Maintenance.IsActive(now), e.WatchdogOnline, e.WatchdogVersion, e.WatchdogLastSeenAt, components, release?.Version, releaseRing,

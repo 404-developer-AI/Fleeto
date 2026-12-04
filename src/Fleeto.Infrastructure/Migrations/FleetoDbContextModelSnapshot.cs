@@ -3312,6 +3312,91 @@ namespace Fleeto.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.GatewayHeartbeat", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Agents")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("BootId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("PreviousAgents")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("PreviousBootId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("PreviousSweptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("SweptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Watchdogs")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("GatewayHeartbeats", t =>
+                        {
+                            t.HasCheckConstraint("CK_GatewayHeartbeats_Singleton", "\"Id\" = 1");
+                        });
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.GatewayOutage", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime?>("AlertsFrom")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("BootId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Cause")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<int>("Clients")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ConnectedBefore")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("EndedByBootId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Endpoints")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EndedByBootId")
+                        .IsUnique()
+                        .HasFilter("\"EndedByBootId\" IS NOT NULL");
+
+                    b.HasIndex("StartedAt");
+
+                    b.ToTable("GatewayOutages");
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.IngestBatch", b =>
                 {
                     b.Property<Guid>("EndpointId")
@@ -7696,6 +7781,10 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("Feed");
+
+                    b.HasIndex("Advisory", "PublishedAt")
+                        .HasDatabaseName("IX_VulnerabilityFeedRecords_Advisory")
+                        .HasFilter("\"Advisory\" IS NOT NULL AND \"PublishedAt\" IS NOT NULL");
 
                     b.HasIndex("Distribution", "Release", "Package");
 

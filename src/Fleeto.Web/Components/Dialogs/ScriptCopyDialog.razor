@@ -1,0 +1,71 @@
+@* Copy a script (0.9.0): the name of the copy and who it is available for. Who a script is available for never changes, so a copy is the
+   way to give a script to every client or to another client. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Copy script</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-3">
+            Makes a new script from the current version of @SourceName. The original stays as it is, with its tasks and checks; link the copy
+            where it should run. The copy starts at version 1 and needs a new approval where the policy requires approved scripts.
+        </MudText>
+        <MudTextField @bind-Value="_name" Label="Name" Variant="Variant.Outlined" MaxLength="100" AutoFocus="true" Class="mb-3" />
+        <MudSelect T="Guid?" @bind-Value="_clientId" Label="Available for" Variant="Variant.Outlined">
+            @if (MayChooseGlobal)
+            {
+                <MudSelectItem T="Guid?" Value="@((Guid?)null)">Global (all clients)</MudSelectItem>
+            }
+            @foreach (var client in Clients)
+            {
+                <MudSelectItem T="Guid?" Value="@((Guid?)client.Id)">@client.Code - @client.Name</MudSelectItem>
+            }
+        </MudSelect>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync" Disabled="_busy">Copy</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public string SourceName { get; set; } = string.Empty;
+    [Parameter] public Guid? SourceClientId { get; set; }
+    [Parameter] public IReadOnlyList<ClientOption> Clients { get; set; } = [];
+
+    /// <summary>Only a user with every client may make a script for every client.</summary>
+    [Parameter] public bool MayChooseGlobal { get; set; }
+
+    [Parameter] public Func<string, Guid?, Task<bool>> OnSubmit { get; set; } = (_, _) => Task.FromResult(true);
+
+    private string _name = string.Empty;
+    private Guid? _clientId;
+    private bool _busy;
+
+    protected override void OnInitialized()
+    {
+        _name = SourceName;
+        // The likely wish: a client script for every client, a global one for one client.
+        _clientId = SourceClientId is null || !MayChooseGlobal ? Clients.FirstOrDefault(c => c.Id != SourceClientId)?.Id ?? SourceClientId : null;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(_name, _clientId))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

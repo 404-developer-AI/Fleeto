@@ -361,6 +361,67 @@ public class WorkerWatermark
     public DateTime UpdatedAt { get; set; }
 }
 
+/// <summary>
+/// The heartbeat of the gateway itself (0.9.0, ARCHITECTURE.md §4, Online state and last seen): one row, one gateway per instance. The
+/// gateway writes it every 10 seconds after its sweep of silent sessions ran, and promises with it that every endpoint online in the
+/// database had a message within its silence limit at <see cref="SweptAt"/>. The workers mark every endpoint offline when it stops.
+/// </summary>
+public class GatewayHeartbeat
+{
+    public const int SingletonId = 1;
+
+    public int Id { get; set; }
+
+    /// <summary>A new value at every start of the gateway.</summary>
+    public Guid BootId { get; set; }
+
+    public DateTime StartedAt { get; set; }
+
+    /// <summary>When the sweep that closes silent sessions last ran.</summary>
+    public DateTime SweptAt { get; set; }
+
+    /// <summary>Agent and watchdog sessions connected at that sweep.</summary>
+    public int Agents { get; set; }
+
+    public int Watchdogs { get; set; }
+
+    /// <summary>The run before this one, copied at start, so the workers know a restart happened and when the previous run last swept.</summary>
+    public Guid? PreviousBootId { get; set; }
+
+    public DateTime? PreviousSweptAt { get; set; }
+    public int PreviousAgents { get; set; }
+}
+
+/// <summary>
+/// A central outage (0.9.0): the gateway stopped or restarted, or many endpoints disconnected at once. While it lasts, and for
+/// <see cref="Domain.GatewayOutageRules.AlertMargin"/> after it ended, the endpoints it took offline get no offline alert; it is one
+/// problem of instance health instead. Recorded by the workers, kept 90 days.
+/// </summary>
+public class GatewayOutage
+{
+    public long Id { get; set; }
+    public GatewayOutageCause Cause { get; set; }
+    public DateTime StartedAt { get; set; }
+    public DateTime? EndedAt { get; set; }
+
+    /// <summary>When the offline alerts of its endpoints may open: <see cref="EndedAt"/> plus the margin; null while it lasts.</summary>
+    public DateTime? AlertsFrom { get; set; }
+
+    /// <summary>Agents connected before it began.</summary>
+    public int ConnectedBefore { get; set; }
+
+    /// <summary>Endpoints and clients that disconnected (a mass disconnect only).</summary>
+    public int Endpoints { get; set; }
+
+    public int Clients { get; set; }
+
+    /// <summary>The run of the gateway that stopped.</summary>
+    public Guid? BootId { get; set; }
+
+    /// <summary>The run of the gateway that ended it by starting; unique, so one restart is recorded once.</summary>
+    public Guid? EndedByBootId { get; set; }
+}
+
 /// <summary>Role names. See CLAUDE.md, Product scope: admin, technician, read-only.</summary>
 public static class FleetoRoles
 {

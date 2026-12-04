@@ -58,6 +58,15 @@ public sealed partial class AgentSessionManager : BackgroundService
     private volatile bool _ready;
     private volatile bool _stopping;
 
+    // Online state and last seen (0.9.0, ARCHITECTURE.md §4): the endpoint row is written only when a session opens or ends. A write of an
+    // end that failed waits here, keyed by endpoint and service, until it lands or a new session of that service opened.
+    private readonly ConcurrentDictionary<(Guid EndpointId, AgentComponent Component), PendingOffline> _pendingOffline = new();
+    private long _sweptTicks;
+    private int _reconcileRequested;
+
+    /// <summary>The disconnect of a session whose offline state could not be written yet.</summary>
+    internal sealed record PendingOffline(DateTime LastSeen, string Detail);
+
     public AgentSessionManager(GatewayStore store, INotificationBus bus, CertificateAllowList allowList, SigningRequestClient signing,
         GatewayMetrics metrics, TimeProvider time, IOptions<GatewayOptions> options, ILogger<AgentSessionManager> logger,
         IHostApplicationLifetime? lifetime = null, ReleaseCatalog? releases = null)
@@ -91,6 +100,20 @@ public sealed partial class AgentSessionManager : BackgroundService
 
     /// <summary>True once the startup reset of online state has succeeded; sessions are refused before that.</summary>
     public bool IsReady => _ready;
+
+    /// <summary>The run of this gateway, written into its heartbeat row at start (0.9.0).</summary>
+    public Guid BootId { get; } = Guid.NewGuid();
+
+    /// <summary>When the sweep of silent sessions last finished; the heartbeat carries it, so a sweep that hangs stops the heartbeat.</summary>
+    public DateTime LastSweptAt => new(Interlocked.Read(ref _sweptTicks), DateTimeKind.Utc);
+
+    /// <summary>Disconnects whose offline state still has to be written.</summary>
+    internal int PendingOfflineCount => _pendingOffline.Count;
+
+    /// <summary>Asks the next pass of the online state writer to reconcile at once, for example after the heartbeat could not be written.</summary>
+    internal void RequestReconcile() => Interlocked.Exchange(ref _reconcileRequested, 1);
+
+    internal bool TakeReconcileRequest() => Interlocked.Exchange(ref _reconcileRequested, 0) == 1;
 
     public int Count => _sessions.Count;
 
@@ -186,6 +209,8 @@ public sealed partial class AgentSessionManager : BackgroundService
                     return false;
                 }
 
+                // The new session wrote the endpoint online; an earlier disconnect that could not be written no longer applies.
+                _pendingOffline.TryRemove((endpointId, AgentComponent.Agent), out _);
                 session.ClientId = start.ClientId;
                 session.Tier = start.Tier;
                 session.Ring = start.Ring;
@@ -272,15 +297,16 @@ public sealed partial class AgentSessionManager : BackgroundService
 
             removed = true;
             var now = _time.GetUtcNow().UtcDateTime;
+            var detail = $"Disconnected from {session.RemoteAddress}: {session.CloseReason}";
             try
             {
-                await _store.MarkOfflineAsync(endpointId, session.LastSeen, $"Disconnected from {session.RemoteAddress}: {session.CloseReason}", now,
-                    CancellationToken.None);
+                await _store.MarkOfflineAsync(endpointId, session.LastSeen, detail, now, CancellationToken.None);
             }
             catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
             {
-                // The startup reset and the workers' offline detection correct this later.
-                _logger.LogWarning(ex, "Endpoint {EndpointId}: could not record the disconnect", endpointId);
+                // Nothing else writes this endpoint offline while the gateway runs (0.9.0): the online state writer tries again.
+                _pendingOffline[(endpointId, AgentComponent.Agent)] = new PendingOffline(session.LastSeen, detail);
+                _logger.LogWarning(ex, "Endpoint {EndpointId}: could not record the disconnect; trying again with the next pass", endpointId);
             }
         }
         finally
@@ -998,6 +1024,121 @@ public sealed partial class AgentSessionManager : BackgroundService
                 session.Abort("No message from the agent within three heartbeat intervals.");
             }
         }
+
+        // Only now: every session still registered had a message within its silence limit at this time (0.9.0, the heartbeat's promise).
+        Interlocked.Exchange(ref _sweptTicks, now.Ticks);
+    }
+
+    /// <summary>
+    /// Writes the disconnects that could not be written when their session ended (0.9.0). Under the stripe of the endpoint, so a session
+    /// that opens meanwhile wins: a disconnect whose service connected again is dropped. Returns the number written.
+    /// </summary>
+    internal async Task<int> RetryPendingOfflineAsync(CancellationToken cancellationToken)
+    {
+        var written = 0;
+        foreach (var ((endpointId, component), pending) in _pendingOffline.ToArray())
+        {
+            var stripe = Stripe(endpointId);
+            await stripe.WaitAsync(cancellationToken);
+            try
+            {
+                var sessions = component == AgentComponent.Watchdog ? _watchdogs : _sessions;
+                if (sessions.ContainsKey(endpointId) || !_pendingOffline.TryGetValue((endpointId, component), out var current) || current != pending)
+                {
+                    _pendingOffline.TryRemove(KeyValuePair.Create((endpointId, component), pending));
+                    continue;
+                }
+
+                var now = _time.GetUtcNow().UtcDateTime;
+                if (component == AgentComponent.Watchdog)
+                {
+                    await _store.MarkWatchdogOfflineAsync(endpointId, pending.LastSeen, now, cancellationToken);
+                }
+                else
+                {
+                    await _store.MarkOfflineAsync(endpointId, pending.LastSeen, pending.Detail, now, cancellationToken);
+                }
+
+                _pendingOffline.TryRemove(KeyValuePair.Create((endpointId, component), pending));
+                written++;
+            }
+            finally
+            {
+                stripe.Release();
+            }
+
+            await PublishAsync(NotificationChannels.EndpointStatus, endpointId);
+        }
+
+        return written;
+    }
+
+    /// <summary>
+    /// Makes the database agree with the connections of this gateway (0.9.0), both ways: a connected agent or watchdog the database has
+    /// offline is set online again (the workers marked it offline while only the heartbeat could not be written), and one the database has
+    /// online without a connection is set offline (a disconnect whose write was lost). Each change is made under the stripe of its
+    /// endpoint after checking the connection again, so it never races a session that opens or ends. Returns the number of changes.
+    /// </summary>
+    internal async Task<int> ReconcileAsync(CancellationToken cancellationToken)
+    {
+        var changed = 0;
+        foreach (var component in new[] { AgentComponent.Agent, AgentComponent.Watchdog })
+        {
+            var sessions = component == AgentComponent.Watchdog ? _watchdogs : _sessions;
+            var before = _time.GetUtcNow().UtcDateTime;
+            var connected = sessions.Keys.ToArray();
+
+            foreach (var endpointId in await _store.ReadConnectedButOfflineAsync(connected, component, cancellationToken))
+            {
+                changed += await ReconcileOneAsync(endpointId, component, online: true, cancellationToken);
+            }
+
+            foreach (var endpointId in await _store.ReadOnlineWithoutConnectionAsync(connected, component, before, cancellationToken))
+            {
+                // A disconnect that waits to be written goes out with its exact last seen instead.
+                if (!_pendingOffline.ContainsKey((endpointId, component)))
+                {
+                    changed += await ReconcileOneAsync(endpointId, component, online: false, cancellationToken);
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    private async Task<int> ReconcileOneAsync(Guid endpointId, AgentComponent component, bool online, CancellationToken cancellationToken)
+    {
+        var sessions = component == AgentComponent.Watchdog ? _watchdogs : _sessions;
+        var stripe = Stripe(endpointId);
+        await stripe.WaitAsync(cancellationToken);
+        try
+        {
+            // Online again only for a session that is still open; offline only without any session, a closing one writes its own end.
+            var registered = sessions.TryGetValue(endpointId, out var session);
+            if (online ? !registered || session!.IsClosing : registered)
+            {
+                return 0;
+            }
+
+            var now = _time.GetUtcNow().UtcDateTime;
+            if (online)
+            {
+                await _store.SetOnlineAsync(endpointId, component, now, cancellationToken);
+            }
+            else
+            {
+                await _store.SetOfflineAsync(endpointId, component, now, cancellationToken);
+            }
+        }
+        finally
+        {
+            stripe.Release();
+        }
+
+        _logger.LogInformation("Endpoint {EndpointId}: the {Component} was {State} in the database while it was {Actual}; corrected",
+            endpointId, component, online ? "offline" : "online", online ? "connected" : "not connected");
+        await PublishAsync(NotificationChannels.EndpointStatus, endpointId);
+        return 1;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1013,16 +1154,10 @@ public sealed partial class AgentSessionManager : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await ResetOnlineStateAsync(stoppingToken);
-        try
-        {
-            await RefreshUpdateRetriesAsync(stoppingToken);
-        }
-        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
-        {
-            _logger.LogWarning(ex, "Could not read the retries of agent updates; reading them again in {Interval}", CatchUpInterval);
-        }
 
-        var lastCatchUp = _time.GetUtcNow();
+        // The catch-up waits on the database; it runs beside the sweep, so a slow database never holds the sweep (and with it the
+        // heartbeat of the gateway, 0.9.0) back.
+        var catchUp = CatchUpLoopAsync(stoppingToken);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -1035,30 +1170,55 @@ public sealed partial class AgentSessionManager : BackgroundService
             }
 
             Sweep();
+        }
 
-            if (_time.GetUtcNow() - lastCatchUp >= CatchUpInterval)
+        await catchUp;
+    }
+
+    private async Task CatchUpLoopAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await RefreshUpdateRetriesAsync(stoppingToken);
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        {
+            _logger.LogWarning(ex, "Could not read the retries of agent updates; reading them again in {Interval}", CatchUpInterval);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
             {
-                lastCatchUp = _time.GetUtcNow();
-                try
-                {
-                    await RefreshTiersAsync(stoppingToken);
-                    await RefreshUpdateRetriesAsync(stoppingToken);
-                    EvaluateOffers();
-                    await CatchUpConfigsAsync(stoppingToken);
-                    await DeliverRunRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
-                    await DeliverStorageScanRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
-                    await DeliverPatchScanRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
-                    await DeliverJobsAsync(JobEndpoints(), stoppingToken);
-                }
-                catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
-                {
-                    _logger.LogWarning(ex, "Periodic configuration catch-up failed; retrying in {Interval}", CatchUpInterval);
-                }
+                await Task.Delay(CatchUpInterval, _time, stoppingToken);
+                await RefreshTiersAsync(stoppingToken);
+                await RefreshUpdateRetriesAsync(stoppingToken);
+                EvaluateOffers();
+                await CatchUpConfigsAsync(stoppingToken);
+                await DeliverRunRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
+                await DeliverStorageScanRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
+                await DeliverPatchScanRequestsAsync(_sessions.Keys.ToArray(), stoppingToken);
+                await DeliverJobsAsync(JobEndpoints(), stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+            {
+                _logger.LogWarning(ex, "Periodic configuration catch-up failed; retrying in {Interval}", CatchUpInterval);
             }
         }
     }
 
-    /// <summary>Marks every endpoint offline before the first session is accepted. Retries until the database answers.</summary>
+    /// <summary>
+    /// Starts the run of this gateway before the first session is accepted (0.9.0): marks every endpoint offline and takes the heartbeat row
+    /// over with <see cref="BootId"/>. Retries until the database answers.
+    /// </summary>
     internal async Task ResetOnlineStateAsync(CancellationToken cancellationToken)
     {
         var delay = TimeSpan.FromSeconds(1);
@@ -1066,7 +1226,9 @@ public sealed partial class AgentSessionManager : BackgroundService
         {
             try
             {
-                var count = await _store.MarkAllOfflineAsync(_time.GetUtcNow().UtcDateTime, cancellationToken);
+                var now = _time.GetUtcNow().UtcDateTime;
+                var count = await _store.StartRunAsync(BootId, now, cancellationToken);
+                Interlocked.Exchange(ref _sweptTicks, now.Ticks);
                 _ready = true;
                 _logger.LogInformation("Gateway ready for agent sessions; {Count} endpoints marked offline at start", count);
                 return;
@@ -1100,15 +1262,18 @@ public sealed partial class AgentSessionManager : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         BeginShutdown();
-        var ids = _sessions.Keys.ToArray();
-        var watchdogIds = _watchdogs.Keys.ToArray();
+        var agents = _sessions.ToArray();
+        var watchdogs = _watchdogs.ToArray();
         _sessions.Clear();
         _watchdogs.Clear();
+        var ids = agents.Select(s => s.Key).ToArray();
+        var watchdogIds = watchdogs.Select(s => s.Key).ToArray();
         if (watchdogIds.Length > 0)
         {
             try
             {
-                await _store.MarkWatchdogsOfflineAsync(watchdogIds, _time.GetUtcNow().UtcDateTime, cancellationToken);
+                await _store.MarkWatchdogsOfflineAsync(watchdogIds, watchdogs.Select(s => s.Value.LastSeen).ToArray(), _time.GetUtcNow().UtcDateTime,
+                    cancellationToken);
             }
             catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)
             {
@@ -1120,7 +1285,8 @@ public sealed partial class AgentSessionManager : BackgroundService
         {
             try
             {
-                await _store.MarkOfflineAsync(ids, "The gateway shut down.", _time.GetUtcNow().UtcDateTime, cancellationToken);
+                await _store.MarkOfflineAsync(ids, agents.Select(s => s.Value.LastSeen).ToArray(), "The gateway shut down.", _time.GetUtcNow().UtcDateTime,
+                    cancellationToken);
                 _logger.LogInformation("Gateway stopping: {Count} sessions closed and marked offline", ids.Length);
             }
             catch (Exception ex) when (ex is NpgsqlException or TimeoutException or OperationCanceledException)

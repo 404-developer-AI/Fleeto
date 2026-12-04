@@ -1,4 +1,4 @@
-﻿namespace Fleeto.Core.Performance;
+namespace Fleeto.Core.Performance;
 
 /// <summary>What the performance monitor measures (0.7.0). Stored by name.</summary>
 public enum PerfLevel
@@ -65,7 +65,7 @@ public enum PerfKind
     /// <summary>A Blazor circuit (web). Key: <c>opened</c>, <c>closed</c>, <c>connection-down</c> or <c>connection-up</c>. Counts only.</summary>
     Circuit,
 
-    /// <summary>A flush of the gateway's last-seen batch. Key: <c>last-seen</c>. Bytes: rows written.</summary>
+    /// <summary>A pass of the gateway's online state (0.9.0): retried disconnects and reconciled rows. Key: <c>online-state</c>. Bytes: rows written.</summary>
     Batch,
 
     /// <summary>

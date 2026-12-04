@@ -93,7 +93,7 @@ types from `Fleeto.Protocol`, never an endpoint.
 - Per inbound message type: count, payload bytes, time to durable write, time to acknowledge.
 - Job dispatch: signed → delivered → first output → done, per job type.
 - Relay: open remote sessions, bytes per second, frames dropped, time to first frame.
-- `LastSeenFlusher`: batch size and duration; the allow-list refresh after a revocation.
+- `OnlineStateWriter` (0.9.0, replaced `LastSeenFlusher`): rows written per pass and its duration; the allow-list refresh after a revocation.
 
 ### 4.5 Workers
 

@@ -385,5 +385,21 @@ public enum HealthComponent
     Advisories,
 
     /// <summary>A vulnerability feed that could not be fetched for 48 hours (0.8.0).</summary>
-    Vulnerabilities
+    Vulnerabilities,
+
+    /// <summary>The gateway stopped or restarted, or many endpoints disconnected at once (0.9.0, a central outage).</summary>
+    Gateway
+}
+
+/// <summary>Why many endpoints lost their connection at once (0.9.0, ARCHITECTURE.md §4, Online state and last seen). Stored by name.</summary>
+public enum GatewayOutageCause
+{
+    /// <summary>The gateway stopped reporting its heartbeat: crashed, hung or stopped.</summary>
+    GatewayStopped,
+
+    /// <summary>The gateway started again; its previous run ended at the start of the outage.</summary>
+    GatewayRestarted,
+
+    /// <summary>Many endpoints of several clients disconnected within a minute while the gateway kept running.</summary>
+    MassDisconnect
 }

@@ -20,8 +20,8 @@ namespace Fleeto.Workers.Retention;
 /// <list type="bullet">
 /// <item>Check results older than the configured days, only when TimescaleDB is not installed (otherwise its retention
 /// policy drops whole chunks).</item>
-/// <item>Check results of deleted endpoints: found through their evaluation cursors (all ages, by endpoint index) and by a
-/// scan of recent results (results that were never evaluated).</item>
+/// <item>Check results of deleted endpoints: found through their evaluation cursors (all ages, a day per statement, also in
+/// compressed chunks) and by a scan of the last two days (results that were never evaluated).</item>
 /// <item>Deployments of updates after the job retention, once they are no longer running (0.4.0).</item>
 /// <item>Ingest batches after 7 days, finished signing requests and check run requests after 7 days, processed endpoint events after 30 days,
 /// sent emails after 30 days and failed ones after 90 days, agent certificates and enrollment tokens 30 days after they
@@ -43,6 +43,9 @@ public sealed class RetentionService : WorkerLoop
 
     private const int DeletedEndpointsPerRun = 200;
 
+    /// <summary>Results of endpoints that are gone without an evaluation cursor are looked for only this far back, never in a compressed chunk.</summary>
+    private static readonly TimeSpan OrphanedResultsWindow = TimeSpan.FromDays(2);
+
     private const string TimescaleInstalledSql = """SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') AS "Value" """;
 
     private const string DeleteOldCheckResultsSql = """
@@ -61,13 +64,25 @@ public sealed class RetentionService : WorkerLoop
         LIMIT 200
         """;
 
+    // CheckResults is compressed by TimescaleDB after 3 days (segment by "EndpointId"). A delete on a compressed chunk decompresses
+    // every batch its filter cannot rule out, and TimescaleDB refuses a statement that decompresses more than
+    // timescaledb.max_tuples_decompressed_per_dml_transaction rows (100,000). So the outer DELETE always carries the endpoint and a
+    // time range itself: a bare ("Time", "Id") IN (...) reaches every chunk and failed every run on the first VPS (2026-12-04).
+    private const string OldestEndpointCheckResultSql = """
+        SELECT min("Time") AS "Value" FROM "CheckResults" WHERE "EndpointId" = @endpointId
+        """;
+
+    /// <summary>The results of one deleted endpoint in one window of a day: a few compressed batches at most.</summary>
     private const string DeleteEndpointCheckResultsSql = """
-        DELETE FROM "CheckResults" WHERE ("Time", "Id") IN (
-          SELECT "Time", "Id" FROM "CheckResults" WHERE "EndpointId" = @endpointId LIMIT 5000)
+        DELETE FROM "CheckResults" WHERE "EndpointId" = @endpointId AND "Time" >= @from AND "Time" < @to
+        """;
+
+    private const string DecompressWithoutLimitSql = """
+        SELECT set_config('timescaledb.max_tuples_decompressed_per_dml_transaction', '0', true)
         """;
 
     private const string DeleteOrphanedRecentCheckResultsSql = """
-        DELETE FROM "CheckResults" WHERE ("Time", "Id") IN (
+        DELETE FROM "CheckResults" WHERE "Time" >= @since AND ("Time", "Id") IN (
           SELECT r."Time", r."Id" FROM "CheckResults" r
           WHERE r."Time" >= @since AND NOT EXISTS (SELECT 1 FROM "Endpoints" e WHERE e."Id" = r."EndpointId")
           LIMIT 5000)
@@ -253,6 +268,12 @@ public sealed class RetentionService : WorkerLoop
         """;
 
     // EnrollmentTokens has no "used at" column: a used-up token counts from its creation, which is never later than its last use.
+    // Central outages (0.9.0) are kept 90 days after they ended; one that lasts is never deleted.
+    private const string DeleteGatewayOutagesSql = """
+        DELETE FROM "GatewayOutages" WHERE "Id" IN (
+          SELECT "Id" FROM "GatewayOutages" WHERE "EndedAt" < @cutoff LIMIT 5000)
+        """;
+
     private const string DeleteEnrollmentTokensSql = """
         DELETE FROM "EnrollmentTokens" WHERE "Id" IN (
           SELECT "Id" FROM "EnrollmentTokens"
@@ -283,76 +304,88 @@ public sealed class RetentionService : WorkerLoop
         return false;
     }
 
-    /// <summary>One retention run. Returns the number of deleted rows per data type.</summary>
+    /// <summary>
+    /// One retention run. Returns the number of deleted rows per data type. Every data type is its own step: one that fails is
+    /// logged and the others still run; the run then fails as a whole, naming the steps, so the loop retries and the performance
+    /// monitor shows it.
+    /// </summary>
     public async Task<IReadOnlyDictionary<string, int>> RunAsync(CancellationToken cancellationToken)
     {
         var now = Time.GetUtcNow().UtcDateTime;
         var deleted = new Dictionary<string, int>();
+        var failed = new List<string>();
 
+        bool timescale;
         await using (var db = _dbFactory.CreateSystem())
         {
-            var timescale = await db.Database.SqlQueryRaw<bool>(TimescaleInstalledSql).SingleAsync(cancellationToken);
-            if (!timescale)
-            {
-                var days = await CheckResultsDaysAsync(cancellationToken);
-                deleted["CheckResults (age)"] = await DeleteInBatchesAsync(DeleteOldCheckResultsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-days))], cancellationToken);
-            }
+            timescale = await db.Database.SqlQueryRaw<bool>(TimescaleInstalledSql).SingleAsync(cancellationToken);
         }
 
-        deleted["CheckResults (deleted endpoints)"] = await PurgeDeletedEndpointResultsAsync(now, cancellationToken);
+        if (!timescale)
+        {
+            var days = await CheckResultsDaysAsync(cancellationToken);
+            deleted["CheckResults (age)"] = await StepAsync("CheckResults (age)", failed, () => DeleteInBatchesAsync(DeleteOldCheckResultsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-days))], cancellationToken));
+        }
+
+        deleted["CheckResults (deleted endpoints)"] = await StepAsync("CheckResults (deleted endpoints)", failed,
+            () => PurgeDeletedEndpointResultsAsync(now, timescale, cancellationToken));
+        deleted["CheckResults (orphaned)"] = await StepAsync("CheckResults (orphaned)", failed,
+            () => DeleteInBatchesAsync(DeleteOrphanedRecentCheckResultsSql, () => [new NpgsqlParameter("since", now - OrphanedResultsWindow)], cancellationToken));
         var rollupCutoff = now - CheckHistoryRules.RollupRetention;
-        deleted["CheckResultsHourly"] = await DeleteInBatchesAsync(DeleteHourlyRollupsSql, () => [new NpgsqlParameter("cutoff", rollupCutoff)], cancellationToken);
-        deleted["CheckResultsDaily"] = await DeleteInBatchesAsync(DeleteDailyRollupsSql, () => [new NpgsqlParameter("cutoff", rollupCutoff)], cancellationToken);
-        deleted["IngestBatches"] = await DeleteInBatchesAsync(DeleteIngestBatchesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken);
-        deleted["SigningRequests"] = await DeleteInBatchesAsync(DeleteSigningRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken);
-        deleted["CheckRunRequests"] = await DeleteInBatchesAsync(DeleteCheckRunRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken);
-        deleted["StorageScans"] = await DeleteInBatchesAsync(DeleteStorageScansSql,
+        deleted["CheckResultsHourly"] = await StepAsync("CheckResultsHourly", failed, () => DeleteInBatchesAsync(DeleteHourlyRollupsSql, () => [new NpgsqlParameter("cutoff", rollupCutoff)], cancellationToken));
+        deleted["CheckResultsDaily"] = await StepAsync("CheckResultsDaily", failed, () => DeleteInBatchesAsync(DeleteDailyRollupsSql, () => [new NpgsqlParameter("cutoff", rollupCutoff)], cancellationToken));
+        deleted["IngestBatches"] = await StepAsync("IngestBatches", failed, () => DeleteInBatchesAsync(DeleteIngestBatchesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
+        deleted["SigningRequests"] = await StepAsync("SigningRequests", failed, () => DeleteInBatchesAsync(DeleteSigningRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
+        deleted["CheckRunRequests"] = await StepAsync("CheckRunRequests", failed, () => DeleteInBatchesAsync(DeleteCheckRunRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
+        deleted["StorageScans"] = await StepAsync("StorageScans", failed, () => DeleteInBatchesAsync(DeleteStorageScansSql,
             () => [new NpgsqlParameter("daily", now - StorageRules.DailyRetention), new NpgsqlParameter("weekly", now - StorageRules.WeeklyRetention)],
-            cancellationToken);
-        deleted["StorageScanRequests"] = await DeleteInBatchesAsync(DeleteStorageScanRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken);
-        deleted["EndpointEvents"] = await DeleteInBatchesAsync(DeleteEndpointEventsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken);
-        deleted["MaintenanceRecords"] = await DeleteInBatchesAsync(DeleteMaintenanceRecordsSql,
-            () => [new NpgsqlParameter("cutoff", now - MaintenanceRules.RecordRetention)], cancellationToken);
-        deleted["OutboxEmails (sent)"] = await DeleteInBatchesAsync(DeleteSentEmailsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken);
-        deleted["OutboxEmails (failed)"] = await DeleteInBatchesAsync(DeleteFailedEmailsSql,
-            () => [new NpgsqlParameter("cutoff", now.AddDays(-90)), new NpgsqlParameter("maxAttempts", OutboxEmailService.MaxAttempts)], cancellationToken);
-        deleted["OutboxWebhooks (sent)"] = await DeleteInBatchesAsync(DeleteSentWebhooksSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken);
-        deleted["OutboxWebhooks (failed)"] = await DeleteInBatchesAsync(DeleteFailedWebhooksSql,
-            () => [new NpgsqlParameter("cutoff", now.AddDays(-90)), new NpgsqlParameter("maxAttempts", OutboxWebhookService.MaxAttempts)], cancellationToken);
-        deleted["JobOutputChunks"] = await DeleteInBatchesAsync(DeleteJobOutputSql, () => [new NpgsqlParameter("cutoff", now - JobOutputRetention)], cancellationToken);
-        deleted["Jobs"] = await DeleteInBatchesAsync(DeleteJobsSql, () => [new NpgsqlParameter("cutoff", now - JobRetention)], cancellationToken);
-        deleted["AutomationTaskRuns"] = await DeleteInBatchesAsync(DeleteTaskRunsSql, () => [new NpgsqlParameter("cutoff", now - JobRetention)], cancellationToken);
-        deleted["PatchDeployments"] = await DeleteInBatchesAsync(DeletePatchDeploymentsSql,
-            () => [new NpgsqlParameter("cutoff", now - JobRetention)], cancellationToken);
-        deleted["AgentUpdateRetries"] = await DeleteInBatchesAsync(DeleteAgentUpdateRetriesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken);
-        deleted["PatchRequests"] = await DeleteInBatchesAsync(DeletePatchRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken);
-        deleted["AgentUninstalls"] = await DeleteInBatchesAsync(DeleteAgentUninstallsSql,
-            () => [new NpgsqlParameter("now", now), new NpgsqlParameter("accepted", now - Fleeto.Core.Entities.AgentUninstallRules.KeptAfterAccepted)], cancellationToken);
-        deleted["RemoteSessions"] = await DeleteInBatchesAsync(DeleteRemoteSessionsSql,
-            () => [new NpgsqlParameter("cutoff", now - RemoteSessionRules.HistoryRetention)], cancellationToken);
-        deleted["InstanceHealthSamples"] = await DeleteInBatchesAsync(DeleteHealthSamplesSql,
-            () => [new NpgsqlParameter("cutoff", now - InstanceHealthRules.SampleRetention)], cancellationToken);
-        deleted["InstanceHealthIssues"] = await DeleteInBatchesAsync(DeleteHealthIssuesSql,
-            () => [new NpgsqlParameter("cutoff", now - InstanceHealthRules.ResolvedRetention)], cancellationToken);
-        deleted["SecuritySignals"] = await DeleteInBatchesAsync(DeleteSecuritySignalsSql,
-            () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.SignalRetention)], cancellationToken);
-        deleted["IpBlocks"] = await DeleteInBatchesAsync(DeleteEndedIpBlocksSql,
-            () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.EndedBlockRetention)], cancellationToken);
-        deleted["SecurityIncidents"] = await DeleteInBatchesAsync(DeleteSecurityIncidentsSql,
-            () => [new NpgsqlParameter("cutoff", now - Security.SecurityMonitorService.ResolvedRetention)], cancellationToken);
-        deleted["Advisories"] = await DeleteInBatchesAsync(DeleteAdvisoriesSql, () => [new NpgsqlParameter("cutoff", now - AdvisorySources.Retention)], cancellationToken);
-        deleted["EndOfLifeReports"] = await DeleteInBatchesAsync(DeleteEndOfLifeReportsSql,
-            () => [new NpgsqlParameter("cutoff", now.AddMonths(-EndOfLife.ReportRetentionMonths))], cancellationToken);
-        deleted["EndOfLifeRefreshRequests"] = await DeleteInBatchesAsync(DeleteEndOfLifeRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))],
-            cancellationToken);
+            cancellationToken));
+        deleted["StorageScanRequests"] = await StepAsync("StorageScanRequests", failed, () => DeleteInBatchesAsync(DeleteStorageScanRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
+        deleted["EndpointEvents"] = await StepAsync("EndpointEvents", failed, () => DeleteInBatchesAsync(DeleteEndpointEventsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken));
+        deleted["MaintenanceRecords"] = await StepAsync("MaintenanceRecords", failed, () => DeleteInBatchesAsync(DeleteMaintenanceRecordsSql,
+            () => [new NpgsqlParameter("cutoff", now - MaintenanceRules.RecordRetention)], cancellationToken));
+        deleted["OutboxEmails (sent)"] = await StepAsync("OutboxEmails (sent)", failed, () => DeleteInBatchesAsync(DeleteSentEmailsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken));
+        deleted["OutboxEmails (failed)"] = await StepAsync("OutboxEmails (failed)", failed, () => DeleteInBatchesAsync(DeleteFailedEmailsSql,
+            () => [new NpgsqlParameter("cutoff", now.AddDays(-90)), new NpgsqlParameter("maxAttempts", OutboxEmailService.MaxAttempts)], cancellationToken));
+        deleted["OutboxWebhooks (sent)"] = await StepAsync("OutboxWebhooks (sent)", failed, () => DeleteInBatchesAsync(DeleteSentWebhooksSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken));
+        deleted["OutboxWebhooks (failed)"] = await StepAsync("OutboxWebhooks (failed)", failed, () => DeleteInBatchesAsync(DeleteFailedWebhooksSql,
+            () => [new NpgsqlParameter("cutoff", now.AddDays(-90)), new NpgsqlParameter("maxAttempts", OutboxWebhookService.MaxAttempts)], cancellationToken));
+        deleted["JobOutputChunks"] = await StepAsync("JobOutputChunks", failed, () => DeleteInBatchesAsync(DeleteJobOutputSql, () => [new NpgsqlParameter("cutoff", now - JobOutputRetention)], cancellationToken));
+        deleted["Jobs"] = await StepAsync("Jobs", failed, () => DeleteInBatchesAsync(DeleteJobsSql, () => [new NpgsqlParameter("cutoff", now - JobRetention)], cancellationToken));
+        deleted["AutomationTaskRuns"] = await StepAsync("AutomationTaskRuns", failed, () => DeleteInBatchesAsync(DeleteTaskRunsSql, () => [new NpgsqlParameter("cutoff", now - JobRetention)], cancellationToken));
+        deleted["PatchDeployments"] = await StepAsync("PatchDeployments", failed, () => DeleteInBatchesAsync(DeletePatchDeploymentsSql,
+            () => [new NpgsqlParameter("cutoff", now - JobRetention)], cancellationToken));
+        deleted["AgentUpdateRetries"] = await StepAsync("AgentUpdateRetries", failed, () => DeleteInBatchesAsync(DeleteAgentUpdateRetriesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken));
+        deleted["PatchRequests"] = await StepAsync("PatchRequests", failed, () => DeleteInBatchesAsync(DeletePatchRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
+        deleted["AgentUninstalls"] = await StepAsync("AgentUninstalls", failed, () => DeleteInBatchesAsync(DeleteAgentUninstallsSql,
+            () => [new NpgsqlParameter("now", now), new NpgsqlParameter("accepted", now - Fleeto.Core.Entities.AgentUninstallRules.KeptAfterAccepted)], cancellationToken));
+        deleted["RemoteSessions"] = await StepAsync("RemoteSessions", failed, () => DeleteInBatchesAsync(DeleteRemoteSessionsSql,
+            () => [new NpgsqlParameter("cutoff", now - RemoteSessionRules.HistoryRetention)], cancellationToken));
+        deleted["InstanceHealthSamples"] = await StepAsync("InstanceHealthSamples", failed, () => DeleteInBatchesAsync(DeleteHealthSamplesSql,
+            () => [new NpgsqlParameter("cutoff", now - InstanceHealthRules.SampleRetention)], cancellationToken));
+        deleted["InstanceHealthIssues"] = await StepAsync("InstanceHealthIssues", failed, () => DeleteInBatchesAsync(DeleteHealthIssuesSql,
+            () => [new NpgsqlParameter("cutoff", now - InstanceHealthRules.ResolvedRetention)], cancellationToken));
+        deleted["SecuritySignals"] = await StepAsync("SecuritySignals", failed, () => DeleteInBatchesAsync(DeleteSecuritySignalsSql,
+            () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.SignalRetention)], cancellationToken));
+        deleted["IpBlocks"] = await StepAsync("IpBlocks", failed, () => DeleteInBatchesAsync(DeleteEndedIpBlocksSql,
+            () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.EndedBlockRetention)], cancellationToken));
+        deleted["SecurityIncidents"] = await StepAsync("SecurityIncidents", failed, () => DeleteInBatchesAsync(DeleteSecurityIncidentsSql,
+            () => [new NpgsqlParameter("cutoff", now - Security.SecurityMonitorService.ResolvedRetention)], cancellationToken));
+        deleted["Advisories"] = await StepAsync("Advisories", failed, () => DeleteInBatchesAsync(DeleteAdvisoriesSql, () => [new NpgsqlParameter("cutoff", now - AdvisorySources.Retention)], cancellationToken));
+        deleted["EndOfLifeReports"] = await StepAsync("EndOfLifeReports", failed, () => DeleteInBatchesAsync(DeleteEndOfLifeReportsSql,
+            () => [new NpgsqlParameter("cutoff", now.AddMonths(-EndOfLife.ReportRetentionMonths))], cancellationToken));
+        deleted["EndOfLifeRefreshRequests"] = await StepAsync("EndOfLifeRefreshRequests", failed, () => DeleteInBatchesAsync(DeleteEndOfLifeRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))],
+            cancellationToken));
         var vulnerabilityMonths = Vulnerabilities.EndedRetentionMonths(
             await _settings.GetStringAsync(SettingKeys.RetentionEndedVulnerabilitiesMonths, cancellationToken));
-        deleted["EndpointVulnerabilities (ended)"] = await DeleteInBatchesAsync(DeleteEndedVulnerabilitiesSql,
-            () => [new NpgsqlParameter("cutoff", now.AddMonths(-vulnerabilityMonths))], cancellationToken);
-        deleted["UserSignInNetworks"] = await DeleteInBatchesAsync(DeleteSignInNetworksSql,
-            () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.SignInNetworkRetention)], cancellationToken);
-        deleted["AgentCertificates"] = await DeleteInBatchesAsync(DeleteAgentCertificatesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken);
-        deleted["EnrollmentTokens"] = await DeleteInBatchesAsync(DeleteEnrollmentTokensSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken);
+        deleted["EndpointVulnerabilities (ended)"] = await StepAsync("EndpointVulnerabilities (ended)", failed, () => DeleteInBatchesAsync(DeleteEndedVulnerabilitiesSql,
+            () => [new NpgsqlParameter("cutoff", now.AddMonths(-vulnerabilityMonths))], cancellationToken));
+        deleted["UserSignInNetworks"] = await StepAsync("UserSignInNetworks", failed, () => DeleteInBatchesAsync(DeleteSignInNetworksSql,
+            () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.SignInNetworkRetention)], cancellationToken));
+        deleted["AgentCertificates"] = await StepAsync("AgentCertificates", failed, () => DeleteInBatchesAsync(DeleteAgentCertificatesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken));
+        deleted["EnrollmentTokens"] = await StepAsync("EnrollmentTokens", failed, () => DeleteInBatchesAsync(DeleteEnrollmentTokensSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken));
+        deleted["GatewayOutages"] = await StepAsync("GatewayOutages", failed, () => DeleteInBatchesAsync(DeleteGatewayOutagesSql,
+            () => [new NpgsqlParameter("cutoff", now - GatewayOutageRules.Retention)], cancellationToken));
 
         var total = deleted.Values.Sum();
         if (total > 0)
@@ -361,7 +394,27 @@ public sealed class RetentionService : WorkerLoop
                 string.Join(", ", deleted.Where(d => d.Value > 0).Select(d => $"{d.Key} {d.Value}")));
         }
 
+        if (failed.Count > 0)
+        {
+            throw new InvalidOperationException($"Retention failed for {string.Join(", ", failed)}; every other data type was handled.");
+        }
+
         return deleted;
+    }
+
+    /// <summary>Runs one step of retention; a failure is logged with the step and counted, never stops the other steps.</summary>
+    private async Task<int> StepAsync(string name, List<string> failed, Func<Task<int>> step)
+    {
+        try
+        {
+            return await step();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Logger.LogError(exception, "Retention of {Step} failed; the other data types still run", name);
+            failed.Add(name);
+            return 0;
+        }
     }
 
     private async Task<int> CheckResultsDaysAsync(CancellationToken cancellationToken)
@@ -370,7 +423,13 @@ public sealed class RetentionService : WorkerLoop
         return int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var days) ? Math.Clamp(days, 1, 3650) : DefaultCheckResultsDays;
     }
 
-    private async Task<int> PurgeDeletedEndpointResultsAsync(DateTime now, CancellationToken cancellationToken)
+    /// <summary>
+    /// Every check result of the deleted endpoints that still have an evaluation cursor, one window of a day per statement and
+    /// transaction (the chunks of CheckResults are a day). On TimescaleDB the window may lie in a compressed chunk, so the
+    /// transaction lifts the decompression limit for itself: one endpoint and one day is a bounded number of rows. The cursor goes
+    /// only once every window is done, so an endpoint that fails halfway is picked up again by the next run.
+    /// </summary>
+    private async Task<int> PurgeDeletedEndpointResultsAsync(DateTime now, bool timescale, CancellationToken cancellationToken)
     {
         List<string> watermarks;
         await using (var db = _dbFactory.CreateSystem())
@@ -386,18 +445,46 @@ public sealed class RetentionService : WorkerLoop
                 continue;
             }
 
-            var (count, complete) = await DeleteInBatchesWithStatusAsync(DeleteEndpointCheckResultsSql,
-                () => [new NpgsqlParameter("endpointId", endpointId)], cancellationToken);
-            total += count;
-            if (complete)
+            DateTime? oldest;
+            await using (var db = _dbFactory.CreateSystem())
             {
-                await using var db = _dbFactory.CreateSystem();
+                oldest = await db.Database.SqlQueryRaw<DateTime?>(OldestEndpointCheckResultSql, new NpgsqlParameter("endpointId", endpointId))
+                    .SingleAsync(cancellationToken);
+            }
+
+            if (oldest is { } first)
+            {
+                // Results never lie far in the future (stamped on ingest), but a margin of a day costs one empty statement.
+                var end = now.AddDays(1);
+                for (var start = first; start < end; start = start.AddDays(1))
+                {
+                    total += await DeleteEndpointWindowAsync(endpointId, start, start.AddDays(1), timescale, cancellationToken);
+                }
+            }
+
+            await using (var db = _dbFactory.CreateSystem())
+            {
                 await db.WorkerWatermarks.Where(w => w.Name == name).ExecuteDeleteAsync(cancellationToken);
             }
         }
 
-        total += await DeleteInBatchesAsync(DeleteOrphanedRecentCheckResultsSql, () => [new NpgsqlParameter("since", now.AddDays(-2))], cancellationToken);
         return total;
+    }
+
+    private async Task<int> DeleteEndpointWindowAsync(Guid endpointId, DateTime from, DateTime to, bool timescale, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (timescale)
+        {
+            await db.Database.ExecuteSqlRawAsync(DecompressWithoutLimitSql, cancellationToken);
+        }
+
+        var count = await db.Database.ExecuteSqlRawAsync(DeleteEndpointCheckResultsSql,
+            [new NpgsqlParameter("endpointId", endpointId), new NpgsqlParameter("from", from), new NpgsqlParameter("to", to)], cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return count;
     }
 
     private async Task<int> DeleteInBatchesAsync(string sql, Func<object[]> parameters, CancellationToken cancellationToken) =>

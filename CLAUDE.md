@@ -165,7 +165,8 @@ the API and the database follows it.
   2026-10-15: a step starts only when the step before it ended; a step can also restart the endpoint, after which Fleeto waits for
   a newer boot time; a failed step stops the run unless it may fail or its script counts its exit code as success, info or warning;
   restart steps need the permission Restart endpoints; decided 2026-11-05, 0.9.0: a user can run one step of the last run on an
-  endpoint again, on its own, and the run is judged on the newest attempt of every step), linked to clients, sites and endpoints like a
+  endpoint again, on its own, and the run is judged on the newest attempt of every step; decided 2026-12-04: any step, also one that
+  passed), linked to clients, sites and endpoints like a
   monitoring template (adding up), or to monitoring templates (decided 2026-10-15: it then runs on every endpoint that gets the
   template; linking needs Edit tasks, Edit monitoring templates and access to everywhere the template is used), on a schedule, when an alert of a chosen check opens, when an endpoint becomes managed, or
   by hand. Only library scripts, never a command of its own. A run Fleeto starts has a system initiator: the workers write it
@@ -195,7 +196,8 @@ the API and the database follows it.
 - **Templates are linked, not copied.** A change to a monitoring template, policy or client
   template (adding or removing a check, for example) applies immediately to every client, site
   and endpoint that uses it. A technician can make a copy of a template to give one client its
-  own variant; the copy is independent from then on.
+  own variant; the copy is independent from then on. Who a script is available for (one client or every client) never changes;
+  a copy gives it to every client or another client (decided 2026-12-04, 0.9.0): a new script whose version 1 needs approval again.
 - **Checks per endpoint**: on top of the templates of its client and site, a managed endpoint can have extra
   monitoring templates linked to it, checks that exist only on that endpoint, and adjustments of a
   template check (disabled, or its own interval, thresholds or failures before alert). Adjustments
