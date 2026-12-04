@@ -177,6 +177,13 @@ public sealed class AutomationTaskServiceTests : IAsyncLifetime
 
         await PassAsync(service);
         var (endedBefore, alertBefore) = (await StateAsync(ended.Id), await StateAsync(onAlert.Id));
+
+        // The clock of the test database starts at the real time, so the minute below can pass a quarter hour of a schedule an earlier
+        // test left behind; only the two tasks of this test may count.
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.AutomationTasks.Where(t => t.Id != ended.Id && t.Id != onAlert.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Enabled, false));
+        }
         Assert.Null(endedBefore.NextOccurrenceAt);
 
         // Within the lookback of the alert: the next passes find nothing new and write nothing.
