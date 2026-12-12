@@ -282,6 +282,8 @@ When a third released version is added, the oldest entry moves to the top of
 
 - .NET 10.0.16 against CVE-2026-136581, CVE-2026-133289 and CVE-2026-128145 (denial of service): the SDK, ASP.NET Core and runtime base
   images and the Microsoft packages moved from 10.0.13, and Microsoft.Bcl.Cryptography is pinned to 10.0.16.
+- The agent, the watchdog and Fleeto Connect are built with Go 1.27.5 instead of 1.27.4 and golang.org/x/net 0.64.0, which fix
+  GO-2026-7052 (excessive CPU use in HTTP/2 and the reverse proxy of the standard library). The Go image of the Dockerfiles follows.
 - The agent and watchdog are built with Go 1.27.4 instead of 1.27.3, which fixes GO-2026-6859 in net/http of the standard
   library, reachable from the agent's HTTP client and server. `go.mod` and the Go image of the Dockerfiles follow.
 
