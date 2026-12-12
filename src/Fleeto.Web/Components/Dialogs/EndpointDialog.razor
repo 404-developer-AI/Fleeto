@@ -15,7 +15,7 @@
             <MudSelectItem T="string" Value="@("server")">Server</MudSelectItem>
         </MudSelect>
         <MudSelect T="Guid" @bind-Value="_siteId" Variant="Variant.Outlined" Label="Site" Margin="Margin.Dense" Disabled="@(!CanMove)"
-                   HelperText="An endpoint can move between sites of the same client only.">
+                   HelperText="Sites of this client. Move to another client is in the menu of the endpoint.">
             @foreach (var site in Endpoint.ClientSites)
             {
                 <MudSelectItem T="Guid" Value="@site.Id">@site.Name</MudSelectItem>

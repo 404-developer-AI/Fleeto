@@ -24,6 +24,10 @@ released as `v0.9.0` once the developer approves it there (decided 2026-11-05). 
 - [open] When a Debian endpoint runs: captures of Debian 12 and 13 (`apt-get -q update`, `apt-get -s dist-upgrade`, `apt-mark
   showhold`) for the parser tests; Debian is supported on the representative output of `agent/internal/patch/testdata` until then.
   Also a Proxmox VE host with the enterprise repository answering 401.
+- [open] `0.9.0-alpha.18` (decided 2026-12-12): move an endpoint to another client without enrolling it again (`ARCHITECTURE.md` §2, Client
+  scoping rule). To test on the VPS: move a Windows and a Linux endpoint with check history older than 3 days (compressed chunks) and
+  one with an Action1 agent; the agent and the watchdog reconnect within a minute, the chart of the last day is back shortly after, a
+  user of the old client alone no longer sees the endpoint, and a move is refused while a remote session is open.
 - [open] `0.9.0-alpha.14` (decided 2026-11-30, built the same day; to test on the VPS): three additions for agents that get stuck.
   - **Agent updates that failed once are not lost for good.** Found on a Windows 11 endpoint that stayed on `0.9.0-alpha.11`: the
     watchdog ran the verified `alpha.13` binary with `version --short`, it ended with exit status 1, and the release was recorded as

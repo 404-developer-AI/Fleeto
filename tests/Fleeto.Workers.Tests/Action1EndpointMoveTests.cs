@@ -218,6 +218,42 @@ public sealed class Action1EndpointMoveTests
         Assert.Equal((moved.Id, setup.ClientA.Id, TenantA), (state.EndpointId, state.ClientId, state.ExternalTenantId));
     }
 
+    [Fact]
+    public async Task An_endpoint_a_user_moved_to_another_client_in_Fleeto_moves_to_that_organization()
+    {
+        var setup = await SeedAsync();
+        var endpoint = await ReporterAsync(setup.ClientB, "MOVED-BY-USER", setup.Action1Id, Now, online: true, lastSeen: Now, enrolled: Now.AddDays(-60));
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        var target = await _fixture.Db.CreateSiteAsync(setup.ClientA.Id, "Target");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Null(await db.Database.SqlQuery<string?>($"""SELECT fleeto_move_endpoint({endpoint.Id}, {target.Id}, false, {Now}) AS "Value" """).SingleAsync());
+        }
+
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        Assert.Null((await MoveAsync(setup.Integration)).LastError);
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+        Assert.Equal(TenantA, setup.Action1.Endpoints[setup.Action1Id]);
+    }
+
+    [Fact]
+    public async Task A_moved_endpoint_never_takes_along_an_Action1_id_another_endpoint_reports_too()
+    {
+        var setup = await SeedAsync();
+        await ReporterAsync(setup.ClientB, "VICTIM-B", setup.Action1Id, Now.AddDays(-1), online: true, lastSeen: Now, enrolled: Now.AddDays(-60));
+        var liar = await ReporterAsync(setup.ClientB, "LIAR-B", setup.Action1Id, Now, online: true, lastSeen: Now, enrolled: Now.AddDays(-30));
+        var target = await _fixture.Db.CreateSiteAsync(setup.ClientA.Id, "Target");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Null(await db.Database.SqlQuery<string?>($"""SELECT fleeto_move_endpoint({liar.Id}, {target.Id}, false, {Now}) AS "Value" """).SingleAsync());
+        }
+
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+        Assert.False(Moved(setup.Action1));
+        Assert.Contains("VICTIM-B", (await MoveAsync(setup.Integration)).LastError);
+    }
+
     /// <summary>An Action1 enterprise in memory: organizations and which one holds each endpoint; moves change the holder.</summary>
     private sealed class Enterprise : HttpMessageHandler
     {

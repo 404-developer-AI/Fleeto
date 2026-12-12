@@ -2455,6 +2455,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<DateTime?>("ManagedSince")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("MovedFromClientId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("OsName")
                         .IsRequired()
                         .HasMaxLength(200)

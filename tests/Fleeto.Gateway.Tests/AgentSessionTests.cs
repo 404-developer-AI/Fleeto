@@ -332,6 +332,50 @@ public sealed class AgentSessionTests
     }
 
     [Fact]
+    public async Task Moving_the_endpoint_to_another_client_lets_the_agent_reconnect_and_loses_no_batch()
+    {
+        using var harness = _fixture.CreateHarness();
+        var endpoint = await _fixture.CreateEndpointAsync(EndpointTier.Managed);
+        var credential = await _fixture.IssueAsync(endpoint);
+        Assert.True(await harness.AllowList.ReloadAsync(CancellationToken.None));
+        using var session = harness.NewSession(credential.Identity(endpoint.Id));
+        Assert.True(await harness.Manager.OpenAsync(session, GatewayHarness.Hello(), CancellationToken.None));
+        GatewayHarness.Drain(session);
+
+        var target = await _fixture.Database.CreateSiteAsync((await _fixture.Database.CreateClientAsync()).Id);
+        await using (var command = _fixture.Database.DataSource.CreateCommand("SELECT fleeto_move_endpoint($1, $2, false, now())"))
+        {
+            command.Parameters.AddWithValue(endpoint.Id);
+            command.Parameters.AddWithValue(target.Id);
+            Assert.IsType<DBNull>(await command.ExecuteScalarAsync());
+        }
+
+        // The old session still writes under the old client: refused by the database, so not acknowledged, and the agent keeps the batch.
+        var batch = Batch(sequence: 3, results: 2);
+        await harness.Manager.HandleAsync(session, new AgentMessage { CheckResults = batch }, CancellationToken.None);
+        Assert.DoesNotContain(GatewayHarness.Drain(session), m => m.BodyCase == ServerMessage.BodyOneofCase.BatchAck);
+
+        await harness.AllowList.ReloadAsync(CancellationToken.None, endpoint.Id);
+        var disconnect = await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.Disconnect);
+        Assert.Equal(DisconnectCode.Reconnect, disconnect.Disconnect.Code);
+        await harness.Manager.CloseAsync(session);
+
+        using var next = harness.NewSession(credential.Identity(endpoint.Id));
+        Assert.True(await harness.Manager.OpenAsync(next, GatewayHarness.Hello(), CancellationToken.None));
+        await harness.Manager.HandleAsync(next, new AgentMessage { CheckResults = batch }, CancellationToken.None);
+        await GatewayHarness.ReadUntilAsync(next, ServerMessage.BodyOneofCase.BatchAck);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            var clients = await db.CheckResults.Where(r => r.EndpointId == endpoint.Id).Select(r => r.ClientId).ToListAsync();
+            Assert.Equal([target.ClientId, target.ClientId], clients);
+        }
+
+        // The new session is right, so another reload leaves it alone.
+        await harness.AllowList.ReloadAsync(CancellationToken.None, endpoint.Id);
+        Assert.False(next.IsClosing);
+    }
+
+    [Fact]
     public async Task Inventory_is_stored_with_camel_case_json_and_updates_the_endpoint()
     {
         using var harness = _fixture.CreateHarness();

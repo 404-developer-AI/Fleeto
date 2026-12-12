@@ -304,6 +304,9 @@ public static class AuditActions
     /// <summary>The description of an endpoint changed (0.8.0); the audit entry holds its length, never its text.</summary>
     public const string EndpointDescriptionChanged = "endpoint.description_changed";
     public const string EndpointMoved = "endpoint.moved";
+
+    /// <summary>An endpoint moved to another client (0.9.0); one entry under each of the two clients.</summary>
+    public const string EndpointMovedClient = "endpoint.moved_client";
     public const string EndpointDeleted = "endpoint.deleted";
     public const string EndpointChecksChanged = "endpoint.checks_changed";
     /// <summary>The policy or patch policy of one endpoint changed (0.6.0).</summary>

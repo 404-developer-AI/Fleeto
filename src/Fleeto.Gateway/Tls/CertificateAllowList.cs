@@ -258,6 +258,10 @@ public sealed class CertificateAllowList : BackgroundService
                entry.ExpiresAt > _time.GetUtcNow().UtcDateTime;
     }
 
+    /// <summary>The client of the endpoint of an allowed certificate (0.9.0), or null when this list does not know it (yet).</summary>
+    public Guid? ClientOf(string fingerprint) =>
+        _snapshot is { } snapshot && snapshot.Entries.TryGetValue(fingerprint, out var entry) && entry.ClientId != Guid.Empty ? entry.ClientId : null;
+
     /// <summary>
     /// Adds a certificate fleeto-signer just issued and returned through this gateway (read from the signing request
     /// row, never from the agent). The next reload replaces it with the database state, so a revocation still wins.

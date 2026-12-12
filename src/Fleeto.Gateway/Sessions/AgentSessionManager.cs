@@ -995,8 +995,20 @@ public sealed partial class AgentSessionManager : BackgroundService
 
             _logger.LogInformation("Endpoint {EndpointId}: certificate no longer allowed; closing the session", session.EndpointId);
             session.Close(DisconnectCode.Revoked, RevokedReason);
+            return;
+        }
+
+        // The endpoint moved to another client (0.9.0). The session writes what the agent sends under the client it opened with, which
+        // the database now refuses; nothing is lost, because nothing is acknowledged. A new session takes the new client.
+        if (!session.IsClosing && session.ClientId != Guid.Empty &&
+            _allowList.ClientOf(session.Identity.Fingerprint) is { } clientId && clientId != session.ClientId)
+        {
+            _logger.LogInformation("Endpoint {EndpointId}: moved to another client; closing the session so it reconnects", session.EndpointId);
+            session.Close(DisconnectCode.Reconnect, ReconnectForClientReason);
         }
     }
+
+    public const string ReconnectForClientReason = "The endpoint moved to another client. Connect again.";
 
     public const string ReconnectForUninstallReason = "The endpoint was deleted. Connect again to receive the uninstall command.";
 

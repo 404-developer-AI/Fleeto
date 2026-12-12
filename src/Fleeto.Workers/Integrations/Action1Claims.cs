@@ -10,7 +10,8 @@ namespace Fleeto.Workers.Integrations;
 /// another client. So the id alone never pulls an Action1 endpoint across clients. A move goes ahead only when the
 /// newest reporter has the id to itself and the client that Action1 holds it under shows the record the machine left
 /// behind: an endpoint of that client that reported the same id, is offline and was last seen before the new endpoint
-/// enrolled (the machine was enrolled again under another client). Every other case waits for an admin, with the cause
+/// enrolled (the machine was enrolled again under another client), or when a user moved the endpoint itself from that client
+/// to its present one in Fleeto (0.9.0). Every other case waits for an admin, with the cause
 /// in Settings, Integrations. Used by the patch sync when it queues a move and again by the follow pass before it asks
 /// Action1, so both judge the same way.
 /// </summary>
@@ -24,7 +25,7 @@ internal static class Action1Claims
 
     /// <summary>One Fleeto endpoint whose agent reports an Action1 id.</summary>
     public sealed record Claimant(Guid EndpointId, Guid ClientId, string Hostname, EndpointTier Tier, DateTime ReceivedAt, bool IsOnline,
-        DateTime? LastSeenAt, DateTime EnrolledAt);
+        DateTime? LastSeenAt, DateTime EnrolledAt, Guid? MovedFromClientId = null);
 
     /// <summary>
     /// A wanted move of an Action1 endpoint to the organization of <see cref="Owner"/>'s client; <see cref="Held"/> holds the
@@ -42,11 +43,13 @@ internal static class Action1Claims
                           select new
                           {
                               Key = i.Action1AgentId.ToLower(),
-                              e.Id, e.ClientId, e.Hostname, e.Tier, i.ReceivedAt, e.IsOnline, e.LastSeenAt, e.EnrolledAt
+                              e.Id, e.ClientId, e.Hostname, e.Tier, i.ReceivedAt, e.IsOnline, e.LastSeenAt, e.EnrolledAt,
+                              e.MovedFromClientId
                           })
             .ToListAsync(cancellationToken);
         return rows.ToLookup(r => r.Key,
-            r => new Claimant(r.Id, r.ClientId, r.Hostname, r.Tier, r.ReceivedAt, r.IsOnline, r.LastSeenAt, r.EnrolledAt));
+            r => new Claimant(r.Id, r.ClientId, r.Hostname, r.Tier, r.ReceivedAt, r.IsOnline, r.LastSeenAt, r.EnrolledAt,
+                r.MovedFromClientId));
     }
 
     /// <summary>
@@ -79,7 +82,10 @@ internal static class Action1Claims
         }
 
         var sourceClients = tenantOfClient.Where(t => t.Value == sourceTenant).Select(t => t.Key).ToHashSet();
-        if (!others.Any(o => sourceClients.Contains(o.ClientId)))
+        // Moved by a user in Fleeto (0.9.0): the endpoint itself was in the client whose organization holds it, and nobody else
+        // reports the id, so the proof is the decision of that user and not the word of the agent.
+        var movedByUser = others.Count == 0 && owner.MovedFromClientId is { } from && sourceClients.Contains(from);
+        if (!movedByUser && !others.Any(o => sourceClients.Contains(o.ClientId)))
         {
             return new Move(owner, target,
                 "Action1 holds this endpoint in the organization of another client, and no endpoint of that client reported its " +

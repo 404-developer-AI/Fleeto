@@ -130,6 +130,12 @@ the API and the database follows it.
   `server`, derived from the OS edition and overridable by hand, and a **license tier**
   (see Licensing). Hypervisor hosts and VMs discovered through Proxmox or vCenter appear as
   endpoints without an agent.
+- **Moving an endpoint to another client** (decided 2026-12-12, 0.9.0): a user with the permission Move endpoints to another client (admins and
+  technicians by default) and both clients as a whole moves an endpoint without enrolling it again. What the machine is and measured goes
+  along, with its license tier; what was done for the old client (alerts, jobs, task runs, deployments, remote sessions, past maintenance,
+  links to what belongs to that client alone) is deleted, and notes unless the user chooses to move them. Refused while something runs on the
+  endpoint. It is the one exception to "`ClientId` never changes": one database function only web may call (`EndpointMoveSql`). **Every new
+  table with a client and an endpoint decides there whether its rows go along** (a test enforces it). Audited under both clients.
 - **Endpoint description** (decided 2026-11-04, 0.8.0): free text of at most 200 characters on one line that a user with the permission
   Edit endpoints gives an endpoint in Edit; shown in the endpoint list, searched by it and shown on the Summary tab. The agent never
   changes it. Audited with its length, never its text.

@@ -144,6 +144,12 @@ public class Endpoint
     /// <summary>When the workers told the notification channels that the endpoint waits for approval; null until then.</summary>
     public DateTime? ApprovalNotifiedAt { get; set; }
 
+    /// <summary>
+    /// The client the endpoint was last moved from (0.9.0), or null. Written only by <c>fleeto_move_endpoint</c>; it tells the workers
+    /// that a user moved the machine, so its Action1 agent may follow. No foreign key: the old client may be deleted.
+    /// </summary>
+    public Guid? MovedFromClientId { get; set; }
+
     /// <summary>Version of the latest signed configuration issued for this endpoint.</summary>
     public long ConfigVersion { get; set; }
 

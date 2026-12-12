@@ -229,8 +229,32 @@ forgets a join still cannot leak across clients, and the global query filter wor
 table without joins. The redundant column cannot drift: it is part of a composite foreign
 key to the parent (for example `Endpoint (SiteId, ClientId)` references
 `Site (Id, ClientId)`, `Job (EndpointId, ClientId)` references `Endpoint (Id, ClientId)`),
-so the database rejects a row whose `ClientId` differs from its parent's. Endpoints never
-move between clients; moving one means enrolling it again.
+so the database rejects a row whose `ClientId` differs from its parent's. `ClientId`
+cannot change, with one exception:
+
+**Moving an endpoint to another client** (0.9.0). The agent knows no client, only its endpoint id, its certificate and the instance
+key, so a move touches nothing on the machine. It is one database function, `fleeto_move_endpoint` (`EndpointMoveSql`), in one
+transaction, owned by the migrator and executable by web alone; the trigger on `Endpoints` refuses a new `ClientId` from anything else,
+also from web itself. The function locks the endpoint, refuses while a job, deployment, task run or remote session is open or the
+endpoint waits for approval, deletes what was done for the old client, and gives the rest the new `ClientId`:
+
+| Goes along | Deleted |
+|---|---|
+| Certificates, configuration, component states, inventory, events, dedupe of batches | Jobs and their output, task runs and step retries, deployment targets |
+| Own checks, check states, hourly and daily history | Alerts and their comments |
+| Links and check adjustments of global policies, templates and tasks | Links, adjustments and history that belong to the old client alone; own checks that run a script of it |
+| Patch state, missing updates, scans, vulnerabilities, end of life, storage scans | Remote sessions, waiting requests, enrollment tokens of the endpoint |
+| A maintenance period that runs; notes when the user chooses it | Past maintenance periods; notes otherwise; group rules that include the endpoint (an exclude stays) |
+
+The composite foreign keys to `Endpoints` are `DEFERRABLE INITIALLY IMMEDIATE` for this and are checked before the function returns, so a
+table it forgets makes the move fail instead of leaving a row behind; a test demands a decision for every new table. `CheckResults` has
+no foreign key and is compressed: `EndpointMoveService` in the workers rewrites its rows a day at a time, newest first, for every
+`endpoint-move:<id>` watermark the function writes. Until then nobody sees them. The gateway holds the client of a session in memory:
+after the notification on `fleeto_revocations` (or the reload every minute) it closes a session whose certificate now belongs to another
+client with `Reconnect`. What such a session still sends is refused by the foreign keys and not acknowledged, so the agent sends it
+again. Web needs the permission `endpoints.moveclient` and the whole of both clients, applies the script approval guard, and audits
+`endpoint.moved_client` under both clients. The audit log itself is not rewritten. **Accepted risk:** full control of web can move an
+endpoint between clients, as it can already read and delete both. Tasks with the trigger "becomes managed" do not run because of a move.
 
 **User groups and the scope** (0.6.0). An admin sees every client. Any other user sees what its groups give together, and
 nothing without a group; the role still decides what it may do. A group gives every client, also the ones created later, except
@@ -2722,7 +2746,7 @@ let go and left in Action1. At most 10 pieces of work a pass, with the shared re
 shown in Settings (`FollowMessage`) and pauses that part for 30 minutes. The credentials need the permissions
 `manage_organizations` and `manage_endpoints`.
 
-An endpoint never moves between clients in Fleeto; it is enrolled again under the other client, while its Action1 agent
+An endpoint can be enrolled again under another client (an endpoint a user moves is described below), while its Action1 agent
 stays in the old organization. The patch sync therefore notes, for every endpoint a mapped organization reports, which
 Fleeto endpoint reported that Action1 id most recently (inventory `ReceivedAt`, so a record left behind under the old client
 never pulls it back). When that endpoint is managed and its client is mapped to another organization, it queues a
@@ -2734,7 +2758,8 @@ with its cause and is judged again every 6 hours; the workers judge it again rig
 stores an Action1 agent id only in the form of a GUID. The workers check the mapping again and call
 `POST /endpoints/managed/{orgId}/{endpointId}/move` with `target_organization_id`, audit it and clear `PatchSyncedAt`, so
 the patch state is read again under the new client at once. An endpoint in an organization that is not mapped is not seen
-and not moved.
+and not moved. When a user moved the endpoint itself to another client (0.9.0), web queues the same operation; `Endpoints.MovedFromClientId`
+then stands in for the record left behind, as long as no other endpoint reports the same Action1 id.
 
 Restarting is a choice per deployment, off by default: with it on, Action1 shows the signed-in user Fleeto's own message
 and restarts after 30 minutes (`timeout` is in minutes; before 0.6.0 Fleeto sent seconds, which made Action1 wait 30 hours). Fleeto never restarts an endpoint itself. Starting a deployment is an ordinary privileged

@@ -11,6 +11,14 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- Move an endpoint to another client without enrolling it again: "Move to another client" in the right-click menu of an endpoint. The
+  agent reconnects by itself under the new client. The license tier, description, inventory, checks of its own, check history,
+  storage scans, missing updates and vulnerabilities go along; alerts, jobs, task runs, installations, remote session history, past
+  maintenance and links to policies, templates, tasks and scripts of the old client alone are deleted, and notes too unless the user
+  chooses to move them. The dialog says so before anything happens, and the audit log keeps everything, with the move under both
+  clients. It needs the new permission "Move endpoints to another client" (admins and technicians by default, off in custom roles) and
+  access to both clients as a whole, and is refused while a job, an installation, a task or a remote session runs on the endpoint.
+  Where Action1 follows the clients, the Action1 agent moves to the organization of the new client.
 - Patch management by Fleeto itself (0.9.0 step 0): a patch policy now says who installs its updates, Action1 or Fleeto. Every
   existing patch policy stays with Action1, and nothing can choose Fleeto yet: the choice appears in the patch policy dialog once the
   Fleeto agent can scan and install. One rule decides which engine an endpoint has, so one endpoint is never patched by both: none on
@@ -272,6 +280,8 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Security
 
+- .NET 10.0.16 against CVE-2026-136581, CVE-2026-133289 and CVE-2026-128145 (denial of service): the SDK, ASP.NET Core and runtime base
+  images and the Microsoft packages moved from 10.0.13, and Microsoft.Bcl.Cryptography is pinned to 10.0.16.
 - The agent and watchdog are built with Go 1.27.4 instead of 1.27.3, which fixes GO-2026-6859 in net/http of the standard
   library, reachable from the agent's HTTP client and server. `go.mod` and the Go image of the Dockerfiles follow.
 

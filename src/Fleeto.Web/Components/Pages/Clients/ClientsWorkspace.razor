@@ -16,6 +16,7 @@
 @inject JobService JobSvc
 @inject MaintenanceService MaintenanceSvc
 @inject AgentRecoveryService RecoverySvc
+@inject EndpointClientMoveService ClientMoves
 @inject AgentUpdateService AgentUpdates
 @inject IDialogService DialogService
 @inject LiveUpdates Live
@@ -491,6 +492,10 @@
                                         @if (Can(Permissions.EndpointsEdit) || Can(Permissions.EndpointsMove))
                                         {
                                             <MudMenuItem Icon="@Icons.Material.Outlined.Edit" OnClick="@(() => EditEndpointAsync(row))">Edit</MudMenuItem>
+                                        }
+                                        @if (Can(Permissions.EndpointsMoveClient) && !row.Pending)
+                                        {
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.DriveFileMove" OnClick="@(() => MoveToClientAsync(row))">Move to another client</MudMenuItem>
                                         }
                                         @if (Can(Permissions.LinksEdit))
                                         {
@@ -1103,7 +1108,7 @@
     private bool CanSelect => Can(Permissions.ScriptsRun) || Can(Permissions.PatchesDeploy) || Can(Permissions.AgentUpdatesManage);
 
     /// <summary>The roles of the user allow at least one action of the endpoint menu (0.6.0).</summary>
-    private bool HasRowMenu => CanSelect || Can(Permissions.EndpointsEdit) || Can(Permissions.EndpointsMove) || Can(Permissions.LinksEdit) ||
+    private bool HasRowMenu => CanSelect || Can(Permissions.EndpointsEdit) || Can(Permissions.EndpointsMove) || Can(Permissions.EndpointsMoveClient) || Can(Permissions.LinksEdit) ||
                                Can(Permissions.EndpointsTier) || Can(Permissions.RemoteControl) || Can(Permissions.RemoteBackground) ||
                                Can(Permissions.MaintenanceManage) || Can(Permissions.AccessView) || Can(Permissions.EndpointsEnroll) ||
                                Can(Permissions.EndpointsRevoke) || Can(Permissions.EndpointsDelete) || Can(Permissions.EndpointsRecover);
@@ -1185,6 +1190,32 @@
         var dialog = await DialogService.ShowAsync<EndpointDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
         await dialog.Result;
         if (saved)
+        {
+            await AfterEndpointActionAsync(row.Id);
+        }
+    }
+
+    /// <summary>Move to another client (0.9.0): the dialog says what goes along and what is deleted.</summary>
+    private async Task MoveToClientAsync(EndpointRow row)
+    {
+        if ((await RunForValueAsync(caller => ClientMoves.GetOptionsAsync(caller, row.Id), null))?.Value is not { } options)
+        {
+            return;
+        }
+
+        if (options.Clients.Count == 0)
+        {
+            Snackbar.Add("There is no other client you have access to as a whole. Create the client first, or ask an admin.", Severity.Warning);
+            return;
+        }
+
+        var parameters = new DialogParameters<MoveToClientDialog>
+        {
+            { d => d.Options, options },
+            { d => d.OnSubmit, choice => RunAsync(caller => ClientMoves.MoveAsync(caller, row.Id, choice), $"{row.Hostname} was moved. Its agent reconnects under the new client shortly.") }
+        };
+        var dialog = await DialogService.ShowAsync<MoveToClientDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (await dialog.Result is { Canceled: false })
         {
             await AfterEndpointActionAsync(row.Id);
         }

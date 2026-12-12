@@ -91,7 +91,7 @@ public static class DatabaseGrants
             ["ClientTemplateMonitoringTemplates"] = Grants(web: ReadWrite, workers: Read),
 
             // The workers write the results of the checks Fleeto evaluates itself (0.6.0: missing updates from Action1).
-            ["CheckResults"] = Grants(web: Read, gateway: "INSERT", workers: "SELECT, INSERT, DELETE"),
+            ["CheckResults"] = Grants(web: Read, gateway: "INSERT", workers: ReadWrite),
             // The signer clears the batch sequences of an endpoint that enrolls again: the new agent state counts from 1 (0.2.0).
             ["IngestBatches"] = Grants(gateway: "SELECT, INSERT", signer: "SELECT, DELETE", workers: "SELECT, DELETE"),
             ["CheckStates"] = Grants(web: Read, workers: ReadWrite),
@@ -324,13 +324,15 @@ public static class DatabaseGrants
     /// <summary>
     /// Functions an application role may call. Every one is created with EXECUTE revoked from PUBLIC, so only these roles can.
     /// The performance monitor (0.7.0 step 2): web runs ANALYZE on one table when an admin asks, and plans a stored statement. The
-    /// workers analyze the vulnerability findings before they count them per site (0.8.0 step 2).
+    /// workers analyze the vulnerability findings before they count them per site (0.8.0 step 2). Web moves an endpoint to another
+    /// client (0.9.0, <see cref="EndpointMoveSql"/>).
     /// </summary>
     public static readonly IReadOnlyList<(string Function, string Role)> FunctionGrants =
     [
         ("fleeto_perf_analyze(text)", DatabaseRoles.Web),
         ("fleeto_perf_explain(text)", DatabaseRoles.Web),
         ("fleeto_perf_analyze(text)", DatabaseRoles.Workers),
+        ("fleeto_move_endpoint(uuid, uuid, boolean, timestamptz)", DatabaseRoles.Web),
     ];
 
     /// <summary>SQL that resets and applies all grants. Idempotent; run as the migrator (table owner).</summary>
@@ -370,6 +372,8 @@ public static class DatabaseGrants
 
         foreach (var (function, role) in FunctionGrants)
         {
+            // A new function is executable by PUBLIC until it is revoked; every update makes sure of it again.
+            sql.AppendLine($"REVOKE ALL ON FUNCTION {function} FROM PUBLIC;");
             sql.AppendLine($"GRANT EXECUTE ON FUNCTION {function} TO {role};");
         }
 

@@ -53,6 +53,7 @@ public static class Permissions
     public const string EndpointsApprove = "endpoints.approve";
     public const string EndpointsEdit = "endpoints.edit";
     public const string EndpointsMove = "endpoints.move";
+    public const string EndpointsMoveClient = "endpoints.moveclient";
     public const string EndpointsTier = "endpoints.tier";
     public const string EndpointsRevoke = "endpoints.revoke";
     public const string EndpointsDelete = "endpoints.delete";
@@ -155,6 +156,8 @@ public static class Permissions
         new(EndpointsEdit, EndpointsGroup, "Edit endpoints",
             "Override whether an endpoint is a server or a workstation, and give it a description.", [ClientsView]),
         new(EndpointsMove, EndpointsGroup, "Move endpoints", "Move an endpoint to another site of its client.", [ClientsView]),
+        new(EndpointsMoveClient, EndpointsGroup, "Move endpoints to another client",
+            "Move an endpoint to a site of another client without enrolling it again. What was done for the old client is deleted.", [EndpointsMove]),
         new(EndpointsTier, EndpointsGroup, "Switch the license tier", "Switch an endpoint to managed or agent-only.", [ClientsView]),
         new(EndpointsRevoke, EndpointsGroup, "Revoke agents", "Revoke the certificate of an agent.", [ClientsView]),
         new(EndpointsDelete, EndpointsGroup, "Delete endpoints", "Delete an endpoint, optionally uninstalling its agent.", [ClientsView]),
@@ -303,7 +306,7 @@ public static class BuiltInRoles
         Permissions.AlertsAcknowledge, Permissions.AlertsHold, Permissions.AlertsResolve,
         Permissions.ClientsCreate, Permissions.ClientsEdit, Permissions.ClientsDelete, Permissions.ClientsTags,
         Permissions.SitesCreate, Permissions.SitesEdit, Permissions.SitesDelete, Permissions.LinksEdit, Permissions.MaintenanceManage,
-        Permissions.EndpointsEnroll, Permissions.EndpointsApprove, Permissions.EndpointsEdit, Permissions.EndpointsMove, Permissions.EndpointsTier,
+        Permissions.EndpointsEnroll, Permissions.EndpointsApprove, Permissions.EndpointsEdit, Permissions.EndpointsMove, Permissions.EndpointsMoveClient, Permissions.EndpointsTier,
         Permissions.EndpointsRevoke, Permissions.EndpointsDelete, Permissions.EndpointsRestart, Permissions.EndpointsRecover,
         Permissions.ChecksEdit, Permissions.ChecksRun, Permissions.NotesCreate, Permissions.JobsCancel,
         Permissions.PatchesSync, Permissions.PatchesDeploy, Permissions.Action1AgentInstall, Permissions.Action1AgentRemove,

@@ -1,0 +1,93 @@
+@* Move an endpoint to another client (0.9.0), from the endpoint menu. Says what goes along and what is deleted before anything happens. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Move @Options.Hostname to another client</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-3">
+            The endpoint is in <strong>@Options.ClientCode · @Options.ClientName</strong> now. It is not enrolled again: the agent reconnects by
+            itself under the new client.
+        </MudText>
+        <MudAutocomplete T="MoveTargetClient" Value="_client" ValueChanged="OnClientChanged" SearchFunc="SearchAsync"
+                         ToStringFunc="@(c => c is null ? string.Empty : $"{c.Code} · {c.Name}")" Label="Client" Variant="Variant.Outlined"
+                         Margin="Margin.Dense" Class="mb-3" MaxItems="50" Strict="true" ResetValueOnEmptyText="true" />
+        <MudSelect T="Guid?" @bind-Value="_siteId" Label="Site" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-4" Disabled="@(_client is null)">
+            @foreach (var site in _client?.Sites ?? [])
+            {
+                <MudSelectItem T="Guid?" Value="@((Guid?)site.Id)">@site.Name</MudSelectItem>
+            }
+        </MudSelect>
+        <MudText Typo="Typo.subtitle2">Goes along</MudText>
+        <MudText Typo="Typo.body2" Class="mb-3">
+            The agent and its license tier, description, inventory, software, its own checks, check history, storage scans, missing updates and
+            vulnerabilities. The policies, templates and tasks of the new client and site apply at once.
+        </MudText>
+        <MudText Typo="Typo.subtitle2">Is deleted</MudText>
+        <MudText Typo="Typo.body2" Class="mb-3">
+            Alerts, jobs with their output, runs of tasks, installations of updates, remote session history, past maintenance, and links to
+            policies, templates, tasks and scripts that belong to @Options.ClientCode alone. A user group that included this endpoint by name no longer
+            gives access to it. The audit log keeps everything. A problem that still exists opens a new alert under the new client.
+        </MudText>
+        @if (Options.NoteCount > 0)
+        {
+            <MudCheckBox T="bool" @bind-Value="_keepNotes" Color="Color.Primary" Dense="true"
+                         Label="@($"Also move {Ui.Count(Options.NoteCount, "note")}")" />
+            <MudText Typo="Typo.caption" Class="muted d-block ml-9">
+                Everybody who can view notes of the new client can then read them. Without this they are deleted.
+            </MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="SaveAsync" Disabled="@(_busy || _siteId is null)">Move endpoint</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter, EditorRequired] public MoveToClientOptions Options { get; set; } = default!;
+
+    /// <summary>Moves the endpoint. Returns true when it moved, so a refusal keeps the dialog open.</summary>
+    [Parameter] public Func<MoveToClientChoice, Task<bool>> OnSubmit { get; set; } = _ => Task.FromResult(true);
+
+    private MoveTargetClient? _client;
+    private Guid? _siteId;
+    private bool _keepNotes;
+    private bool _busy;
+
+    private Task<IEnumerable<MoveTargetClient>> SearchAsync(string? text, CancellationToken cancellationToken) =>
+        Task.FromResult(string.IsNullOrWhiteSpace(text) || (_client is not null && text == $"{_client.Code} · {_client.Name}")
+            ? Options.Clients
+            : Options.Clients.Where(c => c.Code.Contains(text, StringComparison.OrdinalIgnoreCase) || c.Name.Contains(text, StringComparison.OrdinalIgnoreCase)));
+
+    private void OnClientChanged(MoveTargetClient? client)
+    {
+        _client = client;
+        _siteId = client?.Sites is [var only] ? only.Id : null;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task SaveAsync()
+    {
+        if (_siteId is not { } siteId)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(new MoveToClientChoice(siteId, _keepNotes)))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

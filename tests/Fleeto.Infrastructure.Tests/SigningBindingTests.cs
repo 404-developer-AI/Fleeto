@@ -202,6 +202,8 @@ public class SigningBindingTests
         ["MaintenanceStartedByUserId"] = (false, "gen_random_uuid()"),
         ["MaintenanceStartedByName"] = (false, """ COALESCE("MaintenanceStartedByName", '') || 'x' """),
         ["MaintenanceReason"] = (false, """ COALESCE("MaintenanceReason", '') || 'x' """),
+        // Written by the move to another client alone (0.9.0); an Action1 move trusts it.
+        ["MovedFromClientId"] = (false, "gen_random_uuid()"),
         // Deployment tokens (0.9.0): the approval is fleeto-signer's (pending at enrollment), web's (approved) and the workers' (told).
         ["ApprovalState"] = (false, """ CASE WHEN "ApprovalState" = 'Approved' THEN 'Pending' ELSE 'Approved' END """),
         ["EnrolledWithTokenId"] = (false, "gen_random_uuid()"),

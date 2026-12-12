@@ -648,7 +648,7 @@ public sealed class EndpointService
         return ServiceResult.Ok();
     }
 
-    /// <summary>Moves the endpoint to another site of the same client. Endpoints never move between clients.</summary>
+    /// <summary>Moves the endpoint to another site of the same client. To another client: <see cref="EndpointClientMoveService"/>.</summary>
     public async Task<ServiceResult> MoveAsync(Caller caller, Guid endpointId, Guid targetSiteId, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.EndpointsMove))
@@ -676,7 +676,7 @@ public sealed class EndpointService
 
         if (target.ClientId != endpoint.ClientId)
         {
-            return ServiceResult.Fail("An endpoint can only move to another site of the same client. To move it to another client, enroll it again there.");
+            return ServiceResult.Fail("An endpoint can only move to another site of the same client. To move it to another client, choose Move to another client in its menu.");
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
