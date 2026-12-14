@@ -114,6 +114,7 @@ Protocol, additive in `agent.proto` so an older agent keeps working and the tab 
 | `AgentConfig.turn_off_distribution_updates` | Linux: turn unattended-upgrades or dnf-automatic off while the policy asks for it (§5, §14 decision 9). |
 | `AgentConfig.microsoft_update` | Windows: register the Microsoft Update service while a Fleeto patch policy asks for it (§4, §14 decision 15). Applied with the configuration, never by a scan. |
 | `PatchScanRequest { request_id }` | "Scan now", unsigned like `StorageScanRequest`: it can only start the scan the agent already does. Honoured on a managed configuration only, at most once per 15 minutes, one scan at a time. |
+| `PatchScanStatus { state, reason, request_id, elapsed_ms }` | Where the scans stand, for the Patches tab (§19): running, refused with the reason, or idle. Sent when it changes and after every connect. |
 | `PatchScanReport` | One scan: `scan_id` (the idempotency key), `started_at`, `duration_ms`, `engine` (`windows_update`, `apt`, `dnf`), `problem` (empty when the scan read everything), `restart_required`, `source` (§4, Windows: `windows_update`, `microsoft_update`, `wsus` with the server name), `updates[]` (at most 2,000) and `request_id`. Kept on the agent's disk until `PatchScanAck` arrives after the durable write. |
 | `PatchUpdate` | One missing update: `id` (Windows: `UpdateID:RevisionNumber`; Linux: `name:architecture`), `title`, `version` (Linux: the candidate version; Windows: empty), `installed_version` (Linux), `kb_numbers[]`, `classification` (Windows: the category name; Linux: `security` or `other`), `severity` (Windows: `MsrcSeverity`; Linux: empty, the server knows it, below), `released_at` (Windows: `LastDeploymentChangeTime`), `cves[]` (Windows: `CveIDs`), `advisories[]` (Linux: the USN, DSA or ALSA when the tool names one), `origin` (Linux: the archive, such as `jammy-security`, `stable-security`, `baseos`), `size_bytes`, `downloaded`, `restart_required`, `held` (apt hold, dnf versionlock), `mandatory` (Windows `IsMandatory`), `is_driver`, `is_feature_update`. |
 | `PatchScanAck { scan_id }` | Sent after the report is committed; the agent then deletes it. |
@@ -124,7 +125,7 @@ Per platform (`agent/internal/patch`, one file per engine behind one interface, 
 - **Windows**: the Windows Update Agent through COM. `go-ole` is already in the module graph (`yusufpapurcu/wmi` depends on it), so no
   new third-party package: `Microsoft.Update.Session`, `CreateUpdateSearcher`, `Search("IsInstalled=0 and IsHidden=0 and Type='Software'")`,
   and `Type='Driver'` only when the policy includes drivers. The search runs on a goroutine locked to its thread with
-  `CoInitializeEx(COINIT_MULTITHREADED)`, as SYSTEM in session 0, which the agent already is (the API refuses installations from a
+  `CoInitializeEx(COINIT_MULTITHREADED)`, for a scan in a process of its own that the agent can end (§19), as SYSTEM in session 0, which the agent already is (the API refuses installations from a
   remote session, not from a local service). **Source**: by default `ServerSelection = ssDefault`, which follows what the endpoint
   has: a WSUS from a group policy, else Windows Update. With the switch "Also Microsoft Update" on a Fleeto patch policy (default on,
   §14 decision 15) the signed configuration carries `AgentConfig.microsoft_update`, and the agent registers the Microsoft Update
@@ -157,8 +158,8 @@ Per platform (`agent/internal/patch`, one file per engine behind one interface, 
   the finding; its release date is the published date of that advisory where the feed record carries one
   (`VulnerabilityFeedRecord.PublishedAt`, checked 2026-11-04), otherwise the date Fleeto first saw the update missing (§6). An update that fixes no
   finding is `other` with severity `Unspecified`, as an Action1 update without a severity. Nothing leaves the instance for it.
-- **Cost and pacing**: one scan at a time, at the lowest CPU and I/O priority like the storage scan; a scan runs at most 15 minutes
-  (`apt-get update` on a slow mirror included) and reports a `problem` beyond it. Default interval 6 hours (Action1 syncs
+- **Cost and pacing**: one scan at a time, at the lowest CPU and I/O priority like the storage scan; a scan runs at most 2 hours
+  (`apt-get update` on a slow mirror included) and is then stopped with a `problem` (§19). Default interval 6 hours (Action1 syncs
   every 4), always after an installation, and on "Scan now". A report is sent after every scan, also when nothing changed (it is
   small); the server replaces the state per endpoint.
 
@@ -953,3 +954,100 @@ may install (such as 26H2) and a **wait after its release** (0 to 365 days, defa
 - The counts of the last round and the "Scheduled patching" check look at the other updates only.
 - The update type "Feature Updates" stays a filter of Action1: `WindowsUpdateType` gives it to the classification Feature Packs, while a new
   Windows version is "Upgrades".
+
+## 19. Following a scan, and scans that hang (decided and built 2026-12-14)
+
+For `v0.9.0-alpha.21`. Not tested on the test VPS yet (§19.5).
+
+### 19.1 What was wrong
+
+Found on the test VPS with `0.9.0-alpha.20`, and by reading the code:
+
+- The agent ignores a "Scan now" in four cases (not managed, scans not on, a scan started less than 15 minutes ago, an installation runs)
+  and only writes that in its own log. `PatchScanRequestView.IsPending` has no end after delivery, so the tab says "Scanning" with the
+  button off until a scan arrives or the request is deleted after a day. LP-DW-07 showed it while it was offline.
+- A scan is stopped after 15 minutes (`ScanTimeout`). On Windows the search itself cannot be stopped: it runs on inside the agent and its
+  result is dropped, so an endpoint that always needs longer never has a scan that succeeds.
+- A search of Windows Update that hangs keeps `wuaBusy` set until the agent restarts. Searches cannot pile up inside the agent, but every
+  later scan reports "The previous Windows Update search has not finished yet", and an installation fails after waiting 15 minutes.
+- A scan that a shutdown interrupted is not repeated: the next one is due 6 hours after its start. After a power cut the server hears nothing.
+
+### 19.2 The rules
+
+1. **The agent always answers.** A new message `PatchScanStatus` says: running (with the time since the start), refused (with a reason from a
+   fixed list), or idle. It is sent when that changes and after every connect, never on a timer. There is no progress in percent: the Windows
+   Update Agent offers none for a search, so the tab shows steps and the elapsed time.
+2. **Every scan ends.** A scan may take 2 hours (`ScanTimeout`); then it is stopped for good and reported as failed. Being connected proves
+   that the agent lives, not that Windows Update makes progress, so no sign of life ever extends this limit. From 60 minutes the tab says
+   that it takes unusually long. A scan of 70 minutes succeeds.
+3. **The search of Windows Update runs in a process of its own**, which the agent can end. A new scan starts only when the earlier process is
+   gone, so nothing piles up and a search that hangs no longer blocks later scans.
+4. **An interrupted scan is repeated once**, 5 to 15 minutes after the agent started. The first interruption is not reported as a failure; when
+   the repeat is interrupted too, it is, and the normal schedule of 6 hours applies again. So an endpoint never scans in a loop.
+5. **After 2 hard stops in a row** the problem of the scan says that Windows Update does not answer, with the next step, and scheduled scans
+   run once a day until a scan ends by itself. "Scan now" stays possible. The patch state alert of §18.3 is unchanged (2 days).
+6. **An installation goes first**: it stops a running scan instead of waiting for it, because it searches again itself and a scan follows it.
+7. **Never**: ending an installation that runs, or restarting the Windows Update service by itself. Both can damage or interrupt Windows.
+
+### 19.3 What the Patches tab shows
+
+| Situation | Text (in English in the UI) | "Scan now" |
+|---|---|---|
+| Asked, not delivered | Asks the agent as soon as the endpoint is online, within 15 minutes (as today) | off |
+| Delivered, no answer yet | The agent received the request | off |
+| Running | Moving bar, the elapsed time and how long the last scan took | off |
+| Running for more than 60 minutes | The same, with: takes longer than usual, for example by a slow connection; the page can be closed | off |
+| Running, endpoint offline | The endpoint went offline during the scan; the result follows when it is online again | off |
+| Interrupted, endpoint online | The scan was interrupted; the agent scans again within 15 minutes | on |
+| Refused | The reason and what follows, such as: an installation runs and a scan follows it | on |
+| Stopped after 2 hours | The problem of the scan, as any failed scan; the earlier list stays | on |
+| No answer within 20 minutes of delivery | The agent did not answer (an agent older than this version, which stops a scan after 15 minutes) | on |
+
+The outcome of a request stays on the tab for an hour. A result that arrives later is always processed. The tab shows scheduled scans the same way. The limit of one request per 15 minutes stays.
+
+### 19.4 Design
+
+- **Protocol**: `AgentMessage.patch_scan_status` = `PatchScanStatus { state, reason, request_id, elapsed_ms }`, with enums for state and reason.
+  An idle agent that will repeat an interrupted scan says so with the reason `INTERRUPTED`; the server does not guess it. A request
+  that arrives while a scan runs joins that scan. The server sets the start from its own clock minus `elapsed_ms`. A gateway of the previous release ignores a message it does not
+  know (`AgentSessionManager`), so an image rollback with newer agents works.
+- **Agent, all platforms** (`patch/manager.go`): `Request` returns the reason as a code; a status is queued on every change and after Hello. The
+  agent state keeps, next to the last start, whether that scan ended, whether it was a repeat, and the hard stops in a row. The status
+  goes after the spooled reports, so a scan that ended is never taken for one that was lost. "Scan now" may repeat an interrupted scan
+  within the 15 minutes between scans.
+- **Agent, Windows**: a hidden command of the agent's own binary (`fleeto-agent patch-search`, not in the help) does the search of
+  `scanWUA` and writes the `PatchScanReport` to its standard output. The agent starts it from its own path with the one switch for drivers,
+  in a job object with `KILL_ON_JOB_CLOSE` as `jobs/exec_windows.go` has, at low priority, caps the output and validates the report as
+  before. It also ends itself when its standard input closes, which covers the moment before it is in the job object. It ends with the agent, so it never holds the binary during an agent update; `Close` waits until it is gone.
+- **Agent, Linux**: apt and dnf are processes of their own already and get SIGTERM at the limit; only the limit changes.
+- **Before an installation** (`BeforePatchInstall`, `Manager.StopForInstall`): the running scan is stopped and waited for, at most a
+  minute. The search of an installation on Linux has a limit of its own, 30 minutes instead of 15.
+- **Installations on Windows** keep their search inside the agent, because the updates it finds are installed in the same session. Such a
+  search that hangs still needs "Recover agent". It stays open, see §19.6.
+- **Data**: a table `PatchScanStatuses` (`EndpointPatchScanStatus`), one row per endpoint (`EndpointId`, `ClientId`, `Phase`: Idle,
+  Running, Refused or Interrupted, `Refusal?`, `RequestId?`, `StartedAt?`, `UpdatedAt`), written by the gateway on a change only. Storing a
+  report sets it to idle in the same transaction; an idle agent never clears a refusal. The duration of the last scan is `PatchScans.DurationMs`. The migration only adds; the grants, the client scope
+  and `EndpointMoveSql` (the row goes along with the endpoint) are decided with it: web reads, the gateway writes, and the row goes along.
+- **Server side of the limit**: a row that is running for more than 2 hours and 15 minutes while the endpoint is online counts as no answer.
+- **Web**: one pure rule (`PatchScanProgress` in Core) turns the request, the status, the last scan and whether the endpoint is online into a
+  row of §19.3; the tab only draws it, and updates live over the existing `fleeto_patch_requests` notification.
+- **Security**: the status is shown and decides nothing else. The gateway accepts it from the certificate of a managed endpoint only, with
+  values from the enums, and takes at most 60 per connection in 10 minutes. Nothing a user types reaches the search process.
+
+### 19.5 Build plan (built; the check on the VPS is open)
+
+1. **Agent**: limits, reason codes, repeat after an interruption, once a day after 2 hard stops. Tests in `manager_test.go` with the fake clock.
+2. **Agent, Windows**: the search process and an installation that stops a scan. Tests with a fake process that hangs, crashes, writes too much
+   or writes nonsense, and that nothing is left after a stop.
+3. **Protocol, gateway and database**: message, table, migration, grants, move. Tests for every change, an interrupted scan, an agent-only
+   endpoint, another client, and an agent that sends too many.
+4. **Core and web**: `PatchScanProgress` with a test per row of §19.3, then the tab. `PatchScanRequestView.IsPending` goes.
+5. **Documents**: §4 and §7 here, `ARCHITECTURE.md`, `CHANGELOG.md`, the "Scan now" row of `API-WAITLIST.md`.
+
+Done when, on the test VPS: a refused request says why at once; a scan shows its time; a laptop that is shut down during a scan scans again by
+itself after it starts; and a search process that is held up by hand is gone after the limit (shortened for the test) and the next scan works.
+
+### 19.6 Left out
+
+- A button that restarts the Windows Update service, for a technician, by a signed job. Wanted later when hard stops turn up in practice.
+- The search of an installation in a process of its own (§19.4).

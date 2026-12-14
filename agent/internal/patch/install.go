@@ -174,8 +174,9 @@ type installSystem interface {
 }
 
 const (
-	// installScanTimeout bounds the scan before an installation; a scan is safe to stop.
-	installScanTimeout = ScanTimeout
+	// installScanTimeout bounds the scan before an installation; a scan is safe to stop. Shorter than ScanTimeout: the job that waits
+	// for it has a time limit of its own.
+	installScanTimeout = 30 * time.Minute
 	// installReadTimeout bounds the read of the installed versions afterwards.
 	installReadTimeout = 2 * time.Minute
 )

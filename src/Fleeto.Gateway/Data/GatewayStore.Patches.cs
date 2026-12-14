@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Fleeto.Core.Domain;
+using Fleeto.Core.Entities;
 using Fleeto.Protocol.Agent.V1;
 using Npgsql;
 using NpgsqlTypes;
@@ -18,7 +19,7 @@ public enum PatchScanOutcome
     OverLimit
 }
 
-/// <summary>Patch scans (0.9.0): PatchScans (select, insert) and PatchScanRequests (select, update).</summary>
+/// <summary>Patch scans (0.9.0): PatchScans (select, insert), PatchScanRequests (select, update) and PatchScanStatuses (select, insert, update).</summary>
 public sealed partial class GatewayStore
 {
     [GeneratedRegex(@"^CVE-\d{4}-\d{4,7}$")]
@@ -106,8 +107,52 @@ public sealed partial class GatewayStore
             }
         }
 
+        // A report ends the scan that ran; an agent that started another one says so right after it.
+        await using (var ended = new NpgsqlCommand(EndScanSql, connection, transaction))
+        {
+            ended.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
+            ended.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+            await ended.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
         return PatchScanOutcome.Stored;
+    }
+
+    private const string EndScanSql = """
+        UPDATE "PatchScanStatuses" SET "Phase" = 'Idle', "Refusal" = NULL, "RequestId" = NULL, "StartedAt" = NULL, "UpdatedAt" = $2
+        WHERE "EndpointId" = $1 AND "Phase" IN ('Running', 'Interrupted')
+        """;
+
+    /// <summary>
+    /// Stores where the patch scans of an endpoint stand (<c>PATCHING.md</c> §19). Returns false when that is what the row says already,
+    /// and then writes nothing. An idle agent never clears a refusal: it only repeats after a reconnect that nothing runs.
+    /// </summary>
+    public async Task<bool> SavePatchScanStatusAsync(Guid endpointId, Guid clientId, PatchScanPhase phase, PatchScanRefusal? refusal, Guid? requestId,
+        DateTime? startedAt, DateTime now, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand(phase == PatchScanPhase.Idle
+            ? EndScanSql
+            : """
+              INSERT INTO "PatchScanStatuses" AS s ("EndpointId", "ClientId", "Phase", "Refusal", "RequestId", "StartedAt", "UpdatedAt")
+              VALUES ($1, $3, $4, $5, $6, $7, $2)
+              ON CONFLICT ("EndpointId") DO UPDATE SET "Phase" = EXCLUDED."Phase", "Refusal" = EXCLUDED."Refusal",
+                "RequestId" = EXCLUDED."RequestId", "StartedAt" = EXCLUDED."StartedAt", "UpdatedAt" = EXCLUDED."UpdatedAt"
+              WHERE (s."Phase", s."Refusal", s."RequestId") IS DISTINCT FROM (EXCLUDED."Phase", EXCLUDED."Refusal", EXCLUDED."RequestId")
+                 OR abs(extract(epoch FROM s."StartedAt" - EXCLUDED."StartedAt")) > 60
+              """);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+        if (phase != PatchScanPhase.Idle)
+        {
+            command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = clientId });
+            command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = phase.ToString() });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Varchar, Value = refusal?.ToString() ?? (object)DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Uuid, Value = requestId ?? (object)DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.TimestampTz, Value = startedAt ?? (object)DBNull.Value });
+        }
+
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 
     /// <summary>The updates of a report as stored: cleaned, cut, without empty names, at most <see cref="PatchScanRules.MaxUpdates"/>.</summary>

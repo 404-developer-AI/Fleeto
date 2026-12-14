@@ -116,6 +116,8 @@ public static class DatabaseGrants
             // Patch scans (0.9.0): the gateway stores what the agent reported, the workers turn it into patch state and age it out.
             ["PatchScans"] = Grants(web: Read, gateway: "SELECT, INSERT", workers: "SELECT, UPDATE, DELETE"),
             ["PatchScanRequests"] = Grants(web: "SELECT, INSERT", gateway: "SELECT, UPDATE", workers: "SELECT, UPDATE, DELETE"),
+            // Where the scans stand as the agent says: written by the gateway, shown by web, gone with the endpoint.
+            ["PatchScanStatuses"] = Grants(web: Read, gateway: "SELECT, INSERT, UPDATE"),
 
             // Scripts and jobs (0.2.0): web writes, the signer decides and signs, the gateway delivers and stores output, the
             // workers expire and clean up. Who may request a job signature is also enforced by TR_SigningRequests_Origin.

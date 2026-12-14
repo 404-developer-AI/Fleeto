@@ -99,6 +99,9 @@ public sealed class AgentSession : IDisposable
     /// <summary>The peer status last stored for this connection, so an unchanged heartbeat writes nothing.</summary>
     internal string? LastPeerStatus { get; set; }
 
+    /// <summary>Patch scan statuses taken on this connection since the given time (0.9.0); read and written by the message handler only.</summary>
+    internal (DateTime Since, int Count) PatchScanStatuses { get; set; }
+
     /// <summary>Heartbeat interval from the last delivered configuration; used for idle detection.</summary>
     public int HeartbeatSeconds { get; internal set; } = ProtocolLimits.DefaultHeartbeatSeconds;
 

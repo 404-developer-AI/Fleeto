@@ -55,6 +55,8 @@ type Options struct {
 	// PatchIncludeDrivers reports whether the applied configuration scans drivers (patch_include_drivers, Windows), so the search
 	// before an installation includes them as well. Nil is false.
 	PatchIncludeDrivers func() bool
+	// BeforePatchInstall is called before an installation of updates starts, with the installation guard held: it stops a running scan.
+	BeforePatchInstall func()
 	// AfterPatchInstall is called when an installation of updates ended, also one that outlived its job, and when a patch job
 	// completed after its restart, so a scan reports what was installed.
 	AfterPatchInstall func()

@@ -237,6 +237,30 @@
         Live.PatchDeploymentsChanged += OnDeploymentChange;
         Live.StorageScansChanged += OnStorageChange;
         Live.PatchRequestsChanged += OnDeploymentChange;
+        _scanTimer = new PeriodicTimer(TimeSpan.FromSeconds(20));
+        _ = TickScanAsync(_scanTimer);
+    }
+
+    // The elapsed time of a patch scan, and the limits that release "Scan now" when nothing more is heard (0.9.0).
+    private PeriodicTimer? _scanTimer;
+
+    private async Task TickScanAsync(PeriodicTimer timer)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync())
+            {
+                if (_tab == PatchesTab && _patches?.Scan is { } scan &&
+                    scan.Progress(Clock.GetUtcNow().UtcDateTime - TimeSpan.FromSeconds(40)).Kind != PatchScanProgressKind.None)
+                {
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // The page closed while the tick was on its way.
+        }
     }
 
     protected override async Task OnParametersSetAsync()
@@ -2174,25 +2198,7 @@
             </MudAlert>
         }
 
-        @if (patches.LastScanRequest is { } request)
-        {
-            var now = DateTime.UtcNow;
-            if (request.IsPending(now))
-            {
-                <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
-                    @(request.DeliveredAt is null
-                        ? "Fleeto asks the agent to scan as soon as the endpoint is online, within 15 minutes of the request."
-                        : "The agent is scanning for missing updates. The result appears here when it finishes.")
-                </MudAlert>
-            }
-            else if (request.CompletedAt is null && request.DeliveredAt is null && now - request.ExpiresAt < TimeSpan.FromHours(1))
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
-                    The endpoint was not online within 15 minutes of the scan request (<TimeText Value="request.RequestedAt" />). Its next
-                    scheduled scan still runs; ask again when it is online.
-                </MudAlert>
-            }
-        }
+        @ScanProgressNotice(patches)
 
         @if (state is null || !scanned)
         {
@@ -2358,12 +2364,42 @@
         }
     };
 
+    /// <summary>
+    /// Where a scan stands (0.9.0, PATCHING.md §19.3), also a scheduled one: a moving bar with the elapsed time while it runs, because
+    /// neither Windows Update nor a package manager gives a percentage, and what happened when it did not. <see cref="PatchScanProgress"/>
+    /// decides what is shown; this only draws it.
+    /// </summary>
+    private RenderFragment ScanProgressNotice(EndpointPatchView patches) => __builder =>
+    {
+        var now = Clock.GetUtcNow().UtcDateTime;
+        var progress = patches.Scan?.Progress(now) ?? PatchScanProgress.None;
+        @if (progress.Kind != PatchScanProgressKind.None)
+        {
+            <MudAlert Severity="@(progress.IsProblem ? Severity.Warning : Severity.Info)" Dense="true" Class="mb-3">
+                @progress.Text
+                @if (progress.StartedAt is { } startedAt)
+                {
+                    <div class="muted">
+                        Started @Ui.Duration(now - startedAt) ago.@if (patches.Scan?.LastDuration is { } last)
+                        {
+                            <span> The last scan took @Ui.Duration(last).</span>
+                        }
+                    </div>
+                }
+                @if (progress.IsRunning)
+                {
+                    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Size="Size.Small" Class="mt-2" aria-label="Scanning for missing updates" />
+                }
+            </MudAlert>
+        }
+    };
+
     /// <summary>Asks the Fleeto agent to scan for missing updates now (0.9.0); the result comes in with the live update of the scan.</summary>
     private RenderFragment ScanButton(EndpointPatchView patches) => __builder =>
     {
         @if (Can(Permissions.PatchesSync) && patches.ScanNote is null)
         {
-            var scanning = _requestingScan || patches.LastScanRequest?.IsPending(DateTime.UtcNow) == true;
+            var scanning = _requestingScan || patches.Scan?.Progress(Clock.GetUtcNow().UtcDateTime).IsBusy == true;
             <MudTooltip Text="Let the Fleeto agent read the missing updates of this endpoint now">
                 <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Outlined.Sync"
                            Class="@(scanning ? "icon-spin" : null)" Disabled="scanning" OnClick="ScanPatchesAsync">
@@ -3758,6 +3794,7 @@
         Live.StorageScansChanged -= OnStorageChange;
         Live.PatchRequestsChanged -= OnDeploymentChange;
         _refresh?.Dispose();
+        _scanTimer?.Dispose();
         base.Dispose();
     }
 }

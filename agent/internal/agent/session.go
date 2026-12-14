@@ -82,6 +82,8 @@ type session struct {
 	storageSent map[string]time.Time
 	// patchSent holds the patch scan reports sent on this connection and when, like storageSent.
 	patchSent map[string]time.Time
+	// patchStatusSent is the last patch scan status sent on this connection, without its elapsed time; nil before the first.
+	patchStatusSent *agentv1.PatchScanStatus
 }
 
 // maxStorageInFlight is how many storage scan reports wait for their acknowledgement at once.
@@ -269,7 +271,7 @@ func (s *session) loop() (sessionOutcome, error) {
 		case <-a.resultsAdded:
 			err = s.maybeSendBatch()
 		case <-flush.C:
-			err = errors.Join(s.maybeSendBatch(), s.sendStorageReports(), s.sendPatchReports())
+			err = errors.Join(s.maybeSendBatch(), s.sendStorageReports(), s.sendPatchReports(), s.sendPatchStatus())
 		case <-s.heartbeat.C:
 			err = s.sendHeartbeat()
 		case <-s.inventoryTimer.C:
@@ -284,7 +286,7 @@ func (s *session) loop() (sessionOutcome, error) {
 		case <-a.storage.Notify():
 			err = s.sendStorageReports()
 		case <-a.patch.Notify():
-			err = s.sendPatchReports()
+			err = errors.Join(s.sendPatchReports(), s.sendPatchStatus())
 		}
 		if err != nil {
 			if errors.Is(err, errWrite) {
@@ -392,8 +394,31 @@ func (s *session) sendPatchReports() error {
 			return err
 		}
 		s.patchSent[id] = now
+		// The server takes a report for the end of the scan that runs, so a status that says otherwise follows it again.
+		s.patchStatusSent = nil
 		waiting++
 	}
+	return nil
+}
+
+// sendPatchStatus sends where the patch scans stand when that changed on this connection. It goes after the reports, so a scan that
+// ended is never taken for one that was lost.
+func (s *session) sendPatchStatus() error {
+	if !s.acked {
+		return nil
+	}
+	status := s.a.patch.Status()
+	if status == nil {
+		return nil
+	}
+	if sent := s.patchStatusSent; sent != nil && sent.GetState() == status.GetState() && sent.GetReason() == status.GetReason() &&
+		sent.GetRequestId() == status.GetRequestId() {
+		return nil
+	}
+	if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_PatchScanStatus{PatchScanStatus: status}}); err != nil {
+		return err
+	}
+	s.patchStatusSent = status
 	return nil
 }
 
@@ -492,12 +517,12 @@ func (s *session) handle(msg *agentv1.ServerMessage) (sessionOutcome, bool, erro
 		return 0, false, s.sendStorageReports()
 	case *agentv1.ServerMessage_PatchScanRequest:
 		requestID := body.PatchScanRequest.GetRequestId()
-		if started, reason := a.patch.Request(requestID); started {
-			a.logger.Info("the server asked for a patch scan; scanning", "requestId", requestID)
-		} else {
-			a.logger.Info("the server asked for a patch scan; ignored", "requestId", requestID, "reason", reason)
-		}
-		return 0, false, nil
+		status := a.patch.Request(requestID)
+		a.logger.Info("the server asked for a patch scan", "requestId", requestID, "state", status.GetState().String(),
+			"reason", status.GetReason().String())
+		// Always answered, also when nothing changed since an earlier refusal.
+		s.patchStatusSent = nil
+		return 0, false, s.sendPatchStatus()
 	case *agentv1.ServerMessage_PatchScanAck:
 		id := body.PatchScanAck.GetScanId()
 		a.patch.Ack(id)

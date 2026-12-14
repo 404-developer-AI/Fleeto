@@ -459,7 +459,9 @@ Decisions of 2026-11-04 (0.9.0, the design and build plan in `MD-Files/PATCHING.
   or by a signed job, after a confirmation that lists every endpoint; admins only, with a fresh TOTP. Switching back converts nothing.
 - **Scanning follows the endpoint**: every managed endpoint whose engine is Fleeto is scanned (every 6 hours, after an installation and
   on "Scan now"), also without a patch policy; installing needs a patch policy or a technician. A scan changes nothing on the endpoint
-  (Microsoft Update is registered only when a Fleeto patch policy asks for it, through the signed configuration).
+  (Microsoft Update is registered only when a Fleeto patch policy asks for it, through the signed configuration). A scan is stopped for
+  good after 2 hours, on Windows it runs in a process of its own that the agent can end, and the Patches tab follows it (decided
+  2026-12-14, `MD-Files/PATCHING.md` §19).
 - **Installing is a signed job** that fleeto-signer composes from the deployment and the policy (identifiers, filters and switches,
   never a script); a round of a patch policy is written only by the workers, only for an enabled Fleeto policy that applies, and
   checked again by the signer. Linux installs everything (`dist-upgrade`) unless the policy says security updates only; drivers on

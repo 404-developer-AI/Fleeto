@@ -124,8 +124,41 @@ public sealed class PatchScanServiceTests
         Assert.Equal(1, await db.AuditEntries.CountAsync(a => a.Action == AuditActions.PatchScanRequested && a.TargetId == endpoint.Id.ToString()));
 
         var view = await Patches.GetAsync(WebFixture.Technician(), endpoint.Id);
-        Assert.True(view!.LastScanRequest!.IsPending(Now));
+        Assert.Equal(PatchScanProgressKind.Waiting, view!.Scan!.Progress(Now).Kind);
     }
+
+    [Fact]
+    public async Task The_tab_follows_the_scan_the_agent_reports_and_says_how_long_the_last_one_took()
+    {
+        var (client, endpoint) = await LinuxAsync();
+        await StateAsync(endpoint, Now);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            db.PatchScanStatuses.Add(new EndpointPatchScanStatus
+            {
+                EndpointId = endpoint.Id, ClientId = client.Id, Phase = PatchScanPhase.Running, StartedAt = Now.AddMinutes(-12), UpdatedAt = Now.AddMinutes(-12)
+            });
+            db.PatchScans.Add(Scan(endpoint, Now.AddHours(-6), 95_000, null));
+            // A scan that read nothing says nothing about how long a scan takes.
+            db.PatchScans.Add(Scan(endpoint, Now.AddHours(-1), 7_200_000, "The scan took longer than 2 hours and was stopped."));
+            await db.SaveChangesAsync();
+        }
+
+        var view = await Patches.GetAsync(WebFixture.Technician(), endpoint.Id);
+        Assert.Equal(PatchScanProgressKind.Running, view!.Scan!.Progress(Now).Kind);
+        Assert.Equal(TimeSpan.FromSeconds(95), view.Scan.LastDuration);
+
+        // Another client never sees it.
+        var (other, _) = await LinuxAsync();
+        await using var scoped = _fixture.Database.DbFactory.Create(new Infrastructure.Data.RestrictedClientScope([other.Id]));
+        Assert.Empty(await scoped.PatchScanStatuses.ToListAsync());
+    }
+
+    private static PatchScan Scan(Endpoint endpoint, DateTime receivedAt, int durationMs, string? problem) => new()
+    {
+        Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, AgentScanId = Guid.NewGuid(), ReceivedAt = receivedAt,
+        DurationMs = durationMs, Tool = "apt", Problem = problem, ProcessedAt = receivedAt
+    };
 
     [Fact]
     public async Task Scan_now_is_refused_on_an_agent_only_endpoint_and_one_Action1_patches()

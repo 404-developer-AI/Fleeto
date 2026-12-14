@@ -15,12 +15,16 @@ Synology web interfaces, the dashboard designer, column layouts and the end-of-l
 **0.9.0** — in test: patch management by the Fleeto agent itself on Windows, Windows Server, Ubuntu, Debian, AlmaLinux and Proxmox
 VE, next to Action1 (designed in `PATCHING.md`), with deployment tokens for Intune and Autopilot, moving an endpoint to another
 client, recovering an agent and feature updates of Windows. Everything is built and runs on the test VPS, the latest build being
-`v0.9.0-alpha.19` (2026-12-14); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
+`v0.9.0-alpha.20` (2026-12-14); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
 (decided 2026-11-05). To do before the release:
 
-- [open] A build with the fixes of 2026-12-14 (`CHANGELOG.md`, Unreleased: patch scans on a Windows endpoint whose Action1 agent was
-  removed, an alert when a first scan never arrives, and the Windows Update texts of the Patches tab) on the test VPS, where LP-DW-03 and LP-DW-07 must get their first scan; then
-  the approval of the developer and the release of `v0.9.0`.
+- [open] **1. Check `v0.9.0-alpha.20` on the test VPS**: LP-DW-03 and LP-DW-07 get their first patch scan once they are online (they were
+  offline when the build was installed). Also read on the Patches tab of NUC (client 304) why its updates were not read since 2026-11-22:
+  it may be a case of the next point.
+- [open] **2. Test following a patch scan, and scans that hang** (built 2026-12-14, `PATCHING.md` §19) with `v0.9.0-alpha.21` on the test VPS: a
+  refused request says why at once; a scan shows its time; a laptop that is shut down during a scan scans again by itself after it
+  starts; and a search process that is held up is gone after the limit and the next scan works.
+- [open] **3. Release `v0.9.0`** after the approval of the developer on the test VPS.
 
 The separate test rounds, the load test of patch scans at 10,000 agents and the captures of Debian and of a Proxmox VE host without a
 subscription were dropped from this list by the developer on 2026-12-14: some were tested, the others are taken up again when a

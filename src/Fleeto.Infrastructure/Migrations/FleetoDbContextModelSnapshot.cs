@@ -2949,6 +2949,39 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("EndpointPatchPolicies");
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.EndpointPatchScanStatus", b =>
+                {
+                    b.Property<Guid>("EndpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Phase")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Refusal")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("EndpointId");
+
+                    b.HasIndex("EndpointId", "ClientId");
+
+                    b.ToTable("PatchScanStatuses", (string)null);
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.EndpointPatchState", b =>
                 {
                     b.Property<Guid>("EndpointId")
@@ -8754,6 +8787,16 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("PatchPolicy");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.EndpointPatchScanStatus", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Endpoint", null)
+                        .WithMany()
+                        .HasForeignKey("EndpointId", "ClientId")
+                        .HasPrincipalKey("Id", "ClientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Fleeto.Core.Entities.EndpointPatchState", b =>

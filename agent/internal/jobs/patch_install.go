@@ -173,6 +173,17 @@ func (o *patchOutput) truncated() bool {
 	return o.toolCut
 }
 
+// beforePatchInstall stops a running scan; it never fails the caller.
+func (m *Manager) beforePatchInstall() {
+	if m.opts.BeforePatchInstall == nil {
+		return
+	}
+	_ = safego.Call(m.opts.Logger, "stop the scan before a patch installation", func() error {
+		m.opts.BeforePatchInstall()
+		return nil
+	})
+}
+
 // afterPatchInstall asks for a scan; it never fails the caller.
 func (m *Manager) afterPatchInstall() {
 	if m.opts.AfterPatchInstall == nil {
@@ -239,6 +250,7 @@ func (m *Manager) installPatches(id string, payload *agentv1.JobPayload, release
 			done <- result
 		}()
 		defer safego.Recover(logger, "patch installation "+id)
+		m.beforePatchInstall()
 		result = patchInstall(m.ctx, job, installOpts, out.tool(), out.lines(), logger)
 	}()
 

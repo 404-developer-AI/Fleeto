@@ -21,6 +21,7 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/enroll"
 	"github.com/404-developer-AI/Fleeto/agent/internal/keystore"
 	"github.com/404-developer-AI/Fleeto/agent/internal/logging"
+	"github.com/404-developer-AI/Fleeto/agent/internal/patch"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/restartnotice"
 	"github.com/404-developer-AI/Fleeto/agent/internal/screen"
@@ -90,6 +91,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdRemoteConsent(stderr)
 	case restartnotice.Command:
 		return cmdRestartNotice(stderr)
+	case patch.SearchCommand:
+		return patch.SearchMain(args[1:], os.Stdin, stdout, stderr)
 	case "help", "--help", "-h", "/?":
 		fmt.Fprint(stdout, usage)
 		return exitOK

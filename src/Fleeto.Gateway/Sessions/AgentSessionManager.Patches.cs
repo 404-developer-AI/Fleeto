@@ -7,9 +7,80 @@ using Npgsql;
 
 namespace Fleeto.Gateway.Sessions;
 
-/// <summary>Patch scans (0.9.0): scan reports from the agent, scan requests to it.</summary>
+/// <summary>Patch scans (0.9.0): scan reports and where they stand from the agent, scan requests to it.</summary>
 public sealed partial class AgentSessionManager
 {
+    /// <summary>Patch scan statuses taken from one connection within <see cref="PatchScanStatusWindow"/>; more are dropped. An agent sends a few an hour.</summary>
+    internal const int MaxPatchScanStatuses = 60;
+
+    private static readonly TimeSpan PatchScanStatusWindow = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Stores where the patch scans of a managed endpoint stand, for the Patches tab only (<c>PATCHING.md</c> §19). Anything but a known
+    /// state with its reason is ignored, and so is a flood. A status that cannot be stored is lost: the agent says it again when it
+    /// changes or connects, and the tab never waits for it without a limit.
+    /// </summary>
+    private async Task SavePatchScanStatusAsync(AgentSession session, PatchScanStatus status, CancellationToken cancellationToken)
+    {
+        if (session.Tier != EndpointTier.Managed)
+        {
+            // Tier enforcement, layer 3.
+            return;
+        }
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        var (since, count) = session.PatchScanStatuses;
+        session.PatchScanStatuses = now - since >= PatchScanStatusWindow ? (now, 1) : (since, count + 1);
+        if (session.PatchScanStatuses.Count > MaxPatchScanStatuses)
+        {
+            if (session.PatchScanStatuses.Count == MaxPatchScanStatuses + 1)
+            {
+                _logger.LogWarning("Endpoint {EndpointId} sent more than {Limit} patch scan statuses in 10 minutes; the rest is ignored",
+                    session.EndpointId, MaxPatchScanStatuses);
+            }
+
+            return;
+        }
+
+        PatchScanPhase? phase = status.State switch
+        {
+            PatchScanState.Idle => status.Reason == PatchScanReason.Interrupted ? PatchScanPhase.Interrupted : PatchScanPhase.Idle,
+            PatchScanState.Running => PatchScanPhase.Running,
+            PatchScanState.Refused => PatchScanPhase.Refused,
+            _ => null
+        };
+        PatchScanRefusal? refusal = phase != PatchScanPhase.Refused ? null : status.Reason switch
+        {
+            PatchScanReason.NotManaged => PatchScanRefusal.NotManaged,
+            PatchScanReason.NotOn => PatchScanRefusal.NotOn,
+            PatchScanReason.TooSoon => PatchScanRefusal.TooSoon,
+            PatchScanReason.Installing => PatchScanRefusal.Installing,
+            _ => null
+        };
+        if (phase is not { } known || (known == PatchScanPhase.Refused && refusal is null))
+        {
+            _logger.LogDebug("Endpoint {EndpointId} sent a patch scan status this gateway does not know; ignored", session.EndpointId);
+            return;
+        }
+
+        // The start by the clock of the server; an agent cannot place it in the future or further back than the retention of a scan.
+        DateTime? startedAt = known == PatchScanPhase.Running
+            ? now - TimeSpan.FromMilliseconds(Math.Min(status.ElapsedMs, (ulong)PatchScanRules.Retention.TotalMilliseconds))
+            : null;
+        Guid? requestId = known != PatchScanPhase.Interrupted && Guid.TryParse(status.RequestId, out var id) ? id : null;
+        try
+        {
+            if (await _store.SavePatchScanStatusAsync(session.EndpointId, session.ClientId, known, refusal, requestId, startedAt, now, cancellationToken))
+            {
+                await PublishAsync(NotificationChannels.PatchRequests, session.EndpointId);
+            }
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        {
+            _logger.LogWarning(ex, "Endpoint {EndpointId}: could not store where its patch scan stands", session.EndpointId);
+        }
+    }
+
     /// <summary>
     /// Stores a patch scan and acknowledges it only after the commit, so the agent keeps it on disk until then. A report of an
     /// agent-only endpoint, one of a tool Fleeto does not know, a duplicate and one over the daily limit are acknowledged without

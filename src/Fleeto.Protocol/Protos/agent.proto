@@ -146,6 +146,7 @@ message AgentMessage {
     UninstallAccepted uninstall_accepted = 16;
     // 0.9.0
     PatchScanReport patch_scan = 17;
+    PatchScanStatus patch_scan_status = 18;
   }
 }
 
@@ -571,10 +572,44 @@ message StorageScanAck {
 
 // Asks the agent to scan now ("Scan now" on the Patches tab). Not signed: it can only start the scan the agent already does. The
 // agent honours it only on a managed configuration with a patch scan interval, runs one scan at a time and ignores a request within
-// 15 minutes of the start of the previous scan. Older agents ignore the whole message.
+// 15 minutes of the start of the previous scan. It always answers with a PatchScanStatus. Older agents ignore the whole message.
 message PatchScanRequest {
   // Id of the request in the server database, echoed in the report of the scan it started.
   string request_id = 1;
+}
+
+// Where the patch scans of the agent stand, for the Patches tab (0.9.0): sent when it changes and after every connect, never on a
+// timer. It decides nothing on the server. An older gateway ignores it.
+message PatchScanStatus {
+  PatchScanState state = 1;
+  // Why, for REFUSED, and INTERRUPTED for an IDLE agent that repeats an interrupted scan; unspecified otherwise.
+  PatchScanReason reason = 2;
+  // PatchScanRequest.request_id this answers, empty for a scheduled scan.
+  string request_id = 3;
+  // RUNNING: milliseconds since the scan started. The server derives the start from its own clock.
+  uint64 elapsed_ms = 4;
+}
+
+enum PatchScanState {
+  PATCH_SCAN_STATE_UNSPECIFIED = 0;
+  // No scan runs.
+  PATCH_SCAN_STATE_IDLE = 1;
+  PATCH_SCAN_STATE_RUNNING = 2;
+  // The last request started no scan, or its scan was stopped for an installation.
+  PATCH_SCAN_STATE_REFUSED = 3;
+}
+
+enum PatchScanReason {
+  PATCH_SCAN_REASON_UNSPECIFIED = 0;
+  PATCH_SCAN_REASON_NOT_MANAGED = 1;
+  // The configuration has no patch scan interval.
+  PATCH_SCAN_REASON_NOT_ON = 2;
+  // A scan started less than 15 minutes ago.
+  PATCH_SCAN_REASON_TOO_SOON = 3;
+  // An installation of updates runs; a scan follows it.
+  PATCH_SCAN_REASON_INSTALLING = 4;
+  // The agent or the endpoint stopped during a scan; the agent repeats it once, within 15 minutes of its start.
+  PATCH_SCAN_REASON_INTERRUPTED = 5;
 }
 
 message PatchScanReport {

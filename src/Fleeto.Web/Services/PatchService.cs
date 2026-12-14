@@ -61,7 +61,7 @@ public sealed record PatchRoundView(string PolicyName, string Schedule, bool Ena
 /// </param>
 /// <param name="Engine">Who can patch this endpoint (0.9.0, <see cref="PatchEngineRules"/>); Action1 for every view before 0.9.0.</param>
 /// <param name="ScanNote">For an endpoint whose engine is Fleeto: why it is not scanned yet (an older agent, Windows before step 2); null when it is.</param>
-/// <param name="LastScanRequest">The newest "Scan now" of this endpoint (0.9.0).</param>
+/// <param name="Scan">The newest "Scan now" of this endpoint, where its agent says the scans stand and how long the last one took (0.9.0).</param>
 /// <param name="SupportNote">That the operating system gets no security updates any more, or not for long (0.9.0); null otherwise.</param>
 /// <param name="FeatureUpdatePlans">Per feature update, by id: what the rounds of the patch policy do with it (0.9.0).</param>
 /// <param name="FeatureUpdateNote">Why Fleeto never installs a new version of Windows on this endpoint (a server, 0.9.0); null when it can.</param>
@@ -69,7 +69,7 @@ public sealed record PatchRoundView(string PolicyName, string Schedule, bool Ena
 public sealed record EndpointPatchView(bool Managed, bool Configured, EndpointPatchState? State, IReadOnlyList<MissingUpdateView> Missing,
     DateTime? DetailUpdatedAt, bool CanInstallAgent = false, string AgentOnEndpoint = "", PatchScheduleView? Schedule = null,
     PatchRequestView? LastRequest = null, bool CanRemoveAgentByJob = false, AgentInstallView? AgentInstall = null,
-    PatchEngineResult? Engine = null, string? ScanNote = null, PatchScanRequestView? LastScanRequest = null, string? PolicyNote = null,
+    PatchEngineResult? Engine = null, string? ScanNote = null, PatchScanView? Scan = null, string? PolicyNote = null,
     string? InstallNote = null, PatchRoundView? Rounds = null, PatchManager Manager = PatchManager.Action1,
     PatchRounds.RestartNotice? DeployRestart = null, string? SupportNote = null, string? FeatureUpdateNote = null,
     IReadOnlyDictionary<string, string>? FeatureUpdatePlans = null)
@@ -83,10 +83,11 @@ public sealed record EndpointPatchView(bool Managed, bool Configured, EndpointPa
     public bool ByFleeto => Engine?.Engine == EndpointPatchEngine.Fleeto;
 }
 
-/// <summary>A "Scan now" of an endpoint (0.9.0): pending until the agent sent a scan after it, or expired when it never came online.</summary>
-public sealed record PatchScanRequestView(string RequestedByName, DateTime RequestedAt, DateTime ExpiresAt, DateTime? DeliveredAt, DateTime? CompletedAt)
+/// <summary>The scans of an endpoint Fleeto patches (0.9.0); the tab asks it again while time passes.</summary>
+/// <param name="LastDuration">How long the last scan that read the updates took; null when there is none.</param>
+public sealed record PatchScanView(PatchScanAsked? Asked, EndpointPatchScanStatus? Status, bool Online, TimeSpan? LastDuration)
 {
-    public bool IsPending(DateTime now) => CompletedAt is null && (DeliveredAt is not null || ExpiresAt > now);
+    public PatchScanProgress Progress(DateTime now) => PatchScanProgress.For(Asked, Status, Online, now);
 }
 
 /// <summary>
@@ -340,7 +341,13 @@ public sealed class PatchService
         var lastScanRequest = await db.PatchScanRequests.AsNoTracking()
             .Where(r => r.EndpointId == endpoint.Id)
             .OrderByDescending(r => r.RequestedAt)
-            .Select(r => new PatchScanRequestView(r.RequestedByName, r.RequestedAt, r.ExpiresAt, r.DeliveredAt, r.CompletedAt))
+            .Select(r => new PatchScanAsked(r.Id, r.RequestedAt, r.ExpiresAt, r.DeliveredAt, r.CompletedAt))
+            .FirstOrDefaultAsync(cancellationToken);
+        var scanStatus = await db.PatchScanStatuses.AsNoTracking().SingleOrDefaultAsync(s => s.EndpointId == endpoint.Id, cancellationToken);
+        var lastDurationMs = await db.PatchScans.AsNoTracking()
+            .Where(s => s.EndpointId == endpoint.Id && (s.Problem == null || s.UpdateCount > 0))
+            .OrderByDescending(s => s.ReceivedAt)
+            .Select(s => (int?)s.DurationMs)
             .FirstOrDefaultAsync(cancellationToken);
         // Windows: the client may still use Action1, which then patches the endpoint once its agent runs there (decided 2026-11-04).
         var windows = endpoint.OsPlatform == "windows";
@@ -367,7 +374,8 @@ public sealed class PatchService
         return new EndpointPatchView(true, configured, state, missing, state?.ProductLastSeenAt, LastRequest: lastRequest,
             CanInstallAgent: windows && Action1AgentInstall.IsValidInstallerUrl(installerUrl),
             AgentInstall: windows ? await AgentInstallAsync(db, endpoint.Id, cancellationToken) : null,
-            Engine: engine, ScanNote: PatchScanRules.Problem(endpoint.OsPlatform, endpoint.AgentVersion), LastScanRequest: lastScanRequest,
+            Engine: engine, ScanNote: PatchScanRules.Problem(endpoint.OsPlatform, endpoint.AgentVersion), Scan: new PatchScanView(lastScanRequest, scanStatus, endpoint.IsOnline,
+                lastDurationMs is { } ms ? TimeSpan.FromMilliseconds(ms) : null),
             PolicyNote: policyNote, InstallNote: PatchRules.InstallProblem(endpoint.OsPlatform, endpoint.AgentVersion),
             Rounds: policy is { Engine: PatchEngine.Fleeto } ? await RoundsAsync(db, endpoint, policy, now, cancellationToken) : null,
             DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true),
@@ -469,7 +477,7 @@ public sealed class PatchService
         var gap = now - PatchScanRules.RequestGap;
         if (await db.PatchScanRequests.AnyAsync(r => r.EndpointId == endpointId && r.RequestedAt > gap, cancellationToken))
         {
-            return ServiceResult<bool>.Fail("A scan of this endpoint was asked for less than 15 minutes ago. Wait for its result, then try again.");
+            return ServiceResult<bool>.Fail("A scan of this endpoint was asked for less than 15 minutes ago. Try again after that.");
         }
 
         var request = new PatchScanRequest

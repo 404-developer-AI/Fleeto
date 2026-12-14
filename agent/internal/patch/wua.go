@@ -75,8 +75,6 @@ const (
 	classificationUpgrades        = "Upgrades"
 	classificationDrivers         = "Drivers"
 
-	problemWUABusy = "The previous Windows Update search has not finished yet, so no new search was started. It is tried again " +
-		"at the next scan; if this keeps happening, restart the Windows Update service (wuauserv)."
 	problemWUAInternal = "The Windows Update Agent search failed inside the agent; the agent log has the details."
 	problemWUAPartial  = "The Windows Update Agent search finished with errors, so the list may be incomplete. It is tried again " +
 		"at the next scan."

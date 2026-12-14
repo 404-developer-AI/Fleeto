@@ -649,3 +649,50 @@ public class PatchScanRequest
     /// <summary>When a scan that names this request arrived; null while it waits.</summary>
     public DateTime? CompletedAt { get; set; }
 }
+
+/// <summary>Where the patch scans of an agent stand (0.9.0, <c>PATCHING.md</c> §19).</summary>
+public enum PatchScanPhase
+{
+    /// <summary>No scan runs.</summary>
+    Idle,
+
+    Running,
+
+    /// <summary>The newest "Scan now" started no scan, or its scan was stopped for an installation; <see cref="EndpointPatchScanStatus.Refusal"/> says why.</summary>
+    Refused,
+
+    /// <summary>The agent or the endpoint stopped during a scan; the agent repeats it once, soon after it started again.</summary>
+    Interrupted
+}
+
+/// <summary>Why an agent did not scan when it was asked to (0.9.0).</summary>
+public enum PatchScanRefusal
+{
+    NotManaged,
+    NotOn,
+    TooSoon,
+    Installing
+}
+
+/// <summary>
+/// Where the patch scans of one endpoint stand, as its agent last said (0.9.0, <c>PATCHING.md</c> §19): one row per endpoint, written by
+/// the gateway only when it changes. It is for the Patches tab and decides nothing else. A row that says Running is only as good as the
+/// connection: <see cref="Domain.PatchScanProgress"/> weighs it.
+/// </summary>
+public class EndpointPatchScanStatus
+{
+    public Guid EndpointId { get; set; }
+    public Guid ClientId { get; set; }
+    public PatchScanPhase Phase { get; set; }
+
+    /// <summary>Set for <see cref="PatchScanPhase.Refused"/> only.</summary>
+    public PatchScanRefusal? Refusal { get; set; }
+
+    /// <summary>The request the agent answered; null for a scheduled scan.</summary>
+    public Guid? RequestId { get; set; }
+
+    /// <summary>When the running scan started, by the clock of the server.</summary>
+    public DateTime? StartedAt { get; set; }
+
+    public DateTime UpdatedAt { get; set; }
+}

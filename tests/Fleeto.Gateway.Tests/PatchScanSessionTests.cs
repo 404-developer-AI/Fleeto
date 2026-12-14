@@ -280,4 +280,106 @@ public sealed class PatchScanSessionTests
         var scan = Assert.Single(await ScansAsync(endpoint.Id));
         Assert.Equal((string.Empty, string.Empty), (scan.Source, scan.SourceServer));
     }
+
+    private static AgentMessage Status(PatchScanState state, PatchScanReason reason = PatchScanReason.Unspecified, Guid? requestId = null, TimeSpan elapsed = default) =>
+        new()
+        {
+            PatchScanStatus = new PatchScanStatus
+            {
+                State = state, Reason = reason, RequestId = requestId?.ToString("D") ?? string.Empty, ElapsedMs = (ulong)elapsed.TotalMilliseconds
+            }
+        };
+
+    private async Task<EndpointPatchScanStatus?> StoredStatusAsync(Guid endpointId)
+    {
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        return await db.PatchScanStatuses.AsNoTracking().SingleOrDefaultAsync(s => s.EndpointId == endpointId);
+    }
+
+    [Fact]
+    public async Task A_scan_is_followed_from_its_start_to_its_report()
+    {
+        using var harness = _fixture.CreateHarness();
+        var endpoint = await _fixture.CreateEndpointAsync(EndpointTier.Managed);
+        using var session = await harness.OpenAsync(endpoint);
+        var now = _fixture.Database.Time.GetUtcNow().UtcDateTime;
+
+        // An idle agent that never scanned writes no row.
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Idle), CancellationToken.None);
+        Assert.Null(await StoredStatusAsync(endpoint.Id));
+
+        var requestId = Guid.NewGuid();
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Running, requestId: requestId, elapsed: TimeSpan.FromMinutes(5)), CancellationToken.None);
+        var running = await StoredStatusAsync(endpoint.Id);
+        Assert.Equal((PatchScanPhase.Running, (Guid?)requestId, endpoint.ClientId), (running!.Phase, running.RequestId, running.ClientId));
+        Assert.Equal(now.AddMinutes(-5), running.StartedAt!.Value, TimeSpan.FromSeconds(5));
+
+        // The same scan said again after a reconnect writes nothing.
+        _fixture.Database.Time.Advance(TimeSpan.FromMinutes(1));
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Running, requestId: requestId, elapsed: TimeSpan.FromMinutes(6)), CancellationToken.None);
+        Assert.Equal(running.UpdatedAt, (await StoredStatusAsync(endpoint.Id))!.UpdatedAt);
+
+        await harness.Manager.HandleAsync(session, new AgentMessage { PatchScan = Report() }, CancellationToken.None);
+        var ended = await StoredStatusAsync(endpoint.Id);
+        Assert.Equal((PatchScanPhase.Idle, (Guid?)null, (DateTime?)null), (ended!.Phase, ended.RequestId, ended.StartedAt));
+    }
+
+    [Fact]
+    public async Task A_refusal_stays_until_a_scan_starts_and_an_interrupted_scan_is_known()
+    {
+        using var harness = _fixture.CreateHarness();
+        var endpoint = await _fixture.CreateEndpointAsync(EndpointTier.Managed);
+        using var session = await harness.OpenAsync(endpoint);
+
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Refused, PatchScanReason.Installing, Guid.NewGuid()), CancellationToken.None);
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Idle), CancellationToken.None);
+        var refused = await StoredStatusAsync(endpoint.Id);
+        Assert.Equal((PatchScanPhase.Refused, (PatchScanRefusal?)PatchScanRefusal.Installing), (refused!.Phase, refused.Refusal));
+
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Running), CancellationToken.None);
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Idle, PatchScanReason.Interrupted), CancellationToken.None);
+        var interrupted = await StoredStatusAsync(endpoint.Id);
+        Assert.Equal((PatchScanPhase.Interrupted, (PatchScanRefusal?)null, (DateTime?)null), (interrupted!.Phase, interrupted.Refusal, interrupted.StartedAt));
+
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Running), CancellationToken.None);
+        await harness.Manager.HandleAsync(session, Status(PatchScanState.Idle), CancellationToken.None);
+        Assert.Equal(PatchScanPhase.Idle, (await StoredStatusAsync(endpoint.Id))!.Phase);
+    }
+
+    [Fact]
+    public async Task A_status_is_ignored_from_an_agent_only_endpoint_with_an_unknown_value_or_in_a_flood()
+    {
+        using var harness = _fixture.CreateHarness();
+        var agentOnly = await _fixture.CreateEndpointAsync(EndpointTier.AgentOnly);
+        using (var session = await harness.OpenAsync(agentOnly))
+        {
+            await harness.Manager.HandleAsync(session, Status(PatchScanState.Running), CancellationToken.None);
+        }
+
+        Assert.Null(await StoredStatusAsync(agentOnly.Id));
+
+        var endpoint = await _fixture.CreateEndpointAsync(EndpointTier.Managed);
+        using var managed = await harness.OpenAsync(endpoint);
+        await harness.Manager.HandleAsync(managed, Status(PatchScanState.Refused), CancellationToken.None);
+        await harness.Manager.HandleAsync(managed, Status((PatchScanState)99), CancellationToken.None);
+        Assert.Null(await StoredStatusAsync(endpoint.Id));
+        Assert.False(managed.IsClosing);
+
+        // A start before the retention of a scan is cut, so it stays a valid time.
+        await harness.Manager.HandleAsync(managed, new AgentMessage { PatchScanStatus = new PatchScanStatus { State = PatchScanState.Running, ElapsedMs = ulong.MaxValue } },
+            CancellationToken.None);
+        Assert.True((await StoredStatusAsync(endpoint.Id))!.StartedAt >= _fixture.Database.Time.GetUtcNow().UtcDateTime - PatchScanRules.Retention - TimeSpan.FromMinutes(1));
+
+        for (var i = 0; i < AgentSessionManager.MaxPatchScanStatuses; i++)
+        {
+            await harness.Manager.HandleAsync(managed, Status(PatchScanState.Running, requestId: Guid.NewGuid()), CancellationToken.None);
+        }
+
+        var last = Guid.NewGuid();
+        await harness.Manager.HandleAsync(managed, Status(PatchScanState.Running, requestId: last), CancellationToken.None);
+        Assert.NotEqual(last, (await StoredStatusAsync(endpoint.Id))!.RequestId);
+        _fixture.Database.Time.Advance(TimeSpan.FromMinutes(11));
+        await harness.Manager.HandleAsync(managed, Status(PatchScanState.Running, requestId: last), CancellationToken.None);
+        Assert.Equal(last, (await StoredStatusAsync(endpoint.Id))!.RequestId);
+    }
 }

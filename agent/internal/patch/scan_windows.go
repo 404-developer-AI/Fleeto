@@ -3,13 +3,11 @@
 package patch
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"runtime"
-	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -21,10 +19,6 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
 )
 
-// wuaBusy is set while a search of the Windows Update Agent runs. A search cannot be stopped once it started, so a scan that timed
-// out leaves it running; the next scan then does not start a second one.
-var wuaBusy atomic.Bool
-
 const (
 	hrDispException = 0x80020009 // DISP_E_EXCEPTION: the real code is in the EXCEPINFO.
 	hrSFalse        = 0x00000001 // S_FALSE: COM was initialized on this thread already.
@@ -32,44 +26,23 @@ const (
 	clientApplicationID = "Fleeto"
 )
 
-// Scan reads the missing updates with the Windows Update Agent, and with opts.Drivers also the missing drivers. It only searches:
-// nothing is downloaded, installed or registered.
-//
-// The search is synchronous and runs on its own goroutine, locked to a thread initialized for COM in the multithreaded apartment.
-// When ctx ends first, Scan returns a report without updates (the Manager adds the reason); the search finishes on its own and its
-// result is dropped.
-func Scan(ctx context.Context, requestID string, opts ScanOptions, logger *slog.Logger) *agentv1.PatchScanReport {
-	if !wuaBusy.CompareAndSwap(false, true) {
-		return &agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Problem: problemWUABusy, RequestId: requestID}
+// searchWUA reads the missing updates with the Windows Update Agent on the calling goroutine, and with drivers also the missing
+// drivers. It only searches: nothing is downloaded, installed or registered. A search cannot be stopped once it started, so it runs in
+// a process of its own (search_windows.go), never inside the agent.
+func searchWUA(drivers bool, logger *slog.Logger) (report *agentv1.PatchScanReport) {
+	report = &agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Problem: problemWUAInternal}
+	defer safego.Recover(logger, "windows update search")
+	// Never unlocked: the process ends after the search.
+	runtime.LockOSThread()
+	if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil && oleCode(err) != hrSFalse {
+		logger.Warn("COM could not be initialized for the Windows Update search", "error", err)
+		report.Problem = wuaProblem(oleCode(err), "")
+		return report
 	}
-	done := make(chan *agentv1.PatchScanReport, 1)
-	go func() {
-		report := &agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Problem: problemWUAInternal}
-		defer wuaBusy.Store(false)
-		// done is buffered, so this never blocks, also when Scan returned already.
-		defer func() { done <- report }()
-		defer safego.Recover(logger, "windows update search")
-		// Never unlocked: the thread ends with this goroutine, after COM was uninitialized on it.
-		runtime.LockOSThread()
-		if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil {
-			if oleCode(err) != hrSFalse {
-				logger.Warn("COM could not be initialized for the Windows Update search", "error", err)
-				report = &agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Problem: wuaProblem(oleCode(err), "")}
-				return
-			}
-		}
-		defer ole.CoUninitialize()
-		sess := &comSession{logger: logger}
-		defer sess.close()
-		report = scanWUA(sess, windowsRegistry{}, opts.Drivers)
-	}()
-	var report *agentv1.PatchScanReport
-	select {
-	case report = <-done:
-	case <-ctx.Done():
-		report = &agentv1.PatchScanReport{Engine: EngineWindowsUpdate}
-	}
-	report.RequestId = requestID
+	defer ole.CoUninitialize()
+	sess := &comSession{logger: logger}
+	defer sess.close()
+	report = scanWUA(sess, windowsRegistry{}, drivers)
 	return report
 }
 

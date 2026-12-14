@@ -25,25 +25,50 @@ import (
 )
 
 const (
-	// RequestGap is how long after the start of a scan a PatchScanRequest is ignored.
+	// RequestGap is how long after the start of a scan a PatchScanRequest is refused.
 	RequestGap = 15 * time.Minute
-	// ScanTimeout bounds one scan, the refresh of the package lists included.
-	ScanTimeout = 15 * time.Minute
+	// ScanTimeout bounds one scan, the refresh of the package lists included. A scan that reaches it is stopped for good: being
+	// connected proves that the agent lives, not that the package manager makes progress.
+	ScanTimeout = 2 * time.Hour
+	// hardStopLimit is how many scans in a row must be stopped at the timeout before scheduled scans run once a day.
+	hardStopLimit = 2
+	// hardStopInterval is the time between scheduled scans then.
+	hardStopInterval = 24 * time.Hour
+	// An interrupted scan is repeated once, this long after the agent started.
+	repeatDelayMin = 5 * time.Minute
+	repeatDelayMax = 15 * time.Minute
+	// stopForInstallWait bounds how long an installation waits for the scan it stopped to end.
+	stopForInstallWait = time.Minute
 	// DefaultMaxSpooled bounds the reports waiting for their acknowledgement; the oldest are dropped.
 	DefaultMaxSpooled = 10
 	// spoolKeepFor drops reports the gateway never acknowledged.
 	spoolKeepFor = 7 * 24 * time.Hour
 	spoolSuffix  = ".pb"
 
-	problemTimeout = "The scan took longer than 15 minutes and was stopped; the updates listed are what it read until then."
-	problemStopped = "The scan was stopped because the agent stopped; the updates listed are what it read until then."
-
-	reasonNotManaged = "the endpoint is not managed"
-	reasonNotOn      = "patch management by Fleeto is not on for the endpoint"
-	reasonRunning    = "a patch scan is running"
-	reasonTooSoon    = "a patch scan started less than 15 minutes ago"
-	reasonInstalling = "an installation of updates is running; a scan follows when it ends"
+	problemTimeout     = "The scan took longer than 2 hours and was stopped."
+	problemNoAnswerWUA = "Windows Update does not answer on this endpoint: the last scans were stopped after 2 hours each. Fleeto now " +
+		"tries once a day. Restart the endpoint; if this keeps happening, restart the Windows Update service (wuauserv) and check its " +
+		"connection to Windows Update or WSUS."
+	problemNoAnswer = "The package manager does not answer on this endpoint: the last scans were stopped after 2 hours each. Fleeto now " +
+		"tries once a day. Check on the endpoint whether apt or dnf hangs, and its connection to the repositories."
+	problemInterrupted = "The scan was interrupted twice, because the agent or the endpoint stopped while it ran. The next scheduled scan " +
+		"runs as usual."
 )
+
+// errInstalling is why an installation stops a scan.
+var errInstalling = errors.New("an installation of updates starts")
+
+// ScanState is what the agent remembers of its scans over a restart.
+type ScanState struct {
+	// StartedAt is the start of the last scan.
+	StartedAt time.Time
+	// Unfinished: that scan has not ended. At the start of the agent it says the scan was interrupted.
+	Unfinished bool
+	// Repeat: that scan was itself the repeat of an interrupted one.
+	Repeat bool
+	// HardStops counts the scans in a row that were stopped at the timeout.
+	HardStops int
+}
 
 // scanIDPattern is the form of a scan id this agent creates. An acknowledgement names a spool file by it, so anything else is
 // ignored rather than used as a file name.
@@ -67,9 +92,10 @@ type Options struct {
 	// IntervalHours is patch_scan_interval_hours of the applied configuration; 0 means patch management by Fleeto is off: no
 	// scheduled scans and no scans on request.
 	IntervalHours func() uint32
-	// LastStarted and SaveStarted keep the start of the last scan in the state file, so a restart does not scan again.
-	LastStarted func() time.Time
-	SaveStarted func(time.Time) error
+	// LoadState and SaveState keep the state of the last scan in the state file, so a restart does not scan again and an interrupted
+	// scan is repeated once.
+	LoadState func() ScanState
+	SaveState func(ScanState) error
 	// IncludeDrivers is patch_include_drivers of the applied configuration (Windows): the default Scan also searches drivers.
 	IncludeDrivers func() bool
 	// Scan reads the missing updates; default Scan. It returns nil on a platform without a supported package manager. It runs on
@@ -97,10 +123,19 @@ type Manager struct {
 	mu      sync.Mutex
 	running bool
 	// again starts another scan when the running one ends: an installation ended while it ran.
-	again       bool
-	lastStarted time.Time
-	started     time.Time
-	firstDue    time.Time
+	again bool
+	// state is the state of the last scan; repeatAt is when an interrupted one is repeated, zero for none.
+	state    ScanState
+	repeatAt time.Time
+	// requestID is the request the running scan answers, empty for a scheduled scan. stop ends the running scan and ended is closed
+	// when it did.
+	requestID string
+	stop      context.CancelCauseFunc
+	ended     chan struct{}
+	// refused is the answer to the last request when no scan followed it; nil once a scan starts.
+	refused  *agentv1.PatchScanStatus
+	started  time.Time
+	firstDue time.Time
 	// spooled holds the ids of the reports on disk, oldest first.
 	spooled []string
 }
@@ -146,13 +181,46 @@ func NewManager(opts Options) (*Manager, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{opts: opts, ctx: ctx, cancel: cancel, notify: make(chan struct{}, 1)}
 	now := opts.Now()
-	if opts.LastStarted != nil {
-		m.lastStarted = opts.LastStarted()
+	if opts.LoadState != nil {
+		m.state = opts.LoadState()
 	}
 	m.started = now
 	m.firstDue = now.Add(time.Duration(rand.Int64N(int64(opts.FirstDelayMax) + 1)))
 	m.loadSpool(now)
+	m.recoverInterrupted(now)
 	return m, nil
+}
+
+// recoverInterrupted looks at a scan that did not end before the agent stopped. The first time it is repeated; when the repeat was
+// interrupted too, it is reported as failed and the normal schedule applies again, so an endpoint never scans in a loop.
+func (m *Manager) recoverInterrupted(now time.Time) {
+	if !m.state.Unfinished {
+		return
+	}
+	if !m.state.Repeat {
+		m.repeatAt = now.Add(repeatDelayMin + time.Duration(rand.Int64N(int64(repeatDelayMax-repeatDelayMin)+1)))
+		m.opts.Logger.Info("the last patch scan was interrupted; it is repeated", "at", m.repeatAt)
+		return
+	}
+	started := m.state.StartedAt
+	m.state.Unfinished, m.state.Repeat = false, false
+	m.saveState(m.state)
+	if engine := InstallEngine(); engine != "" {
+		report := &agentv1.PatchScanReport{Engine: engine, Problem: problemInterrupted, StartedAt: timestamppb.New(started)}
+		Finalize(report)
+		if err := m.store(report); err != nil {
+			m.opts.Logger.Error("a patch scan report could not be stored and is lost", "error", err)
+		}
+	}
+}
+
+func (m *Manager) saveState(state ScanState) {
+	if m.opts.SaveState == nil {
+		return
+	}
+	if err := m.opts.SaveState(state); err != nil {
+		m.opts.Logger.Warn("the state of the patch scan could not be stored", "error", err)
+	}
 }
 
 func (m *Manager) loadSpool(now time.Time) {
@@ -188,7 +256,7 @@ func (m *Manager) loadSpool(now time.Time) {
 	m.trimSpool()
 }
 
-// Notify signals that reports wait to be sent.
+// Notify signals that reports wait to be sent, or that the status changed.
 func (m *Manager) Notify() <-chan struct{} { return m.notify }
 
 func (m *Manager) signal() {
@@ -237,8 +305,14 @@ func (m *Manager) dueLocked(now time.Time) bool {
 	if hours == 0 {
 		return false
 	}
+	if !m.repeatAt.IsZero() {
+		return !now.Before(m.repeatAt)
+	}
 	interval := time.Duration(hours) * time.Hour
-	last := m.lastStarted
+	if m.state.HardStops >= hardStopLimit {
+		interval = max(interval, hardStopInterval)
+	}
+	last := m.state.StartedAt
 	if !last.IsZero() && !now.Before(last) {
 		if next := last.Add(interval); next.After(m.started) {
 			return !now.Before(next)
@@ -249,29 +323,72 @@ func (m *Manager) dueLocked(now time.Time) bool {
 	return !now.Before(m.firstDue)
 }
 
-// Request starts a scan for a PatchScanRequest. It returns false with the reason when the request is ignored.
-func (m *Manager) Request(requestID string) (bool, string) {
+// Request answers a PatchScanRequest: it starts a scan, joins the one that runs, or is refused. Status says which from then on; the
+// answer is returned too, for the log.
+func (m *Manager) Request(requestID string) *agentv1.PatchScanStatus {
 	now := m.opts.Now()
 	m.mu.Lock()
+	reason := agentv1.PatchScanReason_PATCH_SCAN_REASON_UNSPECIFIED
 	switch {
 	case !m.opts.Managed():
-		m.mu.Unlock()
-		return false, reasonNotManaged
+		reason = agentv1.PatchScanReason_PATCH_SCAN_REASON_NOT_MANAGED
 	case m.opts.IntervalHours() == 0:
-		m.mu.Unlock()
-		return false, reasonNotOn
+		reason = agentv1.PatchScanReason_PATCH_SCAN_REASON_NOT_ON
 	case InstallRunning():
-		m.mu.Unlock()
-		return false, reasonInstalling
+		reason = agentv1.PatchScanReason_PATCH_SCAN_REASON_INSTALLING
 	case m.running:
+		// The scan that runs answers this request too.
+		m.requestID = requestID
 		m.mu.Unlock()
-		return false, reasonRunning
-	case !m.lastStarted.IsZero() && !now.Before(m.lastStarted) && now.Sub(m.lastStarted) < RequestGap:
+		m.signal()
+		return m.Status()
+	case !m.state.Unfinished && !m.state.StartedAt.IsZero() && !now.Before(m.state.StartedAt) && now.Sub(m.state.StartedAt) < RequestGap:
+		reason = agentv1.PatchScanReason_PATCH_SCAN_REASON_TOO_SOON
+	}
+	if reason != agentv1.PatchScanReason_PATCH_SCAN_REASON_UNSPECIFIED {
+		m.refuseLocked(requestID, reason)
 		m.mu.Unlock()
-		return false, reasonTooSoon
+		m.signal()
+		return m.Status()
 	}
 	m.mu.Unlock()
-	return m.start(requestID), ""
+	if !m.start(requestID) {
+		// An installation or a scheduled scan started in between.
+		m.mu.Lock()
+		if m.running {
+			m.requestID = requestID
+		} else {
+			m.refuseLocked(requestID, agentv1.PatchScanReason_PATCH_SCAN_REASON_INSTALLING)
+		}
+		m.mu.Unlock()
+		m.signal()
+	}
+	return m.Status()
+}
+
+func (m *Manager) refuseLocked(requestID string, reason agentv1.PatchScanReason) {
+	m.refused = &agentv1.PatchScanStatus{State: agentv1.PatchScanState_PATCH_SCAN_STATE_REFUSED, Reason: reason,
+		RequestId: cut(requestID, maxRequestIDLen)}
+}
+
+// Status is where the scans stand, for the server; nil when there is nothing to say, because this endpoint is not scanned.
+func (m *Manager) Status() *agentv1.PatchScanStatus {
+	now := m.opts.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case m.running:
+		return &agentv1.PatchScanStatus{State: agentv1.PatchScanState_PATCH_SCAN_STATE_RUNNING, RequestId: cut(m.requestID, maxRequestIDLen),
+			ElapsedMs: uint64(max(now.Sub(m.state.StartedAt).Milliseconds(), 0))}
+	case m.refused != nil:
+		return proto.Clone(m.refused).(*agentv1.PatchScanStatus)
+	case !m.opts.Managed() || m.opts.IntervalHours() == 0:
+		return nil
+	case m.state.Unfinished:
+		return &agentv1.PatchScanStatus{State: agentv1.PatchScanState_PATCH_SCAN_STATE_IDLE,
+			Reason: agentv1.PatchScanReason_PATCH_SCAN_REASON_INTERRUPTED}
+	}
+	return &agentv1.PatchScanStatus{State: agentv1.PatchScanState_PATCH_SCAN_STATE_IDLE}
 }
 
 // ScanAfterInstall scans now, so the server sees what an installation of updates did. A scan that runs already read the state from
@@ -290,31 +407,68 @@ func (m *Manager) ScanAfterInstall() {
 	m.start("")
 }
 
-// start runs a scan in the background, unless one runs already.
+// StopForInstall stops a running scan and waits until it ended, at most stopForInstallWait: an installation searches for itself and a
+// scan follows it. The caller holds the installation guard, so no other scan starts meanwhile.
+func (m *Manager) StopForInstall() {
+	m.mu.Lock()
+	if !m.running {
+		m.mu.Unlock()
+		return
+	}
+	stop, ended := m.stop, m.ended
+	m.mu.Unlock()
+	m.opts.Logger.Info("the patch scan is stopped for an installation of updates")
+	stop(errInstalling)
+	timer := time.NewTimer(stopForInstallWait)
+	defer timer.Stop()
+	select {
+	case <-ended:
+	case <-timer.C:
+		m.opts.Logger.Warn("the patch scan did not stop in time; the installation goes on")
+	}
+}
+
+// start runs a scan in the background, unless one or an installation runs already.
 func (m *Manager) start(requestID string) bool {
 	now := m.opts.Now()
 	m.mu.Lock()
-	if m.running || m.ctx.Err() != nil {
+	if m.running || m.ctx.Err() != nil || InstallRunning() {
 		m.mu.Unlock()
 		return false
 	}
-	m.running = true
-	m.lastStarted = now
-	m.mu.Unlock()
-	if m.opts.SaveStarted != nil {
-		if err := m.opts.SaveStarted(now); err != nil {
-			m.opts.Logger.Warn("the start of the patch scan could not be stored", "error", err)
-		}
-	}
+	ctx, stop := context.WithCancelCause(m.ctx)
+	ended := make(chan struct{})
+	m.running, m.requestID, m.stop, m.ended, m.refused, m.repeatAt = true, requestID, stop, ended, nil, time.Time{}
+	// The first scan after an interrupted one is its repeat, whatever started it.
+	m.state = ScanState{StartedAt: now, Unfinished: true, Repeat: m.state.Unfinished, HardStops: m.state.HardStops}
+	state := m.state
 	m.wg.Add(1)
+	m.mu.Unlock()
+	m.saveState(state)
+	m.signal()
 	go func() {
 		defer m.wg.Done()
 		defer func() {
+			installing := errors.Is(context.Cause(ctx), errInstalling)
+			stop(nil)
 			m.mu.Lock()
+			if m.ctx.Err() == nil {
+				// Otherwise the agent stops: the scan stays unfinished, and the next start looks at it.
+				m.state.Unfinished, m.state.Repeat = false, false
+			}
+			state := m.state
+			m.mu.Unlock()
+			m.saveState(state)
+
+			m.mu.Lock()
+			if installing && m.requestID != "" {
+				m.refuseLocked(m.requestID, agentv1.PatchScanReason_PATCH_SCAN_REASON_INSTALLING)
+			}
 			m.running = false
 			again := m.again
 			m.again = false
 			m.mu.Unlock()
+			close(ended)
 			m.signal()
 			if again {
 				m.start("")
@@ -327,7 +481,7 @@ func (m *Manager) start(requestID string) bool {
 		if err := lowerThreadPriority(); err != nil {
 			m.opts.Logger.Warn("the patch scan could not lower its priority", "error", err)
 		}
-		report := m.scan(requestID, now)
+		report := m.scan(ctx, requestID, now)
 		if report == nil {
 			return
 		}
@@ -341,19 +495,39 @@ func (m *Manager) start(requestID string) bool {
 	return true
 }
 
-// scan runs one scan within the timeout and completes its report.
-func (m *Manager) scan(requestID string, started time.Time) *agentv1.PatchScanReport {
-	ctx, cancel := context.WithTimeout(m.ctx, m.opts.Timeout)
+// scan runs one scan within the timeout and completes its report. It returns nil for a scan that was stopped before it ended, by an
+// installation or because the agent stops: neither says anything about the endpoint.
+func (m *Manager) scan(parent context.Context, requestID string, started time.Time) *agentv1.PatchScanReport {
+	ctx, cancel := context.WithTimeout(parent, m.opts.Timeout)
 	defer cancel()
 	report := m.opts.Scan(ctx, requestID)
+	if parent.Err() != nil {
+		return nil
+	}
+	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+	m.mu.Lock()
+	if timedOut {
+		m.state.HardStops++
+	} else {
+		m.state.HardStops = 0
+	}
+	hardStops := m.state.HardStops
+	m.mu.Unlock()
 	if report == nil {
 		return nil
 	}
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		report.Problem = joinProblem(problemTimeout, report.GetProblem())
-	case m.ctx.Err() != nil:
-		report.Problem = joinProblem(problemStopped, report.GetProblem())
+	if timedOut {
+		problem := problemTimeout
+		if hardStops >= hardStopLimit {
+			problem = problemNoAnswer
+			if report.GetEngine() == EngineWindowsUpdate {
+				problem = problemNoAnswerWUA
+			}
+		}
+		if len(report.GetUpdates()) > 0 {
+			problem += " The updates listed are what it read until then."
+		}
+		report.Problem = joinProblem(problem, report.GetProblem())
 	}
 	report.RequestId = requestID
 	report.StartedAt = timestamppb.New(started)

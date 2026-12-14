@@ -32,7 +32,7 @@ public static class EndpointMoveSql
         "AgentUpdateRetries", "Action1AgentInstallStates",
         "CheckDefinitions", "CheckStates", "CheckResultsHourly", "CheckResultsDaily", "EndpointCheckOverrides", "EndpointMonitoringTemplates",
         "EndpointPolicies", "EndpointPatchPolicies", "EndpointAutomationTasks",
-        "EndpointPatchStates", "EndpointMissingUpdates", "PatchScans", "EndpointVulnerabilities", "EndpointVulnerabilitySummaries",
+        "EndpointPatchStates", "EndpointMissingUpdates", "PatchScans", "PatchScanStatuses", "EndpointVulnerabilities", "EndpointVulnerabilitySummaries",
         "EndOfLifeReportRows", "StorageScans", "MaintenanceRecords", "Notes"
     ];
 

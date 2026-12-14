@@ -263,12 +263,13 @@ func New(opts Options) (*Agent, error) {
 			defer a.mu.Unlock()
 			return a.config.GetPatchScanIntervalHours()
 		},
-		LastStarted: func() time.Time {
+		LoadState: func() patch.ScanState {
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			return a.st.PatchScanStartedAt
+			return patch.ScanState{StartedAt: a.st.PatchScanStartedAt, Unfinished: a.st.PatchScanUnfinished, Repeat: a.st.PatchScanRepeat,
+				HardStops: a.st.PatchScanHardStops}
 		},
-		SaveStarted:    a.savePatchScanStarted,
+		SaveState:      a.savePatchScanState,
 		IncludeDrivers: a.patchIncludeDrivers,
 		Scan:           opts.PatchScan,
 	})
@@ -299,6 +300,7 @@ func New(opts Options) (*Agent, error) {
 			return a.config.GetTier() == agentv1.Tier_TIER_MANAGED && a.config.GetPatchScanIntervalHours() > 0
 		},
 		PatchIncludeDrivers: a.patchIncludeDrivers,
+		BeforePatchInstall:  a.patch.StopForInstall,
 		AfterPatchInstall:   a.patch.ScanAfterInstall,
 		Recover:             a.recoverFunc(opts.Watchdog != nil),
 	})
@@ -573,10 +575,11 @@ func (a *Agent) applyWindowsUpdate(action1 bool) string {
 	return state
 }
 
-// savePatchScanStarted keeps the start of the last patch scan in the state file.
-func (a *Agent) savePatchScanStarted(started time.Time) error {
+// savePatchScanState keeps the state of the last patch scan in the state file.
+func (a *Agent) savePatchScanState(scan patch.ScanState) error {
 	st, err := a.store.Update(func(st *state.State) error {
-		st.PatchScanStartedAt = started.UTC()
+		st.PatchScanStartedAt = scan.StartedAt.UTC()
+		st.PatchScanUnfinished, st.PatchScanRepeat, st.PatchScanHardStops = scan.Unfinished, scan.Repeat, scan.HardStops
 		return nil
 	})
 	if err != nil {

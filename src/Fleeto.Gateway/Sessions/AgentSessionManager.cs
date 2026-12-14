@@ -405,6 +405,9 @@ public sealed partial class AgentSessionManager : BackgroundService
             case AgentMessage.BodyOneofCase.PatchScan:
                 await SavePatchScanAsync(session, message.PatchScan, cancellationToken);
                 break;
+            case AgentMessage.BodyOneofCase.PatchScanStatus:
+                await SavePatchScanStatusAsync(session, message.PatchScanStatus, cancellationToken);
+                break;
             case AgentMessage.BodyOneofCase.Hello:
                 session.Close(DisconnectCode.ProtocolError, "Hello may only be sent once per connection.");
                 break;

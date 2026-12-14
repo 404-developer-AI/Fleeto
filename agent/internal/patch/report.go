@@ -34,6 +34,13 @@ const (
 	maxOutputBytes = 16 << 20
 )
 
+// SearchCommand is the hidden command of the agent binary that searches Windows Update (search_windows.go); searchDriversFlag makes it
+// search the missing drivers too. Only the agent starts it.
+const (
+	SearchCommand     = "patch-search"
+	searchDriversFlag = "--drivers"
+)
+
 // cmdResult is the outcome of one command.
 type cmdResult struct {
 	Stdout string

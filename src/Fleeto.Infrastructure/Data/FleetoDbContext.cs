@@ -62,6 +62,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<StorageScanRequest> StorageScanRequests => Set<StorageScanRequest>();
     public DbSet<PatchScan> PatchScans => Set<PatchScan>();
     public DbSet<PatchScanRequest> PatchScanRequests => Set<PatchScanRequest>();
+    public DbSet<EndpointPatchScanStatus> PatchScanStatuses => Set<EndpointPatchScanStatus>();
     public DbSet<PatchRoundState> PatchRoundStates => Set<PatchRoundState>();
     public DbSet<Script> Scripts => Set<Script>();
     public DbSet<ScriptVersion> ScriptVersions => Set<ScriptVersion>();
@@ -925,6 +926,16 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.HasIndex(r => new { r.EndpointId, r.RequestedAt });
             entity.HasIndex(r => r.RequestedAt);
             entity.HasIndex(r => r.ExpiresAt).HasFilter("\"DeliveredAt\" IS NULL").HasDatabaseName("IX_PatchScanRequests_Pending");
+            EndpointOwned(entity);
+        });
+
+        builder.Entity<EndpointPatchScanStatus>(entity =>
+        {
+            entity.ToTable("PatchScanStatuses");
+            entity.HasKey(s => s.EndpointId);
+            entity.Property(s => s.Phase).HasConversion<string>().HasMaxLength(20);
+            entity.Property(s => s.Refusal).HasConversion<string>().HasMaxLength(20);
+            EndpointChild(entity, s => new { s.EndpointId, s.ClientId });
             EndpointOwned(entity);
         });
 

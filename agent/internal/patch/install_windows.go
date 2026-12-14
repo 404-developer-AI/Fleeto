@@ -19,16 +19,13 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
 )
 
-// wuaClaimWait is how long an installation waits for a search of the Windows Update Agent (a scan) to end.
-const wuaClaimWait = ScanTimeout
-
 const problemWUAInstallInternal = "The installation through the Windows Update Agent failed inside the agent; the agent log has the details."
 
 // InstallEngine is the engine that installs updates on this endpoint.
 func InstallEngine() string { return EngineWindowsUpdate }
 
 // Install searches, downloads and installs updates with the Windows Update Agent, on a thread of its own initialized for COM in the
-// multithreaded apartment. It holds the busy guard of the scan, so no search runs next to it. It is synchronous and never stopped:
+// multithreaded apartment. The caller holds the installation guard and stopped a running scan. It is synchronous and never stopped:
 // a call of the Windows Update Agent cannot be cancelled, and ctx only keeps an installation from starting after the agent stops.
 // The tool's own output goes to tool, the "fleeto-patch:" lines to lines.
 func Install(ctx context.Context, job *agentv1.PatchInstallJob, opts InstallOptions, tool, lines io.Writer, logger *slog.Logger) InstallResult {
@@ -38,12 +35,6 @@ func Install(ctx context.Context, job *agentv1.PatchInstallJob, opts InstallOpti
 		result := InstallResult{ExitCode: 1, Error: problemWUAInstallInternal}
 		defer func() { done <- result }()
 		defer safego.Recover(logger, "windows update installation")
-		if !claimWUA(ctx) {
-			result = failAll(out, job, "A Windows Update search did not end within 15 minutes, so nothing was installed. Restart the "+
-				"Windows Update service (wuauserv) if this keeps happening.")
-			return
-		}
-		defer wuaBusy.Store(false)
 		// Never unlocked: the thread ends with this goroutine, after COM was uninitialized on it.
 		runtime.LockOSThread()
 		if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil && oleCode(err) != hrSFalse {
@@ -57,18 +48,6 @@ func Install(ctx context.Context, job *agentv1.PatchInstallJob, opts InstallOpti
 		result = installWUAPasses(ctx, sess, windowsRegistry{}, job, opts, out, time.Sleep)
 	}()
 	return <-done
-}
-
-// claimWUA takes the busy guard of the Windows Update Agent, waiting for a running search to end.
-func claimWUA(ctx context.Context) bool {
-	deadline := time.Now().Add(wuaClaimWait)
-	for !wuaBusy.CompareAndSwap(false, true) {
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return false
-		}
-		time.Sleep(time.Second)
-	}
-	return true
 }
 
 // identityKey reads "updateid:revision" of an IUpdate, in the form of the scan.

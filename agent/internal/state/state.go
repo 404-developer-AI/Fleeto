@@ -64,6 +64,12 @@ type State struct {
 	StorageScanStartedAt time.Time `json:"storageScanStartedAt,omitzero"`
 	// PatchScanStartedAt is the start of the last patch scan (0.9.0), so a restart does not scan again.
 	PatchScanStartedAt time.Time `json:"patchScanStartedAt,omitzero"`
+	// PatchScanUnfinished is set while a patch scan runs (0.9.0), so the next start knows that it was interrupted; PatchScanRepeat says
+	// that scan already was the repeat of an interrupted one.
+	PatchScanUnfinished bool `json:"patchScanUnfinished,omitempty"`
+	PatchScanRepeat     bool `json:"patchScanRepeat,omitempty"`
+	// PatchScanHardStops counts the patch scans in a row that were stopped at their time limit (0.9.0).
+	PatchScanHardStops int `json:"patchScanHardStops,omitempty"`
 }
 
 // Certificate parses the agent certificate.

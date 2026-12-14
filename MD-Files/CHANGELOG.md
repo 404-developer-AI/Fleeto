@@ -11,6 +11,10 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- The Patches tab follows a patch scan of the Fleeto agent, also a scheduled one: a moving bar with the time since the start and how long
+  the last scan took, and a note when it takes unusually long or the endpoint goes offline. Windows Update gives no percentage for a
+  search. A scan interrupted by a shutdown is repeated once by itself, within 15 minutes after the agent started again, and an
+  installation of updates stops a running scan instead of waiting for it.
 - The check "End of life" for monitoring templates: the days until the operating system of an endpoint no longer gets security updates,
   with a warning (90 days by default) and a critical threshold (30 days), evaluated by Fleeto every 4 hours from the dates of the End of
   life tab; a paid extension counts. In the public API as `end_of_life`. The Patches tab warns about it too.
@@ -230,6 +234,13 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- "Scan now" stayed on "Scanning", with the button off for up to a day, when the agent did not scan: because it had scanned less than 15
+  minutes before, updates were being installed, or the endpoint was shut down. The agent now always answers, and the Patches tab says
+  what happens and why.
+- A search of Windows Update that hung blocked every later scan and installation until the agent restarted. It now runs in a process
+  of its own that the agent ends after 2 hours. After two scans in a row that had to be stopped, the tab says that Windows Update does not
+  answer and the agent tries once a day.
+- A patch scan that needs more than 15 minutes, for example on a slow connection, never succeeded. A scan may now take 2 hours.
 - A Windows endpoint whose Action1 agent was removed could stay without patch scans by Fleeto (found on the test VPS with
   0.9.0-alpha.19): the Patches tab kept saying "Not scanned yet" and its rounds were refused. The workers had the configuration of an
   endpoint that Fleeto started to patch signed again only on Linux; they now do it on Windows too, and also when an Action1 agent came

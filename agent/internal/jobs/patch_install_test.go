@@ -544,3 +544,21 @@ func TestAPatchJobDoesNotSearchAgainWhenItsTimeIsUpOrPatchManagementIsOff(t *tes
 		})
 	}
 }
+
+func TestAScanIsStoppedBeforeAnInstallation(t *testing.T) {
+	f := newFixture(t)
+	fake := useFakePatch(t, patch.EngineApt)
+	m := f.patchManager(t.TempDir(), fake, true)
+	var before atomic.Int32
+	m.opts.BeforePatchInstall = func() {
+		if fake.calls.Load() == 0 && patch.InstallRunning() {
+			before.Add(1)
+		}
+	}
+	id := "0193f6c2-7a30-7000-8000-00000000b0f0"
+	m.Accept(f.sign(f.patchPayload(id, 60, agentv1.PatchRestart_PATCH_RESTART_NEVER)))
+	waitFor(t, "the installation", func() bool { return fake.after.Load() == 1 })
+	if before.Load() != 1 || fake.calls.Load() != 1 {
+		t.Fatalf("before = %d, installations = %d", before.Load(), fake.calls.Load())
+	}
+}
