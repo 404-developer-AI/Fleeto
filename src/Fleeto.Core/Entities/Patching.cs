@@ -100,10 +100,17 @@ public class EndpointPatchState
     public string ScanSourceServer { get; set; } = string.Empty;
 
     /// <summary>
-    /// Since when the scans of the Fleeto agent read nothing because of a problem (0.9.0); null once a scan reads the updates. The patch
-    /// state alert counts from here while no scan ever read the updates.
+    /// Since when the scans of the Fleeto agent read nothing because of a problem, or since when Fleeto waits for the first scan
+    /// (<see cref="WaitsForFirstScan"/>) (0.9.0); null once a scan reads the updates. The patch state alert counts from here while no scan
+    /// ever read the updates.
     /// </summary>
     public DateTime? ScanFailingSince { get; set; }
+
+    /// <summary>
+    /// True while Fleeto patches the endpoint and no scan of its agent arrived yet, not even one that failed (0.9.0): the row only records
+    /// since when, so the patch state alert can open, and says nothing about the endpoint.
+    /// </summary>
+    public bool WaitsForFirstScan => Engine == PatchEngine.Fleeto && ProductLastSeenAt is null && ScanProblem is null;
 
     /// <summary>True when the endpoint misses nothing the product knows about.</summary>
     public bool IsCompliant => MissingCritical == 0 && MissingOther == 0;

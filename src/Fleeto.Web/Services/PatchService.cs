@@ -324,7 +324,8 @@ public sealed class PatchService
     private static async Task<EndpointPatchView> FleetoViewAsync(FleetoDbContext db, Core.Entities.Endpoint endpoint, bool configured, PatchEngineResult engine,
         EndpointPatchState? current, DateTime now, CancellationToken cancellationToken)
     {
-        var state = current is { Engine: PatchEngine.Fleeto } ? current : null;
+        // A state that only waits for the first scan knows nothing, so it shows as no state.
+        var state = current is { Engine: PatchEngine.Fleeto, WaitsForFirstScan: false } ? current : null;
         var rows = state is null
             ? []
             : await db.EndpointMissingUpdates.AsNoTracking().Where(u => u.EndpointId == endpoint.Id).ToListAsync(cancellationToken);
@@ -419,7 +420,7 @@ public sealed class PatchService
         return new PatchRoundView(policy.Name, PatchPolicyRules.DescribeSchedule(policy), policy.Enabled,
             policy.Enabled ? PatchRounds.Next(policy, zone, now) : null, zone == TimeZoneInfo.Utc ? "UTC" : zone.Id, zoneNote,
             last?.Id, last?.RoundAt, last?.State, last?.Message, restartNote,
-            windows ? WindowsUpdateRules.Describe(policy is { Enabled: true, TurnOffWindowsUpdate: true }, inventory?.WindowsUpdate) : null,
+            windows ? WindowsUpdateRules.DescribeByFleeto(policy is { Enabled: true, TurnOffWindowsUpdate: true }, inventory?.WindowsUpdate) : null,
             windows ? null : PatchRounds.DescribeDistributionUpdates(policy is { Enabled: true, TurnOffDistributionUpdates: true }, inventory?.DistributionUpdates),
             lastPartly);
     }

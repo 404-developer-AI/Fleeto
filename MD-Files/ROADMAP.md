@@ -18,15 +18,9 @@ client, recovering an agent and feature updates of Windows. Everything is built 
 `v0.9.0-alpha.19` (2026-12-14); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
 (decided 2026-11-05). To do before the release:
 
-- [open] **Next, do this first** (decided 2026-12-14, not started): two defects found while checking `0.9.0-alpha.19` on the test VPS,
-  each fixed with a test:
-  - **A Windows endpoint whose Action1 agent was removed can stay without patch scans.** The sweep that has the configuration of an
-    endpoint signed again once its engine became Fleeto (`PatchScanWriter.SweepAsync`) only looks at Linux, left over from step 1. Such an
-    endpoint shows "Not scanned yet", its rounds are refused with "Patch management by Fleeto is not on for this endpoint", and no
-    alert opens. It must include Windows.
-  - **The Patches tab names Action1 where Fleeto patches.** The texts about automatic Windows Update (`WindowsUpdateRules.Describe`)
-    say "let Action1 decide" and "once Action1 reports this endpoint", also for a patch policy of engine Fleeto.
-- [open] A build with both fixes on the test VPS, then the approval of the developer and the release of `v0.9.0`.
+- [open] A build with the fixes of 2026-12-14 (`CHANGELOG.md`, Unreleased: patch scans on a Windows endpoint whose Action1 agent was
+  removed, an alert when a first scan never arrives, and the Windows Update texts of the Patches tab) on the test VPS, where LP-DW-03 and LP-DW-07 must get their first scan; then
+  the approval of the developer and the release of `v0.9.0`.
 
 The separate test rounds, the load test of patch scans at 10,000 agents and the captures of Debian and of a Proxmox VE host without a
 subscription were dropped from this list by the developer on 2026-12-14: some were tested, the others are taken up again when a

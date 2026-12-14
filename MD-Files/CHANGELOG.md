@@ -185,6 +185,8 @@ When a third released version is added, the oldest entry moves to the top of
 - Feature updates of Windows no longer count as missing updates, also not for the "Missing updates" check, so a fully patched endpoint
   shows as up to date.
 - Scans for missing updates that keep failing open the patch state alert after 2 days instead of 7, with the cause.
+- An endpoint that Fleeto patches and whose first scan never arrives opens the patch state alert too, 2 days after Fleeto started to
+  patch it and once it has been online for 2 hours. Until now it stayed on "Not scanned yet" without an alert.
 - Only a patch policy patched by Action1 becomes an Action1 automation.
 - The Patches tab of an endpoint without patch management says why: agent-only, DSM updates itself, or an operating system Fleeto
   does not patch.
@@ -228,6 +230,12 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- A Windows endpoint whose Action1 agent was removed could stay without patch scans by Fleeto (found on the test VPS with
+  0.9.0-alpha.19): the Patches tab kept saying "Not scanned yet" and its rounds were refused. The workers had the configuration of an
+  endpoint that Fleeto started to patch signed again only on Linux; they now do it on Windows too, and also when an Action1 agent came
+  and went before the first scan.
+- The Patches tab named Action1 in its line about automatic Windows Update on an endpoint that Fleeto patches itself. It now says what
+  Fleeto does, or which group policy to change.
 - The patch state alert of an endpoint patched by Fleeto resolved when the endpoint went offline, as if it had been scanned again, and
   opened again when it came back. Only a scan that read the missing updates resolves it now.
 - Retention removed nothing on an instance with TimescaleDB once check results were compressed (found in the performance export of

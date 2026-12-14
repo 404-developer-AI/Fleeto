@@ -216,6 +216,124 @@ public sealed class PatchScanWriterTests
         }
     }
 
+    [Theory]
+    [InlineData("windows", "Windows 11 Pro")]
+    [InlineData("windows", "Windows Server 2022 Standard")]
+    [InlineData("linux", "Ubuntu 22.04.4 LTS")]
+    public async Task An_endpoint_whose_Action1_agent_was_removed_gets_its_configuration_signed_again(string platform, string osName)
+    {
+        var endpoint = await LinuxEndpointAsync(osName, action1AgentId: "a1-agent");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.OsPlatform, platform));
+        }
+
+        var writer = _fixture.PatchScans();
+        await writer.SweepAsync(CancellationToken.None);
+        Assert.Equal(0, await EventsAsync());
+
+        await Action1AgentAsync(string.Empty);
+        await writer.SweepAsync(CancellationToken.None);
+        Assert.Equal(1, await EventsAsync());
+        // Once is enough while it waits for its first scan.
+        await writer.SweepAsync(CancellationToken.None);
+        Assert.Equal(1, await EventsAsync());
+
+        // An Action1 agent that came and went before the first scan: the configuration lost its scans in between, so it is asked again.
+        await Action1AgentAsync("a1-second");
+        await writer.SweepAsync(CancellationToken.None);
+        // Signed again without the scan interval, and once more with it.
+        Assert.Equal(2, await EventsAsync());
+        Assert.Null((await StateAsync(endpoint.Id)).State);
+        await Action1AgentAsync(string.Empty);
+        await writer.SweepAsync(CancellationToken.None);
+        Assert.Equal(3, await EventsAsync());
+
+        async Task Action1AgentAsync(string id)
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.InventorySnapshots.Where(i => i.EndpointId == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(i => i.Action1AgentId, id));
+        }
+
+        async Task<int> EventsAsync()
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            return await db.ConfigChangeEvents.CountAsync(c => c.Scope == ConfigChangeScope.Endpoint && c.ScopeId == endpoint.Id);
+        }
+    }
+
+    [Fact]
+    public async Task A_first_scan_that_never_comes_opens_the_alert_once_the_endpoint_is_online_long_enough()
+    {
+        var endpoint = await LinuxEndpointAsync("Windows 11 Pro");
+        await ConnectAsync(platform: "windows");
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        var (waiting, _) = await StateAsync(endpoint.Id);
+        Assert.True(waiting!.WaitsForFirstScan);
+        Assert.Equal(_fixture.Now, waiting.ScanFailingSince!.Value, TimeSpan.FromSeconds(1));
+
+        // Off for the weekend: nothing while it is offline, and nothing in its first hours back, when the first scan is still due.
+        await OnlineAsync(false);
+        _fixture.Db.Time.Advance(PatchScanRules.FailingAfter + TimeSpan.FromHours(12));
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        await ConnectAsync();
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        Assert.Null(await AlertAsync());
+
+        _fixture.Db.Time.Advance(PatchScanRules.FirstScanGrace + TimeSpan.FromMinutes(15));
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        var alert = await AlertAsync();
+        Assert.Equal(AlertState.Open, alert!.State);
+        Assert.Contains("no scan of its agent arrived", alert.Detail);
+        Assert.Contains("Recover agent", alert.Detail);
+
+        // Going offline or a first scan that fails does not resolve it; a scan that read the updates does.
+        await OnlineAsync(false);
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        Assert.Equal(AlertState.Open, (await AlertAsync())!.State);
+        await ConnectAsync();
+        await ScanAsync(endpoint, [], problem: "Windows Update cannot be reached.", tool: "windows_update");
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        Assert.Equal(AlertState.Open, (await AlertAsync())!.State);
+        Assert.Equal(_fixture.Now, (await StateAsync(endpoint.Id)).State!.ScanFailingSince!.Value, TimeSpan.FromSeconds(1));
+        await ScanAsync(endpoint, [], tool: "windows_update");
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        Assert.Equal((AlertState.Resolved, PatchScanWriter.FreshReason), ((await AlertAsync())!.State, (await AlertAsync())!.ResolvedReason));
+
+        async Task ConnectAsync(string? platform = null)
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.IsOnline, true).SetProperty(e => e.PublicIpSeenAt, _fixture.Now)
+                .SetProperty(e => e.OsPlatform, e => platform ?? e.OsPlatform));
+        }
+
+        async Task OnlineAsync(bool online)
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.IsOnline, online));
+        }
+
+        async Task<Alert?> AlertAsync()
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            return await db.Alerts.AsNoTracking().SingleOrDefaultAsync(a => a.EndpointId == endpoint.Id && a.Kind == AlertKind.PatchState);
+        }
+    }
+
+    [Fact]
+    public async Task An_agent_too_old_to_scan_does_not_wait_for_a_first_scan()
+    {
+        var endpoint = await LinuxEndpointAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.AgentVersion, "0.8.0"));
+        }
+
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        Assert.Null((await StateAsync(endpoint.Id)).State);
+    }
+
     [Fact]
     public async Task An_agent_only_endpoint_gets_no_patch_state_from_a_scan()
     {

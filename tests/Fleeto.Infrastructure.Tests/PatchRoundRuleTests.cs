@@ -222,6 +222,27 @@ public sealed class PatchRoundRuleTests
     }
 
     [Fact]
+    public void Where_Fleeto_patches_the_endpoint_the_Windows_Update_text_never_names_Action1()
+    {
+        string?[] states = [WindowsUpdateRules.StateTurnedOff, WindowsUpdateRules.StatePolicy, WindowsUpdateRules.StateNoAction1,
+            WindowsUpdateRules.StateUntouched, string.Empty, null];
+        foreach (var state in states)
+        {
+            var text = WindowsUpdateRules.DescribeByFleeto(true, state);
+            Assert.False(string.IsNullOrEmpty(text));
+            Assert.DoesNotContain("Action1", text);
+            Assert.DoesNotContain("Action1", WindowsUpdateRules.DescribeByFleeto(false, state) ?? string.Empty);
+        }
+
+        Assert.StartsWith("Set by a group policy", WindowsUpdateRules.DescribeByFleeto(true, WindowsUpdateRules.StatePolicy));
+        Assert.StartsWith("Not turned off yet", WindowsUpdateRules.DescribeByFleeto(true, WindowsUpdateRules.StateNoAction1));
+        Assert.StartsWith("Turned off by Fleeto", WindowsUpdateRules.DescribeByFleeto(true, WindowsUpdateRules.StateTurnedOff));
+        Assert.Null(WindowsUpdateRules.DescribeByFleeto(false, WindowsUpdateRules.StateUntouched));
+        // Where Action1 patches the endpoint its texts stay.
+        Assert.Contains("Action1", WindowsUpdateRules.Describe(true, WindowsUpdateRules.StateUntouched));
+    }
+
+    [Fact]
     public void A_Fleeto_policy_waiting_for_the_Action1_agent_to_leave_never_points_at_Action1()
     {
         var waiting = WindowsUpdateRules.DescribeWaitingForFleeto(true, WindowsUpdateRules.StateUntouched);

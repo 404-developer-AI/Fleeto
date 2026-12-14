@@ -468,7 +468,7 @@ Decisions of 2026-11-04 (0.9.0, the design and build plan in `MD-Files/PATCHING.
   searches again after installing and after its restart, at most 3 passes, never wider than the policy. A feature update (a new version of
   Windows) never counts as missing and "all updates" never holds it: it is installed alone, on a workstation, by hand or (§18.6) by a round whose
   policy names the highest version allowed, with its own wait after the release (default 30 days), after the other updates of the round and
-  at most 3 attempts in 90 days; never from Windows 10 to 11, and never on a server, whatever its class override says. Scans that keep failing open the patch state alert after 2 days, and only a scan that read the updates resolves it.
+  at most 3 attempts in 90 days; never from Windows 10 to 11, and never on a server, whatever its class override says. Scans that keep failing, or a first scan that never arrives, open the patch state alert after 2 days, and only a scan that read the updates resolves it.
   The Patches tab warns about an operating system without security updates, and the check **End of life** counts the days until then.
 - **Restarts** only when the policy (`AutoReboot`) or the technician's deployment allows them, never with a consent prompt; on a
   workstation with a signed-in user the notice is always shown first. The user can postpone it within the limit of the patch policy, never

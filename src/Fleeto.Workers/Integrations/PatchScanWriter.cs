@@ -16,7 +16,7 @@ namespace Fleeto.Workers.Integrations;
 /// <see cref="EndpointPatchState"/> of engine Fleeto and its <see cref="EndpointMissingUpdate"/> rows, on Linux with the severity, CVEs
 /// and advisory of the open vulnerability findings each update fixes. The "Missing updates" checks get their results, "Scan now"
 /// requests are completed, and the patch state alert opens when the scans of an online endpoint are older than
-/// <see cref="PatchScanRules.StaleAfter"/> or keep failing for <see cref="PatchScanRules.FailingAfter"/>.
+/// <see cref="PatchScanRules.StaleAfter"/>, keep failing for <see cref="PatchScanRules.FailingAfter"/> or never came at all for that long.
 /// <para>
 /// A scan that read nothing because of a problem changes neither the missing updates nor the time of the last scan, so an endpoint
 /// whose scans keep failing never looks compliant and turns stale. Woken by <c>fleeto_patch_scans</c>; every minute it also catches up
@@ -40,8 +40,8 @@ public sealed class PatchScanWriter : WorkerLoop
     private IDisposable? _subscription;
     private DateTime _sweptAt = DateTime.MinValue;
 
-    // Endpoints whose configuration this process already asked to sign again because their engine became Fleeto; the signer skips a
-    // configuration that did not change, so asking again after a restart costs nothing.
+    // Endpoints whose configuration this process already asked to sign again because their engine became Fleeto, as long as they wait
+    // for their first scan; the signer skips a configuration that did not change, so asking again after a restart costs nothing.
     private readonly HashSet<Guid> _nudged = [];
 
     public PatchScanWriter(IFleetoDbContextFactory dbFactory, INotificationBus bus, AlertNotificationService notifier, LicenseService licenses,
@@ -170,6 +170,7 @@ public sealed class PatchScanWriter : WorkerLoop
             db.EndpointPatchStates.Add(state);
         }
 
+        var waited = state.WaitsForFirstScan;
         state.Engine = PatchEngine.Fleeto;
         state.ExternalEndpointId = string.Empty;
         state.ExternalTenantId = string.Empty;
@@ -186,7 +187,8 @@ public sealed class PatchScanWriter : WorkerLoop
         var readNothing = scan.Problem is not null && updates.Count == 0;
         if (readNothing)
         {
-            state.ScanFailingSince ??= scan.ReceivedAt;
+            // The wait for a first scan ends here: from now on the failing scans count.
+            state.ScanFailingSince = waited ? scan.ReceivedAt : state.ScanFailingSince ?? scan.ReceivedAt;
         }
         else
         {
@@ -314,20 +316,24 @@ public sealed class PatchScanWriter : WorkerLoop
     /// <summary>
     /// Opens or resolves the patch state alert of a Fleeto endpoint: its last scan that read the updates is older than
     /// <see cref="PatchScanRules.StaleAfter"/>, or its scans keep failing for <see cref="PatchScanRules.FailingAfter"/>, while the endpoint
-    /// is online. Only a scan that read the updates resolves it, never the endpoint going offline (<c>PATCHING.md</c> §18.3). Missing
-    /// updates are not an alert; they are the state.
+    /// is online. While no scan ever arrived, <see cref="PatchScanRules.FirstScanOverdue"/> decides. Only a scan that read the updates
+    /// resolves it, never the endpoint going offline (<c>PATCHING.md</c> §18.3). Missing updates are not an alert; they are the state.
     /// </summary>
     private static async Task AlertAsync(FleetoDbContext db, Endpoint endpoint, EndpointPatchState state, List<AlertTransition> transitions, DateTime now,
         CancellationToken cancellationToken)
     {
         // Counted from the last scan that read the updates, or, while none ever did, from the first that failed.
-        var stale = ((state.ProductLastSeenAt ?? state.ScanFailingSince) is { } since0 && now - since0 > PatchScanRules.StaleAfter) ||
-                    (state.ScanFailingSince is { } failing && now - failing > PatchScanRules.FailingAfter);
+        // The gateway writes the public address with every connection, so its time is when the agent connected.
+        var waiting = state.WaitsForFirstScan;
+        var stale = waiting
+            ? PatchScanRules.FirstScanOverdue(state.ScanFailingSince, endpoint.IsOnline, endpoint.PublicIpSeenAt, now)
+            : ((state.ProductLastSeenAt ?? state.ScanFailingSince) is { } since0 && now - since0 > PatchScanRules.StaleAfter) ||
+              (state.ScanFailingSince is { } failing && now - failing > PatchScanRules.FailingAfter);
         var open = await db.Alerts.FirstOrDefaultAsync(
             a => a.EndpointId == endpoint.Id && a.Kind == AlertKind.PatchState && a.State != AlertState.Resolved, cancellationToken);
         if (!stale)
         {
-            if (open is not null)
+            if (open is not null && state.ScanFailingSince is null)
             {
                 open.State = AlertState.Resolved;
                 open.ResolvedAt = now;
@@ -347,6 +353,10 @@ public sealed class PatchScanWriter : WorkerLoop
 
         var since = state.ProductLastSeenAt is { } last ? $"since {last:yyyy-MM-dd}" : "yet";
         var cause = state.ScanProblem is { } problem ? $" The last scan said: {problem}" : " Check that the Fleeto agent runs and can reach its package repositories.";
+        var detail = waiting
+            ? $"Fleeto patches this endpoint since {state.ScanFailingSince:yyyy-MM-dd}, but no scan of its agent arrived, so its missing updates are unknown. " +
+              "Restart the Fleeto agent with Recover agent, then choose Scan now on the Patches tab."
+            : $"Its patch state is too old to rely on.{cause}";
         var alert = new Alert
         {
             Id = Guid.NewGuid(),
@@ -357,7 +367,7 @@ public sealed class PatchScanWriter : WorkerLoop
             Severity = AlertSeverity.Warning,
             State = AlertState.Open,
             Title = Cut($"The Fleeto agent has not read the missing updates of {endpoint.Hostname} {since}.", 500),
-            Detail = Cut($"Its patch state is too old to rely on.{cause}", 2000),
+            Detail = Cut(detail, 2000),
             OpenedAt = now,
             UpdatedAt = now
         };
@@ -397,7 +407,6 @@ public sealed class PatchScanWriter : WorkerLoop
                     gone.Add(endpoint.Id);
                     // The configuration stops asking for scans.
                     db.ConfigChangeEvents.Add(new ConfigChangeEvent { Scope = ConfigChangeScope.Endpoint, ScopeId = endpoint.Id, CreatedAt = now });
-                    _nudged.Remove(endpoint.Id);
                 }
                 else
                 {
@@ -406,14 +415,28 @@ public sealed class PatchScanWriter : WorkerLoop
             }
         }
 
-        // An endpoint whose engine became Fleeto (its Action1 agent left, its agent was updated, the server was updated) and that has no
-        // Fleeto patch state yet gets its configuration signed again, so it carries the scan interval.
+        // An endpoint whose engine became Fleeto (its Action1 agent left, its agent was updated, the server was updated) and that sent no
+        // scan yet gets its configuration signed again, so it carries the scan interval, and a patch state that records since when Fleeto
+        // waits for its first scan, so one that never comes opens the patch state alert. On every platform of the engine:
+        // a Windows endpoint left out here kept a configuration without scans after its Action1 agent was removed.
         var candidates = await (from e in db.Endpoints.AsNoTracking()
                                 join engine in PatchEngines.Query(db, license.AllowsManaged) on e.Id equals engine.EndpointId
-                                where engine.Engine == EndpointPatchEngine.Fleeto && e.OsPlatform == "linux" &&
-                                      !db.EndpointPatchStates.Any(s => s.EndpointId == e.Id && s.Engine == PatchEngine.Fleeto)
-                                select new { e.Id, e.AgentVersion })
+                                where engine.Engine == EndpointPatchEngine.Fleeto &&
+                                      !db.EndpointPatchStates.Any(s => s.EndpointId == e.Id && s.Engine == PatchEngine.Fleeto &&
+                                                                       (s.ProductLastSeenAt != null || s.ScanProblem != null))
+                                select new { e.Id, e.ClientId, e.AgentVersion, HasState = db.EndpointPatchStates.Any(s => s.EndpointId == e.Id) })
             .ToListAsync(cancellationToken);
+        foreach (var candidate in candidates.Where(c => !c.HasState && PatchScanRules.AgentScans(c.AgentVersion)))
+        {
+            db.EndpointPatchStates.Add(new EndpointPatchState
+            {
+                EndpointId = candidate.Id, ClientId = candidate.ClientId, Engine = PatchEngine.Fleeto, Coverage = PatchCoverage.Active,
+                ScanFailingSince = now, UpdatedAt = now
+            });
+        }
+
+        // One that stopped waiting is asked again when its engine becomes Fleeto another time, such as after a second Action1 agent.
+        _nudged.IntersectWith(candidates.Select(c => c.Id));
         foreach (var candidate in candidates.Where(c => PatchScanRules.AgentScans(c.AgentVersion) && _nudged.Add(c.Id)))
         {
             db.ConfigChangeEvents.Add(new ConfigChangeEvent { Scope = ConfigChangeScope.Endpoint, ScopeId = candidate.Id, CreatedAt = now });

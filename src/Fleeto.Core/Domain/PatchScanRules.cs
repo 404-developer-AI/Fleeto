@@ -90,6 +90,19 @@ public static class PatchScanRules
     /// </summary>
     public static readonly TimeSpan FailingAfter = TimeSpan.FromDays(2);
 
+    /// <summary>
+    /// How long an endpoint must be connected before a first scan that never came counts against it: the agent scans at a random moment in
+    /// its first hour, so a workstation that was off for the weekend opens no alert just before its first scan.
+    /// </summary>
+    public static readonly TimeSpan FirstScanGrace = TimeSpan.FromHours(2);
+
+    /// <summary>
+    /// True when the first scan of an endpoint Fleeto patches is overdue: it waits longer than <see cref="FailingAfter"/> and the endpoint
+    /// has been connected for <see cref="FirstScanGrace"/>. <paramref name="connectedAt"/> is when the agent last connected, null when unknown.
+    /// </summary>
+    public static bool FirstScanOverdue(DateTime? waitingSince, bool online, DateTime? connectedAt, DateTime now) =>
+        online && waitingSince is { } since && now - since > FailingAfter && (connectedAt is not { } connected || now - connected > FirstScanGrace);
+
     /// <summary>The tools a scan can come from, as the agent names them.</summary>
     public static readonly IReadOnlyList<string> Tools = ["apt", "dnf", "windows_update"];
 

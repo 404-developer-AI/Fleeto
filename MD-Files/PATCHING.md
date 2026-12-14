@@ -326,7 +326,9 @@ client-owned row with its own `ClientId` and composite foreign keys.
 - **`AgentConfigBuilder`**: `patch_scan_interval_hours` and `turn_off_distribution_updates` from `PatchEngineRules` and the effective
   patch policy; a configuration is signed again when the engine of an endpoint changes (an Action1 agent appears or disappears in
   the inventory, a patch policy link changes, a policy changes engine or its switches: the existing `ConfigChangeScope` cases of
-  `TurnOffWindowsUpdate`), and the signer refuses an agent-only configuration that carries either.
+  `TurnOffWindowsUpdate`), and the signer refuses an agent-only configuration that carries either. An endpoint on Linux or Windows
+  whose engine became *Fleeto* without one of those changes (its Action1 agent left) is found by the sweep of `PatchScanWriter`, every
+  15 minutes, which has its configuration signed again once while no scan arrived.
 - **Performance**: at 10,000 endpoints with 100 missing updates each a scan every 6 hours is a million rows replaced a day, in COPY per
   endpoint like the findings; the tile and the summary read counts per site that `PatchScanWriter` maintains, never the rows. The
   ingest is measured with `Fleeto.LoadTest` before the step is done.
@@ -895,6 +897,13 @@ Two changes, built as `PatchScanRules.FailingAfter`:
 - A scan that keeps failing opens it after **2 days** instead of 7, with the cause. An endpoint that simply was not scanned keeps 7 days.
 - The alert no longer resolves because the endpoint goes offline. It did, with the reason of a fresh scan, and opened again when the
   endpoint was back, so a workstation that is switched off every evening opened it every day. Only a scan that read the updates resolves it.
+
+- A first scan that **never arrives** opens it too (decided 2026-12-14): a Windows endpoint whose configuration was never signed again
+  stayed on "Not scanned yet" without an alert. The sweep gives an endpoint whose engine is *Fleeto*, with an agent that scans, a patch
+  state that only records since when Fleeto waits (`ScanFailingSince`, `EndpointPatchState.WaitsForFirstScan`); web and the API show it
+  as no state, and no count includes it. The alert opens after the same 2 days, and only once the agent has been connected for 2 hours
+  (`PatchScanRules.FirstScanGrace`), because the agent scans at a random moment in its first hour. A first scan that fails does not
+  resolve it. The "Scheduled patching" check now counts for such an endpoint as well, from when its patch policy applies.
 
 Still to check on the VPS: whether the alert opened for the workstation above, and who was notified.
 
