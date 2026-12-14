@@ -14,7 +14,11 @@
 ## 1. What it is, and what it is not
 
 Fleeto today shows patch state and starts deployments, and Action1 does the work (`CLAUDE.md`, Patch management). From 0.9.0 the
-Fleeto agent can do that work itself, for the endpoints the customer does not put under Action1:
+Fleeto agent can do that work itself, for the endpoints the customer does not put under Action1. Patching through Action1 started with
+Windows (0.4.0); Linux was planned as 0.4.1, moved to "Not yet scheduled" on 2026-09-23 and to 0.8.0 on 2026-10-26, and came with the Fleeto
+agent in 0.9.0 (decided 2026-11-04). Until then a Linux endpoint without an Action1 agent showed no patch data at all and was left out of the
+compliance counts.
+
 
 - **Scanning**: the agent reads which updates are missing, with the tools of the operating system (the Windows Update Agent on
   Windows, apt on Ubuntu, Debian and Proxmox VE, dnf on AlmaLinux), and reports them. The Patches tab, the dashboard tile, the

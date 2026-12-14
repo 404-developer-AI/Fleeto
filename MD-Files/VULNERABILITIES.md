@@ -430,7 +430,7 @@ products Fleeto supports and how far. Decided the same day:
 - **Managed endpoints only**, like vulnerabilities and patches (§10): an agent-only endpoint is left out of the report and the counts.
 - **Source**: `endoflife.date` for everything it covers, fetched by the workers and kept in the database; **Synology DSM is not on
   endoflife.date** (checked 2026-11-04), so its dates are a fixed list in the code, taken from Synology's *Software Life Cycle Policy*
-  (last updated 2026-10-13), which gives months only: Fleeto takes the last day of the month. The page names the source and the age of
+  (last updated 2026-10-13), which gives months only: Fleeto takes the last day of the month as the last day with support and stores the day after it as the end of life. The page names the source and the age of
   the data of every product.
 - **The report** is three things: a snapshot on the tab (the latest one, with its date), a PDF per client to give to the client, and a
   message to the notification channels an admin chose for end-of-life reports after every scheduled run.

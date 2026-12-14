@@ -24,7 +24,10 @@ client, recovering an agent and feature updates of Windows. Everything is built 
 - [open] **2. Test following a patch scan, and scans that hang** (built 2026-12-14, `PATCHING.md` §19) with `v0.9.0-alpha.21` on the test VPS: a
   refused request says why at once; a scan shows its time; a laptop that is shut down during a scan scans again by itself after it
   starts; and a search process that is held up is gone after the limit and the next scan works.
-- [open] **3. Release `v0.9.0`** after the approval of the developer on the test VPS.
+- [open] **3. Entra ID links for users limited to clients**: the rule says a user limited to clients is never linked to an Entra ID account
+  (`CLAUDE.md`, Sign-in), but linking in `UserAdminService` does not check it (found 2026-12-14). Decide whether the rule still holds now
+  that groups give the access (0.6.0), then enforce it with a test or change the rule.
+- [open] **4. Release `v0.9.0`** after the approval of the developer on the test VPS.
 
 The separate test rounds, the load test of patch scans at 10,000 agents and the captures of Debian and of a Proxmox VE host without a
 subscription were dropped from this list by the developer on 2026-12-14: some were tested, the others are taken up again when a
@@ -41,15 +44,39 @@ Marker: [open] still to do. What is finished leaves this file.
 ## 1.0.0 — General availability
 
 - Everything above complete, tested and documented, including the subjects under "Not yet scheduled": they are part of the
-  v1 scope in `CLAUDE.md` and each one needs a version of its own before 1.0.0 (decided 2026-09-23).
+  v1 scope below and each one needs a version of its own before 1.0.0 (decided 2026-09-23).
 - Product name, trademark and domain checks done.
 - Pricing per managed endpoint decided.
 - API field names frozen.
 
+### Product scope (v1)
+
+- One instance per customer with its own FQDN, installed and updated by `install.sh`
+- Licensing per endpoint: agent-only (free) and managed
+- Clients, sites, endpoints; client templates, monitoring templates, policies
+- Dashboard with tiles, alerts and recent activity
+- Endpoint inventory (hardware, OS, software, patch level) per site
+- Checks with per-check intervals (seconds → monthly), thresholds, maintenance windows; checks adjustable per endpoint, run now and
+  reset; check history with charts
+- Alerting with acknowledgement, hold, deduplication and escalation via email/webhook
+- Script library + remote execution with output capture
+- Remote control with two-way clipboard and file transfer, built in; remote background with terminal as SYSTEM, files, services and
+  processes (file transfer inside remote sessions moved into 0.3.0 on 2026-09-16)
+- Watchdog service that keeps the agent running and alerts when it cannot
+- Patch compliance and deployment through Action1, or by the Fleeto agent itself where Action1 is not used (0.9.0)
+- Log and event search
+- **Notes**: markdown notes on managed endpoints, with author + timestamp, searchable, included in the audit trail (without the body); a
+  Servicedesk ticket reference follows later (not yet scheduled, see below)
+- Users, roles (built-in admin / technician / read-only and custom roles with permissions, 0.6.0), groups, 2FA
+- Public REST API with scoped API keys and OpenAPI document
+- Integrations: Action1, Sophos, Veeam, Proxmox, vCenter
+
+What is explicitly out of scope for v1 is in `CLAUDE.md` (Product scope).
+
 ## Not yet scheduled
 
 Wanted, but not in a version yet: the version is chosen once the open questions are answered. These subjects stay part of
-the v1 scope in `CLAUDE.md` (decided 2026-09-23), so each one gets a version before 1.0.0.
+the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0.
 
 - A code signing certificate for Fleeto Connect on Windows. Until Steaan has one, SmartScreen warns on its first run; its
   integrity comes from the signed release manifest (decided 2026-10-27; moved out of
@@ -58,7 +85,7 @@ the v1 scope in `CLAUDE.md` (decided 2026-09-23), so each one gets a version bef
 - The integrations other than Action1 (planned as 0.5.0, moved here on 2026-09-23): Sophos Central (endpoint health,
   detections), Veeam (backup job status), Proxmox VE and VMware vCenter (host and VM inventory and health), and
   integration health on the dashboard. The connector architecture and the rules they follow are in `CLAUDE.md`
-  (Integrations) and `ARCHITECTURE.md` §11; Action1 is the worked example.
+  (Integrations) and `ARCHITECTURE.md` §9; Action1 is the worked example.
 
 - Third-party applications on Windows (Chrome, Adobe, 7-Zip) by the Fleeto agent itself, left out of 0.9.0 on 2026-11-04
   (`PATCHING.md` §1): Action1 covers them today. Open question: whether winget, which runs per user, can be used reliably as SYSTEM.

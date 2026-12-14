@@ -61,7 +61,8 @@ Fleeto-specific status colors (endpoint and check states):
 
 Icons of endpoints, sites and clients in the clients workspace carry their state in their color (0.6.0): gray
 (`--fl-text-muted`) when nothing is open, amber `#D97706` for a warning, `#DC2626` for a critical alert, and for an
-endpoint green `#16A34A` while it is in maintenance, which wins over its alerts. A site or client takes the worst
+endpoint green `#16A34A` while it is in maintenance, which wins over its alerts, or while its only unresolved alerts are on
+hold (decided 2026-10-18). A site or client takes the worst
 alert of its endpoints outside maintenance and is never green.
 
 Token prefix in the Fleeto codebase is `--fl-`, values identical to the `--mg-` tokens.

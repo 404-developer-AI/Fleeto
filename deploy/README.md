@@ -75,7 +75,7 @@ once per VPS for two read-only tokens and stores them in `/opt/fleeto/credential
 
 | Token | Create at | Settings | Used for |
 |---|---|---|---|
-| Release token | GitHub, Settings, Developer settings, Fine-grained tokens | Repository access: only `404-developer-AI/Fleeto`; Permissions: Contents read-only (Metadata read-only is added automatically) | The list of releases, `manifest.json`, `install.sh` and their signatures |
+| Release token | GitHub, Settings, Developer settings, Fine-grained tokens | Repository access: only `404-developer-AI/Fleeto`; Permissions: Contents read-only (Metadata read-only is added automatically) | The list of releases, `manifest.json`, `install.sh` and their signatures; it also lifts the anonymous API rate limit of GitHub |
 | Packages token | GitHub, Settings, Developer settings, Tokens (classic) | Only the `read:packages` scope | Pulling the images from ghcr.io (GitHub Packages accepts no fine-grained tokens) |
 
 - install.sh checks both when they are entered: the release token must read the releases, the packages token must have
@@ -128,8 +128,8 @@ then:
 2. creates `/opt/fleeto/<instance>/` and generates `root.key`, `signer.key` and one database password per role;
 3. starts PostgreSQL, runs the migrator, starts the stack and waits until every service is healthy;
 4. adds the HTTPS route and the SNI passthrough route to the host proxy (the passthrough sends a PROXY protocol v2
-   header, so the gateway sees the agent's address; the gateway trusts that header only from the private Docker ranges
-   set in `compose/compose.yml`);
+   header, so the gateway sees the agent's address; the gateway trusts that header only from `EDGE_GATEWAY`, the
+   address the host proxy arrives from);
 5. prints the URL, the one-time first-admin setup link (valid 24 hours) and the key ceremony reminder.
 
 Running it again is safe: an interrupted install continues, existing secrets are never overwritten.
