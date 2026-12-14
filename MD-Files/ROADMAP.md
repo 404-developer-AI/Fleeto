@@ -15,7 +15,7 @@ Synology web interfaces, the dashboard designer, column layouts and the end-of-l
 **0.9.0** — in test: patch management by the Fleeto agent itself on Windows, Windows Server, Ubuntu, Debian, AlmaLinux and Proxmox
 VE, next to Action1 (designed in `PATCHING.md`), with deployment tokens for Intune and Autopilot, moving an endpoint to another
 client, recovering an agent and feature updates of Windows. Everything is built and runs on the test VPS, the latest build being
-`v0.9.0-alpha.21` (2026-12-14); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
+`v0.9.0-alpha.22` (2026-12-15); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
 (decided 2026-11-05). To do before the release:
 
 - [open] **1. Check `v0.9.0-alpha.21` on the test VPS** (installed 2026-12-14). LP-DW-07 got its first patch scan. Still to see: the first scan
@@ -27,8 +27,8 @@ client, recovering an agent and feature updates of Windows. Everything is built 
 - [open] **3. Entra ID links for users limited to clients**: the rule says a user limited to clients is never linked to an Entra ID account
   (`CLAUDE.md`, Sign-in), but linking in `UserAdminService` does not check it (found 2026-12-14). Decide whether the rule still holds now
   that groups give the access (0.6.0), then enforce it with a test or change the rule.
-- [open] **4. A round that a shutdown interrupts** (found on LP-DW-05 and built 2026-12-14, `PATCHING.md` §20): test it in the
-  next alpha on the test VPS. A laptop that is restarted during its round names the cause and installs the rest after its scan; one that is
+- [open] **4. A round that a shutdown interrupts** (found on LP-DW-05 and built 2026-12-14, `PATCHING.md` §20): test it on the
+  test VPS with `v0.9.0-alpha.22`. A laptop that is restarted during its round names the cause and installs the rest after its scan; one that is
   shut down in the evening does so the next morning within the window; and a second interruption ends the round.
 - [open] **5. Release `v0.9.0`** after the approval of the developer on the test VPS.
 
