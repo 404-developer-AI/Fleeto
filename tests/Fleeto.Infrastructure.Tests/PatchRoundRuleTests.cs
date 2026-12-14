@@ -302,4 +302,22 @@ public sealed class PatchRoundRuleTests
             Assert.Contains(problem, actual);
         }
     }
+
+    // PATCHING.md section 20: minutes of the last good scan after the interruption (null: none), and of now before the end of the retry window.
+    [Theory]
+    [InlineData(null, true, 60, PatchRounds.SecondAttempt.Wait)]
+    [InlineData(-1, true, 60, PatchRounds.SecondAttempt.Wait)]
+    [InlineData(0, true, 60, PatchRounds.SecondAttempt.Wait)]
+    [InlineData(1, true, 60, PatchRounds.SecondAttempt.Start)]
+    [InlineData(1, false, 60, PatchRounds.SecondAttempt.NothingLeft)]
+    [InlineData(1, false, -5, PatchRounds.SecondAttempt.NothingLeft)]
+    [InlineData(1, true, 1, PatchRounds.SecondAttempt.Expired)]
+    [InlineData(-1, false, 0, PatchRounds.SecondAttempt.Expired)]
+    public void A_second_attempt_waits_for_a_scan_after_the_interruption_and_stays_within_the_window(int? scan, bool something, int left,
+        PatchRounds.SecondAttempt expected)
+    {
+        var interrupted = new DateTime(2026, 12, 14, 11, 10, 0, DateTimeKind.Utc);
+        var now = interrupted.AddMinutes(30);
+        Assert.Equal(expected, PatchRounds.JudgeSecondAttempt(interrupted, scan is { } m ? interrupted.AddMinutes(m) : null, something, now.AddMinutes(left), now));
+    }
 }

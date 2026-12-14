@@ -157,6 +157,16 @@ public enum JobResult
     Interrupted
 }
 
+/// <summary>What interrupted an installation of updates (0.9.0, <c>PATCHING.md</c> §20), as the agent found out after it started again.</summary>
+public enum JobInterruption
+{
+    /// <summary>Only the agent stopped, or it does not know better: the package manager may have worked on.</summary>
+    AgentStopped,
+
+    /// <summary>The endpoint started again after the installation began, so nothing of it runs any more.</summary>
+    EndpointRestarted
+}
+
 /// <summary>The account a script runs under on the endpoint (0.2.1), chosen per run.</summary>
 public enum JobRunAs
 {
@@ -229,8 +239,14 @@ public class Job
     /// <summary>The deployment of a <see cref="JobType.PatchInstall"/> job (0.9.0); frozen once written.</summary>
     public Guid? PatchDeploymentId { get; set; }
 
-    /// <summary>The endpoint of that deployment this job installs on; one job per target at most.</summary>
+    /// <summary>The endpoint of that deployment this job installs on; one job per target and <see cref="PatchAttempt"/>.</summary>
     public Guid? PatchDeploymentTargetId { get; set; }
+
+    /// <summary>
+    /// 2 for the second attempt of a round that a shutdown of the endpoint interrupted (0.9.0, <c>PATCHING.md</c> §20), otherwise 1; frozen
+    /// once written.
+    /// </summary>
+    public int PatchAttempt { get; set; } = 1;
 
     public DateTime CreatedAt { get; set; }
     public DateTime ValidUntil { get; set; }
@@ -251,6 +267,10 @@ public class Job
     public DateTime? StartedAt { get; set; }
     public DateTime? CompletedAt { get; set; }
     public JobResult? Result { get; set; }
+
+    /// <summary>Only with <see cref="JobResult.Interrupted"/> for an installation of updates; null when the agent did not say.</summary>
+    public JobInterruption? Interruption { get; set; }
+
     public int? ExitCode { get; set; }
 
     /// <summary>

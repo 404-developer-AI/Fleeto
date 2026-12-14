@@ -15,6 +15,9 @@ When a third released version is added, the oldest entry moves to the top of
   the last scan took, and a note when it takes unusually long or the endpoint goes offline. Windows Update gives no percentage for a
   search. A scan interrupted by a shutdown is repeated once by itself, within 15 minutes after the agent started again, and an
   installation of updates stops a running scan instead of waiting for it.
+- A round of a patch policy that a restart or shutdown of the endpoint interrupts says so, instead of counting every update as failed, and is
+  tried once more by itself after the next patch scan, within the retry window of the policy. The history shows both attempts. A deployment
+  by hand names the cause and is not started again by itself. Needs the agent of this version.
 - The check "End of life" for monitoring templates: the days until the operating system of an endpoint no longer gets security updates,
   with a warning (90 days by default) and a critical threshold (30 days), evaluated by Fleeto every 4 hours from the dates of the End of
   life tab; a paid extension counts. In the public API as `end_of_life`. The Patches tab warns about it too.

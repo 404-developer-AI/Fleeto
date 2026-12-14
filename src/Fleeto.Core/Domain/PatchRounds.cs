@@ -35,6 +35,50 @@ public static class PatchRounds
     public const string NothingToInstallMessage = "Nothing to install: the last scan found no missing update this patch policy installs.";
     public const string PreviousOpenMessage = "Skipped: an earlier installation on this endpoint had not ended yet.";
 
+    // A shutdown during an installation (PATCHING.md section 20).
+    public const int MaxAttempts = 2;
+    public const string Interrupted = "The endpoint restarted while updates were being installed.";
+    public const string InterruptedWaitsMessage = Interrupted + " Fleeto tries once more after the next scan.";
+    public const string InterruptedAgainMessage = Interrupted + " The second attempt was interrupted too. The next round installs the rest.";
+    public const string InterruptedExpiredMessage = Interrupted + " The retry window of the round passed before a second attempt could start. The next round installs the rest.";
+    public const string InterruptedByHandMessage = Interrupted + " Start the deployment again for what is still missing.";
+    public const string InterruptedFeatureUpdateMessage = Interrupted + " The next scan shows whether this version of Windows was installed.";
+    public const string SecondAttemptMessage = "Second attempt, because the endpoint restarted during the first.";
+    public const string SecondAttemptDoneMessage = "Installed in a second attempt, because the endpoint restarted during the first.";
+    public const string InterruptedNothingLeftMessage = Interrupted + " The scan after it found nothing left to install.";
+    public const string NoReportYetMessage = "The endpoint did not report the end of its installation yet. The result follows when it is online again.";
+
+    /// <summary>What the workers do with an endpoint whose installation in a round was interrupted by a shutdown.</summary>
+    public enum SecondAttempt
+    {
+        /// <summary>No scan read the missing updates since the interruption.</summary>
+        Wait,
+        Start,
+        /// <summary>The scan found nothing the policy installs: the first attempt, or somebody else, installed everything.</summary>
+        NothingLeft,
+        /// <summary>The retry window passed.</summary>
+        Expired
+    }
+
+    /// <summary>
+    /// Whether the second attempt of a round can start (<c>PATCHING.md</c> §20): only after a scan that read the missing updates
+    /// (<paramref name="lastGoodScanAt"/>) was received after the interruption, and within the retry window. Both moments are stamped by the gateway.
+    /// </summary>
+    public static SecondAttempt JudgeSecondAttempt(DateTime interruptedAt, DateTime? lastGoodScanAt, bool somethingToInstall, DateTime validUntil, DateTime nowUtc)
+    {
+        if (lastGoodScanAt is { } scan && scan > interruptedAt && !somethingToInstall)
+        {
+            return SecondAttempt.NothingLeft;
+        }
+
+        if (nowUtc + TimeSpan.FromMinutes(1) >= validUntil)
+        {
+            return SecondAttempt.Expired;
+        }
+
+        return lastGoodScanAt > interruptedAt ? SecondAttempt.Start : SecondAttempt.Wait;
+    }
+
     /// <summary>
     /// The time zone an agent reports, as stored: at most 64 characters of the form of an IANA or Windows name ("Europe/Brussels",
     /// "Romance Standard Time", "Etc/GMT+1"), otherwise empty. Whether the zone exists is decided where it is used.

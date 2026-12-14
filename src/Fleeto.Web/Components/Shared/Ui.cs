@@ -396,7 +396,7 @@ public static class Ui
     {
         "success" => StatusKind.Ok,
         "running" => StatusKind.Active,
-        "warning" => StatusKind.Warning,
+        "warning" or "interrupted" => StatusKind.Warning,
         "error" => StatusKind.Error,
         _ => StatusKind.Neutral
     };

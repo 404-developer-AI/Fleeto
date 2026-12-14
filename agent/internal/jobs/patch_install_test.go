@@ -43,6 +43,8 @@ func useFakePatch(t *testing.T, engine string) *fakePatch {
 	t.Helper()
 	fake := &fakePatch{}
 	oldInstall, oldEngine, oldRestart, oldMin := patchInstall, patchEngine, requestRestartAfter, minTimeout
+	oldStop, oldShutdown := stopGrace, shutdownGrace
+	stopGrace, shutdownGrace = 20*time.Millisecond, 20*time.Millisecond
 	patchEngine = func() string { return engine }
 	patchInstall = func(_ context.Context, job *agentv1.PatchInstallJob, opts patch.InstallOptions, tool, lines io.Writer, _ *slog.Logger) patch.InstallResult {
 		fake.calls.Add(1)
@@ -74,6 +76,7 @@ func useFakePatch(t *testing.T, engine string) *fakePatch {
 	openNoticeCard = func(context.Context, string) (restartnotice.Card, error) { return nil, screen.ErrNoDisplay }
 	t.Cleanup(func() {
 		patchInstall, patchEngine, requestRestartAfter, minTimeout = oldInstall, oldEngine, oldRestart, oldMin
+		stopGrace, shutdownGrace = oldStop, oldShutdown
 		noticeSessions, openNoticeCard = oldSessions, oldOpen
 	})
 	return fake
@@ -393,8 +396,113 @@ func TestAPatchJobThatRanWhenTheAgentStoppedIsInterruptedAndScanned(t *testing.T
 	if completion.GetResult() != agentv1.JobResult_JOB_RESULT_INTERRUPTED || completion.GetError() != errPatchInterrupted {
 		t.Fatalf("got %v: %s", completion.GetResult(), completion.GetError())
 	}
+	if completion.GetInterruption() != agentv1.JobInterruption_JOB_INTERRUPTION_AGENT_STOPPED {
+		t.Fatalf("without a boot time of the start only the agent is known to have stopped, got %v", completion.GetInterruption())
+	}
 	if fake.calls.Load() != 0 || fake.after.Load() != 1 {
 		t.Fatalf("an interrupted installation is never run again (%d) and a scan follows (%d)", fake.calls.Load(), fake.after.Load())
+	}
+}
+
+// stopDuringInstall starts an installation, stops the agent while it runs or right after it failed, and returns the completion that the
+// next start of the agent gives, with the output.
+func stopDuringInstall(t *testing.T, id string, failed, restarted bool) (*agentv1.JobCompletion, string, *fakePatch) {
+	t.Helper()
+	fake := useFakePatch(t, patch.EngineApt)
+	restart := useFakeRestart(t, time.Now().Add(-time.Hour))
+	f := newFixture(t)
+	dir := t.TempDir()
+	if failed {
+		// Windows Update answers before the agent is stopped: LP-DW-05 on 2026-12-14.
+		stopGrace, shutdownGrace = time.Minute, time.Minute
+		fake.result = patch.InstallResult{ExitCode: 1, ShuttingDown: true}
+	} else {
+		fake.block = make(chan struct{})
+		t.Cleanup(func() { close(fake.block) })
+	}
+	m := f.patchManager(dir, fake, true)
+	m.Accept(f.sign(f.patchPayload(id, 3600, agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED)))
+	waitFor(t, "the installation", func() bool { return fake.calls.Load() == 1 && (!failed || fake.ended.Load() == 1) })
+	if failed {
+		waitFor(t, "the scan after the installation", func() bool { return fake.after.Load() == 1 })
+	}
+	m.Close()
+	if exists(filepath.Join(dir, id, completionFile)) {
+		t.Fatal("an installation that the stop interrupted is answered only after the next start")
+	}
+	if restarted {
+		restart.boot.Store(time.Now().Unix())
+	}
+	completion, messages := completionOf(t, f.patchManager(dir, fake, true), id, 5*time.Second)
+	if fake.calls.Load() != 1 {
+		t.Fatal("an interrupted installation is never run again")
+	}
+	return completion, outputOf(messages, id), fake
+}
+
+func TestAnInstallationThatAShutdownInterruptsSaysSoAfterTheStart(t *testing.T) {
+	for name, failed := range map[string]bool{"stopped first": false, "failed first": true} {
+		t.Run(name, func(t *testing.T) {
+			completion, output, _ := stopDuringInstall(t, "49999999-9999-9999-9999-999999999901", failed, true)
+			if completion.GetResult() != agentv1.JobResult_JOB_RESULT_INTERRUPTED ||
+				completion.GetInterruption() != agentv1.JobInterruption_JOB_INTERRUPTION_ENDPOINT_RESTARTED || completion.GetError() != errPatchEndpointRestarted {
+				t.Fatalf("got %v, %v: %s", completion.GetResult(), completion.GetInterruption(), completion.GetError())
+			}
+			sum := sha256.Sum256([]byte(output))
+			if output == "" || completion.GetStdout().GetSha256() != hex.EncodeToString(sum[:]) {
+				t.Fatalf("the output until the interruption is kept with its summary, got %q and %v", output, completion.GetStdout())
+			}
+		})
+	}
+}
+
+func TestAnInstallationThatOnlyTheAgentInterruptsDoesNotClaimARestart(t *testing.T) {
+	completion, _, _ := stopDuringInstall(t, "49999999-9999-9999-9999-999999999902", false, false)
+	if completion.GetResult() != agentv1.JobResult_JOB_RESULT_INTERRUPTED ||
+		completion.GetInterruption() != agentv1.JobInterruption_JOB_INTERRUPTION_AGENT_STOPPED || completion.GetError() != errPatchInterrupted {
+		t.Fatalf("got %v, %v: %s", completion.GetResult(), completion.GetInterruption(), completion.GetError())
+	}
+}
+
+func TestAPowerCutDuringAnInstallationIsARestart(t *testing.T) {
+	fake := useFakePatch(t, patch.EngineApt)
+	useFakeRestart(t, time.Now())
+	f := newFixture(t)
+	dir := t.TempDir()
+	id := "49999999-9999-9999-9999-999999999903"
+	writePatchJob(t, f, dir, id)
+	// Nothing but the start and the boot time reached the disk.
+	for file, at := range map[string]time.Time{startedFile: time.Now().Add(-time.Minute), bootFile: time.Now().Add(-time.Hour)} {
+		if err := os.WriteFile(filepath.Join(dir, id, file), []byte(at.UTC().Format(time.RFC3339Nano)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := f.patchManager(dir, fake, true)
+	completion, _ := completionOf(t, m, id, 5*time.Second)
+	if completion.GetInterruption() != agentv1.JobInterruption_JOB_INTERRUPTION_ENDPOINT_RESTARTED || fake.calls.Load() != 0 || fake.after.Load() != 0 {
+		t.Fatalf("got %v, %d installations, %d scans", completion.GetInterruption(), fake.calls.Load(), fake.after.Load())
+	}
+	// The server counts only a scan it receives after the interruption, so the scan waits for the acknowledgement, and runs once.
+	for range 2 {
+		m.Ack(&agentv1.JobAck{JobId: id, Kind: agentv1.JobAckKind_JOB_ACK_KIND_COMPLETION})
+	}
+	if fake.after.Load() != 1 {
+		t.Fatalf("%d scans after the acknowledgement", fake.after.Load())
+	}
+}
+
+func TestACancelledShutdownLeavesTheFailureOfTheInstallation(t *testing.T) {
+	fake := useFakePatch(t, patch.EngineApt)
+	useFakeRestart(t, time.Now().Add(-time.Hour))
+	fake.result = patch.InstallResult{ExitCode: 1, ShuttingDown: true}
+	f := newFixture(t)
+	id := "49999999-9999-9999-9999-999999999904"
+	m := f.patchManager(t.TempDir(), fake, true)
+	m.Accept(f.sign(f.patchPayload(id, 3600, agentv1.PatchRestart_PATCH_RESTART_NEVER)))
+	completion, _ := completionOf(t, m, id, 5*time.Second)
+	if completion.GetResult() != agentv1.JobResult_JOB_RESULT_EXITED || completion.GetExitCode() != 1 ||
+		completion.GetInterruption() != agentv1.JobInterruption_JOB_INTERRUPTION_UNSPECIFIED {
+		t.Fatalf("got %v, exit %d, %v", completion.GetResult(), completion.GetExitCode(), completion.GetInterruption())
 	}
 }
 

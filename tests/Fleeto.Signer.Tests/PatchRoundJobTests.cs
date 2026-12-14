@@ -303,4 +303,50 @@ public sealed class PatchRoundJobTests
         await RefusedAsync(osName: "Windows Server 2022 Standard");
         await RefusedAsync(classOverride: EndpointClass.Server);
     }
+
+    /// <summary>Ends the first job of a round as interrupted and writes the second one; a scan arrived <paramref name="scanMinutes"/> after that.</summary>
+    private async Task<Job> SecondAttemptAsync(Endpoint endpoint, PatchPolicy policy, int? scanMinutes)
+    {
+        var first = await SignAsync(await RoundAsync(endpoint, policy));
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await db.Jobs.Where(j => j.Id == first.Id).ExecuteUpdateAsync(s => s.SetProperty(j => j.State, JobState.Lost)
+            .SetProperty(j => j.Result, Core.Entities.JobResult.Interrupted).SetProperty(j => j.Interruption, Core.Entities.JobInterruption.EndpointRestarted)
+            .SetProperty(j => j.CompletedAt, _fixture.Now));
+        db.EndpointPatchStates.Add(new EndpointPatchState
+        {
+            EndpointId = endpoint.Id, ClientId = endpoint.ClientId, Engine = PatchEngine.Fleeto, UpdatedAt = _fixture.Now,
+            ProductLastSeenAt = scanMinutes is { } minutes ? _fixture.Now.AddMinutes(minutes) : null
+        });
+        var second = new Job
+        {
+            Id = Guid.NewGuid(), ClientId = first.ClientId, EndpointId = first.EndpointId, BatchId = first.BatchId, Type = JobType.PatchInstall,
+            ScriptName = first.ScriptName, CreatedAt = _fixture.Now, ValidUntil = first.ValidUntil, InitiatedByUserId = first.InitiatedByUserId,
+            InitiatedByName = first.InitiatedByName, PatchDeploymentId = first.PatchDeploymentId, PatchDeploymentTargetId = first.PatchDeploymentTargetId,
+            PatchAttempt = 2
+        };
+        db.Jobs.Add(second);
+        await db.SaveChangesAsync();
+        return second;
+    }
+
+    [Fact]
+    public async Task A_second_attempt_is_signed_only_after_a_scan_since_the_interruption_and_while_the_policy_is_on()
+    {
+        var (endpoint, policy) = await ScopeAsync();
+        var signed = await SignAsync(await SecondAttemptAsync(endpoint, policy, 1));
+        Assert.Equal(JobState.Queued, signed.State);
+        Assert.Equal(PatchInstallScope.AllMissing, JobPayload.Parser.ParseFrom(signed.Payload).PatchInstall.Scope);
+
+        foreach (var scan in new int?[] { null, -1 })
+        {
+            var (early, earlyPolicy) = await ScopeAsync();
+            Assert.Equal(JobHandler.RoundAttemptReason, (await SignAsync(await SecondAttemptAsync(early, earlyPolicy, scan))).RefusalReason);
+        }
+
+        var (off, offPolicy) = await ScopeAsync();
+        var second = await SecondAttemptAsync(off, offPolicy, 1);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await db.PatchPolicies.Where(p => p.Id == offPolicy.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.Enabled, false));
+        Assert.Equal(JobHandler.RoundPolicyReason, (await SignAsync(second)).RefusalReason);
+    }
 }

@@ -289,6 +289,8 @@ Patching by Fleeto:
   option; no third-party applications in 0.9.0.
 - On Windows an installation of everything missing searches again after installing and after its restart: at most 3 passes, never wider than the
   policy.
+- **A round that a restart of the endpoint interrupts** (2026-12-14) gets one second attempt: a new signed job after a later scan, within the
+  retry window; never for a feature update or a deployment by hand.
 - **A feature update** (a new version of Windows) never counts as missing and "all updates" never holds it: it is installed alone, on a
   workstation, by hand or by a round whose policy names the highest version allowed, with its own wait after the release (default 30 days),
   after the other updates of the round and at most 3 attempts in 90 days. A round never moves Windows 10 to 11 (by hand it can). Never on a
@@ -332,7 +334,7 @@ Action1 (0.4.0 and later):
 
 When working on:
 - patching by Fleeto, the engine or the choice of the instance: read `MD-Files/PATCHING.md` first (§2 engine, §4 and §19 scanning, §5
-  installing, §16 choice of the instance, §17 restart, §18 searching again and feature updates).
+  installing, §16 choice of the instance, §17 restart, §18 searching again and feature updates, §20 interrupted rounds).
 - Action1: read `MD-Files/ARCHITECTURE.md` §9 first.
 
 ## Install and update

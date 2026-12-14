@@ -179,7 +179,7 @@ public sealed partial class GatewayStore
 
         await using var command = _dataSource.CreateCommand("""
             UPDATE "Jobs" SET "State" = $3, "Result" = $4, "ExitCode" = $5, "Error" = $6, "CompletedAt" = $7, "StartedAt" = COALESCE("StartedAt", $7),
-                "ExitStatus" = $15,
+                "ExitStatus" = $15, "Interruption" = CASE WHEN "Type" = 'PatchInstall' THEN $17 END,
                 "OutputTruncated" = $8,
                 "StdoutChunks" = $9, "StdoutBytes" = $10, "StdoutSha256" = $11, "StderrChunks" = $12, "StderrBytes" = $13, "StderrSha256" = $14,
                 "RefusalReason" = CASE WHEN $3 = 'Refused' THEN $6 ELSE "RefusalReason" END,
@@ -200,6 +200,14 @@ public sealed partial class GatewayStore
         AddSummary(command, completion.Stderr);
         command.Parameters.Add(new NpgsqlParameter { Value = exitStatus?.ToString() ?? (object)DBNull.Value, NpgsqlDbType = NpgsqlDbType.Varchar });
         command.Parameters.Add(new NpgsqlParameter<bool> { TypedValue = watchdog });
+        // Why an installation of updates was interrupted: the word of the agent, which gives a round at most one more attempt (PATCHING.md section 20).
+        Core.Entities.JobInterruption? interruption = (completion.Result, completion.Interruption) switch
+        {
+            (JobResult.Interrupted, Fleeto.Protocol.Agent.V1.JobInterruption.AgentStopped) => Core.Entities.JobInterruption.AgentStopped,
+            (JobResult.Interrupted, Fleeto.Protocol.Agent.V1.JobInterruption.EndpointRestarted) => Core.Entities.JobInterruption.EndpointRestarted,
+            _ => null
+        };
+        command.Parameters.Add(new NpgsqlParameter { Value = interruption?.ToString() ?? (object)DBNull.Value, NpgsqlDbType = NpgsqlDbType.Varchar });
         if (await command.ExecuteNonQueryAsync(cancellationToken) == 0)
         {
             return JobUpdate.None;

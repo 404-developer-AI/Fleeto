@@ -4242,6 +4242,10 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<Guid>("InitiatedByUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Interruption")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<string>("Language")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -4257,6 +4261,11 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.Property<bool>("OutputTruncated")
                         .HasColumnType("boolean");
+
+                    b.Property<int>("PatchAttempt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
 
                     b.Property<Guid?>("PatchDeploymentId")
                         .HasColumnType("uuid");
@@ -4384,10 +4393,6 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasIndex("PatchDeploymentId")
                         .HasFilter("\"PatchDeploymentId\" IS NOT NULL");
 
-                    b.HasIndex("PatchDeploymentTargetId")
-                        .IsUnique()
-                        .HasFilter("\"PatchDeploymentTargetId\" IS NOT NULL");
-
                     b.HasIndex("ScriptId");
 
                     b.HasIndex("ScriptVersionId");
@@ -4407,6 +4412,10 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasIndex("EndpointId", "CreatedAt")
                         .IsDescending(false, true);
 
+                    b.HasIndex("PatchDeploymentTargetId", "PatchAttempt")
+                        .IsUnique()
+                        .HasFilter("\"PatchDeploymentTargetId\" IS NOT NULL");
+
                     b.HasIndex("State", "EndpointId")
                         .HasFilter("\"State\" IN ('PendingSignature', 'Queued', 'Running')");
 
@@ -4421,6 +4430,8 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("Jobs", t =>
                         {
                             t.HasCheckConstraint("CK_Jobs_ExitStatus", "\"ExitStatus\" IS NULL OR (\"CompletedAt\" IS NOT NULL AND \"Result\" = 'Exited')");
+
+                            t.HasCheckConstraint("CK_Jobs_PatchAttempt", "\"PatchAttempt\" = 1 OR (\"PatchAttempt\" = 2 AND \"Type\" = 'PatchInstall')");
 
                             t.HasCheckConstraint("CK_Jobs_Signed", "\"State\" IN ('PendingSignature', 'Refused', 'Cancelled', 'Expired') OR \"Signature\" IS NOT NULL");
 
@@ -5182,6 +5193,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<DateTime?>("InterruptedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid?>("JobId")
                         .HasColumnType("uuid");
 
@@ -5219,6 +5233,9 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.HasIndex("DueAt")
                         .HasFilter("\"DueAt\" IS NOT NULL AND \"JobId\" IS NULL AND \"State\" = 'Pending'");
+
+                    b.HasIndex("InterruptedAt")
+                        .HasFilter("\"InterruptedAt\" IS NOT NULL AND \"State\" = 'Pending'");
 
                     b.HasIndex("JobId")
                         .HasFilter("\"JobId\" IS NOT NULL");

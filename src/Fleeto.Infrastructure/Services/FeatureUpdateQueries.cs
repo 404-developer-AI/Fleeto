@@ -30,7 +30,8 @@ public static class FeatureUpdateQueries
         return [.. await (from t in db.PatchDeploymentTargets
                           join d in db.PatchDeployments on t.DeploymentId equals d.Id
                           where endpointIds.Contains(t.EndpointId) && d.FeatureUpdate && d.RequestedAt >= since && t.JobId != null &&
-                                (t.State == PatchDeploymentTargetState.Succeeded || t.State == PatchDeploymentTargetState.Failed)
+                                (t.State == PatchDeploymentTargetState.Succeeded || t.State == PatchDeploymentTargetState.Failed ||
+                                 t.InterruptedAt != null)
                           group t by t.EndpointId into g
                           where g.Count() >= FeatureUpdateRules.MaxAttempts
                           select g.Key)

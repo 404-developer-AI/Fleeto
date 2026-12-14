@@ -484,6 +484,7 @@ const (
 	hrBadGateway            = 0x80244021 // WU_E_PT_HTTP_STATUS_BAD_GATEWAY (502)
 	hrServiceUnavailable    = 0x80244022 // WU_E_PT_HTTP_STATUS_SERVICE_UNAVAIL (503)
 	hrSoapFault             = 0x80244007 // WU_E_PT_SOAPCLIENT_SOAPFAULT
+	hrShutdownInProgress    = 0x8007045B // ERROR_SHUTDOWN_IN_PROGRESS
 	hrInetTimeout           = 0x80072EE2 // ERROR_INTERNET_TIMEOUT
 	hrInetNameNotResolved   = 0x80072EE7 // ERROR_INTERNET_NAME_NOT_RESOLVED
 	hrInetCannotConnect     = 0x80072EFD // ERROR_INTERNET_CANNOT_CONNECT

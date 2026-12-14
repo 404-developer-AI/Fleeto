@@ -1081,6 +1081,17 @@ message JobCompletion {
   JobStreamSummary stderr = 6;
   bool output_truncated = 7;
   google.protobuf.Timestamp finished_at = 8;
+  // Only for an installation of updates with JOB_RESULT_INTERRUPTED (0.9.0): why the agent stopped. An older agent leaves it unspecified.
+  JobInterruption interruption = 9;
+}
+
+// What interrupted an installation of updates, decided by the agent after it started again.
+enum JobInterruption {
+  JOB_INTERRUPTION_UNSPECIFIED = 0;
+  // Only the agent stopped, or the boot time is unknown: the package manager may have worked on.
+  JOB_INTERRUPTION_AGENT_STOPPED = 1;
+  // The endpoint started again after the installation began, so nothing of it runs any more.
+  JOB_INTERRUPTION_ENDPOINT_RESTARTED = 2;
 }
 
 enum JobAckKind {

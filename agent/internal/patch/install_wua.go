@@ -119,9 +119,10 @@ func installWUAPasses(ctx context.Context, sess wuaInstallSession, reg registryR
 		total.RestartRequired = result.RestartRequired
 		total.ExitCode = max(total.ExitCode, result.ExitCode)
 		total.Error = firstNonEmpty(total.Error, result.Error)
+		total.ShuttingDown = result.ShuttingDown
 		total.Progress.Passes++
 		total.Progress.Tried = append(total.Progress.Tried, result.Progress.Tried...)
-		if result.Installed == 0 || result.RestartRequired || !SearchesAgain(job, total.Progress) || ctx.Err() != nil ||
+		if result.Installed == 0 || result.RestartRequired || result.ShuttingDown || !SearchesAgain(job, total.Progress) || ctx.Err() != nil ||
 			(!opts.Deadline.IsZero() && !time.Now().Before(opts.Deadline)) {
 			return total
 		}
@@ -286,6 +287,7 @@ func installTargets(ctx context.Context, sess wuaInstallSession, reg registryRea
 	install, err := sess.Install()
 	installed := map[string]bool{}
 	var toolError string
+	shuttingDown := errorCode(err) == hrShutdownInProgress || install.HResult == hrShutdownInProgress
 	if err != nil {
 		toolError = "The installation failed: " + err.Error()
 		out.say("%s", toolError)
@@ -301,6 +303,7 @@ func installTargets(ctx context.Context, sess wuaInstallSession, reg registryRea
 				installed[id] = true
 				out.say("Installed %s — %s", describe(t), resultName(r.ResultCode))
 			} else {
+				shuttingDown = shuttingDown || r.HResult == hrShutdownInProgress
 				out.say("Not installed %s — %s (0x%08X)", describe(t), resultName(r.ResultCode), r.HResult)
 			}
 		}
@@ -308,7 +311,9 @@ func installTargets(ctx context.Context, sess wuaInstallSession, reg registryRea
 	}
 	restart := install.RebootRequired || restartPending(sess, reg)
 	out.report(all, installed, sel.Outcomes)
-	return finish(all, installed, toolError, restart)
+	result := finish(all, installed, toolError, restart)
+	result.ShuttingDown = shuttingDown && result.ExitCode != 0
+	return result
 }
 
 // validWindowsTargets keeps the targets with an update identity of the scan's form.

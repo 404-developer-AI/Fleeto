@@ -60,6 +60,7 @@ public sealed class PatchRoundService : WorkerLoop
     {
         await StartRoundsAsync(cancellationToken);
         var started = await StartJobsAsync(cancellationToken);
+        await StartSecondAttemptsAsync(cancellationToken);
         var now = Time.GetUtcNow().UtcDateTime;
         if (now - _trackedAt >= ScheduleTrackInterval)
         {
@@ -378,44 +379,7 @@ public sealed class PatchRoundService : WorkerLoop
                 continue;
             }
 
-            var job = new Job
-            {
-                Id = Guid.NewGuid(),
-                ClientId = target.ClientId,
-                EndpointId = target.EndpointId,
-                BatchId = item.BatchId,
-                Type = JobType.PatchInstall,
-                ScriptName = PatchRules.InstallJobName,
-                TimeoutSeconds = item.FeatureUpdate ? FeatureUpdateRules.TimeoutSeconds(policy) : PatchRounds.TimeoutSeconds(policy),
-                MaxOutputBytes = PatchRules.InstallMaxOutputBytes,
-                RunAs = JobRunAs.Service,
-                CreatedAt = now,
-                ValidUntil = validUntil,
-                InitiatedByUserId = PatchRounds.AutomaticInitiator,
-                InitiatedByName = item.RequestedByName,
-                PatchDeploymentId = target.DeploymentId,
-                PatchDeploymentTargetId = target.Id
-            };
-
-            // The job first: the database lets the workers ask for a signature only for a job of theirs that already exists.
-            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-            db.Jobs.Add(job);
-            await db.SaveChangesAsync(cancellationToken);
-            target.JobId = job.Id;
-            target.UpdatedAt = now;
-            db.SigningRequests.Add(new SigningRequest
-            {
-                Id = Guid.NewGuid(), ClientId = job.ClientId, Kind = SigningRequestKind.Job, SubjectId = job.Id, Payload = [],
-                RequestedBy = "workers:patch-rounds", CreatedAt = now
-            });
-            db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.JobCreated, "Job", job.Id.ToString(), job.ClientId,
-                AuditActorType.System, "fleeto-workers", "fleeto-workers", new
-                {
-                    target.EndpointId, target.Hostname, Type = JobType.PatchInstall.ToString(), job.ScriptName, PatchPolicyId = policy.Id,
-                    DeploymentId = target.DeploymentId, item.FeatureUpdate, job.ValidUntil
-                }), now));
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await WriteJobAsync(db, target, policy, item.BatchId, item.RequestedByName, item.FeatureUpdate, validUntil, 1, now, cancellationToken);
         }
 
         foreach (var id in deployments)
@@ -424,6 +388,130 @@ public sealed class PatchRoundService : WorkerLoop
         }
 
         return due.Count;
+    }
+
+    /// <summary>Writes the installation job of an endpoint of a round with its signing request, and makes it the job of the target.</summary>
+    private static async Task WriteJobAsync(FleetoDbContext db, PatchDeploymentTarget target, PatchPolicy policy, Guid batchId, string requestedByName,
+        bool featureUpdate, DateTime validUntil, int attempt, DateTime now, CancellationToken cancellationToken)
+    {
+        var job = new Job
+        {
+            Id = Guid.NewGuid(),
+            ClientId = target.ClientId,
+            EndpointId = target.EndpointId,
+            BatchId = batchId,
+            Type = JobType.PatchInstall,
+            ScriptName = PatchRules.InstallJobName,
+            TimeoutSeconds = featureUpdate ? FeatureUpdateRules.TimeoutSeconds(policy) : PatchRounds.TimeoutSeconds(policy),
+            MaxOutputBytes = PatchRules.InstallMaxOutputBytes,
+            RunAs = JobRunAs.Service,
+            CreatedAt = now,
+            ValidUntil = validUntil,
+            InitiatedByUserId = PatchRounds.AutomaticInitiator,
+            InitiatedByName = requestedByName,
+            PatchDeploymentId = target.DeploymentId,
+            PatchDeploymentTargetId = target.Id,
+            PatchAttempt = attempt
+        };
+
+        // The job first: the database lets the workers ask for a signature only for a job of theirs that already exists.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        db.Jobs.Add(job);
+        await db.SaveChangesAsync(cancellationToken);
+        target.JobId = job.Id;
+        target.UpdatedAt = now;
+        db.SigningRequests.Add(new SigningRequest
+        {
+            Id = Guid.NewGuid(), ClientId = job.ClientId, Kind = SigningRequestKind.Job, SubjectId = job.Id, Payload = [],
+            RequestedBy = "workers:patch-rounds", CreatedAt = now
+        });
+        db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.JobCreated, "Job", job.Id.ToString(), job.ClientId,
+            AuditActorType.System, "fleeto-workers", "fleeto-workers", new
+            {
+                target.EndpointId, target.Hostname, Type = JobType.PatchInstall.ToString(), job.ScriptName, PatchPolicyId = policy.Id,
+                DeploymentId = target.DeploymentId, FeatureUpdate = featureUpdate, Attempt = attempt, job.ValidUntil
+            }), now));
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Tries a round once more on the endpoints that shut down during its installation (<c>PATCHING.md</c> §20): a new job, after a scan that
+    /// was received after the interruption and within the retry window. fleeto-signer judges the same again. Returns the number decided.
+    /// </summary>
+    public async Task<int> StartSecondAttemptsAsync(CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        var now = Time.GetUtcNow().UtcDateTime;
+        var waiting = await (from t in db.PatchDeploymentTargets
+                             join d in db.PatchDeployments on t.DeploymentId equals d.Id
+                             join e in db.Endpoints on t.EndpointId equals e.Id
+                             join j in db.Jobs on t.JobId equals j.Id
+                             where t.State == PatchDeploymentTargetState.Pending && t.InterruptedAt != null && j.PatchAttempt == 1 &&
+                                   d.Engine == PatchEngine.Fleeto && d.RoundAt != null && !d.FeatureUpdate
+                             orderby t.InterruptedAt
+                             select new
+                             {
+                                 Target = t, d.PatchPolicyId, d.RoundAt, d.BatchId, d.RequestedByName, e.OsPlatform,
+                                 ScannedAt = db.EndpointPatchStates.Where(s => s.EndpointId == t.EndpointId && s.Engine == PatchEngine.Fleeto)
+                                     .Select(s => s.ProductLastSeenAt).FirstOrDefault()
+                             })
+            .ToListAsync(cancellationToken);
+        if (waiting.Count == 0)
+        {
+            return 0;
+        }
+
+        var policyIds = waiting.Select(d => d.PatchPolicyId).Distinct().ToList();
+        var policies = await db.PatchPolicies.AsNoTracking().Where(p => policyIds.Contains(p.Id)).ToDictionaryAsync(p => p.Id, cancellationToken);
+        var changed = new HashSet<Guid>();
+        var decided = 0;
+        foreach (var item in waiting)
+        {
+            var target = item.Target;
+            var policy = item.PatchPolicyId is { } policyId ? policies.GetValueOrDefault(policyId) : null;
+            if (policy is not { Enabled: true, Engine: PatchEngine.Fleeto } || (policy.ClientId is { } owner && owner != target.ClientId))
+            {
+                Answer(target, PolicyGoneMessage, now);
+            }
+            else
+            {
+                var scanned = item.ScannedAt > target.InterruptedAt;
+                var missing = scanned
+                    ? await db.EndpointMissingUpdates.AsNoTracking().Where(u => u.EndpointId == target.EndpointId).ToListAsync(cancellationToken)
+                    : [];
+                var validUntil = PatchRounds.ValidUntil(policy, DateTime.SpecifyKind(item.RoundAt!.Value, DateTimeKind.Utc));
+                switch (PatchRounds.JudgeSecondAttempt(target.InterruptedAt!.Value, item.ScannedAt,
+                    missing.Any(u => PatchRounds.Allows(policy, u, item.OsPlatform, now)), validUntil, now))
+                {
+                    case PatchRounds.SecondAttempt.Wait:
+                        continue;
+                    case PatchRounds.SecondAttempt.Expired:
+                        Answer(target, PatchRounds.InterruptedExpiredMessage, now);
+                        break;
+                    case PatchRounds.SecondAttempt.NothingLeft:
+                        target.State = PatchDeploymentTargetState.Succeeded;
+                        target.Message = PatchRounds.InterruptedNothingLeftMessage;
+                        target.UpdatedAt = now;
+                        break;
+                    default:
+                        target.Message = PatchRounds.SecondAttemptMessage;
+                        await WriteJobAsync(db, target, policy, item.BatchId, item.RequestedByName, false, validUntil, PatchRounds.MaxAttempts, now, cancellationToken);
+                        break;
+                }
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            changed.Add(target.DeploymentId);
+            decided++;
+        }
+
+        foreach (var id in changed)
+        {
+            await _bus.PublishAsync(NotificationChannels.PatchDeployments, id.ToString(), cancellationToken);
+        }
+
+        return decided;
     }
 
     /// <summary>

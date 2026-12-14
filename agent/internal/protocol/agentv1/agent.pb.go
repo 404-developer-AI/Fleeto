@@ -914,6 +914,58 @@ func (JobResult) EnumDescriptor() ([]byte, []int) {
 	return file_agent_proto_rawDescGZIP(), []int{13}
 }
 
+// What interrupted an installation of updates, decided by the agent after it started again.
+type JobInterruption int32
+
+const (
+	JobInterruption_JOB_INTERRUPTION_UNSPECIFIED JobInterruption = 0
+	// Only the agent stopped, or the boot time is unknown: the package manager may have worked on.
+	JobInterruption_JOB_INTERRUPTION_AGENT_STOPPED JobInterruption = 1
+	// The endpoint started again after the installation began, so nothing of it runs any more.
+	JobInterruption_JOB_INTERRUPTION_ENDPOINT_RESTARTED JobInterruption = 2
+)
+
+// Enum value maps for JobInterruption.
+var (
+	JobInterruption_name = map[int32]string{
+		0: "JOB_INTERRUPTION_UNSPECIFIED",
+		1: "JOB_INTERRUPTION_AGENT_STOPPED",
+		2: "JOB_INTERRUPTION_ENDPOINT_RESTARTED",
+	}
+	JobInterruption_value = map[string]int32{
+		"JOB_INTERRUPTION_UNSPECIFIED":        0,
+		"JOB_INTERRUPTION_AGENT_STOPPED":      1,
+		"JOB_INTERRUPTION_ENDPOINT_RESTARTED": 2,
+	}
+)
+
+func (x JobInterruption) Enum() *JobInterruption {
+	p := new(JobInterruption)
+	*p = x
+	return p
+}
+
+func (x JobInterruption) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (JobInterruption) Descriptor() protoreflect.EnumDescriptor {
+	return file_agent_proto_enumTypes[14].Descriptor()
+}
+
+func (JobInterruption) Type() protoreflect.EnumType {
+	return &file_agent_proto_enumTypes[14]
+}
+
+func (x JobInterruption) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use JobInterruption.Descriptor instead.
+func (JobInterruption) EnumDescriptor() ([]byte, []int) {
+	return file_agent_proto_rawDescGZIP(), []int{14}
+}
+
 type JobAckKind int32
 
 const (
@@ -950,11 +1002,11 @@ func (x JobAckKind) String() string {
 }
 
 func (JobAckKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_agent_proto_enumTypes[14].Descriptor()
+	return file_agent_proto_enumTypes[15].Descriptor()
 }
 
 func (JobAckKind) Type() protoreflect.EnumType {
-	return &file_agent_proto_enumTypes[14]
+	return &file_agent_proto_enumTypes[15]
 }
 
 func (x JobAckKind) Number() protoreflect.EnumNumber {
@@ -963,7 +1015,7 @@ func (x JobAckKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use JobAckKind.Descriptor instead.
 func (JobAckKind) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{14}
+	return file_agent_proto_rawDescGZIP(), []int{15}
 }
 
 type UpdateState int32
@@ -1014,11 +1066,11 @@ func (x UpdateState) String() string {
 }
 
 func (UpdateState) Descriptor() protoreflect.EnumDescriptor {
-	return file_agent_proto_enumTypes[15].Descriptor()
+	return file_agent_proto_enumTypes[16].Descriptor()
 }
 
 func (UpdateState) Type() protoreflect.EnumType {
-	return &file_agent_proto_enumTypes[15]
+	return &file_agent_proto_enumTypes[16]
 }
 
 func (x UpdateState) Number() protoreflect.EnumNumber {
@@ -1027,7 +1079,7 @@ func (x UpdateState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpdateState.Descriptor instead.
 func (UpdateState) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{15}
+	return file_agent_proto_rawDescGZIP(), []int{16}
 }
 
 // Why an installer holds back an offered newer release (0.2.2).
@@ -1078,11 +1130,11 @@ func (x UpdateWaitReason) String() string {
 }
 
 func (UpdateWaitReason) Descriptor() protoreflect.EnumDescriptor {
-	return file_agent_proto_enumTypes[16].Descriptor()
+	return file_agent_proto_enumTypes[17].Descriptor()
 }
 
 func (UpdateWaitReason) Type() protoreflect.EnumType {
-	return &file_agent_proto_enumTypes[16]
+	return &file_agent_proto_enumTypes[17]
 }
 
 func (x UpdateWaitReason) Number() protoreflect.EnumNumber {
@@ -1091,7 +1143,7 @@ func (x UpdateWaitReason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpdateWaitReason.Descriptor instead.
 func (UpdateWaitReason) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{16}
+	return file_agent_proto_rawDescGZIP(), []int{17}
 }
 
 type RemoteSessionKind int32
@@ -1137,11 +1189,11 @@ func (x RemoteSessionKind) String() string {
 }
 
 func (RemoteSessionKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_agent_proto_enumTypes[17].Descriptor()
+	return file_agent_proto_enumTypes[18].Descriptor()
 }
 
 func (RemoteSessionKind) Type() protoreflect.EnumType {
-	return &file_agent_proto_enumTypes[17]
+	return &file_agent_proto_enumTypes[18]
 }
 
 func (x RemoteSessionKind) Number() protoreflect.EnumNumber {
@@ -1150,7 +1202,7 @@ func (x RemoteSessionKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use RemoteSessionKind.Descriptor instead.
 func (RemoteSessionKind) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{17}
+	return file_agent_proto_rawDescGZIP(), []int{18}
 }
 
 type DisconnectCode int32
@@ -1200,11 +1252,11 @@ func (x DisconnectCode) String() string {
 }
 
 func (DisconnectCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_agent_proto_enumTypes[18].Descriptor()
+	return file_agent_proto_enumTypes[19].Descriptor()
 }
 
 func (DisconnectCode) Type() protoreflect.EnumType {
-	return &file_agent_proto_enumTypes[18]
+	return &file_agent_proto_enumTypes[19]
 }
 
 func (x DisconnectCode) Number() protoreflect.EnumNumber {
@@ -1213,7 +1265,7 @@ func (x DisconnectCode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use DisconnectCode.Descriptor instead.
 func (DisconnectCode) EnumDescriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{18}
+	return file_agent_proto_rawDescGZIP(), []int{19}
 }
 
 type EnrollRequest struct {
@@ -6360,8 +6412,10 @@ type JobCompletion struct {
 	Stderr          *JobStreamSummary      `protobuf:"bytes,6,opt,name=stderr,proto3" json:"stderr,omitempty"`
 	OutputTruncated bool                   `protobuf:"varint,7,opt,name=output_truncated,json=outputTruncated,proto3" json:"output_truncated,omitempty"`
 	FinishedAt      *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Only for an installation of updates with JOB_RESULT_INTERRUPTED (0.9.0): why the agent stopped. An older agent leaves it unspecified.
+	Interruption  JobInterruption `protobuf:"varint,9,opt,name=interruption,proto3,enum=fleeto.agent.v1.JobInterruption" json:"interruption,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *JobCompletion) Reset() {
@@ -6448,6 +6502,13 @@ func (x *JobCompletion) GetFinishedAt() *timestamppb.Timestamp {
 		return x.FinishedAt
 	}
 	return nil
+}
+
+func (x *JobCompletion) GetInterruption() JobInterruption {
+	if x != nil {
+		return x.Interruption
+	}
+	return JobInterruption_JOB_INTERRUPTION_UNSPECIFIED
 }
 
 // Sent only after the message is committed to PostgreSQL (or is known to be stored already).
@@ -8052,7 +8113,7 @@ const file_agent_proto_rawDesc = "" +
 	"\x10JobStreamSummary\x12\x16\n" +
 	"\x06chunks\x18\x01 \x01(\x04R\x06chunks\x12\x14\n" +
 	"\x05bytes\x18\x02 \x01(\x04R\x05bytes\x12\x16\n" +
-	"\x06sha256\x18\x03 \x01(\tR\x06sha256\"\xeb\x02\n" +
+	"\x06sha256\x18\x03 \x01(\tR\x06sha256\"\xb1\x03\n" +
 	"\rJobCompletion\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x122\n" +
 	"\x06result\x18\x02 \x01(\x0e2\x1a.fleeto.agent.v1.JobResultR\x06result\x12\x1b\n" +
@@ -8062,7 +8123,8 @@ const file_agent_proto_rawDesc = "" +
 	"\x06stderr\x18\x06 \x01(\v2!.fleeto.agent.v1.JobStreamSummaryR\x06stderr\x12)\n" +
 	"\x10output_truncated\x18\a \x01(\bR\x0foutputTruncated\x12;\n" +
 	"\vfinished_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"finishedAt\"\xa0\x01\n" +
+	"finishedAt\x12D\n" +
+	"\finterruption\x18\t \x01(\x0e2 .fleeto.agent.v1.JobInterruptionR\finterruption\"\xa0\x01\n" +
 	"\x06JobAck\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12/\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1b.fleeto.agent.v1.JobAckKindR\x04kind\x122\n" +
@@ -8244,7 +8306,11 @@ const file_agent_proto_rawDesc = "" +
 	"\x14JOB_RESULT_TIMED_OUT\x10\x02\x12\x16\n" +
 	"\x12JOB_RESULT_REFUSED\x10\x03\x12\x1e\n" +
 	"\x1aJOB_RESULT_FAILED_TO_START\x10\x04\x12\x1a\n" +
-	"\x16JOB_RESULT_INTERRUPTED\x10\x05*z\n" +
+	"\x16JOB_RESULT_INTERRUPTED\x10\x05*\x80\x01\n" +
+	"\x0fJobInterruption\x12 \n" +
+	"\x1cJOB_INTERRUPTION_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eJOB_INTERRUPTION_AGENT_STOPPED\x10\x01\x12'\n" +
+	"#JOB_INTERRUPTION_ENDPOINT_RESTARTED\x10\x02*z\n" +
 	"\n" +
 	"JobAckKind\x12\x1c\n" +
 	"\x18JOB_ACK_KIND_UNSPECIFIED\x10\x00\x12\x18\n" +
@@ -8292,7 +8358,7 @@ func file_agent_proto_rawDescGZIP() []byte {
 	return file_agent_proto_rawDescData
 }
 
-var file_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 19)
+var file_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 20)
 var file_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 74)
 var file_agent_proto_goTypes = []any{
 	(Component)(0),                      // 0: fleeto.agent.v1.Component
@@ -8309,201 +8375,203 @@ var file_agent_proto_goTypes = []any{
 	(ScriptLanguage)(0),                 // 11: fleeto.agent.v1.ScriptLanguage
 	(JobStream)(0),                      // 12: fleeto.agent.v1.JobStream
 	(JobResult)(0),                      // 13: fleeto.agent.v1.JobResult
-	(JobAckKind)(0),                     // 14: fleeto.agent.v1.JobAckKind
-	(UpdateState)(0),                    // 15: fleeto.agent.v1.UpdateState
-	(UpdateWaitReason)(0),               // 16: fleeto.agent.v1.UpdateWaitReason
-	(RemoteSessionKind)(0),              // 17: fleeto.agent.v1.RemoteSessionKind
-	(DisconnectCode)(0),                 // 18: fleeto.agent.v1.DisconnectCode
-	(*EnrollRequest)(nil),               // 19: fleeto.agent.v1.EnrollRequest
-	(*EnrollResponse)(nil),              // 20: fleeto.agent.v1.EnrollResponse
-	(*RecoverRequest)(nil),              // 21: fleeto.agent.v1.RecoverRequest
-	(*RecoverResponse)(nil),             // 22: fleeto.agent.v1.RecoverResponse
-	(*OsInfo)(nil),                      // 23: fleeto.agent.v1.OsInfo
-	(*AgentMessage)(nil),                // 24: fleeto.agent.v1.AgentMessage
-	(*ServerMessage)(nil),               // 25: fleeto.agent.v1.ServerMessage
-	(*Hello)(nil),                       // 26: fleeto.agent.v1.Hello
-	(*HelloAck)(nil),                    // 27: fleeto.agent.v1.HelloAck
-	(*Heartbeat)(nil),                   // 28: fleeto.agent.v1.Heartbeat
-	(*SignedInUsers)(nil),               // 29: fleeto.agent.v1.SignedInUsers
-	(*SignedInUser)(nil),                // 30: fleeto.agent.v1.SignedInUser
-	(*UserSession)(nil),                 // 31: fleeto.agent.v1.UserSession
-	(*PeerStatus)(nil),                  // 32: fleeto.agent.v1.PeerStatus
-	(*Ping)(nil),                        // 33: fleeto.agent.v1.Ping
-	(*Pong)(nil),                        // 34: fleeto.agent.v1.Pong
-	(*InventoryRequest)(nil),            // 35: fleeto.agent.v1.InventoryRequest
-	(*RunChecksNow)(nil),                // 36: fleeto.agent.v1.RunChecksNow
-	(*InventoryReport)(nil),             // 37: fleeto.agent.v1.InventoryReport
-	(*Inventory)(nil),                   // 38: fleeto.agent.v1.Inventory
-	(*PackageInfo)(nil),                 // 39: fleeto.agent.v1.PackageInfo
-	(*ServiceItem)(nil),                 // 40: fleeto.agent.v1.ServiceItem
-	(*Disk)(nil),                        // 41: fleeto.agent.v1.Disk
-	(*NetworkInterface)(nil),            // 42: fleeto.agent.v1.NetworkInterface
-	(*SoftwareItem)(nil),                // 43: fleeto.agent.v1.SoftwareItem
-	(*CheckResultBatch)(nil),            // 44: fleeto.agent.v1.CheckResultBatch
-	(*CheckResult)(nil),                 // 45: fleeto.agent.v1.CheckResult
-	(*ScriptOutput)(nil),                // 46: fleeto.agent.v1.ScriptOutput
-	(*ProcessSample)(nil),               // 47: fleeto.agent.v1.ProcessSample
-	(*BatchAck)(nil),                    // 48: fleeto.agent.v1.BatchAck
-	(*RenewCertificateRequest)(nil),     // 49: fleeto.agent.v1.RenewCertificateRequest
-	(*RenewCertificateResponse)(nil),    // 50: fleeto.agent.v1.RenewCertificateResponse
-	(*StorageScanRequest)(nil),          // 51: fleeto.agent.v1.StorageScanRequest
-	(*StorageScanReport)(nil),           // 52: fleeto.agent.v1.StorageScanReport
-	(*StorageFolder)(nil),               // 53: fleeto.agent.v1.StorageFolder
-	(*StorageFile)(nil),                 // 54: fleeto.agent.v1.StorageFile
-	(*StorageScanAck)(nil),              // 55: fleeto.agent.v1.StorageScanAck
-	(*PatchScanRequest)(nil),            // 56: fleeto.agent.v1.PatchScanRequest
-	(*PatchScanStatus)(nil),             // 57: fleeto.agent.v1.PatchScanStatus
-	(*PatchScanReport)(nil),             // 58: fleeto.agent.v1.PatchScanReport
-	(*PatchUpdate)(nil),                 // 59: fleeto.agent.v1.PatchUpdate
-	(*PatchScanAck)(nil),                // 60: fleeto.agent.v1.PatchScanAck
-	(*SignedConfig)(nil),                // 61: fleeto.agent.v1.SignedConfig
-	(*AgentConfig)(nil),                 // 62: fleeto.agent.v1.AgentConfig
-	(*CheckSpec)(nil),                   // 63: fleeto.agent.v1.CheckSpec
-	(*ConfigApplied)(nil),               // 64: fleeto.agent.v1.ConfigApplied
-	(*SignedJob)(nil),                   // 65: fleeto.agent.v1.SignedJob
-	(*JobPayload)(nil),                  // 66: fleeto.agent.v1.JobPayload
-	(*RecoverJob)(nil),                  // 67: fleeto.agent.v1.RecoverJob
-	(*RestartJob)(nil),                  // 68: fleeto.agent.v1.RestartJob
-	(*PatchInstallJob)(nil),             // 69: fleeto.agent.v1.PatchInstallJob
-	(*PatchInstallUpdate)(nil),          // 70: fleeto.agent.v1.PatchInstallUpdate
-	(*PatchInstallFilter)(nil),          // 71: fleeto.agent.v1.PatchInstallFilter
-	(*ScriptJob)(nil),                   // 72: fleeto.agent.v1.ScriptJob
-	(*JobStarted)(nil),                  // 73: fleeto.agent.v1.JobStarted
-	(*JobOutput)(nil),                   // 74: fleeto.agent.v1.JobOutput
-	(*JobStreamSummary)(nil),            // 75: fleeto.agent.v1.JobStreamSummary
-	(*JobCompletion)(nil),               // 76: fleeto.agent.v1.JobCompletion
-	(*JobAck)(nil),                      // 77: fleeto.agent.v1.JobAck
-	(*WatchdogCertificateRequest)(nil),  // 78: fleeto.agent.v1.WatchdogCertificateRequest
-	(*WatchdogCertificateResponse)(nil), // 79: fleeto.agent.v1.WatchdogCertificateResponse
-	(*UpdateOffer)(nil),                 // 80: fleeto.agent.v1.UpdateOffer
-	(*UpdateStatus)(nil),                // 81: fleeto.agent.v1.UpdateStatus
-	(*SignedRemoteSession)(nil),         // 82: fleeto.agent.v1.SignedRemoteSession
-	(*RemoteSessionToken)(nil),          // 83: fleeto.agent.v1.RemoteSessionToken
-	(*RemoteSessionOffer)(nil),          // 84: fleeto.agent.v1.RemoteSessionOffer
-	(*RemoteSessionRefused)(nil),        // 85: fleeto.agent.v1.RemoteSessionRefused
-	(*RemoteSessionActionReport)(nil),   // 86: fleeto.agent.v1.RemoteSessionActionReport
-	(*RelayEndpointHello)(nil),          // 87: fleeto.agent.v1.RelayEndpointHello
-	(*SignedUninstall)(nil),             // 88: fleeto.agent.v1.SignedUninstall
-	(*UninstallCommand)(nil),            // 89: fleeto.agent.v1.UninstallCommand
-	(*UninstallAccepted)(nil),           // 90: fleeto.agent.v1.UninstallAccepted
-	(*Disconnect)(nil),                  // 91: fleeto.agent.v1.Disconnect
-	nil,                                 // 92: fleeto.agent.v1.CheckSpec.ParametersEntry
-	(*timestamppb.Timestamp)(nil),       // 93: google.protobuf.Timestamp
+	(JobInterruption)(0),                // 14: fleeto.agent.v1.JobInterruption
+	(JobAckKind)(0),                     // 15: fleeto.agent.v1.JobAckKind
+	(UpdateState)(0),                    // 16: fleeto.agent.v1.UpdateState
+	(UpdateWaitReason)(0),               // 17: fleeto.agent.v1.UpdateWaitReason
+	(RemoteSessionKind)(0),              // 18: fleeto.agent.v1.RemoteSessionKind
+	(DisconnectCode)(0),                 // 19: fleeto.agent.v1.DisconnectCode
+	(*EnrollRequest)(nil),               // 20: fleeto.agent.v1.EnrollRequest
+	(*EnrollResponse)(nil),              // 21: fleeto.agent.v1.EnrollResponse
+	(*RecoverRequest)(nil),              // 22: fleeto.agent.v1.RecoverRequest
+	(*RecoverResponse)(nil),             // 23: fleeto.agent.v1.RecoverResponse
+	(*OsInfo)(nil),                      // 24: fleeto.agent.v1.OsInfo
+	(*AgentMessage)(nil),                // 25: fleeto.agent.v1.AgentMessage
+	(*ServerMessage)(nil),               // 26: fleeto.agent.v1.ServerMessage
+	(*Hello)(nil),                       // 27: fleeto.agent.v1.Hello
+	(*HelloAck)(nil),                    // 28: fleeto.agent.v1.HelloAck
+	(*Heartbeat)(nil),                   // 29: fleeto.agent.v1.Heartbeat
+	(*SignedInUsers)(nil),               // 30: fleeto.agent.v1.SignedInUsers
+	(*SignedInUser)(nil),                // 31: fleeto.agent.v1.SignedInUser
+	(*UserSession)(nil),                 // 32: fleeto.agent.v1.UserSession
+	(*PeerStatus)(nil),                  // 33: fleeto.agent.v1.PeerStatus
+	(*Ping)(nil),                        // 34: fleeto.agent.v1.Ping
+	(*Pong)(nil),                        // 35: fleeto.agent.v1.Pong
+	(*InventoryRequest)(nil),            // 36: fleeto.agent.v1.InventoryRequest
+	(*RunChecksNow)(nil),                // 37: fleeto.agent.v1.RunChecksNow
+	(*InventoryReport)(nil),             // 38: fleeto.agent.v1.InventoryReport
+	(*Inventory)(nil),                   // 39: fleeto.agent.v1.Inventory
+	(*PackageInfo)(nil),                 // 40: fleeto.agent.v1.PackageInfo
+	(*ServiceItem)(nil),                 // 41: fleeto.agent.v1.ServiceItem
+	(*Disk)(nil),                        // 42: fleeto.agent.v1.Disk
+	(*NetworkInterface)(nil),            // 43: fleeto.agent.v1.NetworkInterface
+	(*SoftwareItem)(nil),                // 44: fleeto.agent.v1.SoftwareItem
+	(*CheckResultBatch)(nil),            // 45: fleeto.agent.v1.CheckResultBatch
+	(*CheckResult)(nil),                 // 46: fleeto.agent.v1.CheckResult
+	(*ScriptOutput)(nil),                // 47: fleeto.agent.v1.ScriptOutput
+	(*ProcessSample)(nil),               // 48: fleeto.agent.v1.ProcessSample
+	(*BatchAck)(nil),                    // 49: fleeto.agent.v1.BatchAck
+	(*RenewCertificateRequest)(nil),     // 50: fleeto.agent.v1.RenewCertificateRequest
+	(*RenewCertificateResponse)(nil),    // 51: fleeto.agent.v1.RenewCertificateResponse
+	(*StorageScanRequest)(nil),          // 52: fleeto.agent.v1.StorageScanRequest
+	(*StorageScanReport)(nil),           // 53: fleeto.agent.v1.StorageScanReport
+	(*StorageFolder)(nil),               // 54: fleeto.agent.v1.StorageFolder
+	(*StorageFile)(nil),                 // 55: fleeto.agent.v1.StorageFile
+	(*StorageScanAck)(nil),              // 56: fleeto.agent.v1.StorageScanAck
+	(*PatchScanRequest)(nil),            // 57: fleeto.agent.v1.PatchScanRequest
+	(*PatchScanStatus)(nil),             // 58: fleeto.agent.v1.PatchScanStatus
+	(*PatchScanReport)(nil),             // 59: fleeto.agent.v1.PatchScanReport
+	(*PatchUpdate)(nil),                 // 60: fleeto.agent.v1.PatchUpdate
+	(*PatchScanAck)(nil),                // 61: fleeto.agent.v1.PatchScanAck
+	(*SignedConfig)(nil),                // 62: fleeto.agent.v1.SignedConfig
+	(*AgentConfig)(nil),                 // 63: fleeto.agent.v1.AgentConfig
+	(*CheckSpec)(nil),                   // 64: fleeto.agent.v1.CheckSpec
+	(*ConfigApplied)(nil),               // 65: fleeto.agent.v1.ConfigApplied
+	(*SignedJob)(nil),                   // 66: fleeto.agent.v1.SignedJob
+	(*JobPayload)(nil),                  // 67: fleeto.agent.v1.JobPayload
+	(*RecoverJob)(nil),                  // 68: fleeto.agent.v1.RecoverJob
+	(*RestartJob)(nil),                  // 69: fleeto.agent.v1.RestartJob
+	(*PatchInstallJob)(nil),             // 70: fleeto.agent.v1.PatchInstallJob
+	(*PatchInstallUpdate)(nil),          // 71: fleeto.agent.v1.PatchInstallUpdate
+	(*PatchInstallFilter)(nil),          // 72: fleeto.agent.v1.PatchInstallFilter
+	(*ScriptJob)(nil),                   // 73: fleeto.agent.v1.ScriptJob
+	(*JobStarted)(nil),                  // 74: fleeto.agent.v1.JobStarted
+	(*JobOutput)(nil),                   // 75: fleeto.agent.v1.JobOutput
+	(*JobStreamSummary)(nil),            // 76: fleeto.agent.v1.JobStreamSummary
+	(*JobCompletion)(nil),               // 77: fleeto.agent.v1.JobCompletion
+	(*JobAck)(nil),                      // 78: fleeto.agent.v1.JobAck
+	(*WatchdogCertificateRequest)(nil),  // 79: fleeto.agent.v1.WatchdogCertificateRequest
+	(*WatchdogCertificateResponse)(nil), // 80: fleeto.agent.v1.WatchdogCertificateResponse
+	(*UpdateOffer)(nil),                 // 81: fleeto.agent.v1.UpdateOffer
+	(*UpdateStatus)(nil),                // 82: fleeto.agent.v1.UpdateStatus
+	(*SignedRemoteSession)(nil),         // 83: fleeto.agent.v1.SignedRemoteSession
+	(*RemoteSessionToken)(nil),          // 84: fleeto.agent.v1.RemoteSessionToken
+	(*RemoteSessionOffer)(nil),          // 85: fleeto.agent.v1.RemoteSessionOffer
+	(*RemoteSessionRefused)(nil),        // 86: fleeto.agent.v1.RemoteSessionRefused
+	(*RemoteSessionActionReport)(nil),   // 87: fleeto.agent.v1.RemoteSessionActionReport
+	(*RelayEndpointHello)(nil),          // 88: fleeto.agent.v1.RelayEndpointHello
+	(*SignedUninstall)(nil),             // 89: fleeto.agent.v1.SignedUninstall
+	(*UninstallCommand)(nil),            // 90: fleeto.agent.v1.UninstallCommand
+	(*UninstallAccepted)(nil),           // 91: fleeto.agent.v1.UninstallAccepted
+	(*Disconnect)(nil),                  // 92: fleeto.agent.v1.Disconnect
+	nil,                                 // 93: fleeto.agent.v1.CheckSpec.ParametersEntry
+	(*timestamppb.Timestamp)(nil),       // 94: google.protobuf.Timestamp
 }
 var file_agent_proto_depIdxs = []int32{
-	23,  // 0: fleeto.agent.v1.EnrollRequest.os:type_name -> fleeto.agent.v1.OsInfo
-	26,  // 1: fleeto.agent.v1.AgentMessage.hello:type_name -> fleeto.agent.v1.Hello
-	28,  // 2: fleeto.agent.v1.AgentMessage.heartbeat:type_name -> fleeto.agent.v1.Heartbeat
-	37,  // 3: fleeto.agent.v1.AgentMessage.inventory:type_name -> fleeto.agent.v1.InventoryReport
-	44,  // 4: fleeto.agent.v1.AgentMessage.check_results:type_name -> fleeto.agent.v1.CheckResultBatch
-	49,  // 5: fleeto.agent.v1.AgentMessage.renew_certificate:type_name -> fleeto.agent.v1.RenewCertificateRequest
-	64,  // 6: fleeto.agent.v1.AgentMessage.config_applied:type_name -> fleeto.agent.v1.ConfigApplied
-	34,  // 7: fleeto.agent.v1.AgentMessage.pong:type_name -> fleeto.agent.v1.Pong
-	73,  // 8: fleeto.agent.v1.AgentMessage.job_started:type_name -> fleeto.agent.v1.JobStarted
-	74,  // 9: fleeto.agent.v1.AgentMessage.job_output:type_name -> fleeto.agent.v1.JobOutput
-	76,  // 10: fleeto.agent.v1.AgentMessage.job_completion:type_name -> fleeto.agent.v1.JobCompletion
-	78,  // 11: fleeto.agent.v1.AgentMessage.watchdog_certificate:type_name -> fleeto.agent.v1.WatchdogCertificateRequest
-	81,  // 12: fleeto.agent.v1.AgentMessage.update_status:type_name -> fleeto.agent.v1.UpdateStatus
-	85,  // 13: fleeto.agent.v1.AgentMessage.remote_session_refused:type_name -> fleeto.agent.v1.RemoteSessionRefused
-	86,  // 14: fleeto.agent.v1.AgentMessage.remote_session_action:type_name -> fleeto.agent.v1.RemoteSessionActionReport
-	52,  // 15: fleeto.agent.v1.AgentMessage.storage_scan:type_name -> fleeto.agent.v1.StorageScanReport
-	90,  // 16: fleeto.agent.v1.AgentMessage.uninstall_accepted:type_name -> fleeto.agent.v1.UninstallAccepted
-	58,  // 17: fleeto.agent.v1.AgentMessage.patch_scan:type_name -> fleeto.agent.v1.PatchScanReport
-	57,  // 18: fleeto.agent.v1.AgentMessage.patch_scan_status:type_name -> fleeto.agent.v1.PatchScanStatus
-	27,  // 19: fleeto.agent.v1.ServerMessage.hello_ack:type_name -> fleeto.agent.v1.HelloAck
-	48,  // 20: fleeto.agent.v1.ServerMessage.batch_ack:type_name -> fleeto.agent.v1.BatchAck
-	61,  // 21: fleeto.agent.v1.ServerMessage.config:type_name -> fleeto.agent.v1.SignedConfig
-	50,  // 22: fleeto.agent.v1.ServerMessage.renew_certificate:type_name -> fleeto.agent.v1.RenewCertificateResponse
-	33,  // 23: fleeto.agent.v1.ServerMessage.ping:type_name -> fleeto.agent.v1.Ping
-	91,  // 24: fleeto.agent.v1.ServerMessage.disconnect:type_name -> fleeto.agent.v1.Disconnect
-	35,  // 25: fleeto.agent.v1.ServerMessage.inventory_request:type_name -> fleeto.agent.v1.InventoryRequest
-	36,  // 26: fleeto.agent.v1.ServerMessage.run_checks_now:type_name -> fleeto.agent.v1.RunChecksNow
-	65,  // 27: fleeto.agent.v1.ServerMessage.job:type_name -> fleeto.agent.v1.SignedJob
-	77,  // 28: fleeto.agent.v1.ServerMessage.job_ack:type_name -> fleeto.agent.v1.JobAck
-	80,  // 29: fleeto.agent.v1.ServerMessage.update_offer:type_name -> fleeto.agent.v1.UpdateOffer
-	79,  // 30: fleeto.agent.v1.ServerMessage.watchdog_certificate:type_name -> fleeto.agent.v1.WatchdogCertificateResponse
-	84,  // 31: fleeto.agent.v1.ServerMessage.remote_session_offer:type_name -> fleeto.agent.v1.RemoteSessionOffer
-	51,  // 32: fleeto.agent.v1.ServerMessage.storage_scan_request:type_name -> fleeto.agent.v1.StorageScanRequest
-	55,  // 33: fleeto.agent.v1.ServerMessage.storage_scan_ack:type_name -> fleeto.agent.v1.StorageScanAck
-	88,  // 34: fleeto.agent.v1.ServerMessage.uninstall:type_name -> fleeto.agent.v1.SignedUninstall
-	56,  // 35: fleeto.agent.v1.ServerMessage.patch_scan_request:type_name -> fleeto.agent.v1.PatchScanRequest
-	60,  // 36: fleeto.agent.v1.ServerMessage.patch_scan_ack:type_name -> fleeto.agent.v1.PatchScanAck
-	23,  // 37: fleeto.agent.v1.Hello.os:type_name -> fleeto.agent.v1.OsInfo
+	24,  // 0: fleeto.agent.v1.EnrollRequest.os:type_name -> fleeto.agent.v1.OsInfo
+	27,  // 1: fleeto.agent.v1.AgentMessage.hello:type_name -> fleeto.agent.v1.Hello
+	29,  // 2: fleeto.agent.v1.AgentMessage.heartbeat:type_name -> fleeto.agent.v1.Heartbeat
+	38,  // 3: fleeto.agent.v1.AgentMessage.inventory:type_name -> fleeto.agent.v1.InventoryReport
+	45,  // 4: fleeto.agent.v1.AgentMessage.check_results:type_name -> fleeto.agent.v1.CheckResultBatch
+	50,  // 5: fleeto.agent.v1.AgentMessage.renew_certificate:type_name -> fleeto.agent.v1.RenewCertificateRequest
+	65,  // 6: fleeto.agent.v1.AgentMessage.config_applied:type_name -> fleeto.agent.v1.ConfigApplied
+	35,  // 7: fleeto.agent.v1.AgentMessage.pong:type_name -> fleeto.agent.v1.Pong
+	74,  // 8: fleeto.agent.v1.AgentMessage.job_started:type_name -> fleeto.agent.v1.JobStarted
+	75,  // 9: fleeto.agent.v1.AgentMessage.job_output:type_name -> fleeto.agent.v1.JobOutput
+	77,  // 10: fleeto.agent.v1.AgentMessage.job_completion:type_name -> fleeto.agent.v1.JobCompletion
+	79,  // 11: fleeto.agent.v1.AgentMessage.watchdog_certificate:type_name -> fleeto.agent.v1.WatchdogCertificateRequest
+	82,  // 12: fleeto.agent.v1.AgentMessage.update_status:type_name -> fleeto.agent.v1.UpdateStatus
+	86,  // 13: fleeto.agent.v1.AgentMessage.remote_session_refused:type_name -> fleeto.agent.v1.RemoteSessionRefused
+	87,  // 14: fleeto.agent.v1.AgentMessage.remote_session_action:type_name -> fleeto.agent.v1.RemoteSessionActionReport
+	53,  // 15: fleeto.agent.v1.AgentMessage.storage_scan:type_name -> fleeto.agent.v1.StorageScanReport
+	91,  // 16: fleeto.agent.v1.AgentMessage.uninstall_accepted:type_name -> fleeto.agent.v1.UninstallAccepted
+	59,  // 17: fleeto.agent.v1.AgentMessage.patch_scan:type_name -> fleeto.agent.v1.PatchScanReport
+	58,  // 18: fleeto.agent.v1.AgentMessage.patch_scan_status:type_name -> fleeto.agent.v1.PatchScanStatus
+	28,  // 19: fleeto.agent.v1.ServerMessage.hello_ack:type_name -> fleeto.agent.v1.HelloAck
+	49,  // 20: fleeto.agent.v1.ServerMessage.batch_ack:type_name -> fleeto.agent.v1.BatchAck
+	62,  // 21: fleeto.agent.v1.ServerMessage.config:type_name -> fleeto.agent.v1.SignedConfig
+	51,  // 22: fleeto.agent.v1.ServerMessage.renew_certificate:type_name -> fleeto.agent.v1.RenewCertificateResponse
+	34,  // 23: fleeto.agent.v1.ServerMessage.ping:type_name -> fleeto.agent.v1.Ping
+	92,  // 24: fleeto.agent.v1.ServerMessage.disconnect:type_name -> fleeto.agent.v1.Disconnect
+	36,  // 25: fleeto.agent.v1.ServerMessage.inventory_request:type_name -> fleeto.agent.v1.InventoryRequest
+	37,  // 26: fleeto.agent.v1.ServerMessage.run_checks_now:type_name -> fleeto.agent.v1.RunChecksNow
+	66,  // 27: fleeto.agent.v1.ServerMessage.job:type_name -> fleeto.agent.v1.SignedJob
+	78,  // 28: fleeto.agent.v1.ServerMessage.job_ack:type_name -> fleeto.agent.v1.JobAck
+	81,  // 29: fleeto.agent.v1.ServerMessage.update_offer:type_name -> fleeto.agent.v1.UpdateOffer
+	80,  // 30: fleeto.agent.v1.ServerMessage.watchdog_certificate:type_name -> fleeto.agent.v1.WatchdogCertificateResponse
+	85,  // 31: fleeto.agent.v1.ServerMessage.remote_session_offer:type_name -> fleeto.agent.v1.RemoteSessionOffer
+	52,  // 32: fleeto.agent.v1.ServerMessage.storage_scan_request:type_name -> fleeto.agent.v1.StorageScanRequest
+	56,  // 33: fleeto.agent.v1.ServerMessage.storage_scan_ack:type_name -> fleeto.agent.v1.StorageScanAck
+	89,  // 34: fleeto.agent.v1.ServerMessage.uninstall:type_name -> fleeto.agent.v1.SignedUninstall
+	57,  // 35: fleeto.agent.v1.ServerMessage.patch_scan_request:type_name -> fleeto.agent.v1.PatchScanRequest
+	61,  // 36: fleeto.agent.v1.ServerMessage.patch_scan_ack:type_name -> fleeto.agent.v1.PatchScanAck
+	24,  // 37: fleeto.agent.v1.Hello.os:type_name -> fleeto.agent.v1.OsInfo
 	0,   // 38: fleeto.agent.v1.Hello.component:type_name -> fleeto.agent.v1.Component
-	93,  // 39: fleeto.agent.v1.HelloAck.server_time:type_name -> google.protobuf.Timestamp
-	93,  // 40: fleeto.agent.v1.Heartbeat.agent_time:type_name -> google.protobuf.Timestamp
-	32,  // 41: fleeto.agent.v1.Heartbeat.peer:type_name -> fleeto.agent.v1.PeerStatus
-	29,  // 42: fleeto.agent.v1.Heartbeat.signed_in_users:type_name -> fleeto.agent.v1.SignedInUsers
-	30,  // 43: fleeto.agent.v1.SignedInUsers.users:type_name -> fleeto.agent.v1.SignedInUser
-	31,  // 44: fleeto.agent.v1.SignedInUser.sessions:type_name -> fleeto.agent.v1.UserSession
+	94,  // 39: fleeto.agent.v1.HelloAck.server_time:type_name -> google.protobuf.Timestamp
+	94,  // 40: fleeto.agent.v1.Heartbeat.agent_time:type_name -> google.protobuf.Timestamp
+	33,  // 41: fleeto.agent.v1.Heartbeat.peer:type_name -> fleeto.agent.v1.PeerStatus
+	30,  // 42: fleeto.agent.v1.Heartbeat.signed_in_users:type_name -> fleeto.agent.v1.SignedInUsers
+	31,  // 43: fleeto.agent.v1.SignedInUsers.users:type_name -> fleeto.agent.v1.SignedInUser
+	32,  // 44: fleeto.agent.v1.SignedInUser.sessions:type_name -> fleeto.agent.v1.UserSession
 	1,   // 45: fleeto.agent.v1.PeerStatus.state:type_name -> fleeto.agent.v1.ServiceState
-	38,  // 46: fleeto.agent.v1.InventoryReport.inventory:type_name -> fleeto.agent.v1.Inventory
-	23,  // 47: fleeto.agent.v1.Inventory.os:type_name -> fleeto.agent.v1.OsInfo
-	41,  // 48: fleeto.agent.v1.Inventory.disks:type_name -> fleeto.agent.v1.Disk
-	42,  // 49: fleeto.agent.v1.Inventory.network_interfaces:type_name -> fleeto.agent.v1.NetworkInterface
-	43,  // 50: fleeto.agent.v1.Inventory.software:type_name -> fleeto.agent.v1.SoftwareItem
-	93,  // 51: fleeto.agent.v1.Inventory.boot_time:type_name -> google.protobuf.Timestamp
-	40,  // 52: fleeto.agent.v1.Inventory.services:type_name -> fleeto.agent.v1.ServiceItem
-	39,  // 53: fleeto.agent.v1.Inventory.packages:type_name -> fleeto.agent.v1.PackageInfo
-	93,  // 54: fleeto.agent.v1.PackageInfo.package_lists_updated_at:type_name -> google.protobuf.Timestamp
-	45,  // 55: fleeto.agent.v1.CheckResultBatch.results:type_name -> fleeto.agent.v1.CheckResult
-	93,  // 56: fleeto.agent.v1.CheckResult.collected_at:type_name -> google.protobuf.Timestamp
-	47,  // 57: fleeto.agent.v1.CheckResult.processes:type_name -> fleeto.agent.v1.ProcessSample
-	46,  // 58: fleeto.agent.v1.CheckResult.script_output:type_name -> fleeto.agent.v1.ScriptOutput
-	93,  // 59: fleeto.agent.v1.StorageScanReport.started_at:type_name -> google.protobuf.Timestamp
+	39,  // 46: fleeto.agent.v1.InventoryReport.inventory:type_name -> fleeto.agent.v1.Inventory
+	24,  // 47: fleeto.agent.v1.Inventory.os:type_name -> fleeto.agent.v1.OsInfo
+	42,  // 48: fleeto.agent.v1.Inventory.disks:type_name -> fleeto.agent.v1.Disk
+	43,  // 49: fleeto.agent.v1.Inventory.network_interfaces:type_name -> fleeto.agent.v1.NetworkInterface
+	44,  // 50: fleeto.agent.v1.Inventory.software:type_name -> fleeto.agent.v1.SoftwareItem
+	94,  // 51: fleeto.agent.v1.Inventory.boot_time:type_name -> google.protobuf.Timestamp
+	41,  // 52: fleeto.agent.v1.Inventory.services:type_name -> fleeto.agent.v1.ServiceItem
+	40,  // 53: fleeto.agent.v1.Inventory.packages:type_name -> fleeto.agent.v1.PackageInfo
+	94,  // 54: fleeto.agent.v1.PackageInfo.package_lists_updated_at:type_name -> google.protobuf.Timestamp
+	46,  // 55: fleeto.agent.v1.CheckResultBatch.results:type_name -> fleeto.agent.v1.CheckResult
+	94,  // 56: fleeto.agent.v1.CheckResult.collected_at:type_name -> google.protobuf.Timestamp
+	48,  // 57: fleeto.agent.v1.CheckResult.processes:type_name -> fleeto.agent.v1.ProcessSample
+	47,  // 58: fleeto.agent.v1.CheckResult.script_output:type_name -> fleeto.agent.v1.ScriptOutput
+	94,  // 59: fleeto.agent.v1.StorageScanReport.started_at:type_name -> google.protobuf.Timestamp
 	2,   // 60: fleeto.agent.v1.StorageScanReport.method:type_name -> fleeto.agent.v1.StorageScanMethod
-	53,  // 61: fleeto.agent.v1.StorageScanReport.folders:type_name -> fleeto.agent.v1.StorageFolder
-	54,  // 62: fleeto.agent.v1.StorageScanReport.files:type_name -> fleeto.agent.v1.StorageFile
-	93,  // 63: fleeto.agent.v1.StorageFile.modified_at:type_name -> google.protobuf.Timestamp
+	54,  // 61: fleeto.agent.v1.StorageScanReport.folders:type_name -> fleeto.agent.v1.StorageFolder
+	55,  // 62: fleeto.agent.v1.StorageScanReport.files:type_name -> fleeto.agent.v1.StorageFile
+	94,  // 63: fleeto.agent.v1.StorageFile.modified_at:type_name -> google.protobuf.Timestamp
 	3,   // 64: fleeto.agent.v1.PatchScanStatus.state:type_name -> fleeto.agent.v1.PatchScanState
 	4,   // 65: fleeto.agent.v1.PatchScanStatus.reason:type_name -> fleeto.agent.v1.PatchScanReason
-	93,  // 66: fleeto.agent.v1.PatchScanReport.started_at:type_name -> google.protobuf.Timestamp
-	59,  // 67: fleeto.agent.v1.PatchScanReport.updates:type_name -> fleeto.agent.v1.PatchUpdate
-	93,  // 68: fleeto.agent.v1.PatchUpdate.released_at:type_name -> google.protobuf.Timestamp
-	93,  // 69: fleeto.agent.v1.AgentConfig.issued_at:type_name -> google.protobuf.Timestamp
+	94,  // 66: fleeto.agent.v1.PatchScanReport.started_at:type_name -> google.protobuf.Timestamp
+	60,  // 67: fleeto.agent.v1.PatchScanReport.updates:type_name -> fleeto.agent.v1.PatchUpdate
+	94,  // 68: fleeto.agent.v1.PatchUpdate.released_at:type_name -> google.protobuf.Timestamp
+	94,  // 69: fleeto.agent.v1.AgentConfig.issued_at:type_name -> google.protobuf.Timestamp
 	5,   // 70: fleeto.agent.v1.AgentConfig.tier:type_name -> fleeto.agent.v1.Tier
-	63,  // 71: fleeto.agent.v1.AgentConfig.checks:type_name -> fleeto.agent.v1.CheckSpec
+	64,  // 71: fleeto.agent.v1.AgentConfig.checks:type_name -> fleeto.agent.v1.CheckSpec
 	6,   // 72: fleeto.agent.v1.CheckSpec.type:type_name -> fleeto.agent.v1.CheckType
-	92,  // 73: fleeto.agent.v1.CheckSpec.parameters:type_name -> fleeto.agent.v1.CheckSpec.ParametersEntry
-	72,  // 74: fleeto.agent.v1.CheckSpec.script:type_name -> fleeto.agent.v1.ScriptJob
+	93,  // 73: fleeto.agent.v1.CheckSpec.parameters:type_name -> fleeto.agent.v1.CheckSpec.ParametersEntry
+	73,  // 74: fleeto.agent.v1.CheckSpec.script:type_name -> fleeto.agent.v1.ScriptJob
 	10,  // 75: fleeto.agent.v1.JobPayload.type:type_name -> fleeto.agent.v1.JobType
-	93,  // 76: fleeto.agent.v1.JobPayload.valid_until:type_name -> google.protobuf.Timestamp
-	72,  // 77: fleeto.agent.v1.JobPayload.script:type_name -> fleeto.agent.v1.ScriptJob
+	94,  // 76: fleeto.agent.v1.JobPayload.valid_until:type_name -> google.protobuf.Timestamp
+	73,  // 77: fleeto.agent.v1.JobPayload.script:type_name -> fleeto.agent.v1.ScriptJob
 	9,   // 78: fleeto.agent.v1.JobPayload.run_as:type_name -> fleeto.agent.v1.JobRunAs
-	68,  // 79: fleeto.agent.v1.JobPayload.restart:type_name -> fleeto.agent.v1.RestartJob
-	69,  // 80: fleeto.agent.v1.JobPayload.patch_install:type_name -> fleeto.agent.v1.PatchInstallJob
-	67,  // 81: fleeto.agent.v1.JobPayload.recover:type_name -> fleeto.agent.v1.RecoverJob
+	69,  // 79: fleeto.agent.v1.JobPayload.restart:type_name -> fleeto.agent.v1.RestartJob
+	70,  // 80: fleeto.agent.v1.JobPayload.patch_install:type_name -> fleeto.agent.v1.PatchInstallJob
+	68,  // 81: fleeto.agent.v1.JobPayload.recover:type_name -> fleeto.agent.v1.RecoverJob
 	7,   // 82: fleeto.agent.v1.PatchInstallJob.scope:type_name -> fleeto.agent.v1.PatchInstallScope
-	70,  // 83: fleeto.agent.v1.PatchInstallJob.updates:type_name -> fleeto.agent.v1.PatchInstallUpdate
-	71,  // 84: fleeto.agent.v1.PatchInstallJob.filter:type_name -> fleeto.agent.v1.PatchInstallFilter
+	71,  // 83: fleeto.agent.v1.PatchInstallJob.updates:type_name -> fleeto.agent.v1.PatchInstallUpdate
+	72,  // 84: fleeto.agent.v1.PatchInstallJob.filter:type_name -> fleeto.agent.v1.PatchInstallFilter
 	8,   // 85: fleeto.agent.v1.PatchInstallJob.restart:type_name -> fleeto.agent.v1.PatchRestart
-	71,  // 86: fleeto.agent.v1.PatchInstallJob.repeat_filter:type_name -> fleeto.agent.v1.PatchInstallFilter
-	93,  // 87: fleeto.agent.v1.PatchInstallFilter.released_before:type_name -> google.protobuf.Timestamp
+	72,  // 86: fleeto.agent.v1.PatchInstallJob.repeat_filter:type_name -> fleeto.agent.v1.PatchInstallFilter
+	94,  // 87: fleeto.agent.v1.PatchInstallFilter.released_before:type_name -> google.protobuf.Timestamp
 	11,  // 88: fleeto.agent.v1.ScriptJob.language:type_name -> fleeto.agent.v1.ScriptLanguage
-	93,  // 89: fleeto.agent.v1.JobStarted.started_at:type_name -> google.protobuf.Timestamp
+	94,  // 89: fleeto.agent.v1.JobStarted.started_at:type_name -> google.protobuf.Timestamp
 	12,  // 90: fleeto.agent.v1.JobOutput.stream:type_name -> fleeto.agent.v1.JobStream
 	13,  // 91: fleeto.agent.v1.JobCompletion.result:type_name -> fleeto.agent.v1.JobResult
-	75,  // 92: fleeto.agent.v1.JobCompletion.stdout:type_name -> fleeto.agent.v1.JobStreamSummary
-	75,  // 93: fleeto.agent.v1.JobCompletion.stderr:type_name -> fleeto.agent.v1.JobStreamSummary
-	93,  // 94: fleeto.agent.v1.JobCompletion.finished_at:type_name -> google.protobuf.Timestamp
-	14,  // 95: fleeto.agent.v1.JobAck.kind:type_name -> fleeto.agent.v1.JobAckKind
-	12,  // 96: fleeto.agent.v1.JobAck.stream:type_name -> fleeto.agent.v1.JobStream
-	0,   // 97: fleeto.agent.v1.UpdateStatus.component:type_name -> fleeto.agent.v1.Component
-	15,  // 98: fleeto.agent.v1.UpdateStatus.state:type_name -> fleeto.agent.v1.UpdateState
-	16,  // 99: fleeto.agent.v1.UpdateStatus.wait_reason:type_name -> fleeto.agent.v1.UpdateWaitReason
-	17,  // 100: fleeto.agent.v1.RemoteSessionToken.kind:type_name -> fleeto.agent.v1.RemoteSessionKind
-	0,   // 101: fleeto.agent.v1.RemoteSessionToken.component:type_name -> fleeto.agent.v1.Component
-	93,  // 102: fleeto.agent.v1.RemoteSessionToken.issued_at:type_name -> google.protobuf.Timestamp
-	93,  // 103: fleeto.agent.v1.RemoteSessionToken.valid_until:type_name -> google.protobuf.Timestamp
-	82,  // 104: fleeto.agent.v1.RemoteSessionOffer.session:type_name -> fleeto.agent.v1.SignedRemoteSession
-	93,  // 105: fleeto.agent.v1.RemoteSessionActionReport.time:type_name -> google.protobuf.Timestamp
-	93,  // 106: fleeto.agent.v1.UninstallCommand.valid_until:type_name -> google.protobuf.Timestamp
-	18,  // 107: fleeto.agent.v1.Disconnect.code:type_name -> fleeto.agent.v1.DisconnectCode
-	108, // [108:108] is the sub-list for method output_type
-	108, // [108:108] is the sub-list for method input_type
-	108, // [108:108] is the sub-list for extension type_name
-	108, // [108:108] is the sub-list for extension extendee
-	0,   // [0:108] is the sub-list for field type_name
+	76,  // 92: fleeto.agent.v1.JobCompletion.stdout:type_name -> fleeto.agent.v1.JobStreamSummary
+	76,  // 93: fleeto.agent.v1.JobCompletion.stderr:type_name -> fleeto.agent.v1.JobStreamSummary
+	94,  // 94: fleeto.agent.v1.JobCompletion.finished_at:type_name -> google.protobuf.Timestamp
+	14,  // 95: fleeto.agent.v1.JobCompletion.interruption:type_name -> fleeto.agent.v1.JobInterruption
+	15,  // 96: fleeto.agent.v1.JobAck.kind:type_name -> fleeto.agent.v1.JobAckKind
+	12,  // 97: fleeto.agent.v1.JobAck.stream:type_name -> fleeto.agent.v1.JobStream
+	0,   // 98: fleeto.agent.v1.UpdateStatus.component:type_name -> fleeto.agent.v1.Component
+	16,  // 99: fleeto.agent.v1.UpdateStatus.state:type_name -> fleeto.agent.v1.UpdateState
+	17,  // 100: fleeto.agent.v1.UpdateStatus.wait_reason:type_name -> fleeto.agent.v1.UpdateWaitReason
+	18,  // 101: fleeto.agent.v1.RemoteSessionToken.kind:type_name -> fleeto.agent.v1.RemoteSessionKind
+	0,   // 102: fleeto.agent.v1.RemoteSessionToken.component:type_name -> fleeto.agent.v1.Component
+	94,  // 103: fleeto.agent.v1.RemoteSessionToken.issued_at:type_name -> google.protobuf.Timestamp
+	94,  // 104: fleeto.agent.v1.RemoteSessionToken.valid_until:type_name -> google.protobuf.Timestamp
+	83,  // 105: fleeto.agent.v1.RemoteSessionOffer.session:type_name -> fleeto.agent.v1.SignedRemoteSession
+	94,  // 106: fleeto.agent.v1.RemoteSessionActionReport.time:type_name -> google.protobuf.Timestamp
+	94,  // 107: fleeto.agent.v1.UninstallCommand.valid_until:type_name -> google.protobuf.Timestamp
+	19,  // 108: fleeto.agent.v1.Disconnect.code:type_name -> fleeto.agent.v1.DisconnectCode
+	109, // [109:109] is the sub-list for method output_type
+	109, // [109:109] is the sub-list for method input_type
+	109, // [109:109] is the sub-list for extension type_name
+	109, // [109:109] is the sub-list for extension extendee
+	0,   // [0:109] is the sub-list for field type_name
 }
 
 func init() { file_agent_proto_init() }
@@ -8556,7 +8624,7 @@ func file_agent_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_proto_rawDesc), len(file_agent_proto_rawDesc)),
-			NumEnums:      19,
+			NumEnums:      20,
 			NumMessages:   74,
 			NumExtensions: 0,
 			NumServices:   0,

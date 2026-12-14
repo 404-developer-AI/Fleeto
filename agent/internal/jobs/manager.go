@@ -306,8 +306,7 @@ func (m *Manager) recover() {
 			m.opts.Logger.Warn("a job was running when the agent stopped; it is reported as interrupted and not run again", "jobId", id)
 			if m.isPatchJob(id) {
 				// Running it again could be worse than not knowing; the scan tells what was installed.
-				m.complete(id, &agentv1.JobCompletion{Result: agentv1.JobResult_JOB_RESULT_INTERRUPTED, Error: errPatchInterrupted})
-				m.afterPatchInstall()
+				m.completeInterruptedPatch(id)
 				continue
 			}
 			m.complete(id, &agentv1.JobCompletion{Result: agentv1.JobResult_JOB_RESULT_INTERRUPTED,
@@ -428,6 +427,10 @@ func (m *Manager) Ack(ack *agentv1.JobAck) {
 		_ = os.Remove(filepath.Join(dir, chunkName(ack.GetStream(), ack.GetSequence())))
 	case agentv1.JobAckKind_JOB_ACK_KIND_COMPLETION:
 		_ = platform.WriteFileAtomic(filepath.Join(dir, completionAck), nil, m.opts.Access)
+		// The server tries a round again only after a scan it received later than the interruption, so that scan starts here.
+		if os.Remove(filepath.Join(dir, scanAfterAckFile)) == nil {
+			m.afterPatchInstall()
+		}
 	}
 	m.cleanupIfDone(id)
 }

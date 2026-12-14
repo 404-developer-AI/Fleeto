@@ -414,6 +414,12 @@ public class PatchDeploymentTarget
     /// delay of the policy; null for a deployment a technician started, whose jobs are written with it.
     /// </summary>
     public DateTime? DueAt { get; set; }
+
+    /// <summary>
+    /// When the gateway heard that the endpoint shut down or restarted during the installation (0.9.0, <c>PATCHING.md</c> §20). On an open
+    /// target of a round the second attempt waits for a scan received after it. Null without an interruption.
+    /// </summary>
+    public DateTime? InterruptedAt { get; set; }
 }
 
 /// <summary>

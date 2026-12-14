@@ -32,12 +32,12 @@ import (
 // the notice of the job, and the job completes after the endpoint started again.
 
 const (
-	errPatchTimedOut = "The package manager was still working; the next scan shows what was installed."
-	errPatchRunning  = "An earlier installation is still running; the next scan shows what it installed. Start this one again after it ended."
-	errPatchStopped  = "The agent stopped while updates were being installed; the package manager was left to finish. The job is not run " +
-		"again; the next scan shows what was installed."
+	errPatchTimedOut    = "The package manager was still working; the next scan shows what was installed."
+	errPatchRunning     = "An earlier installation is still running; the next scan shows what it installed. Start this one again after it ended."
 	errPatchInterrupted = "The agent stopped while updates were being installed. The job is not run again; the next scan shows what " +
 		"was installed."
+	errPatchEndpointRestarted = "The endpoint shut down or restarted while updates were being installed. This job is not run again; the next " +
+		"scan shows what was installed."
 	errPatchInternal       = "The installation failed inside the agent; the agent log has the details."
 	errPatchRestartPending = "The endpoint waits for its restart after earlier updates; start this one again after the restart."
 
@@ -52,6 +52,20 @@ const (
 	lineReserve = 1 << 20
 	// repeatMargin is the time a job needs left to search again: less, and the pass would only make a job that succeeded time out.
 	repeatMargin = 10 * time.Minute
+	// bootFile keeps the boot time of the endpoint when an installation started, interruptedFile what it wrote until it was interrupted
+	// (PATCHING.md section 20).
+	bootFile        = "boot"
+	interruptedFile = "interrupted.json"
+	// scanAfterAckFile asks for a scan once the server knows that the endpoint went down during the installation.
+	scanAfterAckFile = "scan-after-ack"
+)
+
+var (
+	// stopGrace is how long an installation that failed waits for the agent to be stopped, before its failure is believed: when the
+	// endpoint shuts down, the package manager often fails a moment before the agent gets its stop.
+	stopGrace = 5 * time.Second
+	// shutdownGrace is the same wait when Windows said that it shuts down. After it the shutdown was cancelled.
+	shutdownGrace = 10 * time.Minute
 )
 
 // The patch package and the operating system are reached through these variables, so a test installs nothing.
@@ -215,6 +229,7 @@ func (m *Manager) runPatchInstall(id string, payload *agentv1.JobPayload) {
 		m.complete(id, &agentv1.JobCompletion{Result: agentv1.JobResult_JOB_RESULT_FAILED_TO_START, Error: "could not record the start: " + err.Error()})
 		return
 	}
+	m.recordBoot(id)
 	m.signal()
 
 	limit := OutputLimit(payload)
@@ -272,13 +287,17 @@ func (m *Manager) installPatches(id string, payload *agentv1.JobPayload, release
 	var result patch.InstallResult
 	select {
 	case result = <-done:
+		if result.ExitCode != 0 && m.stopsWithin(id, result.ShuttingDown) {
+			m.leaveInterrupted(id, out, stdout, budget, flushDone, earlier)
+			return
+		}
 		close(flushDone)
 	case <-timer.C:
 		m.endPatchEarly(id, out, stdout, budget, flushDone, agentv1.JobResult_JOB_RESULT_TIMED_OUT, errPatchTimedOut)
 		logger.Warn("a patch installation reached its timeout; the package manager is left to finish", "jobId", id, "timeout", timeout.String())
 		return
 	case <-m.ctx.Done():
-		m.endPatchEarly(id, out, stdout, budget, flushDone, agentv1.JobResult_JOB_RESULT_INTERRUPTED, errPatchStopped)
+		m.leaveInterrupted(id, out, stdout, budget, flushDone, earlier)
 		return
 	}
 	stdout.flushPartial()
@@ -291,6 +310,97 @@ func (m *Manager) installPatches(id string, payload *agentv1.JobPayload, release
 	m.finishPatchInstall(id, payload, result, stdout, earlier != nil, func() bool {
 		return budget.truncated() || out.truncated() || (earlier != nil && earlier.Truncated)
 	})
+}
+
+// recordBoot keeps the boot time next to a running installation, so the next start knows whether the endpoint itself went down.
+// Without it an interruption counts as a stop of the agent only.
+func (m *Manager) recordBoot(id string) {
+	path := filepath.Join(m.dir(id), bootFile)
+	boot, err := readBootTime()
+	if err == nil {
+		err = platform.WriteFileAtomic(path, []byte(boot.UTC().Format(time.RFC3339Nano)), m.opts.Access)
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		m.opts.Logger.Warn("the boot time could not be kept with a patch installation", "jobId", id, "error", err)
+	}
+}
+
+// restartedSince reports whether the endpoint started again after an installation began.
+func (m *Manager) restartedSince(id string) bool {
+	data, err := os.ReadFile(filepath.Join(m.dir(id), bootFile))
+	if err != nil {
+		return false
+	}
+	before, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+	if err != nil {
+		return false
+	}
+	boot, err := readBootTime()
+	return err == nil && boot.After(before.Add(bootTolerance))
+}
+
+// stopsWithin waits whether the agent is stopped right after an installation failed, which means that the failure was the shutdown.
+func (m *Manager) stopsWithin(id string, shuttingDown bool) bool {
+	grace := stopGrace
+	if shuttingDown {
+		grace = shutdownGrace
+		m.opts.Logger.Warn("updates were not installed because the endpoint shuts down; the job is answered after the next start", "jobId", id)
+	}
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case <-m.ctx.Done():
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// interruptedPatch is what an installation wrote until the agent stopped.
+type interruptedPatch struct {
+	Truncated bool        `json:"truncated,omitempty"`
+	Stdout    streamState `json:"stdout"`
+}
+
+// leaveInterrupted keeps an installation open when the agent stops: only the next start knows whether the endpoint went down as well.
+func (m *Manager) leaveInterrupted(id string, out *patchOutput, stdout *streamWriter, budget *outputBudget, flushDone chan struct{},
+	earlier *patchRestart) {
+	out.close()
+	close(flushDone)
+	stdout.flushPartial()
+	state, err := stdout.state()
+	if err == nil {
+		data, _ := json.Marshal(interruptedPatch{Truncated: budget.truncated() || out.truncated() || (earlier != nil && earlier.Truncated), Stdout: state})
+		err = platform.WriteFileAtomic(filepath.Join(m.dir(id), interruptedFile), data, m.opts.Access)
+	}
+	if err != nil {
+		m.opts.Logger.Warn("the output of an interrupted patch installation could not be kept", "jobId", id, "error", err)
+	}
+}
+
+// completeInterruptedPatch answers an installation that ran when the agent stopped, and says whether the endpoint went down.
+func (m *Manager) completeInterruptedPatch(id string) {
+	interruption, message := agentv1.JobInterruption_JOB_INTERRUPTION_AGENT_STOPPED, errPatchInterrupted
+	if m.restartedSince(id) {
+		interruption, message = agentv1.JobInterruption_JOB_INTERRUPTION_ENDPOINT_RESTARTED, errPatchEndpointRestarted
+	}
+	completion := &agentv1.JobCompletion{}
+	var kept interruptedPatch
+	// After a power cut nothing was kept: the output that reached the disk is sent, without a summary.
+	if data, err := os.ReadFile(filepath.Join(m.dir(id), interruptedFile)); err == nil && json.Unmarshal(data, &kept) == nil {
+		completion = m.patchCompletion(id, &patchRestart{Truncated: kept.Truncated, Stdout: kept.Stdout},
+			agentv1.JobResult_JOB_RESULT_INTERRUPTED, message, "")
+	}
+	completion.Result, completion.Error, completion.Interruption = agentv1.JobResult_JOB_RESULT_INTERRUPTED, message, interruption
+	if interruption == agentv1.JobInterruption_JOB_INTERRUPTION_ENDPOINT_RESTARTED {
+		if err := platform.WriteFileAtomic(filepath.Join(m.dir(id), scanAfterAckFile), nil, m.opts.Access); err == nil {
+			m.complete(id, completion)
+			return
+		}
+	}
+	m.complete(id, completion)
+	m.afterPatchInstall()
 }
 
 // continuePatchInstall searches again after the restart a job's updates needed, because some updates only apply then. It returns false
@@ -337,6 +447,8 @@ func (m *Manager) continuePatchInstall(id string, p *patchRestart, line string) 
 		m.opts.Logger.Warn("a patch job does not search again after its restart", "jobId", id, "error", err)
 		return false
 	}
+	// The restart it continues after is its own; only a later one interrupts it.
+	m.recordBoot(id)
 	_, _ = stdout.Write([]byte(line))
 	out := &patchOutput{w: stdout, toolLeft: lineReserve / 2}
 	m.wg.Add(1)

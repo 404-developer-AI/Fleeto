@@ -1019,8 +1019,13 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.HasIndex(j => new { j.EndpointId, j.CreatedAt }).IsDescending(false, true);
             entity.HasIndex(j => new { j.State, j.EndpointId }).HasFilter("\"State\" IN ('PendingSignature', 'Queued', 'Running')");
             entity.HasIndex(j => j.BatchId);
-            // One installation job per endpoint of a deployment by Fleeto (0.9.0), however often web or the workers retry.
-            entity.HasIndex(j => j.PatchDeploymentTargetId).IsUnique().HasFilter("\"PatchDeploymentTargetId\" IS NOT NULL");
+            // One installation job per endpoint of a deployment by Fleeto (0.9.0), however often web or the workers retry; a round that a
+            // shutdown interrupted has one more (PATCHING.md section 20).
+            entity.Property(j => j.PatchAttempt).HasDefaultValue(1).HasSentinel(1);
+            entity.Property(j => j.Interruption).HasConversion<string>().HasMaxLength(20);
+            entity.ToTable(t => t.HasCheckConstraint("CK_Jobs_PatchAttempt",
+                "\"PatchAttempt\" = 1 OR (\"PatchAttempt\" = 2 AND \"Type\" = 'PatchInstall')"));
+            entity.HasIndex(j => new { j.PatchDeploymentTargetId, j.PatchAttempt }).IsUnique().HasFilter("\"PatchDeploymentTargetId\" IS NOT NULL");
             entity.HasIndex(j => j.PatchDeploymentId).HasFilter("\"PatchDeploymentId\" IS NOT NULL");
             // Tasks (0.6.0): the jobs of a run, and the last job of a task on an endpoint (overlap, signing interval).
             entity.HasOne<AutomationTask>().WithMany().HasForeignKey(j => j.TaskId).OnDelete(DeleteBehavior.SetNull);
@@ -1685,6 +1690,8 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.HasIndex(t => t.JobId).HasFilter("\"JobId\" IS NOT NULL");
             // The workers write the job of a round's endpoint when its turn came (0.9.0 step 4).
             entity.HasIndex(t => t.DueAt).HasFilter("\"DueAt\" IS NOT NULL AND \"JobId\" IS NULL AND \"State\" = 'Pending'");
+            // The second attempt of a round that a shutdown interrupted waits here for its scan.
+            entity.HasIndex(t => t.InterruptedAt).HasFilter("\"InterruptedAt\" IS NOT NULL AND \"State\" = 'Pending'");
             // One row per endpoint in a deployment: a re-delivered result updates it instead of adding another.
             entity.HasIndex(t => new { t.DeploymentId, t.EndpointId }).IsUnique();
             entity.HasIndex(t => new { t.EndpointId, t.UpdatedAt }).IsDescending(false, true);

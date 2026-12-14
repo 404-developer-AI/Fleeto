@@ -5,6 +5,7 @@ using Fleeto.Protocol.Agent.V1;
 using Google.Protobuf;
 using Microsoft.EntityFrameworkCore;
 using Endpoint = Fleeto.Core.Entities.Endpoint;
+using JobInterruption = Fleeto.Protocol.Agent.V1.JobInterruption;
 using JobResult = Fleeto.Protocol.Agent.V1.JobResult;
 using JobStream = Fleeto.Protocol.Agent.V1.JobStream;
 
@@ -319,5 +320,43 @@ public sealed class JobSessionTests
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         Assert.Equal(1, await db.JobOutputChunks.CountAsync(c => c.JobId == limited.Id));
         Assert.Equal(65536, (await ReadAsync(limited.Id)).ReceivedOutputBytes);
+    }
+
+    // PATCHING.md section 20, also after the workers gave the job up while the laptop was off.
+    [Theory]
+    [InlineData(false, Core.Entities.JobType.PatchInstall, JobInterruption.EndpointRestarted, Core.Entities.JobInterruption.EndpointRestarted)]
+    [InlineData(true, Core.Entities.JobType.PatchInstall, JobInterruption.EndpointRestarted, Core.Entities.JobInterruption.EndpointRestarted)]
+    [InlineData(false, Core.Entities.JobType.PatchInstall, JobInterruption.AgentStopped, Core.Entities.JobInterruption.AgentStopped)]
+    [InlineData(false, Core.Entities.JobType.PatchInstall, JobInterruption.Unspecified, null)]
+    [InlineData(false, Core.Entities.JobType.Script, JobInterruption.EndpointRestarted, null)]
+    public async Task What_interrupted_an_installation_is_stored_with_its_result(bool lost, Core.Entities.JobType type, JobInterruption reported,
+        Core.Entities.JobInterruption? stored)
+    {
+        await _fixture.Database.LoadTestLicenseAsync(1000);
+        using var harness = _fixture.CreateHarness();
+        var endpoint = await _fixture.CreateEndpointAsync(EndpointTier.Managed);
+        var job = await CreateJobAsync(endpoint, lost ? JobState.Lost : JobState.Running, delivered: true);
+        if (type != Core.Entities.JobType.Script)
+        {
+            // A signed job is frozen and an installation needs a deployment; the gateway only reads the type, so the triggers are off here.
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync("SET LOCAL session_replication_role = replica");
+            await db.Jobs.Where(j => j.Id == job.Id).ExecuteUpdateAsync(s => s.SetProperty(j => j.Type, type));
+            await transaction.CommitAsync();
+        }
+
+        var session = await harness.OpenAsync(endpoint);
+        await harness.Manager.HandleAsync(session, new AgentMessage
+        {
+            JobCompletion = new JobCompletion
+            {
+                JobId = job.Id.ToString("D"), Result = JobResult.Interrupted, Interruption = reported, Stdout = new JobStreamSummary(), Stderr = new JobStreamSummary()
+            }
+        }, CancellationToken.None);
+
+        var done = await ReadAsync(job.Id);
+        Assert.Equal((JobState.Lost, Core.Entities.JobResult.Interrupted, stored), (done.State, done.Result!.Value, done.Interruption));
+        Assert.NotNull(done.CompletedAt);
     }
 }

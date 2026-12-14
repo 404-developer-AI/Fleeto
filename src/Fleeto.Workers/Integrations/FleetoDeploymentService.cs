@@ -84,7 +84,7 @@ public sealed class FleetoDeploymentService : WorkerLoop
             foreach (var target in deployment.Targets.Where(t => t.State is PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running))
             {
                 var job = target.JobId is { } jobId ? jobs.GetValueOrDefault(jobId) : null;
-                await FollowTargetAsync(db, target, job, deployment.AutoReboot, now, cancellationToken);
+                await FollowTargetAsync(db, deployment, target, job, now, cancellationToken);
             }
 
             var ended = deployment.Targets.All(t => t.State is not (PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running));
@@ -153,8 +153,13 @@ public sealed class FleetoDeploymentService : WorkerLoop
     /// <summary>
     /// The state of one endpoint from its installation job. A job that ended gets its steps and restart from its output, once that has
     /// arrived (or after <see cref="OutputGrace"/> with what arrived).
+    /// <para>
+    /// When the endpoint shut down during the first installation of a round, the target stays open with
+    /// <see cref="PatchDeploymentTarget.InterruptedAt"/> for the second attempt that <see cref="PatchRoundService"/> decides on
+    /// (<c>PATCHING.md</c> §20). Its job stays the first one until then, so the previous release ends it as unknown after a rollback.
+    /// </para>
     /// </summary>
-    private static async Task FollowTargetAsync(FleetoDbContext db, PatchDeploymentTarget target, Job? job, bool mayRestart, DateTime now,
+    private static async Task FollowTargetAsync(FleetoDbContext db, PatchDeployment deployment, PatchDeploymentTarget target, Job? job, DateTime now,
         CancellationToken cancellationToken)
     {
         if (job is null && target.JobId is null && target.DueAt is not null)
@@ -171,24 +176,40 @@ public sealed class FleetoDeploymentService : WorkerLoop
             return;
         }
 
+        var round = deployment is { RoundAt: not null, FeatureUpdate: false };
+        var second = job.PatchAttempt > 1;
+        var triedAgain = round && !second && job.Interruption == JobInterruption.EndpointRestarted;
+        if (triedAgain && target.InterruptedAt is not null)
+        {
+            return;
+        }
+
         var (state, message) = job.State switch
         {
-            JobState.PendingSignature or JobState.Queued => (PatchDeploymentTargetState.Pending, (string?)null),
-            JobState.Running => (PatchDeploymentTargetState.Running, null),
-            JobState.Succeeded => (PatchDeploymentTargetState.Succeeded, null),
+            JobState.PendingSignature or JobState.Queued => (PatchDeploymentTargetState.Pending, second ? PatchRounds.SecondAttemptMessage : null),
+            JobState.Running => (PatchDeploymentTargetState.Running, second ? PatchRounds.SecondAttemptMessage : null),
+            JobState.Succeeded => (PatchDeploymentTargetState.Succeeded, second ? PatchRounds.SecondAttemptDoneMessage : null),
             JobState.Failed => (PatchDeploymentTargetState.Failed, job.Error ?? "An update could not be installed. The output of the job says why."),
             JobState.Refused => (PatchDeploymentTargetState.Unknown, job.RefusalReason ?? "The installation was refused."),
             JobState.Expired => (PatchDeploymentTargetState.Unknown, "The endpoint was not online before the installation expired. Nothing was installed."),
+            JobState.Lost when triedAgain => (PatchDeploymentTargetState.Pending, PatchRounds.InterruptedWaitsMessage),
+            JobState.Lost when job.Interruption == JobInterruption.EndpointRestarted => (PatchDeploymentTargetState.Unknown,
+                second ? PatchRounds.InterruptedAgainMessage
+                : deployment.FeatureUpdate ? PatchRounds.InterruptedFeatureUpdateMessage
+                : PatchRounds.InterruptedByHandMessage),
+            // Given up by the server only: a laptop that went down during its round reports why when it is back within the retry window.
+            JobState.Lost when round && job.Result is null && now < job.ValidUntil => (PatchDeploymentTargetState.Running, PatchRounds.NoReportYetMessage),
             JobState.Lost => (PatchDeploymentTargetState.Unknown,
                 "The agent stopped while it installed, so whether everything was installed is unknown. The next scan shows what was installed."),
             JobState.Cancelled => (PatchDeploymentTargetState.Unknown, "The installation was cancelled before it reached the endpoint."),
             _ => (PatchDeploymentTargetState.Unknown, null)
         };
-        var ended = job.CompletedAt is not null && state is not (PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running);
+        var ended = job.CompletedAt is not null && (triedAgain || state is not (PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running));
         if (ended && job.Result is not null && job.OutputState != JobOutputState.Complete && now - job.CompletedAt!.Value < OutputGrace)
         {
             // The output is still on its way; the state waits for it so the history and the restart arrive together.
             state = PatchDeploymentTargetState.Running;
+            triedAgain = false;
         }
 
         if (state != target.State || message != target.Message)
@@ -198,15 +219,20 @@ public sealed class FleetoDeploymentService : WorkerLoop
             target.UpdatedAt = now;
         }
 
-        if (state is PatchDeploymentTargetState.Running && job.State == JobState.Running && mayRestart)
+        if (state is PatchDeploymentTargetState.Running && job.State == JobState.Running && deployment.AutoReboot)
         {
             await FollowRestartAsync(db, target, job.Id, cancellationToken);
             return;
         }
 
-        if (state is PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running || job.Result is null)
+        if ((state is PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running && !triedAgain) || job.Result is null)
         {
             return;
+        }
+
+        if (job.Interruption == JobInterruption.EndpointRestarted)
+        {
+            target.InterruptedAt = job.CompletedAt;
         }
 
         var chunks = await db.JobOutputChunks.AsNoTracking()
@@ -226,8 +252,17 @@ public sealed class FleetoDeploymentService : WorkerLoop
             target.Message = Cut(PatchRules.FailureMessage(report.Updates, job.Error), 1000);
         }
 
-        db.PatchDeploymentSteps.RemoveRange(await db.PatchDeploymentSteps.Where(s => s.TargetId == target.Id).ToListAsync(cancellationToken));
         var position = 0;
+        if (second)
+        {
+            // The history keeps the first attempt; the second follows it.
+            position = await db.PatchDeploymentSteps.Where(s => s.TargetId == target.Id).MaxAsync(s => (int?)s.Position, cancellationToken) + 1 ?? 0;
+        }
+        else
+        {
+            db.PatchDeploymentSteps.RemoveRange(await db.PatchDeploymentSteps.Where(s => s.TargetId == target.Id).ToListAsync(cancellationToken));
+        }
+
         foreach (var line in report.Updates)
         {
             db.PatchDeploymentSteps.Add(new PatchDeploymentStep
@@ -258,6 +293,21 @@ public sealed class FleetoDeploymentService : WorkerLoop
                 Operation = "Restart",
                 Status = status,
                 Details = Cut(details, 2000)
+            });
+        }
+
+        if (job.Interruption == JobInterruption.EndpointRestarted)
+        {
+            db.PatchDeploymentSteps.Add(new PatchDeploymentStep
+            {
+                Id = Guid.NewGuid(),
+                TargetId = target.Id,
+                ClientId = target.ClientId,
+                Position = position,
+                Time = job.CompletedAt,
+                Operation = "Install",
+                Status = "Interrupted",
+                Details = PatchRounds.Interrupted
             });
         }
 

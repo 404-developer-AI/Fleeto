@@ -116,6 +116,24 @@ func TestWindowsInstallsDownloadsAndReportsPerUpdate(t *testing.T) {
 	}
 }
 
+// The captured failure of LP-DW-05 on 2026-12-14: Windows restarted during the installation (PATCHING.md section 20).
+func TestWindowsRecognisesAShutdownByItsErrorOnly(t *testing.T) {
+	codes := map[uint32]bool{hrShutdownInProgress: true, hrServiceStop: false, 0x80242016: false}
+	for code, want := range codes {
+		f := wuaWithTwoUpdates()
+		f.install = wuaOperation{ResultCode: 4, Updates: []wuaUpdateResult{{ResultCode: 4, HResult: code}, {ResultCode: 4, HResult: code}}}
+		result, _, _ := runWUA(t, f, &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING})
+		if result.ShuttingDown != want || result.ExitCode != 1 {
+			t.Errorf("0x%08X: shutting down %v, exit %d", code, result.ShuttingDown, result.ExitCode)
+		}
+	}
+	f := wuaWithTwoUpdates()
+	f.installErr = &wuaError{Code: hrShutdownInProgress}
+	if result, _, _ := runWUA(t, f, &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING}); !result.ShuttingDown {
+		t.Error("an installation that fails as a whole says so too")
+	}
+}
+
 func TestWindowsRefusesWhileARestartMustComeFirst(t *testing.T) {
 	f := wuaWithTwoUpdates()
 	f.rebootFirst = true

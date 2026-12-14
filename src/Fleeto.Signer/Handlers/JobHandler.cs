@@ -11,6 +11,7 @@ using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using JobInterruption = Fleeto.Core.Entities.JobInterruption;
 using JobType = Fleeto.Core.Entities.JobType;
 using ScriptLanguage = Fleeto.Core.Entities.ScriptLanguage;
 
@@ -53,6 +54,8 @@ public sealed class JobHandler : ISigningRequestHandler
         "The patch policy of this round no longer applies to this endpoint, so Fleeto did not start the installation.";
     public const string RoundScheduleReason =
         "The schedule of the patch policy changed after this round started, or its retry window has passed. The next round installs the updates.";
+    public const string RoundAttemptReason =
+        "A second attempt only follows an installation of a round that a shutdown of the endpoint interrupted, after a new scan.";
     public const string RoundNothingReason =
         "Nothing to install: no missing update of this endpoint matches the patch policy or has waited long enough after its release.";
     public const string RoundFeatureUpdateReason =
@@ -748,6 +751,11 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Refused(problem);
         }
 
+        if (!automatic && job.PatchAttempt != 1)
+        {
+            return SigningOutcome.Refused(RoundAttemptReason);
+        }
+
         if (automatic)
         {
             return await SignRoundAsync(db, job, deployment, endpoint, inventory, now, cancellationToken);
@@ -835,6 +843,11 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Refused(RoundScheduleReason);
         }
 
+        if (job.PatchAttempt > 1 && (deployment.FeatureUpdate || !await SecondAttemptAllowedAsync(db, job, cancellationToken)))
+        {
+            return SigningOutcome.Refused(RoundAttemptReason);
+        }
+
         if (deployment.FeatureUpdate)
         {
             return await SignFeatureUpdateAsync(db, job, deployment, endpoint, policy, now, cancellationToken);
@@ -874,6 +887,22 @@ public sealed class JobHandler : ISigningRequestHandler
         }
 
         return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, PatchRounds.TimeoutSeconds(policy), now, cancellationToken);
+    }
+
+    /// <summary>
+    /// A second attempt of a round (<c>PATCHING.md</c> §20) only follows a first one that a shutdown of the endpoint interrupted, after a scan
+    /// that read the missing updates since. Read from the first job and the patch state, never from the new job.
+    /// </summary>
+    private static async Task<bool> SecondAttemptAllowedAsync(Infrastructure.Data.FleetoDbContext db, Job job, CancellationToken cancellationToken)
+    {
+        var interruptedAt = await db.Jobs.IgnoreQueryFilters().AsNoTracking()
+            .Where(j => j.PatchDeploymentTargetId == job.PatchDeploymentTargetId && j.PatchAttempt == 1 && j.EndpointId == job.EndpointId &&
+                        j.State == JobState.Lost && j.Interruption == JobInterruption.EndpointRestarted)
+            .Select(j => j.CompletedAt)
+            .SingleOrDefaultAsync(cancellationToken);
+        return job.PatchAttempt == PatchRounds.MaxAttempts && interruptedAt is not null &&
+               await db.EndpointPatchStates.IgnoreQueryFilters()
+                   .AnyAsync(s => s.EndpointId == job.EndpointId && s.Engine == PatchEngine.Fleeto && s.ProductLastSeenAt > interruptedAt, cancellationToken);
     }
 
     /// <summary>

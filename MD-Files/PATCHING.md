@@ -225,7 +225,8 @@ The agent:
   recorded one completes it (the installation survived the restart it asked for; on Windows the "Working on updates" phase is part of
   that restart), the deadline not yet passed keeps waiting, otherwise it times out. A patch job without a restart record that was
   running when the agent stopped is `interrupted` and `lost` as every job (`CLAUDE.md`, Robustness): running it again could be worse
-  than not knowing; the scan after the start shows what was installed.
+  than not knowing; the scan after the start shows what was installed. When the endpoint itself went down, the agent says so, and a
+  round gets one more attempt with a new job (§20).
 - **Timeout**: the job's timeout comes from the policy or the deployment (default 4 hours, at most 24 as for scripts). At the timeout
   the agent reports `timed_out` with "The package manager was still working; the next scan shows what was installed", and lets apt, dnf
   or the Windows Update Agent finish: killing dpkg or msiexec mid-transaction leaves an endpoint that no longer updates at all (§14,
@@ -281,7 +282,8 @@ client-owned row with its own `ClientId` and composite foreign keys.
   (`NotRequired`, `Required`, `Restarted`, `Refused`). **`PatchDeploymentSteps`** are written from the lines of the job (§7), so
   the history on the tab works unchanged. **`PatchDeploymentUpdates`** name the chosen updates for `Specified`, as today.
 - **`Jobs`**: `Type` gains `PatchInstall`; `PatchDeploymentId?` and `PatchDeploymentTargetId?` bind the job to its deployment (a
-  job of a deployment runs at most once per target: unique index), frozen by `TR_Jobs_Binding`. `ScriptName` is "Install updates",
+  job of a deployment runs at most once per target: unique index, with one second attempt for a round, §20), frozen by
+  `TR_Jobs_PatchBinding`. `ScriptName` is "Install updates",
   `ScriptSha256` the hash of the composed body as for the Action1 jobs, so the history can show that what ran is what was signed.
 - **`InventorySnapshots`**: `TimeZone?`, `DistributionUpdates?` (the state of §5, like `WindowsUpdate`).
 - **`PatchRequests`**: kind `Scan` next to `Sync` and `RemoveAgent`; for engine `Fleeto` a sync *is* a scan.
@@ -1055,3 +1057,114 @@ itself after it starts; and a search process that is held up by hand is gone aft
 
 - A button that restarts the Windows Update service, for a technician, by a signed job. Wanted later when hard stops turn up in practice.
 - The search of an installation in a process of its own (§19.4).
+
+## 20. A round that a shutdown interrupts (decided and built 2026-12-14)
+
+For 0.9.0, before the release (`ROADMAP.md`).
+
+### 20.1 What was wrong
+
+LP-DW-05 on the test VPS, 2026-12-14, with an agent before `0.9.0-alpha.19`: the job of its round ran from 11:01 to 11:05 and reported 9 of 9 updates as
+not installed, the downloads with `0x8024001E` (the Windows Update service stops) and the installations with `0x8007045B` (a shutdown is in
+progress). The System log of Windows shows the restart at 11:05:07. So nothing was wrong with the updates, but:
+
+- The tab said "9 of 9 updates could not be installed. The output of the job says why." The cause is only in the codes of the output.
+- The round was over. The endpoint waits for the next one: two days here, a month with a monthly policy.
+- The outcome depends on a race. When Windows Update answers before the agent is stopped, the job is *Failed*, as here; when the agent is
+  stopped first, or the power fails, it is `interrupted` and the target *Unknown* ("The agent stopped while it installed").
+
+A laptop that is closed or restarted during its round is ordinary use, so this comes back.
+
+### 20.2 The rules
+
+1. **An interruption is named, not counted as failed updates**: "The endpoint shut down or restarted while updates were being installed."
+   This holds for a deployment by hand too.
+2. **A round is tried once more after a shutdown**, on that endpoint only, within the retry window of its patch policy (`RetryHours`, the
+   window that already gives an endpoint that was off its round later). No new setting.
+3. **Only after facts**: the agent saw that the endpoint started again after the installation began, and a scan made after that start read
+   the updates. When only the agent stopped and the endpoint did not restart, nothing is tried again: the package manager may still be at
+   work (§5, Recovery after a start). A scan with a problem, such as an interrupted dpkg, stops it too, and the problem says the next step.
+4. **It is a new job, never the old one again**: the workers write it, fleeto-signer judges everything again as for the first (policy on,
+   engine, tier, what the policy selects now), and the agent searches again. Robustness in `CLAUDE.md` keeps its meaning: one job runs once.
+5. **Once.** A second interruption ends the round for that endpoint; the next round does the rest. So no endpoint installs in a loop.
+6. **Nothing left is a success**: when the scan finds nothing the policy installs, the target becomes *Succeeded* without a second job.
+7. **Never for a feature update** (§18.6). An interrupted one counts as one of its 3 attempts, and the next round offers it again.
+8. **Restarts are unchanged**: the second attempt follows §5 and §17, with the notice on a workstation.
+
+### 20.3 What the user sees
+
+| Situation | Text (in English in the UI) | State |
+|---|---|---|
+| Interrupted, the agent is not back yet | Running, with the endpoint shown as offline (as today) | Running |
+| Back, waiting for the scan | The endpoint restarted while updates were being installed. Fleeto tries once more after the next scan. | Pending |
+| Off for longer than the job lasts | The endpoint did not report the end of its installation yet. The result follows when it is online again. | Running |
+| Second attempt | Second attempt, because the endpoint restarted during the first. | Running |
+| Ended well | Installed in a second attempt, because the endpoint restarted during the first. The history shows both attempts. | Succeeded |
+| Nothing left after the scan | The endpoint restarted while updates were being installed. The scan after it found nothing left to install. | Succeeded |
+| Interrupted again, or the window passed | The endpoint restarted while updates were being installed, and the second attempt was interrupted too (or: the retry window passed). The next round installs the rest. | Unknown |
+| A deployment by hand | The endpoint restarted while updates were being installed. Start the deployment again for what is still missing. | Unknown |
+
+The "Scheduled patching" check is unchanged: only a success counts, so an endpoint that is interrupted in every round still opens its alert.
+
+### 20.4 Design
+
+- **Agent, seeing the shutdown** (`install_wua.go`, `jobs/patch_install.go`): an update that fails with `0x8007045B` is a sign that Windows
+  shuts down. `0x8024001E` alone is not: the service also stops for other reasons. With that sign the agent does not complete the job yet. It
+  leaves the record open, as for a restart it asked for, and starts no further pass. If the agent still runs 10 minutes later the shutdown was
+  cancelled, and the job ends as *Failed*, as today. After any other failed installation the agent waits 5 seconds for its own stop, which
+  covers Linux and a package manager that fails a moment before the agent is stopped.
+- **Agent, after the start** (`recover` in `jobs/manager.go`): the start of the job now keeps the boot time next to it. With a newer boot time
+  the job completes as `interrupted` with the new field `JobCompletion.interruption = ENDPOINT_RESTARTED`; without one with `AGENT_STOPPED`.
+  This covers a clean shutdown, a crash and a power cut alike, on Windows and Linux. An agent that is stopped no longer answers the job at
+  once: it keeps what the installation wrote (`interrupted.json`) and answers after its start. The scan after a restart starts when the server
+  acknowledged the result, so it is always received after the interruption.
+- **Sleep and Fast startup** do not end the agent, and the boot time stays the same, so the installation goes on afterwards. To prove on a
+  laptop while building.
+- **An older agent** sends no such field and behaves as today: no second attempt, and only the old message. Nothing is guessed from the codes.
+- **Gateway**: stores the field with the result (`Jobs.Interruption`, null or one of the two). A job that was marked *Lost* after its timeout
+  while the laptop was off overnight already takes its real result later (`CompleteJobAsync`).
+- **Data**, only additions: `Jobs.Interruption?`; `Jobs.PatchAttempt` (default 1); `PatchDeploymentTargets.InterruptedAt?`. The steps of the
+  second attempt follow those of the first in the history, after a line "Interrupted". The unique index on `Jobs.PatchDeploymentTargetId` becomes one on the target and the attempt, with a
+  check constraint of 1 or 2. `TR_Jobs_PatchAttempt` lets only the workers write a second
+  attempt, after an interrupted first job of a round; `TR_Jobs_PatchAttemptBinding` freezes the attempt and lets only the gateway write the
+  interruption. No new value for a state column, because the previous release cannot
+  read one it does not know.
+- **Workers**: `FleetoDeploymentService` keeps the target of a round open when its first job was interrupted by a restart, with `InterruptedAt`,
+  and does the same for a job that is *Lost* without a result while the retry window is open, because the laptop may only be off. One pure rule
+  (`PatchRounds.JudgeSecondAttempt`) decides between wait, start, done and give up from the job, the last scan, the policy and the clock.
+  `PatchRoundService` writes the second job and then points `JobId` at it. Until then `JobId` stays on the first job, so after an image
+  rollback the previous release ends the target as *Unknown* instead of writing a job twice. `FollowUntil` of a round already counts from the
+  end of the window, so it has room for the second job. The feature update of the same round waits as it does now, because the target is still open.
+- **Signer** (`JobHandler`): attempt 2 only for a target of a round that is no feature update, whose first job ended as `interrupted` by a
+  restart of the endpoint, and with a scan received after that. It reads this from the database, not from the new job.
+- **Moving an endpoint** stays refused while the target is open (`EndpointMoveSql` looks at *Pending* and *Running*).
+- **Security**: the interruption is only the word of the agent. A false one gives at most one more installation of updates the policy installs
+  anyway, within its window, so it opens nothing.
+- **Audit**: the second job is audited as the first, with its attempt. **API**: the row of the rounds in `API-WAITLIST.md` gets the attempt and
+  the interruption.
+
+**Not chosen: the agent continues the same job after the start**, as it does after a restart it asked for (§18.1). It needs less, but the
+timeout of the job counts from its start (4 hours by default), so a laptop that is closed in the evening would still lose its round, and a
+policy that was switched off meanwhile would not be looked at again.
+
+### 20.5 Build plan
+
+1. **Protocol and agent**: the field, the boot time with the start, the sign of a shutdown, a cancelled shutdown. Tests with a fake session and
+   a fake boot time: failed before the stop, stopped first, power cut, only the agent restarted, cancelled shutdown, Linux.
+2. **Database and gateway**: migration, index, trigger, the result stored, a late result after *Lost*.
+3. **Core, workers and signer**: the rule with a test per row of §20.3; the signer refuses a third job, a second one for a deployment by hand, for a
+   feature update, without an interruption or without a later scan; the previous release on the new schema.
+4. **Web**: the texts on the Patches tab and both attempts in the history.
+5. **Documents**: §5 and §7 here, `ARCHITECTURE.md`, `CHANGELOG.md`, `API-WAITLIST.md`, the rule in `CLAUDE.md` (Patch management).
+
+Done when, on the test VPS: a laptop that is restarted during its round names the cause and installs the rest after its scan; one that is shut
+down in the evening does so the next morning within the window; and a second interruption ends the round.
+
+### 20.6 Decided with the developer (2026-12-14)
+
+1. **In 0.9.0**, because without it a laptop can stay without updates until the next round.
+2. **Deployments by hand** only name the cause. A technician started it on purpose and sees the result; a second installation without anybody
+   asking would surprise.
+3. **The second attempt starts right after the first good scan after the start**, usually within 15 minutes. The user is working by then, but the
+   installation runs in the background and a restart always shows its notice on a workstation.
+4. **Once per round.**

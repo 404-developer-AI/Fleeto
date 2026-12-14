@@ -260,4 +260,164 @@ public sealed class PatchRoundServiceTests
         var (_, stopped, _) = await FeatureRoundAsync(attempts: FeatureUpdateRules.MaxAttempts);
         Assert.Null(await PartOfRoundAsync(stopped, feature: true));
     }
+
+    // --- A shutdown during the installation (PATCHING.md section 20) ---
+
+    /// <summary>A round whose first job runs; the endpoint misses one update and was scanned before it.</summary>
+    private async Task<(Endpoint Endpoint, PatchPolicy Policy, PatchRoundService Rounds)> RunningRoundAsync()
+    {
+        var (endpoint, policy) = await ScopeAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.EndpointPatchStates.Add(new EndpointPatchState
+            {
+                EndpointId = endpoint.Id, ClientId = endpoint.ClientId, Engine = PatchEngine.Fleeto, ProductLastSeenAt = _fixture.Now, UpdatedAt = _fixture.Now
+            });
+            db.EndpointMissingUpdates.Add(new EndpointMissingUpdate
+            {
+                Id = Guid.NewGuid(), EndpointId = endpoint.Id, ClientId = endpoint.ClientId, ExternalUpdateId = "curl:amd64", Name = "curl",
+                FirstSeenAt = _fixture.Now, UpdatedAt = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var rounds = _fixture.PatchRounds();
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(2));
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        await rounds.StartJobsAsync(CancellationToken.None);
+        return (endpoint, policy, rounds);
+    }
+
+    /// <summary>The gateway stored the end of the current job of the round, and the workers followed it.</summary>
+    private async Task<PatchDeploymentTarget> EndJobAsync(PatchPolicy policy, JobState state, JobResult? result, JobInterruption? interruption = null)
+    {
+        var jobId = (await PartOfRoundAsync(policy, feature: false))!.JobId;
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Jobs.Where(j => j.Id == jobId).ExecuteUpdateAsync(s => s.SetProperty(j => j.State, state).SetProperty(j => j.Result, result)
+                .SetProperty(j => j.Interruption, interruption).SetProperty(j => j.CompletedAt, result == null ? null : _fixture.Now)
+                .SetProperty(j => j.Signature, new byte[64]).SetProperty(j => j.OutputState, JobOutputState.Complete));
+        }
+
+        await _fixture.FleetoDeployments().FollowAsync(CancellationToken.None);
+        return (await PartOfRoundAsync(policy, feature: false))!;
+    }
+
+    private async Task<PatchDeploymentTarget> ScanAsync(Endpoint endpoint, PatchPolicy policy, PatchRoundService rounds, bool missing)
+    {
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(5));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.EndpointPatchStates.Where(s => s.EndpointId == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ProductLastSeenAt, _fixture.Now));
+            if (!missing)
+            {
+                await db.EndpointMissingUpdates.Where(u => u.EndpointId == endpoint.Id).ExecuteDeleteAsync();
+            }
+        }
+
+        await rounds.StartSecondAttemptsAsync(CancellationToken.None);
+        return (await PartOfRoundAsync(policy, feature: false))!;
+    }
+
+    private async Task<List<Job>> JobsOfAsync(Guid targetId)
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        return await db.Jobs.AsNoTracking().Where(j => j.PatchDeploymentTargetId == targetId).OrderBy(j => j.PatchAttempt).ToListAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_round_that_a_restart_interrupted_is_tried_once_more_after_the_next_scan(bool interruptedAgain)
+    {
+        var (endpoint, policy, rounds) = await RunningRoundAsync();
+        var waiting = await EndJobAsync(policy, JobState.Lost, JobResult.Interrupted, JobInterruption.EndpointRestarted);
+        Assert.Equal((PatchDeploymentTargetState.Pending, PatchRounds.InterruptedWaitsMessage), (waiting.State, waiting.Message));
+        Assert.NotNull(waiting.InterruptedAt);
+
+        // The scan from before the interruption does not count, and following again changes nothing.
+        await rounds.StartJobsAsync(CancellationToken.None);
+        await rounds.StartSecondAttemptsAsync(CancellationToken.None);
+        await _fixture.FleetoDeployments().FollowAsync(CancellationToken.None);
+        var first = Assert.Single(await JobsOfAsync(waiting.Id));
+
+        var started = await ScanAsync(endpoint, policy, rounds, missing: true);
+        await rounds.StartSecondAttemptsAsync(CancellationToken.None);
+        var jobs = await JobsOfAsync(waiting.Id);
+        Assert.Equal([1, 2], jobs.Select(j => j.PatchAttempt));
+        Assert.Equal((jobs[1].Id, first.ValidUntil, PatchRounds.AutomaticInitiator), (started.JobId, jobs[1].ValidUntil, jobs[1].InitiatedByUserId));
+        Assert.Equal(PatchRounds.SecondAttemptMessage, started.Message);
+
+        var ended = interruptedAgain
+            ? await EndJobAsync(policy, JobState.Lost, JobResult.Interrupted, JobInterruption.EndpointRestarted)
+            : await EndJobAsync(policy, JobState.Succeeded, JobResult.Exited);
+        Assert.Equal(interruptedAgain
+            ? (PatchDeploymentTargetState.Unknown, PatchRounds.InterruptedAgainMessage)
+            : (PatchDeploymentTargetState.Succeeded, PatchRounds.SecondAttemptDoneMessage), (ended.State, ended.Message));
+        await ScanAsync(endpoint, policy, rounds, missing: true);
+        Assert.Equal(2, (await JobsOfAsync(waiting.Id)).Count);
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(interruptedAgain ? 2 : 1, await db.PatchDeploymentSteps.CountAsync(s => s.TargetId == waiting.Id && s.Status == "Interrupted"));
+    }
+
+    [Fact]
+    public async Task A_scan_that_finds_nothing_left_ends_the_round_well_without_a_second_job()
+    {
+        var (endpoint, policy, rounds) = await RunningRoundAsync();
+        await EndJobAsync(policy, JobState.Lost, JobResult.Interrupted, JobInterruption.EndpointRestarted);
+        var target = await ScanAsync(endpoint, policy, rounds, missing: false);
+        Assert.Equal((PatchDeploymentTargetState.Succeeded, PatchRounds.InterruptedNothingLeftMessage), (target.State, target.Message));
+        Assert.Single(await JobsOfAsync(target.Id));
+    }
+
+    [Fact]
+    public async Task A_laptop_that_reports_after_its_job_was_given_up_still_gets_its_second_attempt_but_not_after_the_window()
+    {
+        var (_, policy, rounds) = await RunningRoundAsync();
+        var silent = await EndJobAsync(policy, JobState.Lost, null);
+        Assert.Equal((PatchDeploymentTargetState.Running, PatchRounds.NoReportYetMessage), (silent.State, silent.Message));
+        Assert.Equal(PatchDeploymentTargetState.Pending,
+            (await EndJobAsync(policy, JobState.Lost, JobResult.Interrupted, JobInterruption.EndpointRestarted)).State);
+
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(6));
+        await rounds.StartSecondAttemptsAsync(CancellationToken.None);
+        var late = (await PartOfRoundAsync(policy, feature: false))!;
+        Assert.Equal((PatchDeploymentTargetState.Unknown, PatchRounds.InterruptedExpiredMessage), (late.State, late.Message));
+
+        var (_, gone, _) = await RunningRoundAsync();
+        await EndJobAsync(gone, JobState.Lost, null);
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(6));
+        await _fixture.FleetoDeployments().FollowAsync(CancellationToken.None);
+        Assert.Equal(PatchDeploymentTargetState.Unknown, (await PartOfRoundAsync(gone, feature: false))!.State);
+    }
+
+    [Fact]
+    public async Task A_stop_of_the_agent_alone_gives_no_second_attempt_and_the_database_refuses_one()
+    {
+        var (endpoint, policy, rounds) = await RunningRoundAsync();
+        var target = await EndJobAsync(policy, JobState.Lost, JobResult.Interrupted, JobInterruption.AgentStopped);
+        Assert.Equal(PatchDeploymentTargetState.Unknown, target.State);
+        await ScanAsync(endpoint, policy, rounds, missing: true);
+        var first = Assert.Single(await JobsOfAsync(target.Id));
+
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        db.Jobs.Add(new Job
+        {
+            Id = Guid.NewGuid(), ClientId = first.ClientId, EndpointId = first.EndpointId, BatchId = first.BatchId, Type = JobType.PatchInstall,
+            ScriptName = first.ScriptName, CreatedAt = _fixture.Now, ValidUntil = _fixture.Now.AddHours(1), InitiatedByUserId = PatchRounds.AutomaticInitiator,
+            InitiatedByName = "Fleeto", PatchDeploymentId = first.PatchDeploymentId, PatchDeploymentTargetId = target.Id, PatchAttempt = 2
+        });
+        var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        Assert.Equal("42501", Assert.IsType<PostgresException>(error.InnerException).SqlState);
+        // The attempt is frozen, and the workers cannot write what interrupted a job.
+        var frozen = await Assert.ThrowsAsync<PostgresException>(() => db.Jobs.Where(j => j.Id == first.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(j => j.PatchAttempt, 2)));
+        Assert.Equal("42501", frozen.SqlState);
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("SET LOCAL ROLE fleeto_workers");
+        var claimed = await Assert.ThrowsAsync<PostgresException>(() => db.Jobs.Where(j => j.Id == first.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(j => j.Interruption, JobInterruption.EndpointRestarted)));
+        Assert.Equal("42501", claimed.SqlState);
+    }
 }

@@ -29,6 +29,9 @@ type InstallResult struct {
 	Error string
 	// Progress is how far the job came, so it can search again after a restart (PATCHING.md section 18.1).
 	Progress Progress
+	// ShuttingDown: an update failed because the operating system shuts down (PATCHING.md section 20), so the failure says nothing about
+	// the updates.
+	ShuttingDown bool
 }
 
 // Progress is what a job that searches again remembers over a restart.
