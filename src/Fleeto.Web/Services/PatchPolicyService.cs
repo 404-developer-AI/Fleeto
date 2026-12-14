@@ -68,14 +68,16 @@ public sealed record PatchPolicyInput(
     int RebootMaxPostponeMinutes = 0,
     string? RebootTitle = null,
     string? RebootPostponeLabel = null,
-    string? RebootNowLabel = null)
+    string? RebootNowLabel = null,
+    string? FeatureUpdateMaxVersion = null,
+    int FeatureUpdateDelayDays = FeatureUpdateRules.DefaultDelayDays)
 {
     public static PatchPolicyInput From(PatchPolicy p) => new(p.Name, p.Description, p.Enabled, p.ScheduleKind, p.WeekDays, p.MonthDay, p.MonthWeek,
         p.MonthWeekday, p.StartMinute, p.EndpointLocalTime, p.Scope, p.UpdateSources, p.UpdateTypes, p.Severities, p.ExcludedNames,
         p.ExcludedVendors, p.RequireApproval, p.InstallDelayDays, p.AutoReboot, p.RebootMessage, p.RebootMessageText, p.RebootTimeoutMinutes,
         p.RetryHours, p.AppliesTo, p.AutoInstallAgent, p.TurnOffWindowsUpdate, p.Engine, p.LinuxSecurityOnly, p.IncludeDrivers, p.MicrosoftUpdate,
         p.TurnOffDistributionUpdates, p.InstallTimeoutMinutes, p.RandomDelayMinutes, p.RebootMaxPostponeMinutes, p.RebootTitle, p.RebootPostponeLabel,
-        p.RebootNowLabel);
+        p.RebootNowLabel, p.FeatureUpdateMaxVersion, p.FeatureUpdateDelayDays);
 }
 
 /// <summary>
@@ -136,7 +138,7 @@ public sealed class PatchPolicyService
         var latest = fleeto.Count == 0
             ? []
             : await db.PatchDeployments
-                .Where(d => d.PatchPolicyId != null && fleeto.Contains(d.PatchPolicyId.Value) && d.RoundAt != null)
+                .Where(d => d.PatchPolicyId != null && fleeto.Contains(d.PatchPolicyId.Value) && d.RoundAt != null && !d.FeatureUpdate)
                 .GroupBy(d => d.PatchPolicyId!.Value)
                 .Select(g => new { PolicyId = g.Key, RoundAt = g.Max(d => d.RoundAt!.Value) })
                 .ToListAsync(cancellationToken);
@@ -146,7 +148,8 @@ public sealed class PatchPolicyService
             ? []
             : await (from t in db.PatchDeploymentTargets
                      join d in db.PatchDeployments on t.DeploymentId equals d.Id
-                     where d.PatchPolicyId != null && latestIds.Contains(d.PatchPolicyId.Value) && d.RoundAt != null && latestAt.Contains(d.RoundAt.Value)
+                     where d.PatchPolicyId != null && latestIds.Contains(d.PatchPolicyId.Value) && d.RoundAt != null && !d.FeatureUpdate &&
+                           latestAt.Contains(d.RoundAt.Value)
                      group t by new { PolicyId = d.PatchPolicyId!.Value, RoundAt = d.RoundAt!.Value, t.State } into g
                      select new { g.Key.PolicyId, g.Key.RoundAt, g.Key.State, Count = g.Count() })
                 .ToListAsync(cancellationToken);
@@ -411,6 +414,8 @@ public sealed class PatchPolicyService
         policy.RebootTitle = fleeto ? ServiceSupport.Clean(input.RebootTitle) : null;
         policy.RebootPostponeLabel = fleeto ? ServiceSupport.Clean(input.RebootPostponeLabel) : null;
         policy.RebootNowLabel = fleeto ? ServiceSupport.Clean(input.RebootNowLabel) : null;
+        policy.FeatureUpdateMaxVersion = fleeto ? FeatureUpdateRules.Normalize(input.FeatureUpdateMaxVersion) : null;
+        policy.FeatureUpdateDelayDays = fleeto ? input.FeatureUpdateDelayDays : FeatureUpdateRules.DefaultDelayDays;
         policy.UpdatedAt = now;
     }
 
@@ -443,6 +448,8 @@ public sealed class PatchPolicyService
         policy.TurnOffWindowsUpdate,
         policy.LinuxSecurityOnly,
         policy.IncludeDrivers,
+        policy.FeatureUpdateMaxVersion,
+        policy.FeatureUpdateDelayDays,
         policy.MicrosoftUpdate,
         policy.TurnOffDistributionUpdates,
         policy.InstallTimeoutMinutes,

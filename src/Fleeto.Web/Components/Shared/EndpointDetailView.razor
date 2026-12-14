@@ -2052,7 +2052,7 @@
 
     /// <summary>
     /// A new version of Windows the last scan found (0.9.0, PATCHING.md section 18.4), apart from the missing updates: on a workstation it
-    /// is installed on its own after a confirmation, on a server never.
+    /// is installed on its own, by hand after a confirmation or by a round when the patch policy allows it (section 18.6), on a server never.
     /// </summary>
     private RenderFragment FeatureUpdates(EndpointPatchView patches) => __builder =>
     {
@@ -2064,7 +2064,7 @@
                         Feature update available: <strong>@update.Name</strong>@(update.SizeBytes is { } size ? $" ({ByteSize.Format(size)})" : "")
                     </MudText>
                     <MudText Typo="Typo.caption" Class="muted d-block">
-                        @(patches.FeatureUpdateNote ?? "A new version of Windows does not count as a missing update and no round installs it. Deploy it by hand.")
+                        @(patches.FeatureUpdateNote ?? $"A new version of Windows does not count as a missing update. {patches.FeatureUpdatePlans?.GetValueOrDefault(update.Id)}")
                     </MudText>
                 </div>
                 @if (Can(Permissions.PatchesDeploy) && patches.FeatureUpdateNote is null && patches.InstallNote is null)
@@ -2566,6 +2566,7 @@
                             @(context.Scope switch
                             {
                                 PatchDeploymentScope.Specified => Ui.Count(context.UpdateNames.Count, "update"),
+                                PatchDeploymentScope.PatchPolicy when context.FeatureUpdate => "Feature update, scheduled by its patch policy",
                                 PatchDeploymentScope.PatchPolicy => "Scheduled by its patch policy",
                                 _ => "Every missing update"
                             })@(context.AutoReboot ? ", restart allowed" : "")

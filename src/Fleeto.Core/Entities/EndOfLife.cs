@@ -22,9 +22,12 @@ public class EndOfLifeReleaseRecord
     /// <summary>Windows: the build of the release ("10.0.26200"), by which an endpoint is matched.</summary>
     public string? LatestBuild { get; set; }
 
+    /// <summary>The day the release came out (0.9.0); null when unknown or not fetched since.</summary>
+    public DateOnly? ReleasedOn { get; set; }
+
     public DateTime FetchedAt { get; set; }
 
-    public EndOfLifeRelease ToRelease() => new(Product, Release, Label, EndOfLifeOn, ExtensionUntil, LatestBuild);
+    public EndOfLifeRelease ToRelease() => new(Product, Release, Label, EndOfLifeOn, ExtensionUntil, LatestBuild, ReleasedOn);
 }
 
 /// <summary>The fetch state of one product of endoflife.date, like <see cref="VulnerabilityFeed"/>.</summary>

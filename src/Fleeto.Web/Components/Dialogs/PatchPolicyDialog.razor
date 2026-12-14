@@ -160,8 +160,33 @@
             <MudText Typo="Typo.caption" Class="muted d-block">
                 @(_m.MicrosoftUpdate
                     ? "The agent registers Microsoft Update for the updates of Office, SQL Server and .NET. An endpoint a WSUS serves keeps its WSUS."
-                    : "Only what Windows Update, or the WSUS of a group policy, offers. A round never installs a feature update of Windows.")
+                    : "Only what Windows Update, or the WSUS of a group policy, offers.")
             </MudText>
+
+            <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">Feature updates of Windows</MudText>
+            <MudSwitch T="bool" @bind-Value="_m.FeatureUpdates" Color="Color.Primary" Label="Windows workstations: also a new version of Windows" />
+            <MudText Typo="Typo.caption" Class="muted d-block">
+                @(_m.FeatureUpdates
+                    ? "A round installs it on its own, after the other updates, and it can take an hour or more. Never on a server, and never from Windows 10 to 11. After 3 attempts within 90 days the rounds stop trying."
+                    : "The rounds never install a new version of Windows. It is shown on the Patches tab and can be deployed by hand.")
+            </MudText>
+            @if (_m.FeatureUpdates)
+            {
+                <div class="d-flex gap-2 flex-wrap mt-2">
+                    <MudTextField @bind-Value="_m.FeatureUpdateMaxVersion" Label="Highest version" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  MaxLength="@FeatureUpdateRules.MaxVersionLength" Placeholder="26H2" Style="max-width:200px"
+                                  HelperText="A newer version waits until you raise this." />
+                    <MudNumericField T="int" @bind-Value="_m.FeatureUpdateDelayDays" Label="Wait after its release (days)" Variant="Variant.Outlined"
+                                     Margin="Margin.Dense" Min="0" Max="@FeatureUpdateRules.MaxDelayDays" Style="max-width:260px"
+                                     HelperText="Counts from the day Microsoft released the version." />
+                </div>
+                @if (!_m.AutoReboot)
+                {
+                    <MudText Typo="Typo.caption" Class="muted d-block mt-1">
+                        Without a restart by the round, the new version is put in place at the next restart somebody makes, which then takes much longer.
+                    </MudText>
+                }
+            }
 
             <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">Wait after release</MudText>
             <MudNumericField T="int" @bind-Value="_m.InstallDelayDays" Label="Wait after release (days)" Variant="Variant.Outlined" Margin="Margin.Dense"
@@ -344,6 +369,9 @@
         public bool LinuxSecurityOnly { get; set; }
         public bool IncludeDrivers { get; set; }
         public bool MicrosoftUpdate { get; set; } = true;
+        public bool FeatureUpdates { get; set; }
+        public string? FeatureUpdateMaxVersion { get; set; }
+        public int FeatureUpdateDelayDays { get; set; } = FeatureUpdateRules.DefaultDelayDays;
         public bool TurnOffDistributionUpdates { get; set; }
         public int InstallTimeoutMinutes { get; set; } = PatchPolicyRules.DefaultInstallTimeoutMinutes;
         public int RandomDelayMinutes { get; set; } = PatchPolicyRules.DefaultRandomDelayMinutes;
@@ -361,7 +389,9 @@
                 Split(ExcludedNames), fleeto ? [] : Split(ExcludedVendors), !fleeto && RequireApproval, InstallDelayDays, AutoReboot, RebootMessage,
                 RebootMessageText, RebootTimeoutMinutes, RetryHours, AppliesTo, !fleeto && AutoInstallAgent, TurnOffWindowsUpdate, Engine,
                 LinuxSecurityOnly, IncludeDrivers, MicrosoftUpdate, TurnOffDistributionUpdates, InstallTimeoutMinutes, RandomDelayMinutes,
-                fleeto ? PostponeTotal : 0, fleeto ? RebootTitle : null, fleeto ? RebootPostponeLabel : null, fleeto ? RebootNowLabel : null);
+                fleeto ? PostponeTotal : 0, fleeto ? RebootTitle : null, fleeto ? RebootPostponeLabel : null, fleeto ? RebootNowLabel : null,
+                fleeto && FeatureUpdates ? FeatureUpdateMaxVersion ?? string.Empty : null,
+                fleeto && FeatureUpdates ? FeatureUpdateDelayDays : FeatureUpdateRules.DefaultDelayDays);
         }
 
         /// <summary>How long the user can postpone the restart in total, in minutes.</summary>
@@ -388,7 +418,8 @@
             TurnOffDistributionUpdates = p.TurnOffDistributionUpdates, InstallTimeoutMinutes = p.InstallTimeoutMinutes,
             RandomDelayMinutes = p.RandomDelayMinutes, PostponeHours = p.RebootMaxPostponeMinutes / 60,
             PostponeMinutes = p.RebootMaxPostponeMinutes % 60, RebootTitle = p.RebootTitle, RebootPostponeLabel = p.RebootPostponeLabel,
-            RebootNowLabel = p.RebootNowLabel
+            RebootNowLabel = p.RebootNowLabel, FeatureUpdates = p.FeatureUpdateMaxVersion is not null,
+            FeatureUpdateMaxVersion = p.FeatureUpdateMaxVersion, FeatureUpdateDelayDays = p.FeatureUpdateDelayDays
         };
 
         private static List<string> Split(string? text) =>

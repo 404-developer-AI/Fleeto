@@ -279,7 +279,8 @@ public static class DatabaseGrants
             ["VulnerabilityExploits"] = Grants(web: Read, workers: ReadWrite),
             // End of life (0.8.0, step 4): the workers fetch the dates and write the reports; web shows them and asks for a refresh,
             // which a trigger turns into a notification for the workers.
-            ["EndOfLifeReleases"] = Grants(web: Read, workers: ReadWrite),
+            // The signer reads the release date of a Windows version before it signs a feature update (PATCHING.md section 18.6).
+            ["EndOfLifeReleases"] = Grants(web: Read, signer: Read, workers: ReadWrite),
             ["EndOfLifeSources"] = Grants(web: Read, workers: ReadWrite),
             ["EndOfLifeReports"] = Grants(web: Read, workers: ReadWrite),
             ["EndOfLifeReportCounts"] = Grants(web: Read, workers: ReadWrite),

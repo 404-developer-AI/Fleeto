@@ -357,4 +357,30 @@ public sealed class PatchScanServiceTests
             await db.EndOfLifeReleases.Where(r => r.Product == EndOfLifeProduct.Ubuntu && r.Release == "14.04").ExecuteDeleteAsync();
         }
     }
+
+    [Fact]
+    public async Task The_tab_says_what_the_rounds_do_with_a_feature_update()
+    {
+        var workstation = await WithFeatureUpdateAsync("Windows 11 Pro", EndpointClass.Workstation);
+        async Task<string> PlanAsync() => (await Patches.GetAsync(WebFixture.Technician(), workstation.Id))!.FeatureUpdatePlans!["up:1"];
+        Assert.Contains("No round installs it", await PlanAsync());
+
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.EndpointMissingUpdates.Where(u => u.EndpointId == workstation.Id && u.IsFeatureUpdate)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.Name, "Windows 11, version 26H2"));
+            var policy = new PatchPolicy
+            {
+                Id = Guid.NewGuid(), ClientId = workstation.ClientId, Name = "Feature " + Guid.NewGuid().ToString("N")[..8], Engine = PatchEngine.Fleeto,
+                Enabled = true, WeekDays = WeekDays.Wednesday, FeatureUpdateMaxVersion = "26H2", FeatureUpdateDelayDays = 0, CreatedAt = Now, UpdatedAt = Now
+            };
+            db.PatchPolicies.Add(policy);
+            await db.SaveChangesAsync();
+            await db.ClientPatchPolicies.Where(l => l.ClientId == workstation.ClientId).ExecuteDeleteAsync();
+            db.ClientPatchPolicies.Add(new ClientPatchPolicy { ClientId = workstation.ClientId, PatchPolicyId = policy.Id });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Contains("installs it, after the other updates", await PlanAsync());
+    }
 }

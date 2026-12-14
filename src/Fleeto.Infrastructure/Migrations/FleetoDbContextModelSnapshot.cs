@@ -18,7 +18,7 @@ namespace Fleeto.Infrastructure.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -2193,6 +2193,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<string>("LatestBuild")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<DateOnly?>("ReleasedOn")
+                        .HasColumnType("date");
 
                     b.HasKey("Product", "Release");
 
@@ -4997,6 +5000,11 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<bool>("FeatureUpdate")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<DateTime?>("FollowUntil")
                         .HasColumnType("timestamp with time zone");
 
@@ -5058,13 +5066,15 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasIndex("ClientId", "RequestedAt")
                         .IsDescending(false, true);
 
-                    b.HasIndex("ClientId", "PatchPolicyId", "RoundAt")
+                    b.HasIndex("ClientId", "PatchPolicyId", "RoundAt", "FeatureUpdate")
                         .IsUnique()
                         .HasFilter("\"RoundAt\" IS NOT NULL");
 
                     b.ToTable("PatchDeployments", t =>
                         {
                             t.HasCheckConstraint("CK_PatchDeployments_Engine", "\"Engine\" IN ('Action1', 'Fleeto')");
+
+                            t.HasCheckConstraint("CK_PatchDeployments_FeatureUpdate", "NOT \"FeatureUpdate\" OR (\"Engine\" = 'Fleeto' AND \"Scope\" = 'PatchPolicy' AND \"RoundAt\" IS NOT NULL)");
                         });
                 });
 
@@ -5278,6 +5288,15 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("text[]");
 
+                    b.Property<int>("FeatureUpdateDelayDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(30);
+
+                    b.Property<string>("FeatureUpdateMaxVersion")
+                        .HasMaxLength(4)
+                        .HasColumnType("character varying(4)");
+
                     b.Property<bool>("IncludeDrivers")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -5404,6 +5423,10 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("PatchPolicies", t =>
                         {
                             t.HasCheckConstraint("CK_PatchPolicies_Engine", "\"Engine\" IN ('Action1', 'Fleeto')");
+
+                            t.HasCheckConstraint("CK_PatchPolicies_FeatureUpdateDelayDays", "\"FeatureUpdateDelayDays\" BETWEEN 0 AND 365");
+
+                            t.HasCheckConstraint("CK_PatchPolicies_FeatureUpdateMaxVersion", "\"FeatureUpdateMaxVersion\" ~ '^[0-9]{2}H[12]$'");
 
                             t.HasCheckConstraint("CK_PatchPolicies_InstallDelayDays", "\"InstallDelayDays\" BETWEEN 0 AND 90");
 

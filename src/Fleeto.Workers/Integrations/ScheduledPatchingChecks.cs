@@ -50,7 +50,7 @@ public static class ScheduledPatchingChecks
         var scheduledIds = scheduled.Keys.ToList();
         var lastSuccess = await (from t in db.PatchDeploymentTargets
                                  join d in db.PatchDeployments on t.DeploymentId equals d.Id
-                                 where scheduledIds.Contains(t.EndpointId) && d.Scope == PatchDeploymentScope.PatchPolicy &&
+                                 where scheduledIds.Contains(t.EndpointId) && d.Scope == PatchDeploymentScope.PatchPolicy && !d.FeatureUpdate &&
                                        t.State == PatchDeploymentTargetState.Succeeded
                                  group t by t.EndpointId into g
                                  select new { EndpointId = g.Key, At = g.Max(t => t.UpdatedAt) })

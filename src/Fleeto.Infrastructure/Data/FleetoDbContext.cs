@@ -675,6 +675,8 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             // The options of engine Fleeto (0.9.0 step 4); 0.8.0 inserts without them, so each has the default of a new policy.
             entity.Property(p => p.LinuxSecurityOnly).HasDefaultValue(false);
             entity.Property(p => p.IncludeDrivers).HasDefaultValue(false);
+            entity.Property(p => p.FeatureUpdateMaxVersion).HasMaxLength(FeatureUpdateRules.MaxVersionLength);
+            entity.Property(p => p.FeatureUpdateDelayDays).HasDefaultValue(FeatureUpdateRules.DefaultDelayDays).HasSentinel(-1);
             entity.Property(p => p.MicrosoftUpdate).HasDefaultValue(true).HasSentinel(true);
             entity.Property(p => p.TurnOffDistributionUpdates).HasDefaultValue(false);
             entity.Property(p => p.InstallTimeoutMinutes).HasDefaultValue(PatchPolicyRules.DefaultInstallTimeoutMinutes).HasSentinel(-1);
@@ -691,6 +693,9 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
                 table.HasCheckConstraint("CK_PatchPolicies_RandomDelayMinutes",
                     $"\"RandomDelayMinutes\" BETWEEN 0 AND {PatchPolicyRules.MaxRandomDelayMinutes}");
                 table.HasCheckConstraint("CK_PatchPolicies_Engine", "\"Engine\" IN ('Action1', 'Fleeto')");
+                table.HasCheckConstraint("CK_PatchPolicies_FeatureUpdateMaxVersion", "\"FeatureUpdateMaxVersion\" ~ '^[0-9]{2}H[12]$'");
+                table.HasCheckConstraint("CK_PatchPolicies_FeatureUpdateDelayDays",
+                    $"\"FeatureUpdateDelayDays\" BETWEEN 0 AND {FeatureUpdateRules.MaxDelayDays}");
                 table.HasCheckConstraint("CK_PatchPolicies_WeekDays", "\"WeekDays\" BETWEEN 0 AND 127");
                 table.HasCheckConstraint("CK_PatchPolicies_MonthDay", "\"MonthDay\" BETWEEN 1 AND 31");
                 table.HasCheckConstraint("CK_PatchPolicies_MonthWeek", "\"MonthWeek\" BETWEEN 1 AND 4");
@@ -1625,9 +1630,16 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(d => d.SecurityOnly).HasDefaultValue(false);
             // 0.9.0 section 17: a deployment an older web writes lets the user postpone, as a new one does by default.
             entity.Property(d => d.AllowRestartPostpone).HasDefaultValue(true).HasSentinel(true);
-            entity.ToTable(table => table.HasCheckConstraint("CK_PatchDeployments_Engine", "\"Engine\" IN ('Action1', 'Fleeto')"));
-            // A round of a patch policy of engine Fleeto runs once per client and occurrence (0.9.0 step 4), however often the workers retry.
-            entity.HasIndex(d => new { d.ClientId, d.PatchPolicyId, d.RoundAt }).IsUnique().HasFilter("\"RoundAt\" IS NOT NULL");
+            entity.Property(d => d.FeatureUpdate).HasDefaultValue(false);
+            entity.ToTable(table =>
+            {
+                table.HasCheckConstraint("CK_PatchDeployments_Engine", "\"Engine\" IN ('Action1', 'Fleeto')");
+                table.HasCheckConstraint("CK_PatchDeployments_FeatureUpdate",
+                    "NOT \"FeatureUpdate\" OR (\"Engine\" = 'Fleeto' AND \"Scope\" = 'PatchPolicy' AND \"RoundAt\" IS NOT NULL)");
+            });
+            // A round of a patch policy of engine Fleeto runs once per client and occurrence (0.9.0 step 4), however often the workers retry,
+            // and so does its second part, the new version of Windows (PATCHING.md section 18.6).
+            entity.HasIndex(d => new { d.ClientId, d.PatchPolicyId, d.RoundAt, d.FeatureUpdate }).IsUnique().HasFilter("\"RoundAt\" IS NOT NULL");
             entity.Ignore(d => d.IsOpen);
             // A run of an automation becomes one scheduled deployment, however often the workers find it (0.6.0).
             entity.HasIndex(d => new { d.ClientId, d.ExternalDeploymentId }).IsUnique().HasFilter("\"ExternalAutomationId\" <> ''");

@@ -55,6 +55,8 @@ public sealed class JobHandler : ISigningRequestHandler
         "The schedule of the patch policy changed after this round started, or its retry window has passed. The next round installs the updates.";
     public const string RoundNothingReason =
         "Nothing to install: no missing update of this endpoint matches the patch policy or has waited long enough after its release.";
+    public const string RoundFeatureUpdateReason =
+        "Nothing to install: this endpoint is no longer offered a new version of Windows that its patch policy allows.";
     public const string TaskGoneReason = "The task of this job no longer exists or is switched off, so Fleeto did not start it.";
     public const string TaskChangedReason = "The task changed after this run started: its script, account or run no longer match. The next run uses the task as it is now.";
     public const string TaskTriggerReason = "The task no longer starts for what started this run, so Fleeto did not start it.";
@@ -833,6 +835,11 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Refused(RoundScheduleReason);
         }
 
+        if (deployment.FeatureUpdate)
+        {
+            return await SignFeatureUpdateAsync(db, job, deployment, endpoint, policy, now, cancellationToken);
+        }
+
         var linux = endpoint.OsPlatform == "linux";
         var install = new PatchInstallJob
         {
@@ -867,6 +874,35 @@ public sealed class JobHandler : ISigningRequestHandler
         }
 
         return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, PatchRounds.TimeoutSeconds(policy), now, cancellationToken);
+    }
+
+    /// <summary>
+    /// The second part of a round (<c>PATCHING.md</c> §18.6): one new version of Windows, judged again from the policy and the last scan, so
+    /// what the workers wrote never decides which version, or that a server gets one. The agent installs exactly this update.
+    /// </summary>
+    private async Task<SigningOutcome> SignFeatureUpdateAsync(Infrastructure.Data.FleetoDbContext db, Job job, PatchDeployment deployment,
+        Endpoint endpoint, PatchPolicy policy, DateTime now, CancellationToken cancellationToken)
+    {
+        var offered = await db.EndpointMissingUpdates.IgnoreQueryFilters().AsNoTracking()
+            .Where(u => u.EndpointId == endpoint.Id && u.IsFeatureUpdate)
+            .ToListAsync(cancellationToken);
+        var releases = await FeatureUpdateQueries.ReleaseDatesAsync(db, cancellationToken);
+        if (FeatureUpdateRules.Choose(policy, endpoint.EffectiveClass, endpoint.OsPlatform, endpoint.OsName, offered, releases, now) is not { } update)
+        {
+            return SigningOutcome.Refused(RoundFeatureUpdateReason);
+        }
+
+        var install = new PatchInstallJob
+        {
+            Scope = PatchInstallScope.Specified,
+            Filter = new PatchInstallFilter(),
+            FeatureUpdate = true,
+            Restart = PatchRounds.Restarts(policy, endpoint.OsPlatform, endpoint.OsName) ? PatchRestart.IfRequired : PatchRestart.Never
+        };
+        install.Updates.Add(new PatchInstallUpdate { Id = update.ExternalUpdateId, Title = update.Name, Version = update.Version });
+        SetRestartNotice(install, PatchRounds.RoundNotice(policy, endpoint.EffectiveClass), endpoint.EffectiveClass);
+        return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, FeatureUpdateRules.TimeoutSeconds(policy), now,
+            cancellationToken);
     }
 
     /// <summary>

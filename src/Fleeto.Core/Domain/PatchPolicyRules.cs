@@ -183,6 +183,11 @@ public static class PatchPolicyRules
             return $"Retrying missed endpoints must last between {MinRetryHours} hour and {MaxRetryHours / 24} days.";
         }
 
+        if (FeatureUpdateRules.Validate(policy) is { } featureProblem)
+        {
+            return featureProblem;
+        }
+
         return policy.Engine == PatchEngine.Fleeto ? ValidateFleeto(policy) : null;
     }
 
@@ -209,7 +214,7 @@ public static class PatchPolicyRules
 
         if (policy.UpdateTypes.Contains("Feature Updates", StringComparer.Ordinal))
         {
-            return "Fleeto does not install feature updates of Windows yet. Leave out the update type Feature Updates.";
+            return "The update type Feature Updates is a filter of Action1. For patching by Fleeto, allow feature updates of Windows with their own option.";
         }
 
         if (policy.InstallTimeoutMinutes is < MinInstallTimeoutMinutes or > MaxInstallTimeoutMinutes)

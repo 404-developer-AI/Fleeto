@@ -16,6 +16,9 @@ When a third released version is added, the oldest entry moves to the top of
   life tab; a paid extension counts. In the public API as `end_of_life`. The Patches tab warns about it too.
 - A feature update, a new version of Windows, is shown apart on the Patches tab of an endpoint patched by Fleeto and can be installed by
   hand on a workstation, on its own and after a confirmation. On a server Fleeto never installs one.
+- A patch policy for patching by Fleeto can install feature updates of Windows on workstations: off by default, up to the version you
+  enter (such as 26H2) and a number of days after its release. A round installs it on its own after the other updates, never moves an
+  endpoint from Windows 10 to 11, and stops after 3 attempts within 90 days. The Patches tab says what the rounds do with it, and when.
 - Move an endpoint to another client without enrolling it again: "Move to another client" in the right-click menu of an endpoint. The
   agent reconnects by itself under the new client. The license tier, description, inventory, checks of its own, check history,
   storage scans, missing updates and vulnerabilities go along; alerts, jobs, task runs, installations, remote session history, past

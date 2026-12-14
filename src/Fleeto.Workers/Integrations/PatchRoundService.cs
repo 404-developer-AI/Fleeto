@@ -22,6 +22,9 @@ namespace Fleeto.Workers.Integrations;
 /// from then (<see cref="PatchRoundState"/>), and an occurrence runs once per client (unique index), whatever the workers retry.</item>
 /// <item><b>Starts installations</b>: a target whose turn came gets its installation job, without a user, and a signing request, in one
 /// transaction; fleeto-signer decides again from the policy (<c>JobHandler</c>) and composes what is installed.</item>
+/// <item><b>Feature updates</b> (<c>PATCHING.md</c> §18.6): where the policy allows a new version of Windows, the same occurrence gets a second
+/// deployment (<see cref="PatchDeployment.FeatureUpdate"/>) with the workstations that are offered one. Such a target waits until the other
+/// updates of the round ended on its endpoint, so a new version never delays them and always runs alone.</item>
 /// <item><b>Keeps "Scheduled patching" counting</b>: the patch state of an endpoint Fleeto patches remembers since when an enabled policy
 /// of engine Fleeto schedules it (<see cref="EndpointPatchState.ScheduledSince"/>), as the automations of Action1 do.</item>
 /// </list>
@@ -140,7 +143,8 @@ public sealed class PatchRoundService : WorkerLoop
         return written;
     }
 
-    internal sealed record RoundEndpoint(Guid Id, Guid ClientId, string Hostname, string OsPlatform, string AgentVersion, string TimeZone);
+    internal sealed record RoundEndpoint(Guid Id, Guid ClientId, string Hostname, string OsPlatform, string AgentVersion, string TimeZone,
+        EndpointClass Class, string? OsName);
 
     /// <summary>The managed endpoints whose patch policy is <paramref name="policy"/> and whose engine is Fleeto (<see cref="PatchEngineRules"/>).</summary>
     private static async Task<List<RoundEndpoint>> EndpointsOfAsync(FleetoDbContext db, PatchPolicy policy, bool allowsManaged, CancellationToken cancellationToken) =>
@@ -150,7 +154,8 @@ public sealed class PatchRoundService : WorkerLoop
                where engine.Engine == EndpointPatchEngine.Fleeto
                join e in db.Endpoints on p.EndpointId equals e.Id
                select new RoundEndpoint(e.Id, e.ClientId, e.Hostname, e.OsPlatform, e.AgentVersion,
-                   db.InventorySnapshots.Where(i => i.EndpointId == e.Id).Select(i => i.TimeZone).FirstOrDefault() ?? string.Empty))
+                   db.InventorySnapshots.Where(i => i.EndpointId == e.Id).Select(i => i.TimeZone).FirstOrDefault() ?? string.Empty,
+                   e.ClassOverride ?? e.DetectedClass, e.OsName))
             .ToListAsync(cancellationToken);
 
     /// <summary>
@@ -226,17 +231,24 @@ public sealed class PatchRoundService : WorkerLoop
             deployment.Targets.Add(target);
         }
 
-        db.PatchDeployments.Add(deployment);
-        db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.PatchRoundStarted, "PatchDeployment", deployment.Id.ToString(), clientId,
-            AuditActorType.System, "fleeto-workers", "fleeto-workers", new
-            {
-                PatchPolicy = policy.Name,
-                PatchPolicyId = policy.Id,
-                RoundAt = roundAt,
-                Endpoints = deployment.Targets.Count,
-                Due = deployment.Targets.Count(t => t.DueAt is not null),
-                Answered = deployment.Targets.Count(t => t.DueAt is null)
-            }), now));
+        var feature = await FeatureUpdateRoundAsync(db, policy, deployment, endpoints.Where(e => !busy.Contains(e.Id) &&
+            PatchRules.InstallProblem(e.OsPlatform, e.AgentVersion) is null), missing, now, cancellationToken);
+        foreach (var written in new[] { deployment, feature }.OfType<PatchDeployment>())
+        {
+            db.PatchDeployments.Add(written);
+            db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.PatchRoundStarted, "PatchDeployment", written.Id.ToString(), clientId,
+                AuditActorType.System, "fleeto-workers", "fleeto-workers", new
+                {
+                    PatchPolicy = policy.Name,
+                    PatchPolicyId = policy.Id,
+                    RoundAt = roundAt,
+                    written.FeatureUpdate,
+                    Endpoints = written.Targets.Count,
+                    Due = written.Targets.Count(t => t.DueAt is not null),
+                    Answered = written.Targets.Count(t => t.DueAt is null)
+                }), now));
+        }
+
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -249,7 +261,65 @@ public sealed class PatchRoundService : WorkerLoop
         }
 
         await _bus.PublishAsync(NotificationChannels.PatchDeployments, deployment.Id.ToString(), cancellationToken);
+        if (feature is not null)
+        {
+            await _bus.PublishAsync(NotificationChannels.PatchDeployments, feature.Id.ToString(), cancellationToken);
+        }
+
         return true;
+    }
+
+    /// <summary>
+    /// The second part of a round (<c>PATCHING.md</c> §18.6): the workstations whose last scan offers a new version of Windows the policy
+    /// allows by now, except where its rounds tried <see cref="FeatureUpdateRules.MaxAttempts"/> times already. Null when there is none.
+    /// </summary>
+    private static async Task<PatchDeployment?> FeatureUpdateRoundAsync(FleetoDbContext db, PatchPolicy policy, PatchDeployment round,
+        IEnumerable<RoundEndpoint> endpoints, ILookup<Guid, EndpointMissingUpdate> missing, DateTime now, CancellationToken cancellationToken)
+    {
+        if (!FeatureUpdateRules.Enabled(policy))
+        {
+            return null;
+        }
+
+        var releases = await FeatureUpdateQueries.ReleaseDatesAsync(db, cancellationToken);
+        var offered = endpoints
+            .Where(e => FeatureUpdateRules.Choose(policy, e.Class, e.OsPlatform, e.OsName, missing[e.Id], releases, now) is not null)
+            .ToList();
+        var exhausted = await FeatureUpdateQueries.ExhaustedAsync(db, [.. offered.Select(e => e.Id)], now, cancellationToken);
+        offered.RemoveAll(e => exhausted.Contains(e.Id));
+        if (offered.Count == 0)
+        {
+            return null;
+        }
+
+        var deployment = new PatchDeployment
+        {
+            Id = Guid.NewGuid(),
+            ClientId = round.ClientId,
+            BatchId = round.BatchId,
+            Engine = PatchEngine.Fleeto,
+            Scope = PatchDeploymentScope.PatchPolicy,
+            FeatureUpdate = true,
+            AutoReboot = policy.AutoReboot,
+            State = PatchDeploymentState.Running,
+            StartedAt = now,
+            PatchPolicyId = policy.Id,
+            RoundAt = round.RoundAt,
+            // It starts after the round at the latest when the round stops being followed, so it is followed for its own time on top.
+            FollowUntil = round.FollowUntil!.Value + TimeSpan.FromSeconds(FeatureUpdateRules.TimeoutSeconds(policy)) + TimeSpan.FromHours(1) +
+                          (policy.AutoReboot ? PatchRules.RestartWaitAllowance : TimeSpan.Zero),
+            RequestedByUserId = round.RequestedByUserId,
+            RequestedByName = round.RequestedByName,
+            RequestedAt = now
+        };
+        var starts = round.Targets.ToDictionary(t => t.EndpointId, t => t.DueAt);
+        deployment.Targets.AddRange(offered.OrderBy(e => e.Hostname, StringComparer.OrdinalIgnoreCase).Select(e => new PatchDeploymentTarget
+        {
+            Id = Guid.NewGuid(), DeploymentId = deployment.Id, ClientId = deployment.ClientId, EndpointId = e.Id, Hostname = e.Hostname, UpdatedAt = now,
+            // An endpoint with nothing else to install keeps its own share of the random delay.
+            DueAt = starts[e.Id] ?? PatchRounds.DueAt(policy, round.Id, e.Id, round.RoundAt!.Value)
+        }));
+        return deployment;
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -264,9 +334,13 @@ public sealed class PatchRoundService : WorkerLoop
         var due = await (from t in db.PatchDeploymentTargets
                          join d in db.PatchDeployments on t.DeploymentId equals d.Id
                          where t.State == PatchDeploymentTargetState.Pending && t.JobId == null && t.DueAt != null && t.DueAt <= now &&
-                               d.Engine == PatchEngine.Fleeto && d.RoundAt != null
+                               d.Engine == PatchEngine.Fleeto && d.RoundAt != null &&
+                               // A new version of Windows waits until the other updates of the round ended on the endpoint.
+                               (!d.FeatureUpdate || !db.PatchDeploymentTargets.Any(o => o.EndpointId == t.EndpointId &&
+                                   (o.State == PatchDeploymentTargetState.Pending || o.State == PatchDeploymentTargetState.Running) &&
+                                   db.PatchDeployments.Any(r => r.Id == o.DeploymentId && r.BatchId == d.BatchId && !r.FeatureUpdate)))
                          orderby t.DueAt
-                         select new { Target = t, d.PatchPolicyId, d.RoundAt, d.BatchId, d.RequestedByName })
+                         select new { Target = t, d.PatchPolicyId, d.RoundAt, d.BatchId, d.RequestedByName, d.FeatureUpdate })
             .Take(BatchSize)
             .ToListAsync(cancellationToken);
         if (due.Count == 0)
@@ -297,6 +371,13 @@ public sealed class PatchRoundService : WorkerLoop
                 continue;
             }
 
+            if (item.FeatureUpdate && await FeatureUpdateWaitsAsync(db, target, item.BatchId, cancellationToken) is { } waits)
+            {
+                Answer(target, waits, now);
+                await db.SaveChangesAsync(cancellationToken);
+                continue;
+            }
+
             var job = new Job
             {
                 Id = Guid.NewGuid(),
@@ -305,7 +386,7 @@ public sealed class PatchRoundService : WorkerLoop
                 BatchId = item.BatchId,
                 Type = JobType.PatchInstall,
                 ScriptName = PatchRules.InstallJobName,
-                TimeoutSeconds = PatchRounds.TimeoutSeconds(policy),
+                TimeoutSeconds = item.FeatureUpdate ? FeatureUpdateRules.TimeoutSeconds(policy) : PatchRounds.TimeoutSeconds(policy),
                 MaxOutputBytes = PatchRules.InstallMaxOutputBytes,
                 RunAs = JobRunAs.Service,
                 CreatedAt = now,
@@ -331,7 +412,7 @@ public sealed class PatchRoundService : WorkerLoop
                 AuditActorType.System, "fleeto-workers", "fleeto-workers", new
                 {
                     target.EndpointId, target.Hostname, Type = JobType.PatchInstall.ToString(), job.ScriptName, PatchPolicyId = policy.Id,
-                    DeploymentId = target.DeploymentId, job.ValidUntil
+                    DeploymentId = target.DeploymentId, item.FeatureUpdate, job.ValidUntil
                 }), now));
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -343,6 +424,30 @@ public sealed class PatchRoundService : WorkerLoop
         }
 
         return due.Count;
+    }
+
+    /// <summary>
+    /// Why the new version of Windows cannot start on an endpoint after the other updates of the round ended there; null when it can. An
+    /// update that failed does not hold it: one that keeps failing would keep the endpoint on its old version forever.
+    /// </summary>
+    private static async Task<string?> FeatureUpdateWaitsAsync(FleetoDbContext db, PatchDeploymentTarget target, Guid batchId, CancellationToken cancellationToken)
+    {
+        var round = await (from t in db.PatchDeploymentTargets.AsNoTracking()
+                           join d in db.PatchDeployments on t.DeploymentId equals d.Id
+                           where d.BatchId == batchId && !d.FeatureUpdate && t.EndpointId == target.EndpointId
+                           select new { t.State, t.Restart })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (round is not { State: PatchDeploymentTargetState.Succeeded or PatchDeploymentTargetState.Failed })
+        {
+            return FeatureUpdateRules.OrdinaryOpenMessage;
+        }
+
+        // Right after the restart of the round the last scan can still say that one is needed.
+        return round.Restart == PatchTargetRestart.Required ||
+               (round.Restart != PatchTargetRestart.Restarted &&
+                await db.EndpointPatchStates.AnyAsync(s => s.EndpointId == target.EndpointId && s.RebootRequired, cancellationToken))
+            ? FeatureUpdateRules.RestartFirstMessage
+            : null;
     }
 
     private static void Answer(PatchDeploymentTarget target, string message, DateTime now)

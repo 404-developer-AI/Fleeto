@@ -63,6 +63,7 @@ public sealed record PatchRoundView(string PolicyName, string Schedule, bool Ena
 /// <param name="ScanNote">For an endpoint whose engine is Fleeto: why it is not scanned yet (an older agent, Windows before step 2); null when it is.</param>
 /// <param name="LastScanRequest">The newest "Scan now" of this endpoint (0.9.0).</param>
 /// <param name="SupportNote">That the operating system gets no security updates any more, or not for long (0.9.0); null otherwise.</param>
+/// <param name="FeatureUpdatePlans">Per feature update, by id: what the rounds of the patch policy do with it (0.9.0).</param>
 /// <param name="FeatureUpdateNote">Why Fleeto never installs a new version of Windows on this endpoint (a server, 0.9.0); null when it can.</param>
 /// <param name="Manager">The patch management of the instance (0.9.0): with Fleeto, an Action1 agent on the endpoint is only removed.</param>
 public sealed record EndpointPatchView(bool Managed, bool Configured, EndpointPatchState? State, IReadOnlyList<MissingUpdateView> Missing,
@@ -70,7 +71,8 @@ public sealed record EndpointPatchView(bool Managed, bool Configured, EndpointPa
     PatchRequestView? LastRequest = null, bool CanRemoveAgentByJob = false, AgentInstallView? AgentInstall = null,
     PatchEngineResult? Engine = null, string? ScanNote = null, PatchScanRequestView? LastScanRequest = null, string? PolicyNote = null,
     string? InstallNote = null, PatchRoundView? Rounds = null, PatchManager Manager = PatchManager.Action1,
-    PatchRounds.RestartNotice? DeployRestart = null, string? SupportNote = null, string? FeatureUpdateNote = null)
+    PatchRounds.RestartNotice? DeployRestart = null, string? SupportNote = null, string? FeatureUpdateNote = null,
+    IReadOnlyDictionary<string, string>? FeatureUpdatePlans = null)
 {
     /// <summary>The missing updates without the feature updates, which are shown apart and never count as missing (0.9.0, PATCHING.md §18.4).</summary>
     public IReadOnlyList<MissingUpdateView> MissingUpdates => [.. Missing.Where(u => !u.IsFeatureUpdate)];
@@ -145,7 +147,7 @@ public sealed record DeploymentTargetView(Guid EndpointId, string Hostname, Patc
 public sealed record DeploymentView(Guid Id, Guid BatchId, Guid ClientId, PatchDeploymentScope Scope, bool AutoReboot,
     PatchDeploymentState State, string? StatusMessage, string RequestedByName, DateTime RequestedAt, DateTime? CompletedAt,
     IReadOnlyList<string> UpdateNames, IReadOnlyList<DeploymentTargetView> Targets, Guid? PatchPolicyId = null,
-    PatchEngine Engine = PatchEngine.Action1, bool SecurityOnly = false)
+    PatchEngine Engine = PatchEngine.Action1, bool SecurityOnly = false, bool FeatureUpdate = false)
 {
     public int Succeeded => Targets.Count(t => t.State == PatchDeploymentTargetState.Succeeded);
     public int Failed => Targets.Count(t => t.State == PatchDeploymentTargetState.Failed);
@@ -368,7 +370,27 @@ public sealed class PatchService
             PolicyNote: policyNote, InstallNote: PatchRules.InstallProblem(endpoint.OsPlatform, endpoint.AgentVersion),
             Rounds: policy is { Engine: PatchEngine.Fleeto } ? await RoundsAsync(db, endpoint, policy, now, cancellationToken) : null,
             DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true),
-            FeatureUpdateNote: PatchRules.FeatureUpdateProblem(endpoint.EffectiveClass, endpoint.OsName, 1, missing.Count(u => u.IsFeatureUpdate)));
+            FeatureUpdateNote: PatchRules.FeatureUpdateProblem(endpoint.EffectiveClass, endpoint.OsName, 1, missing.Count(u => u.IsFeatureUpdate)),
+            FeatureUpdatePlans: await FeatureUpdatePlansAsync(db, endpoint, policy, rows, now, cancellationToken));
+    }
+
+    /// <summary>What the rounds do with each feature update of a workstation (0.9.0, <c>PATCHING.md</c> §18.6), as fleeto-signer judges it.</summary>
+    private static async Task<IReadOnlyDictionary<string, string>> FeatureUpdatePlansAsync(FleetoDbContext db, Core.Entities.Endpoint endpoint,
+        PatchPolicy? policy, IReadOnlyCollection<EndpointMissingUpdate> rows, DateTime now, CancellationToken cancellationToken)
+    {
+        var offered = rows.Where(u => u.IsFeatureUpdate).ToList();
+        if (offered.Count == 0)
+        {
+            return new Dictionary<string, string>();
+        }
+
+        var releases = await FeatureUpdateQueries.ReleaseDatesAsync(db, cancellationToken);
+        var exhausted = (await FeatureUpdateQueries.ExhaustedAsync(db, [endpoint.Id], now, cancellationToken)).Count > 0;
+        return offered.DistinctBy(u => u.ExternalUpdateId).ToDictionary(u => u.ExternalUpdateId, u =>
+        {
+            var verdict = FeatureUpdateRules.Judge(policy, endpoint.EffectiveClass, endpoint.OsPlatform, endpoint.OsName, u, releases, now);
+            return verdict.Allowed && exhausted ? FeatureUpdateRules.AttemptsNote : verdict.Note;
+        });
     }
 
     /// <summary>The rounds of a patch policy of engine Fleeto on one endpoint (0.9.0 step 4): the next one in the endpoint's time, the last one.</summary>
@@ -384,7 +406,7 @@ public sealed class PatchService
             : null;
         var last = await (from t in db.PatchDeploymentTargets
                           join d in db.PatchDeployments on t.DeploymentId equals d.Id
-                          where t.EndpointId == endpoint.Id && d.Engine == PatchEngine.Fleeto && d.RoundAt != null
+                          where t.EndpointId == endpoint.Id && d.Engine == PatchEngine.Fleeto && d.RoundAt != null && !d.FeatureUpdate
                           orderby d.RoundAt descending
                           select new { d.Id, d.RoundAt, t.State, t.Message, TargetId = t.Id })
             .FirstOrDefaultAsync(cancellationToken);
@@ -1295,7 +1317,7 @@ public sealed class PatchService
             .Select(t => new DeploymentTargetView(t.EndpointId, t.Hostname, t.State, t.Message, t.JobId, t.Restart, t.RestartDueAt,
                 t.RestartPostponeLeftMinutes, t.RestartPostponed, partly.Contains(t.Id)))
             .OrderBy(t => t.Hostname, StringComparer.OrdinalIgnoreCase)],
-        deployment.PatchPolicyId, deployment.Engine, deployment.SecurityOnly);
+        deployment.PatchPolicyId, deployment.Engine, deployment.SecurityOnly, deployment.FeatureUpdate);
 
     private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
 }

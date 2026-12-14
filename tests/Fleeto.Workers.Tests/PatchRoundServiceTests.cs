@@ -152,4 +152,112 @@ public sealed class PatchRoundServiceTests
         var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
         Assert.Equal("42501", Assert.IsType<PostgresException>(error.InnerException).SqlState);
     }
+
+    /// <summary>A workstation offered Windows 11 26H2 and, with <paramref name="other"/>, one ordinary update; its round has started.</summary>
+    private async Task<(Endpoint Endpoint, PatchPolicy Policy, PatchRoundService Rounds)> FeatureRoundAsync(bool other = true, int attempts = 0,
+        string? maxVersion = "26H2")
+    {
+        var (endpoint, policy) = await ScopeAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.PatchPolicies.Where(p => p.Id == policy.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(p => p.FeatureUpdateMaxVersion, maxVersion).SetProperty(p => p.FeatureUpdateDelayDays, 0));
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.OsPlatform, "windows").SetProperty(e => e.OsName, "Windows 11 Pro").SetProperty(e => e.DetectedClass, EndpointClass.Workstation));
+            db.EndpointPatchStates.Add(new EndpointPatchState
+            {
+                EndpointId = endpoint.Id, ClientId = endpoint.ClientId, Engine = PatchEngine.Fleeto, ProductLastSeenAt = _fixture.Now, UpdatedAt = _fixture.Now
+            });
+            foreach (var feature in other ? new[] { true, false } : [true])
+            {
+                db.EndpointMissingUpdates.Add(new EndpointMissingUpdate
+                {
+                    Id = Guid.NewGuid(), EndpointId = endpoint.Id, ClientId = endpoint.ClientId, ExternalUpdateId = feature ? "up:1" : "kb:1",
+                    Name = feature ? "Windows 11, version 26H2" : "Cumulative Update", IsFeatureUpdate = feature, FirstSeenAt = _fixture.Now, UpdatedAt = _fixture.Now
+                });
+            }
+
+            for (var i = 1; i <= attempts; i++)
+            {
+                var earlier = new PatchDeployment
+                {
+                    Id = Guid.NewGuid(), ClientId = endpoint.ClientId, BatchId = Guid.NewGuid(), Engine = PatchEngine.Fleeto, FeatureUpdate = true,
+                    Scope = PatchDeploymentScope.PatchPolicy, State = PatchDeploymentState.Completed, PatchPolicyId = Guid.NewGuid(),
+                    RoundAt = _fixture.Now.AddDays(-7 * i), RequestedByName = "Fleeto", RequestedAt = _fixture.Now.AddDays(-7 * i)
+                };
+                earlier.Targets.Add(new PatchDeploymentTarget
+                {
+                    Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Hostname = endpoint.Hostname, JobId = Guid.NewGuid(),
+                    State = PatchDeploymentTargetState.Failed, UpdatedAt = _fixture.Now
+                });
+                db.PatchDeployments.Add(earlier);
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var rounds = _fixture.PatchRounds();
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(2));
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        await rounds.StartJobsAsync(CancellationToken.None);
+        return (endpoint, policy, rounds);
+    }
+
+    private async Task<PatchDeploymentTarget?> PartOfRoundAsync(PatchPolicy policy, bool feature)
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        return (await db.PatchDeployments.AsNoTracking().Include(d => d.Targets)
+            .SingleOrDefaultAsync(d => d.PatchPolicyId == policy.Id && d.FeatureUpdate == feature))?.Targets.Single();
+    }
+
+    private async Task EndOrdinaryAsync(PatchPolicy policy, PatchDeploymentTargetState state, PatchTargetRestart? restart = null)
+    {
+        var target = await PartOfRoundAsync(policy, feature: false);
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        await db.PatchDeploymentTargets.Where(t => t.Id == target!.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.State, state).SetProperty(t => t.Restart, restart));
+    }
+
+    [Theory]
+    [InlineData(PatchDeploymentTargetState.Succeeded, PatchTargetRestart.Restarted, null)]
+    [InlineData(PatchDeploymentTargetState.Failed, null, null)]
+    [InlineData(PatchDeploymentTargetState.Unknown, null, FeatureUpdateRules.OrdinaryOpenMessage)]
+    [InlineData(PatchDeploymentTargetState.Succeeded, PatchTargetRestart.Required, FeatureUpdateRules.RestartFirstMessage)]
+    public async Task A_new_version_of_Windows_waits_for_the_other_updates_of_the_round(PatchDeploymentTargetState ended, PatchTargetRestart? restart,
+        string? answer)
+    {
+        var (_, policy, rounds) = await FeatureRoundAsync();
+        Assert.NotNull((await PartOfRoundAsync(policy, feature: false))!.JobId);
+        Assert.Null((await PartOfRoundAsync(policy, feature: true))!.JobId);
+        await rounds.StartJobsAsync(CancellationToken.None);
+        Assert.Null((await PartOfRoundAsync(policy, feature: true))!.JobId);
+
+        await EndOrdinaryAsync(policy, ended, restart);
+        await rounds.StartJobsAsync(CancellationToken.None);
+        var target = (await PartOfRoundAsync(policy, feature: true))!;
+        Assert.Equal((answer is null, answer), (target.JobId is not null, target.Message));
+        Assert.Equal(answer is null ? PatchDeploymentTargetState.Pending : PatchDeploymentTargetState.Unknown, target.State);
+    }
+
+    [Fact]
+    public async Task It_starts_at_once_with_nothing_else_to_install_and_only_where_the_policy_allows_it()
+    {
+        var (_, alone, _) = await FeatureRoundAsync(other: false);
+        Assert.Equal(PatchRounds.NothingToInstallMessage, (await PartOfRoundAsync(alone, feature: false))!.Message);
+        Assert.NotNull((await PartOfRoundAsync(alone, feature: true))!.JobId);
+
+        var (_, off, _) = await FeatureRoundAsync(maxVersion: null);
+        Assert.NotNull(await PartOfRoundAsync(off, feature: false));
+        Assert.Null(await PartOfRoundAsync(off, feature: true));
+    }
+
+    [Fact]
+    public async Task The_rounds_stop_after_three_attempts()
+    {
+        var (_, twice, _) = await FeatureRoundAsync(attempts: FeatureUpdateRules.MaxAttempts - 1);
+        Assert.NotNull(await PartOfRoundAsync(twice, feature: true));
+        var (_, stopped, _) = await FeatureRoundAsync(attempts: FeatureUpdateRules.MaxAttempts);
+        Assert.Null(await PartOfRoundAsync(stopped, feature: true));
+    }
 }

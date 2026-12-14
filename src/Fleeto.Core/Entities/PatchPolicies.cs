@@ -165,6 +165,15 @@ public class PatchPolicy
     public bool IncludeDrivers { get; set; }
 
     /// <summary>
+    /// Engine Fleeto, Windows workstations (0.9.0, <c>PATCHING.md</c> §18.6): the highest version of Windows a round may install, such as
+    /// 26H2; null, the default, installs no feature update (<see cref="Domain.FeatureUpdateRules"/>).
+    /// </summary>
+    public string? FeatureUpdateMaxVersion { get; set; }
+
+    /// <summary>Engine Fleeto: days after the release of a Windows version before a round installs it; apart from <see cref="InstallDelayDays"/>.</summary>
+    public int FeatureUpdateDelayDays { get; set; } = Domain.FeatureUpdateRules.DefaultDelayDays;
+
+    /// <summary>
     /// Engine Fleeto, Windows (0.9.0): the agent registers the Microsoft Update service (Office, SQL Server, .NET) through the signed
     /// configuration, never on an endpoint a WSUS serves. A scan never registers it.
     /// </summary>

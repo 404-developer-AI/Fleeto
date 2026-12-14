@@ -67,10 +67,11 @@ public sealed record EndOfLifeProductInfo(EndOfLifeProduct Product, string Name,
 /// <summary>
 /// One release of a product with its dates. <see cref="EndOfLifeOn"/> is the first day without security updates; null when none was
 /// announced. <see cref="ExtensionUntil"/> is the first day a paid extension no longer covers. <see cref="LatestBuild"/> is the build of
-/// a Windows release ("10.0.26200"), by which an endpoint is matched.
+/// a Windows release ("10.0.26200"), by which an endpoint is matched. <see cref="ReleasedOn"/> is when the release came out, from which
+/// the wait for a feature update counts (0.9.0).
 /// </summary>
 public sealed record EndOfLifeRelease(EndOfLifeProduct Product, string Release, string Label, DateOnly? EndOfLifeOn, DateOnly? ExtensionUntil,
-    string? LatestBuild);
+    string? LatestBuild, DateOnly? ReleasedOn = null);
 
 /// <summary>The verdict on one endpoint.</summary>
 public sealed record EndOfLifeVerdict(EndOfLifeStatus Status, EndOfLifeProduct? Product, EndOfLifeRelease? Release, bool ExtensionCounted);

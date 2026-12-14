@@ -323,6 +323,12 @@ public class PatchDeployment
     /// </summary>
     public DateTime? RoundAt { get; set; }
 
+    /// <summary>
+    /// The second part of a round (0.9.0, <c>PATCHING.md</c> §18.6): the new version of Windows its patch policy allows, alone, on each
+    /// endpoint after the other updates of the same occurrence ended there. Never set on another deployment.
+    /// </summary>
+    public bool FeatureUpdate { get; set; }
+
     public List<PatchDeploymentUpdate> Updates { get; set; } = [];
     public List<PatchDeploymentTarget> Targets { get; set; } = [];
 

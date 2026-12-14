@@ -54,7 +54,7 @@ public sealed class EndOfLifeServiceTests
 
     private static string Product(params (string Name, string Label, string? Eol, string? Eoes, string Latest)[] releases) =>
         "{\"schema_version\":\"1.2.1\",\"result\":{\"name\":\"x\",\"releases\":[" + string.Join(',', releases.Select(r =>
-            $"{{\"name\":\"{r.Name}\",\"label\":\"{r.Label.Replace("'", "\\u0027")}\",\"eolFrom\":{Json(r.Eol)},\"eoesFrom\":{Json(r.Eoes)},\"latest\":{{\"name\":\"{r.Latest}\"}}}}")) +
+            $"{{\"name\":\"{r.Name}\",\"label\":\"{r.Label.Replace("'", "\\u0027")}\",\"releaseDate\":\"2025-09-30\",\"eolFrom\":{Json(r.Eol)},\"eoesFrom\":{Json(r.Eoes)},\"latest\":{{\"name\":\"{r.Latest}\"}}}}")) +
         "]}}";
 
     private static string Json(string? value) => value is null ? "null" : $"\"{value}\"";
@@ -102,6 +102,11 @@ public sealed class EndOfLifeServiceTests
 
         var fetched = await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None);
         Assert.Equal(6, fetched.Count);
+        await using (var dates = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.True(await dates.EndOfLifeReleases.AllAsync(r => r.ReleasedOn == new DateOnly(2025, 9, 30)));
+        }
+
         Assert.DoesNotContain(EndOfLifeProduct.SynologyDsm, fetched);
         Assert.Contains(EndOfLifeService.ApiBase + "proxmox-ve", handler.Requests);
         Assert.Empty(await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None));

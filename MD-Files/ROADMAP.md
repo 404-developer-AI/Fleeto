@@ -72,11 +72,12 @@ released as `v0.9.0` once the developer approves it there (decided 2026-11-05). 
 - [open] Searching again after an installation, and Windows versions (decided and built 2026-12-14; `PATCHING.md` §18; to test on the VPS):
   an installation of everything missing on Windows searches again, also after its restart, at most 3 passes; the Patches tab warns about
   an operating system without support and the new check End of life alerts on it; scans that keep failing alert after 2 days instead of 7,
-  and going offline no longer resolves that; a feature update is shown apart, never counted as missing, and installed only by hand, alone,
-  on a workstation, never on a server. To check on the VPS: a server whose second search finds updates (an Office service pack, as the one
+  and going offline no longer resolves that; a feature update is shown apart, never counted as missing, and installed alone on a
+  workstation, by hand or by a patch policy that allows its version (§18.6), never on a server. To check on the VPS: a server whose second search finds updates (an Office service pack, as the one
   that showed the problem), the passes in the job output and after a restart, a filtered policy and one with a wait after release; the
   warning and the check on an endpoint on Windows 11 24H2; the alert of an endpoint whose WSUS cannot be reached, also after it was off for
   a night; a real feature update on a Windows 11 test endpoint (not proven yet that the Windows Update Agent installs one through its API);
+  the same by a round: after the other updates, with the wait and highest version of the policy, and what the Patches tab says before it;
   the server upgrade to Windows Server 2025, if Microsoft offers it, shown and refused.
 
 **Platforms**: Windows and Linux. macOS is not supported for now; it may come later when there is demand (decided
@@ -111,7 +112,7 @@ Wanted, but not in a version yet: the version is chosen once the open questions 
 
 - Third-party applications on Windows (Chrome, Adobe, 7-Zip) by the Fleeto agent itself, left out of 0.9.0 on 2026-11-04
   (`PATCHING.md` §1): Action1 covers them today. Open question: whether winget, which runs per user, can be used reliably as SYSTEM.
-  Also later: feature updates of Windows by a patch policy, workstations only (`PATCHING.md` §18.6), and a limit per site for a round ("at most N endpoints of a site at once", for clusters).
+  Also later: a limit per site for a round ("at most N endpoints of a site at once", for clusters).
 
 - Windows endpoints in the vulnerability overview (left out of 0.8.0 by the developer on 2026-10-27): Action1 shows vulnerabilities
   with their CVEs per organization in its console. Open question: whether its API offers them, and with which permission of the

@@ -248,4 +248,59 @@ public sealed class PatchRoundJobTests
         Assert.Equal(0u, install.MaxPasses);
         Assert.Null(install.RepeatFilter);
     }
+
+    private async Task<(Endpoint Endpoint, Job Job)> FeatureRoundAsync(Action<PatchPolicy>? configure = null, string osName = "Windows 11 Pro",
+        EndpointClass? classOverride = null)
+    {
+        var (endpoint, policy) = await ScopeAsync(osName, p =>
+        {
+            p.FeatureUpdateMaxVersion = "26H2";
+            p.FeatureUpdateDelayDays = 0;
+            configure?.Invoke(p);
+        });
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.OsPlatform, "windows")
+                .SetProperty(e => e.DetectedClass, EndpointClass.Workstation).SetProperty(e => e.ClassOverride, classOverride));
+            db.EndpointMissingUpdates.Add(new EndpointMissingUpdate
+            {
+                Id = Guid.NewGuid(), EndpointId = endpoint.Id, ClientId = endpoint.ClientId, ExternalUpdateId = "up:1", Name = "Windows 11, version 26H2",
+                IsFeatureUpdate = true, FirstSeenAt = _fixture.Now.AddDays(-1), UpdatedAt = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var job = await RoundAsync(endpoint, policy);
+        await using var update = _fixture.Database.DbFactory.CreateSystem();
+        await update.PatchDeployments.Where(d => d.Id == job.PatchDeploymentId).ExecuteUpdateAsync(s => s.SetProperty(d => d.FeatureUpdate, true));
+        return (endpoint, job);
+    }
+
+    [Fact]
+    public async Task The_second_part_of_a_round_holds_only_the_new_version_of_Windows_its_policy_allows()
+    {
+        var (_, job) = await FeatureRoundAsync();
+        var signed = await SignAsync(job);
+        Assert.Equal((JobState.Queued, PatchRules.InstallTimeoutSeconds), (signed.State, signed.TimeoutSeconds));
+        var install = JobPayload.Parser.ParseFrom(signed.Payload).PatchInstall;
+        Assert.Equal((PatchInstallScope.Specified, true, PatchRestart.IfRequired, 0u), (install.Scope, install.FeatureUpdate, install.Restart, install.MaxPasses));
+        Assert.Equal("up:1", Assert.Single(install.Updates).Id);
+        Assert.Equal(20u * 60, install.RestartNoticeSeconds);
+    }
+
+    [Fact]
+    public async Task The_signer_refuses_a_new_version_the_policy_does_not_allow_or_on_a_server()
+    {
+        async Task RefusedAsync(Action<PatchPolicy>? configure = null, string osName = "Windows 11 Pro", EndpointClass? classOverride = null)
+        {
+            var signed = await SignAsync((await FeatureRoundAsync(configure, osName, classOverride)).Job);
+            Assert.Equal((JobState.Refused, JobHandler.RoundFeatureUpdateReason), (signed.State, signed.RefusalReason));
+        }
+
+        await RefusedAsync(p => p.FeatureUpdateMaxVersion = null);
+        await RefusedAsync(p => p.FeatureUpdateMaxVersion = "25H2");
+        await RefusedAsync(p => p.FeatureUpdateDelayDays = 30);
+        await RefusedAsync(osName: "Windows Server 2022 Standard");
+        await RefusedAsync(classOverride: EndpointClass.Server);
+    }
 }

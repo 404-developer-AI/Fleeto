@@ -38,7 +38,7 @@ It is not:
   §1). Hosts and VMs discovered through an integration, without an agent, get nothing.
 - **Synology DSM**: DSM updates itself; the agent never touches its packages (`SupportedProducts`).
 - **Feature updates of Windows** (24H2 to 25H2) and **drivers**: left out by default, a patch policy can include drivers; a feature
-  update is only installed by hand, on a workstation (§18.4).
+  update is installed on a workstation only, by hand (§18.4) or by a patch policy that allows its version (§18.6).
 - **Rollback**: Fleeto shows what was installed; uninstalling an update is a job or a remote terminal, as it is for an administrator.
 - **Snapshots before patching**: not in 0.9.0; a task before the round can do it where the customer wants it.
 
@@ -252,7 +252,8 @@ client-owned row with its own `ClientId` and composite foreign keys.
   | `RetryHours` | The validity of the round's jobs (`ValidUntil`, at most 7 days, which is already the maximum): an endpoint that is off at the start gets its job when it connects within the window |
   | `TurnOffWindowsUpdate` | As today, for engine *Fleeto* of the endpoint (§2) |
 
-  New columns for engine `Fleeto`, each with a check constraint and ignored by engine `Action1`: `LinuxSecurityOnly` (default off:
+  New columns for engine `Fleeto`, each with a check constraint and ignored by engine `Action1`: `FeatureUpdateMaxVersion` and
+  `FeatureUpdateDelayDays` (§18.6), `LinuxSecurityOnly` (default off:
   `security_only`), `IncludeDrivers` (default off), `MicrosoftUpdate` (default on, §4), `TurnOffDistributionUpdates` (default off),
   `AutoRemove` (default off), `InstallTimeoutMinutes` (30 to 1,440, default 240), `RandomDelayMinutes` (0 to 720, default 30, like a
   task: the share of an endpoint spreads the start of a round). `PatchPolicyRules.Validate` validates per engine.
@@ -477,7 +478,7 @@ Taken with the developer on 2026-11-04: every recommendation of the proposal, wi
 3. **A Fleeto policy on an endpoint with an Action1 agent** installs nothing and says so (§2).
 4. **Linux selection by default**: everything (`dist-upgrade`), with "Security updates only" as a policy option (§6).
 5. **Drivers and feature updates on Windows**: drivers behind a policy option, feature updates not in 0.9.0.
-   *Changed 2026-12-14*: by hand on a workstation, never by a round and never on a server (§18).
+   *Changed 2026-12-14*: on a workstation by hand, or by a round when the patch policy allows the version; never on a server (§18).
 6. **Third-party applications on Windows**: not in 0.9.0, noted under "Not yet scheduled" in `ROADMAP.md`.
 7. **Restart rules** as §5 (policy `AutoReboot`, the notice and the message; a manual deployment chooses; never otherwise; no consent
    prompt). *Changed*: on a workstation with a signed-in user the notice is always shown, whatever the policy says about the message.
@@ -610,7 +611,7 @@ To check while building, in the step that needs it:
 - Step 4: whether a round should also count as maintenance for its endpoints while it runs (the offline alert during the restart, as
   for a restart step of a task today: not special-cased). Parked until a round has run on the test VPS.
 - Later: Windows endpoints in the vulnerability overview can now come from the CVEs of missing updates for endpoints with engine
-  *Fleeto* (`ROADMAP.md`, Not yet scheduled, lists it for Action1); third-party applications; feature updates by a patch policy (§18.6); a limit per site for
+  *Fleeto* (`ROADMAP.md`, Not yet scheduled, lists it for Action1); third-party applications; a limit per site for
   clusters.
 
 ## 16. One choice for the instance (decided 2026-11-27)
@@ -838,7 +839,7 @@ Taken with the developer on 2026-11-30, on the proposal of the same day:
 
 ## 18. Searching again, and Windows versions (decided and built 2026-12-14)
 
-Asked by the developer on 2026-12-14 after two endpoints on the test VPS, and built the same day except §18.6. To be tested on the VPS
+Asked by the developer on 2026-12-14 after two endpoints on the test VPS, and built the same day. To be tested on the VPS
 (`ROADMAP.md`). What each one showed:
 
 - **A Windows server** installed five updates, among them Office 2007 SP3, and then reported two Office updates of 2013 and 2015 as
@@ -846,8 +847,6 @@ Asked by the developer on 2026-12-14 after two endpoints on the test VPS, and bu
 - **A Windows 11 workstation** stayed on 24H2 past its end of support (2026-10-13). Its rounds of engine Fleeto failed because a group
   policy named a WSUS server that could not be reached (`0x80240438`), so it got no updates at all; that Fleeto skips feature updates was
   not the cause. It did show that a feature update is only visible as one more missing update.
-
-Steps 18.1 to 18.5 are in 0.9.0; 18.6 is for a later version.
 
 ### 18.1 Searching again after an installation (Windows, servers and workstations)
 
@@ -920,8 +919,27 @@ product version with its own license, and Microsoft advises against an in-place 
   Patches tab shows it apart as "Feature update available", and the "Missing updates" check leaves it out. A version that is too old is
   found by the End of life check instead (§18.2).
 
-### 18.6 Later: feature updates by a patch policy
+### 18.6 Feature updates by a patch policy (built 2026-12-14)
 
-Not in 0.9.0. An option of its own, off by default and never implied by "all updates", with the highest version allowed (such as 26H2) and
-its own wait after release; workstations only, alone in its round. The update type "Feature Updates" cannot be reused: `WindowsUpdateType`
-gives it to the classification Feature Packs, while a new Windows version is "Upgrades".
+An option of its own on a patch policy of engine Fleeto, off by default and never implied by "all updates": the **highest version** a round
+may install (such as 26H2) and a **wait after its release** (0 to 365 days, default 30), apart from the wait for other updates. The rule is
+`FeatureUpdateRules`, judged by the workers, again by fleeto-signer, and by web for the note on the Patches tab.
+
+- **Workstations only**, by the rule of §18.4; a policy that is for servers cannot switch it on.
+- **Only the same Windows**: 10 never becomes 11 by a round, and an LTSC edition is left alone. A version Fleeto cannot read from the title
+  of the update is not installed.
+- **The wait counts from the release of the version**, from the dates of the End of life report (`EndOfLifeReleases.ReleasedOn`), because
+  Microsoft publishes a version again with newer contents and the date of the update would move along. Without that date it is the date of
+  the update, or when Fleeto first saw it.
+- Names the policy leaves out count here too; its update types and severities do not.
+- **Alone, after the other updates of the round**: the same occurrence gets a second deployment (`PatchDeployment.FeatureUpdate`) with the
+  workstations that are offered an allowed version. Its job is written when the other installation ended on that endpoint, within the retry
+  window. An endpoint with a policy that runs once a month has other updates every month, so "only when nothing else is missing" would never
+  come. A failed update does not hold it; updates that were not installed at all, or a restart that is still needed, do.
+- **At most 3 attempts** per endpoint within 90 days, because an upgrade that fails after the restart rolls back for an hour. A success
+  counts too: while the version is still offered, it did not last. The tab then says so, and deploying by hand stays possible.
+- The signer picks the version itself from the last scan and signs one update with `feature_update`, with the restart of the policy and at
+  least 4 hours. Agents that install by §5 need no update for it.
+- The counts of the last round and the "Scheduled patching" check look at the other updates only.
+- The update type "Feature Updates" stays a filter of Action1: `WindowsUpdateType` gives it to the classification Feature Packs, while a new
+  Windows version is "Upgrades".
