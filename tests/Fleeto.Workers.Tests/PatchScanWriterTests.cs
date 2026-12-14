@@ -481,4 +481,66 @@ public sealed class PatchScanWriterTests
         var done = await check.PatchDeployments.AsNoTracking().SingleAsync(d => d.Id == deployment.Id);
         Assert.Equal((PatchDeploymentState.Completed, string.Empty), (done.State, done.ExternalDeploymentId));
     }
+
+    [Fact]
+    public async Task Scans_that_keep_failing_open_the_alert_after_two_days_and_going_offline_does_not_resolve_it()
+    {
+        var endpoint = await LinuxEndpointAsync();
+        await ScanAsync(endpoint, [Update("curl", "7.81.0-1ubuntu1.20")]);
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        await ScanAsync(endpoint, [], problem: "The WSUS server cannot be reached (0x80240438).");
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        Assert.Equal(0, await OpenAsync());
+
+        _fixture.Db.Time.Advance(PatchScanRules.FailingAfter + TimeSpan.FromHours(1));
+        await OnlineAsync(false);
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        Assert.Equal(0, await OpenAsync());
+        await OnlineAsync(true);
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        Assert.Equal(1, await OpenAsync());
+
+        await OnlineAsync(false);
+        await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+        Assert.Equal(1, await OpenAsync());
+
+        await OnlineAsync(true);
+        await ScanAsync(endpoint, []);
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        Assert.Equal(0, await OpenAsync());
+
+        async Task OnlineAsync(bool online)
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.IsOnline, online));
+        }
+
+        async Task<int> OpenAsync()
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            return await db.Alerts.CountAsync(a => a.EndpointId == endpoint.Id && a.Kind == AlertKind.PatchState && a.State != AlertState.Resolved);
+        }
+    }
+
+    [Fact]
+    public async Task A_feature_update_is_listed_and_never_counts_as_a_missing_update()
+    {
+        var endpoint = await LinuxEndpointAsync("Windows Server 2022 Standard");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.OsPlatform, "windows"));
+        }
+
+        var check = await _fixture.CreateCheckAsync(new Site { Id = endpoint.SiteId, ClientId = endpoint.ClientId }, CheckType.MissingUpdates, 14, 30);
+        await ScanAsync(endpoint,
+            [Update("Windows Server 2025", "") with { Classification = "Upgrades", IsFeatureUpdate = true, ReleasedAt = _fixture.Now.AddDays(-300) }],
+            tool: "windows_update");
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+
+        var (state, missing) = await StateAsync(endpoint.Id);
+        Assert.True(Assert.Single(missing).IsFeatureUpdate);
+        Assert.True(state!.IsCompliant);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(0, (await read.CheckResults.AsNoTracking().SingleAsync(r => r.EndpointId == endpoint.Id && r.CheckDefinitionId == check.Id)).Value);
+    }
 }

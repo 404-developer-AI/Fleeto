@@ -462,3 +462,85 @@ func TestAPatchJobPassesItsIDDirectoryAndTheDriversOfTheConfiguration(t *testing
 		t.Fatalf("options %+v", fake.opts)
 	}
 }
+
+// A job that searches again continues after the restart of its updates, completes once, and keeps the output of both parts.
+func TestAPatchJobSearchesAgainAfterItsRestart(t *testing.T) {
+	boot := time.Now().Add(-time.Hour).Truncate(time.Second)
+	restart := useFakeRestart(t, boot)
+	fake := useFakePatch(t, patch.EngineWindowsUpdate)
+	fake.result = patch.InstallResult{Installed: 1, RestartRequired: true, Progress: patch.Progress{Passes: 1, Tried: []string{"a"}}}
+	f := newFixture(t)
+	dir := t.TempDir()
+	id := "49999999-9999-9999-9999-999999999999"
+	payload := f.patchPayload(id, 3600, agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED)
+	payload.PatchInstall.Scope = agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING
+	payload.PatchInstall.Updates = nil
+	payload.PatchInstall.MaxPasses = 3
+	m := f.patchManager(dir, fake, true)
+	m.Accept(f.sign(payload))
+	waitFor(t, "the restart", func() bool { return len(fake.restartCalls()) == 1 })
+	m.Close()
+
+	restart.boot.Store(boot.Add(2 * time.Hour).Unix())
+	fake.mu.Lock()
+	fake.result = patch.InstallResult{Installed: 1, Progress: patch.Progress{Passes: 2, Tried: []string{"a", "b"}}}
+	fake.mu.Unlock()
+	completion, messages := completionOf(t, f.patchManager(dir, fake, true), id, 5*time.Second)
+	if completion.GetResult() != agentv1.JobResult_JOB_RESULT_EXITED || completion.GetExitCode() != 0 || fake.calls.Load() != 2 {
+		t.Fatalf("got %v %d after %d installations: %s", completion.GetResult(), completion.GetExitCode(), fake.calls.Load(), completion.GetError())
+	}
+	if got := fake.opts.Progress; got.Passes != 1 || len(got.Tried) != 1 {
+		t.Fatalf("the second part knows what the first did: %+v", got)
+	}
+	out := outputOf(messages, id)
+	if strings.Count(out, "fleeto-patch: installed ") != 2 || !strings.Contains(out, "The endpoint restarted at") ||
+		strings.Contains(out, "restart not-required") {
+		t.Fatalf("output %q", out)
+	}
+	sum := sha256.Sum256([]byte(out))
+	if completion.GetStdout().GetSha256() != hex.EncodeToString(sum[:]) {
+		t.Fatal("the summary covers the output of both parts")
+	}
+	if exists(filepath.Join(dir, id, restartFile)) {
+		t.Fatal("a job that continued is not continued a second time")
+	}
+}
+
+func TestAPatchJobDoesNotSearchAgainWhenItsTimeIsUpOrPatchManagementIsOff(t *testing.T) {
+	for name, c := range map[string]struct {
+		started  time.Duration
+		scanning bool
+	}{"time is up": {-55 * time.Minute, true}, "patch management is off": {-time.Minute, false}} {
+		t.Run(name, func(t *testing.T) {
+			boot := time.Now().Add(-time.Hour).Truncate(time.Second)
+			restart := useFakeRestart(t, boot)
+			fake := useFakePatch(t, patch.EngineWindowsUpdate)
+			f := newFixture(t)
+			dir := t.TempDir()
+			id := "4aaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+			payload := f.patchPayload(id, 3600, agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED)
+			payload.PatchInstall.Scope = agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING
+			payload.PatchInstall.Updates = nil
+			payload.PatchInstall.MaxPasses = 3
+			data, err := proto.Marshal(f.sign(payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, id), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for file, content := range map[string][]byte{jobFile: data, startedFile: []byte(time.Now().Add(c.started).UTC().Format(time.RFC3339Nano))} {
+				if err := os.WriteFile(filepath.Join(dir, id, file), content, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeRecord(t, filepath.Join(dir, id, restartFile), restartRecord{BootTime: boot.UTC(), RequestedAt: time.Now(), Deadline: time.Now().Add(time.Hour),
+				Patch: &patchRestart{Stdout: emptyStreamState(t), Progress: &patch.Progress{Passes: 1}}})
+			restart.boot.Store(boot.Add(2 * time.Hour).Unix())
+			completion, _ := completionOf(t, f.patchManager(dir, fake, c.scanning), id, 5*time.Second)
+			if completion.GetResult() != agentv1.JobResult_JOB_RESULT_EXITED || completion.GetExitCode() != 0 || fake.calls.Load() != 0 {
+				t.Fatalf("got %v %d after %d installations", completion.GetResult(), completion.GetExitCode(), fake.calls.Load())
+			}
+		})
+	}
+}

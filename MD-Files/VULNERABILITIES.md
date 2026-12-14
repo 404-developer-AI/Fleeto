@@ -498,6 +498,9 @@ out; a release the source lists without a date (Proxmox VE 9 on 2026-11-04) is "
   reports, holding the clients that channel routes (all clients or its own), each with its counts and endpoints at end of life or ending
   soon, and a link to the tab. Email through the outbox, Slack, Teams and webhooks through their own formats.
 
+From 0.9.0 the same dates also feed the check **End of life** of a monitoring template, every 4 hours and after "Refresh now", and the
+warning on the Patches tab (`PATCHING.md` §18.2).
+
 ### 12.5 UI
 
 - **Vulnerabilities gets tabs**: Linux packages (the overview of §9), End of life, Supported products. Permission View vulnerabilities.

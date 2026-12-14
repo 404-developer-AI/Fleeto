@@ -16,7 +16,7 @@ namespace Fleeto.Workers.Integrations;
 /// <see cref="EndpointPatchState"/> of engine Fleeto and its <see cref="EndpointMissingUpdate"/> rows, on Linux with the severity, CVEs
 /// and advisory of the open vulnerability findings each update fixes. The "Missing updates" checks get their results, "Scan now"
 /// requests are completed, and the patch state alert opens when the scans of an online endpoint are older than
-/// <see cref="PatchScanRules.StaleAfter"/>.
+/// <see cref="PatchScanRules.StaleAfter"/> or keep failing for <see cref="PatchScanRules.FailingAfter"/>.
 /// <para>
 /// A scan that read nothing because of a problem changes neither the missing updates nor the time of the last scan, so an endpoint
 /// whose scans keep failing never looks compliant and turns stale. Woken by <c>fleeto_patch_scans</c>; every minute it also catches up
@@ -212,7 +212,8 @@ public sealed class PatchScanWriter : WorkerLoop
     /// <summary>
     /// Replaces the missing updates of the endpoint with those of the scan. A row the scan still reports keeps its id and
     /// <see cref="EndpointMissingUpdate.FirstSeenAt"/>, so the deferral of a patch policy and a chosen update survive a scan. Returns
-    /// the counts for the patch state: critical, and everything else; a removal is not a missing update.
+    /// the counts for the patch state: critical, and everything else; a removal is not a missing update, and neither is a feature update,
+    /// a new version of Windows that is shown apart and never installed by itself (<c>PATCHING.md</c> §18.4).
     /// </summary>
     private static async Task<(int Critical, int Other)> ReplaceUpdatesAsync(FleetoDbContext db, Endpoint endpoint, string tool,
         IReadOnlyList<PatchScanUpdate> updates, DateTime now, CancellationToken cancellationToken)
@@ -267,7 +268,7 @@ public sealed class PatchScanWriter : WorkerLoop
             row.IsFeatureUpdate = update.IsFeatureUpdate;
             row.UpdatedAt = now;
             kept.Add(row);
-            if (update.Removal)
+            if (update.Removal || update.IsFeatureUpdate)
             {
                 continue;
             }
@@ -312,13 +313,16 @@ public sealed class PatchScanWriter : WorkerLoop
 
     /// <summary>
     /// Opens or resolves the patch state alert of a Fleeto endpoint: its last scan that read the updates is older than
-    /// <see cref="PatchScanRules.StaleAfter"/> while the endpoint is online. Missing updates are not an alert; they are the state.
+    /// <see cref="PatchScanRules.StaleAfter"/>, or its scans keep failing for <see cref="PatchScanRules.FailingAfter"/>, while the endpoint
+    /// is online. Only a scan that read the updates resolves it, never the endpoint going offline (<c>PATCHING.md</c> §18.3). Missing
+    /// updates are not an alert; they are the state.
     /// </summary>
     private static async Task AlertAsync(FleetoDbContext db, Endpoint endpoint, EndpointPatchState state, List<AlertTransition> transitions, DateTime now,
         CancellationToken cancellationToken)
     {
         // Counted from the last scan that read the updates, or, while none ever did, from the first that failed.
-        var stale = endpoint.IsOnline && (state.ProductLastSeenAt ?? state.ScanFailingSince) is { } since0 && now - since0 > PatchScanRules.StaleAfter;
+        var stale = ((state.ProductLastSeenAt ?? state.ScanFailingSince) is { } since0 && now - since0 > PatchScanRules.StaleAfter) ||
+                    (state.ScanFailingSince is { } failing && now - failing > PatchScanRules.FailingAfter);
         var open = await db.Alerts.FirstOrDefaultAsync(
             a => a.EndpointId == endpoint.Id && a.Kind == AlertKind.PatchState && a.State != AlertState.Resolved, cancellationToken);
         if (!stale)
@@ -335,7 +339,7 @@ public sealed class PatchScanWriter : WorkerLoop
             return;
         }
 
-        if (open is not null || (await PatchStateWriter.InMaintenanceAsync(db, endpoint.ClientId, now, cancellationToken)).Contains(endpoint.Id))
+        if (open is not null || !endpoint.IsOnline || (await PatchStateWriter.InMaintenanceAsync(db, endpoint.ClientId, now, cancellationToken)).Contains(endpoint.Id))
         {
             // An endpoint in maintenance opens no alerts (CLAUDE.md, Maintenance mode); the state is stored either way.
             return;

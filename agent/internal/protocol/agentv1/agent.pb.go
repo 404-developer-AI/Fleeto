@@ -5545,6 +5545,16 @@ type PatchInstallJob struct {
 	// True when Fleeto counts the endpoint as a server (the class override counts): the notice then offers Restart now only while one user
 	// is signed in, so one user never ends the sessions of others on a terminal server.
 	RestartServer bool `protobuf:"varint,11,opt,name=restart_server,json=restartServer,proto3" json:"restart_server,omitempty"`
+	// Searching again (0.9.0, PATCHING.md section 18.1): the most searches followed by an installation this job does, 0 or 1 for one, at
+	// most 3. SCOPE_ALL_MISSING on Windows only. The agent searches again after a pass that installed something, and after the restart when
+	// the job allows one, because some updates only apply then; an update it tried is never tried again by the same job.
+	MaxPasses uint32 `protobuf:"varint,12,opt,name=max_passes,json=maxPasses,proto3" json:"max_passes,omitempty"`
+	// What a pass after the first installs when filter.restrict_to_ids is set: allowed_ids only knows what the last scan before the job
+	// found, so the signer writes the filters of the patch policy here. Unset: filter itself.
+	RepeatFilter *PatchInstallFilter `protobuf:"bytes,13,opt,name=repeat_filter,json=repeatFilter,proto3" json:"repeat_filter,omitempty"`
+	// True only for the installation of one chosen feature update (a new version of Windows) on a workstation (PATCHING.md section 18.4).
+	// Without it the agent refuses to install a feature update, and a Windows Server edition refuses it always.
+	FeatureUpdate bool `protobuf:"varint,14,opt,name=feature_update,json=featureUpdate,proto3" json:"feature_update,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5656,6 +5666,27 @@ func (x *PatchInstallJob) GetRestartServer() bool {
 	return false
 }
 
+func (x *PatchInstallJob) GetMaxPasses() uint32 {
+	if x != nil {
+		return x.MaxPasses
+	}
+	return 0
+}
+
+func (x *PatchInstallJob) GetRepeatFilter() *PatchInstallFilter {
+	if x != nil {
+		return x.RepeatFilter
+	}
+	return nil
+}
+
+func (x *PatchInstallJob) GetFeatureUpdate() bool {
+	if x != nil {
+		return x.FeatureUpdate
+	}
+	return false
+}
+
 // One update a technician chose, as the last scan reported it.
 type PatchInstallUpdate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -5740,8 +5771,11 @@ type PatchInstallFilter struct {
 	// scan before the installation finds that is not listed is left out (status excluded), so a deferral is never skipped.
 	AllowedIds    []string `protobuf:"bytes,7,rep,name=allowed_ids,json=allowedIds,proto3" json:"allowed_ids,omitempty"`
 	RestrictToIds bool     `protobuf:"varint,8,opt,name=restrict_to_ids,json=restrictToIds,proto3" json:"restrict_to_ids,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Windows (0.9.0): never these titles: case-insensitive patterns over the whole title with * as a wildcard, as a patch policy writes
+	// them; at most 20. Only used in PatchInstallJob.repeat_filter.
+	ExcludedPatterns []string `protobuf:"bytes,9,rep,name=excluded_patterns,json=excludedPatterns,proto3" json:"excluded_patterns,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *PatchInstallFilter) Reset() {
@@ -5828,6 +5862,13 @@ func (x *PatchInstallFilter) GetRestrictToIds() bool {
 		return x.RestrictToIds
 	}
 	return false
+}
+
+func (x *PatchInstallFilter) GetExcludedPatterns() []string {
+	if x != nil {
+		return x.ExcludedPatterns
+	}
+	return nil
 }
 
 type ScriptJob struct {
@@ -7742,7 +7783,7 @@ const file_agent_proto_rawDesc = "" +
 	"\n" +
 	"RecoverJob\"\f\n" +
 	"\n" +
-	"RestartJob\"\xd2\x04\n" +
+	"RestartJob\"\xe2\x05\n" +
 	"\x0fPatchInstallJob\x128\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\".fleeto.agent.v1.PatchInstallScopeR\x05scope\x12=\n" +
 	"\aupdates\x18\x02 \x03(\v2#.fleeto.agent.v1.PatchInstallUpdateR\aupdates\x12;\n" +
@@ -7755,11 +7796,15 @@ const file_agent_proto_rawDesc = "" +
 	"\x16restart_postpone_label\x18\t \x01(\tR\x14restartPostponeLabel\x12*\n" +
 	"\x11restart_now_label\x18\n" +
 	" \x01(\tR\x0frestartNowLabel\x12%\n" +
-	"\x0erestart_server\x18\v \x01(\bR\rrestartServer\"T\n" +
+	"\x0erestart_server\x18\v \x01(\bR\rrestartServer\x12\x1d\n" +
+	"\n" +
+	"max_passes\x18\f \x01(\rR\tmaxPasses\x12H\n" +
+	"\rrepeat_filter\x18\r \x01(\v2#.fleeto.agent.v1.PatchInstallFilterR\frepeatFilter\x12%\n" +
+	"\x0efeature_update\x18\x0e \x01(\bR\rfeatureUpdate\"T\n" +
 	"\x12PatchInstallUpdate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\tR\aversion\"\xe1\x02\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\"\x8e\x03\n" +
 	"\x12PatchInstallFilter\x12#\n" +
 	"\rsecurity_only\x18\x01 \x01(\bR\fsecurityOnly\x12(\n" +
 	"\x0fclassifications\x18\x02 \x03(\tR\x0fclassifications\x12\x1e\n" +
@@ -7771,7 +7816,8 @@ const file_agent_proto_rawDesc = "" +
 	"\x0finclude_drivers\x18\x06 \x01(\bR\x0eincludeDrivers\x12\x1f\n" +
 	"\vallowed_ids\x18\a \x03(\tR\n" +
 	"allowedIds\x12&\n" +
-	"\x0frestrict_to_ids\x18\b \x01(\bR\rrestrictToIds\"\xa2\x01\n" +
+	"\x0frestrict_to_ids\x18\b \x01(\bR\rrestrictToIds\x12+\n" +
+	"\x11excluded_patterns\x18\t \x03(\tR\x10excludedPatterns\"\xa2\x01\n" +
 	"\tScriptJob\x12;\n" +
 	"\blanguage\x18\x01 \x01(\x0e2\x1f.fleeto.agent.v1.ScriptLanguageR\blanguage\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
@@ -8199,32 +8245,33 @@ var file_agent_proto_depIdxs = []int32{
 	67,  // 80: fleeto.agent.v1.PatchInstallJob.updates:type_name -> fleeto.agent.v1.PatchInstallUpdate
 	68,  // 81: fleeto.agent.v1.PatchInstallJob.filter:type_name -> fleeto.agent.v1.PatchInstallFilter
 	6,   // 82: fleeto.agent.v1.PatchInstallJob.restart:type_name -> fleeto.agent.v1.PatchRestart
-	90,  // 83: fleeto.agent.v1.PatchInstallFilter.released_before:type_name -> google.protobuf.Timestamp
-	9,   // 84: fleeto.agent.v1.ScriptJob.language:type_name -> fleeto.agent.v1.ScriptLanguage
-	90,  // 85: fleeto.agent.v1.JobStarted.started_at:type_name -> google.protobuf.Timestamp
-	10,  // 86: fleeto.agent.v1.JobOutput.stream:type_name -> fleeto.agent.v1.JobStream
-	11,  // 87: fleeto.agent.v1.JobCompletion.result:type_name -> fleeto.agent.v1.JobResult
-	72,  // 88: fleeto.agent.v1.JobCompletion.stdout:type_name -> fleeto.agent.v1.JobStreamSummary
-	72,  // 89: fleeto.agent.v1.JobCompletion.stderr:type_name -> fleeto.agent.v1.JobStreamSummary
-	90,  // 90: fleeto.agent.v1.JobCompletion.finished_at:type_name -> google.protobuf.Timestamp
-	12,  // 91: fleeto.agent.v1.JobAck.kind:type_name -> fleeto.agent.v1.JobAckKind
-	10,  // 92: fleeto.agent.v1.JobAck.stream:type_name -> fleeto.agent.v1.JobStream
-	0,   // 93: fleeto.agent.v1.UpdateStatus.component:type_name -> fleeto.agent.v1.Component
-	13,  // 94: fleeto.agent.v1.UpdateStatus.state:type_name -> fleeto.agent.v1.UpdateState
-	14,  // 95: fleeto.agent.v1.UpdateStatus.wait_reason:type_name -> fleeto.agent.v1.UpdateWaitReason
-	15,  // 96: fleeto.agent.v1.RemoteSessionToken.kind:type_name -> fleeto.agent.v1.RemoteSessionKind
-	0,   // 97: fleeto.agent.v1.RemoteSessionToken.component:type_name -> fleeto.agent.v1.Component
-	90,  // 98: fleeto.agent.v1.RemoteSessionToken.issued_at:type_name -> google.protobuf.Timestamp
-	90,  // 99: fleeto.agent.v1.RemoteSessionToken.valid_until:type_name -> google.protobuf.Timestamp
-	79,  // 100: fleeto.agent.v1.RemoteSessionOffer.session:type_name -> fleeto.agent.v1.SignedRemoteSession
-	90,  // 101: fleeto.agent.v1.RemoteSessionActionReport.time:type_name -> google.protobuf.Timestamp
-	90,  // 102: fleeto.agent.v1.UninstallCommand.valid_until:type_name -> google.protobuf.Timestamp
-	16,  // 103: fleeto.agent.v1.Disconnect.code:type_name -> fleeto.agent.v1.DisconnectCode
-	104, // [104:104] is the sub-list for method output_type
-	104, // [104:104] is the sub-list for method input_type
-	104, // [104:104] is the sub-list for extension type_name
-	104, // [104:104] is the sub-list for extension extendee
-	0,   // [0:104] is the sub-list for field type_name
+	68,  // 83: fleeto.agent.v1.PatchInstallJob.repeat_filter:type_name -> fleeto.agent.v1.PatchInstallFilter
+	90,  // 84: fleeto.agent.v1.PatchInstallFilter.released_before:type_name -> google.protobuf.Timestamp
+	9,   // 85: fleeto.agent.v1.ScriptJob.language:type_name -> fleeto.agent.v1.ScriptLanguage
+	90,  // 86: fleeto.agent.v1.JobStarted.started_at:type_name -> google.protobuf.Timestamp
+	10,  // 87: fleeto.agent.v1.JobOutput.stream:type_name -> fleeto.agent.v1.JobStream
+	11,  // 88: fleeto.agent.v1.JobCompletion.result:type_name -> fleeto.agent.v1.JobResult
+	72,  // 89: fleeto.agent.v1.JobCompletion.stdout:type_name -> fleeto.agent.v1.JobStreamSummary
+	72,  // 90: fleeto.agent.v1.JobCompletion.stderr:type_name -> fleeto.agent.v1.JobStreamSummary
+	90,  // 91: fleeto.agent.v1.JobCompletion.finished_at:type_name -> google.protobuf.Timestamp
+	12,  // 92: fleeto.agent.v1.JobAck.kind:type_name -> fleeto.agent.v1.JobAckKind
+	10,  // 93: fleeto.agent.v1.JobAck.stream:type_name -> fleeto.agent.v1.JobStream
+	0,   // 94: fleeto.agent.v1.UpdateStatus.component:type_name -> fleeto.agent.v1.Component
+	13,  // 95: fleeto.agent.v1.UpdateStatus.state:type_name -> fleeto.agent.v1.UpdateState
+	14,  // 96: fleeto.agent.v1.UpdateStatus.wait_reason:type_name -> fleeto.agent.v1.UpdateWaitReason
+	15,  // 97: fleeto.agent.v1.RemoteSessionToken.kind:type_name -> fleeto.agent.v1.RemoteSessionKind
+	0,   // 98: fleeto.agent.v1.RemoteSessionToken.component:type_name -> fleeto.agent.v1.Component
+	90,  // 99: fleeto.agent.v1.RemoteSessionToken.issued_at:type_name -> google.protobuf.Timestamp
+	90,  // 100: fleeto.agent.v1.RemoteSessionToken.valid_until:type_name -> google.protobuf.Timestamp
+	79,  // 101: fleeto.agent.v1.RemoteSessionOffer.session:type_name -> fleeto.agent.v1.SignedRemoteSession
+	90,  // 102: fleeto.agent.v1.RemoteSessionActionReport.time:type_name -> google.protobuf.Timestamp
+	90,  // 103: fleeto.agent.v1.UninstallCommand.valid_until:type_name -> google.protobuf.Timestamp
+	16,  // 104: fleeto.agent.v1.Disconnect.code:type_name -> fleeto.agent.v1.DisconnectCode
+	105, // [105:105] is the sub-list for method output_type
+	105, // [105:105] is the sub-list for method input_type
+	105, // [105:105] is the sub-list for extension type_name
+	105, // [105:105] is the sub-list for extension extendee
+	0,   // [0:105] is the sub-list for field type_name
 }
 
 func init() { file_agent_proto_init() }

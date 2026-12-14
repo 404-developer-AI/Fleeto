@@ -1826,20 +1826,24 @@
         }
         else if (patches.Engine is { Engine: EndpointPatchEngine.None } none)
         {
+            @SupportNotice(patches)
             <EmptyState Icon="@Icons.Material.Outlined.Security" Title="Not patched"
                         Text="@(PatchEngineRules.Describe(none.Reason) ?? "Fleeto does not patch this endpoint.")" />
         }
         else if (patches.ByFleeto)
         {
+            @SupportNotice(patches)
             @FleetoPatches(patches)
         }
         else if (!patches.Configured)
         {
+            @SupportNotice(patches)
             <EmptyState Icon="@Icons.Material.Outlined.Security" Title="No patch management for this client"
                         Text="Connect Action1 in Settings, Integrations and map this client to an Action1 organization." />
         }
         else if (patches.State is not { } state)
         {
+            @SupportNotice(patches)
             <div class="d-flex justify-end mb-2">@SyncButton(patches)</div>
             @PatchRequestNotice(patches)
             @AgentInstallNotice(patches)
@@ -1904,6 +1908,7 @@
                 <MudSpacer />
                 @SyncButton(patches)
             </div>
+            @SupportNotice(patches)
             @PatchRequestNotice(patches)
             @AgentInstallNotice(patches)
             @ManagerNotice(patches)
@@ -2033,6 +2038,44 @@
                     </PagerContent>
                 </MudTable>
             }
+        }
+    };
+
+    /// <summary>That the operating system gets no security updates any more, or not for long (0.9.0, PATCHING.md section 18.2).</summary>
+    private static RenderFragment SupportNotice(EndpointPatchView patches) => __builder =>
+    {
+        if (patches.SupportNote is { } note)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@note</MudAlert>
+        }
+    };
+
+    /// <summary>
+    /// A new version of Windows the last scan found (0.9.0, PATCHING.md section 18.4), apart from the missing updates: on a workstation it
+    /// is installed on its own after a confirmation, on a server never.
+    /// </summary>
+    private RenderFragment FeatureUpdates(EndpointPatchView patches) => __builder =>
+    {
+        @foreach (var update in patches.FeatureUpdates)
+        {
+            <div class="fl-panel pa-3 mb-3 d-flex gap-4 flex-wrap align-center">
+                <div>
+                    <MudText Typo="Typo.body2">
+                        Feature update available: <strong>@update.Name</strong>@(update.SizeBytes is { } size ? $" ({ByteSize.Format(size)})" : "")
+                    </MudText>
+                    <MudText Typo="Typo.caption" Class="muted d-block">
+                        @(patches.FeatureUpdateNote ?? "A new version of Windows does not count as a missing update and no round installs it. Deploy it by hand.")
+                    </MudText>
+                </div>
+                @if (Can(Permissions.PatchesDeploy) && patches.FeatureUpdateNote is null && patches.InstallNote is null)
+                {
+                    <MudSpacer />
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Outlined.Upgrade"
+                               OnClick="@(() => DeployAsync([update]))">
+                        Deploy feature update
+                    </MudButton>
+                }
+            </div>
         }
     };
 
@@ -2170,6 +2213,8 @@
             </tbody>
         </MudSimpleTable>
 
+        @FeatureUpdates(patches)
+
         @Deployments()
 
         @if (Can(Permissions.PatchesDeploy) && !state.IsCompliant)
@@ -2196,14 +2241,14 @@
             </div>
         }
 
-        @if (patches.Missing.Count == 0)
+        @if (patches.MissingUpdates.Count == 0)
         {
             <EmptyState Icon="@Icons.Material.Outlined.CheckCircle" Title="Nothing missing"
                         Text="The last scan found no missing updates on this endpoint." />
         }
         else if (windows)
         {
-            <MudTable T="MissingUpdateView" Items="patches.Missing" Dense="true" Elevation="0"
+            <MudTable T="MissingUpdateView" Items="patches.MissingUpdates" Dense="true" Elevation="0"
                       MultiSelection="@(Can(Permissions.PatchesDeploy) && patches.InstallNote is null)" @bind-SelectedItems="_chosenUpdates">
                 <HeaderContent>
                     <MudTh>Name</MudTh>
@@ -2573,6 +2618,7 @@
             { d => d.Engine, _patches?.ByFleeto == true ? DeployUpdatesDialog.DeployEngine.Fleeto : DeployUpdatesDialog.DeployEngine.Action1 },
             { d => d.OffersSecurityOnly, _patches?.ByFleeto == true && endpoint.OsPlatform == "linux" },
             { d => d.RestartNotice, _patches?.ByFleeto == true ? _patches.DeployRestart : null },
+            { d => d.FeatureUpdate, _patches?.ByFleeto == true && chosen?.Any(u => u.IsFeatureUpdate) == true },
             { d => d.OnSubmit, async (DeployUpdatesDialog.DeployChoice choice) =>
                 {
                     var started = await RunForValueAsync(caller => PatchSvc.StartDeploymentAsync(caller, [endpoint.Id], updateIds, choice.AutoReboot,

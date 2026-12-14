@@ -774,9 +774,17 @@ public sealed class JobHandler : ISigningRequestHandler
             var chosen = deployment.Updates.Select(u => u.ExternalUpdateId).ToList();
             var missing = await db.EndpointMissingUpdates.IgnoreQueryFilters().AsNoTracking()
                 .Where(u => u.EndpointId == endpoint.Id && chosen.Contains(u.ExternalUpdateId))
-                .Select(u => u.ExternalUpdateId)
+                .Select(u => new { u.ExternalUpdateId, u.IsFeatureUpdate })
                 .ToListAsync(cancellationToken);
-            foreach (var update in deployment.Updates.Where(u => missing.Contains(u.ExternalUpdateId)).Take(PatchRules.MaxUpdatesPerDeployment))
+            // A new version of Windows: never on a server, on a workstation only alone (PATCHING.md section 18.4).
+            var featureUpdates = missing.Count(u => u.IsFeatureUpdate);
+            if (PatchRules.FeatureUpdateProblem(endpoint.EffectiveClass, endpoint.OsName, chosen.Count, featureUpdates) is { } featureProblem)
+            {
+                return SigningOutcome.Refused(featureProblem);
+            }
+
+            install.FeatureUpdate = featureUpdates == 1;
+            foreach (var update in deployment.Updates.Where(u => missing.Any(m => m.ExternalUpdateId == u.ExternalUpdateId)).Take(PatchRules.MaxUpdatesPerDeployment))
             {
                 install.Updates.Add(new PatchInstallUpdate { Id = update.ExternalUpdateId, Title = update.Name, Version = update.Version });
             }
@@ -785,6 +793,11 @@ public sealed class JobHandler : ISigningRequestHandler
             {
                 return SigningOutcome.Refused(PatchNothingLeftReason);
             }
+        }
+
+        else if (endpoint.OsPlatform == "windows")
+        {
+            install.MaxPasses = PatchRules.MaxPasses;
         }
 
         return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, PatchRules.InstallTimeoutSeconds, now, cancellationToken);
@@ -848,7 +861,48 @@ public sealed class JobHandler : ISigningRequestHandler
             }
         }
 
+        if (!linux)
+        {
+            SetRepeat(install, policy, now);
+        }
+
         return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, PatchRounds.TimeoutSeconds(policy), now, cancellationToken);
+    }
+
+    /// <summary>
+    /// Lets a round on Windows search again after it installed something (PATCHING.md section 18.1). The list of allowed updates only knows
+    /// what the last scan before the round found, so the later searches get the filters of the policy themselves, never wider than
+    /// <see cref="PatchRounds.Allows"/>; a policy whose types cannot be written as a filter searches once.
+    /// </summary>
+    internal static void SetRepeat(PatchInstallJob install, PatchPolicy policy, DateTime now)
+    {
+        if (!PatchRounds.Restricts(policy))
+        {
+            install.MaxPasses = PatchRules.MaxPasses;
+            return;
+        }
+
+        var classifications = PatchRounds.RepeatClassifications(policy);
+        if (classifications is { Count: 0 })
+        {
+            return;
+        }
+
+        var filter = new PatchInstallFilter { IncludeDrivers = policy.IncludeDrivers };
+        filter.Classifications.AddRange(classifications ?? []);
+        if (policy.Scope == PatchUpdateScope.Filtered)
+        {
+            filter.Severities.AddRange(policy.Severities);
+            filter.ExcludedPatterns.AddRange(policy.ExcludedNames.Where(n => !string.IsNullOrWhiteSpace(n)));
+        }
+
+        if (PatchRounds.RepeatReleasedBefore(policy, now) is { } before)
+        {
+            filter.ReleasedBefore = Timestamp.FromDateTime(before);
+        }
+
+        install.MaxPasses = PatchRules.MaxPasses;
+        install.RepeatFilter = filter;
     }
 
     /// <summary>
@@ -909,6 +963,7 @@ public sealed class JobHandler : ISigningRequestHandler
                 Scope = deployment.Scope.ToString(),
                 Updates = install.Updates.Count,
                 Allowed = install.Filter?.RestrictToIds == true ? install.Filter.AllowedIds.Count : (int?)null,
+                install.FeatureUpdate,
                 deployment.PatchPolicyId,
                 Restart = install.Restart.ToString(),
                 job.ValidUntil,

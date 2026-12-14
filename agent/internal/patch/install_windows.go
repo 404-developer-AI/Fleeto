@@ -54,7 +54,7 @@ func Install(ctx context.Context, job *agentv1.PatchInstallJob, opts InstallOpti
 		defer ole.CoUninitialize()
 		sess := &comSession{logger: logger, keep: true}
 		defer sess.close()
-		result = installWUA(ctx, sess, windowsRegistry{}, job, opts.Drivers, out, time.Sleep)
+		result = installWUAPasses(ctx, sess, windowsRegistry{}, job, opts, out, time.Sleep)
 	}()
 	return <-done
 }
@@ -87,6 +87,13 @@ func identityKey(update *ole.IDispatch) (string, error) {
 		return "", err
 	}
 	return strings.ToLower(strings.TrimSpace(id)) + ":" + strconv.FormatInt(revision, 10), nil
+}
+
+func (s *comSession) Forget() {
+	for _, updates := range s.kept {
+		updates.Release()
+	}
+	s.kept = nil
 }
 
 func (s *comSession) Collect(ids []string) ([]string, error) {

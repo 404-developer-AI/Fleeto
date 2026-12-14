@@ -44,6 +44,8 @@ type wuaOperation struct {
 // wuaInstallSession is what an installation needs of the Windows Update Agent, on top of the search of a scan.
 type wuaInstallSession interface {
 	wuaSession
+	// Forget drops the results of earlier searches, before the search of a new pass.
+	Forget()
 	// Collect puts the updates of the last Search with these ids ("UpdateID:RevisionNumber") in the collection of the installation
 	// and accepts their license terms. It returns the ids it took, in the order of the collection.
 	Collect(ids []string) ([]string, error)
@@ -81,6 +83,91 @@ func succeeded(code int64) bool {
 	return code == wuaResultSucceeded || code == wuaResultSucceededWithErrors
 }
 
+const (
+	// repeatSearchTries and repeatSearchWait: after a restart the network or the update service may not answer at once.
+	repeatSearchTries = 3
+	repeatSearchWait  = time.Minute
+
+	productOptionsKey = `SYSTEM\CurrentControlSet\Control\ProductOptions`
+
+	problemFeatureUpdate = "A feature update replaces the version of Windows. This job does not say that it may, so it was not installed. " +
+		"Start a deployment with the feature update alone."
+	problemFeatureUpdateServer = "A feature update replaces the version of Windows. Fleeto never installs one on Windows Server, where it is " +
+		"another product version with its own license."
+)
+
+// windowsServer reports whether this is an edition of Windows Server; an endpoint that cannot say so counts as one.
+func windowsServer(reg registryReader) bool {
+	product, ok := reg.String(productOptionsKey, "ProductType")
+	return !ok || !strings.EqualFold(strings.TrimSpace(product), "WinNT")
+}
+
+// installWUAPasses runs the passes of a job: a search and an installation, and again while a pass installed something, the job has passes
+// left, no restart is needed first and its time is not up. After a restart the job continues here from opts.Progress. A search that fails
+// in a later pass fails nothing: what was installed stays installed, and the next round finds the rest.
+func installWUAPasses(ctx context.Context, sess wuaInstallSession, reg registryReader, job *agentv1.PatchInstallJob, opts InstallOptions,
+	out *installOutput, wait func(time.Duration)) InstallResult {
+	total := InstallResult{Progress: opts.Progress}
+	for {
+		var result InstallResult
+		if total.Progress.Passes == 0 {
+			result = installWUA(ctx, sess, reg, job, opts.Drivers, out, wait)
+		} else {
+			result = repeatWUA(ctx, sess, reg, job, opts, total.Progress, out, wait)
+		}
+		total.Installed += result.Installed
+		total.RestartRequired = result.RestartRequired
+		total.ExitCode = max(total.ExitCode, result.ExitCode)
+		total.Error = firstNonEmpty(total.Error, result.Error)
+		total.Progress.Passes++
+		total.Progress.Tried = append(total.Progress.Tried, result.Progress.Tried...)
+		if result.Installed == 0 || result.RestartRequired || !SearchesAgain(job, total.Progress) || ctx.Err() != nil ||
+			(!opts.Deadline.IsZero() && !time.Now().Before(opts.Deadline)) {
+			return total
+		}
+	}
+}
+
+// repeatWUA is a pass after the first: what the filter selects of a new search and this job did not try yet.
+func repeatWUA(ctx context.Context, sess wuaInstallSession, reg registryReader, job *agentv1.PatchInstallJob, opts InstallOptions,
+	progress Progress, out *installOutput, wait func(time.Duration)) InstallResult {
+	filter := job.GetFilter()
+	if job.GetRepeatFilter() != nil {
+		filter = job.GetRepeatFilter()
+	}
+	out.say("Searching again for updates that appeared after the installation (pass %d of %d).", progress.Passes+1, min(job.GetMaxPasses(), MaxPasses))
+	var report *agentv1.PatchScanReport
+	for try := 1; ; try++ {
+		sess.Forget()
+		var failed bool
+		report, failed = scanWUAChecked(sess, reg, opts.Drivers || filter.GetIncludeDrivers())
+		if report.GetProblem() != "" {
+			out.say("The search reported: %s", report.GetProblem())
+		}
+		if !failed {
+			break
+		}
+		if try >= repeatSearchTries || ctx.Err() != nil {
+			out.say("The search failed, so this installation ends here; the next one installs what is still missing.")
+			return InstallResult{RestartRequired: report.GetRestartRequired()}
+		}
+		wait(repeatSearchWait)
+	}
+	sel := Select(&agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING, Filter: filter}, report)
+	tried := map[string]bool{}
+	for _, id := range progress.Tried {
+		tried[id] = true
+	}
+	var targets []Target
+	for _, t := range sel.Targets {
+		if !tried[t.ID] {
+			targets = append(targets, t)
+		}
+	}
+	// The updates left out were reported by the first pass.
+	return installSelected(ctx, sess, reg, Selection{Targets: targets}, report, "No further updates appeared.", out, wait)
+}
+
 // installWUA runs one installation against a session. The search before it includes drivers when the job's filter includes them
 // or the applied configuration scans them (configDrivers), so a driver the Patches tab lists can be installed by name. wait sleeps
 // between the looks at a busy installer.
@@ -97,11 +184,33 @@ func installWUA(ctx context.Context, sess wuaInstallSession, reg registryReader,
 	if ctx.Err() != nil {
 		return failAll(out, job, "The agent stopped before the installation started; nothing was installed.")
 	}
+	if job.GetFeatureUpdate() && windowsServer(reg) {
+		return failAll(out, job, problemFeatureUpdateServer)
+	}
 	sel := Select(job, report)
+	if len(sel.Refused) > 0 {
+		out.say("%s", problemFeatureUpdate)
+	}
+	return installSelected(ctx, sess, reg, sel, report, "Nothing to install: no selected update is missing.", out, wait)
+}
+
+// installSelected downloads and installs a selection of the last search and reports every update. Its result names what it tried.
+func installSelected(ctx context.Context, sess wuaInstallSession, reg registryReader, sel Selection, report *agentv1.PatchScanReport,
+	nothing string, out *installOutput, wait func(time.Duration)) InstallResult {
+	result := installTargets(ctx, sess, reg, sel, report, nothing, out, wait)
+	for _, t := range sel.Targets {
+		result.Progress.Tried = append(result.Progress.Tried, t.ID)
+	}
+	return result
+}
+
+func installTargets(ctx context.Context, sess wuaInstallSession, reg registryReader, sel Selection, report *agentv1.PatchScanReport,
+	nothing string, out *installOutput, wait func(time.Duration)) InstallResult {
 	targets, invalid := validWindowsTargets(sel.Targets)
+	invalid = append(invalid, sel.Refused...)
 	if len(targets) == 0 {
 		if len(invalid) == 0 {
-			out.say("Nothing to install: no selected update is missing.")
+			out.say("%s", nothing)
 		}
 		out.report(invalid, nil, sel.Outcomes)
 		return finish(invalid, nil, "", report.GetRestartRequired())

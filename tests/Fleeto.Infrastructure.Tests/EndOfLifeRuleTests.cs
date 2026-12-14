@@ -197,4 +197,31 @@ public class EndOfLifeRuleTests
         Assert.Equal("3 endpoints at end of life, 2 ending soon", Notice(3, 2).Headline);
         Assert.Equal("1 endpoint ending soon", Notice(0, 1).Headline);
     }
+
+    [Fact]
+    public void The_support_of_an_endpoint_counts_a_bought_extension_and_is_only_mentioned_within_the_period()
+    {
+        List<EndOfLifeRelease> releases =
+        [
+            new(EndOfLifeProduct.Windows, "11-24h2-w", "11 24H2 (W)", new DateOnly(2026, 10, 13), null, "10.0.26100"),
+            new(EndOfLifeProduct.Windows, "10-22h2", "10 22H2", new DateOnly(2025, 10, 14), new DateOnly(2028, 10, 10), "10.0.19045"),
+            new(EndOfLifeProduct.ProxmoxVe, "9", "9", null, null, null)
+        ];
+        var today = new DateOnly(2026, 12, 14);
+
+        var ended = EndOfLife.SupportOf("windows", "Windows 11 Pro", "10.0.26100.1", releases, null, false);
+        Assert.Equal(new DateOnly(2026, 10, 13), ended!.Until);
+        Assert.Equal("Windows 11 24H2 (W) has had no security updates since 2026-10-13. Upgrade this endpoint to a supported version.",
+            EndOfLife.DescribeSupport(ended, today, 6));
+        Assert.Contains("gets security updates until 2026-10-13. Plan", EndOfLife.DescribeSupport(ended, new DateOnly(2026, 8, 1), 6));
+        Assert.Null(EndOfLife.DescribeSupport(ended, new DateOnly(2026, 1, 1), 6));
+
+        var extended = EndOfLife.SupportOf("windows", "Windows 10 Pro", "10.0.19045", releases, "10-22h2", false);
+        Assert.Equal((new DateOnly(2028, 10, 10), true), (extended!.Until, extended.Extended));
+        Assert.Null(EndOfLife.DescribeSupport(extended, today, 6));
+
+        Assert.Null(EndOfLife.SupportOf("linux", "Proxmox VE 9.2.3 (Debian GNU/Linux 13 (trixie))", "6.14.8", releases, null, false));
+        Assert.Null(EndOfLife.SupportOf("linux", "Fedora Linux 41", "6.11", releases, null, false));
+        Assert.Null(EndOfLife.DescribeSupport(null, today, 6));
+    }
 }

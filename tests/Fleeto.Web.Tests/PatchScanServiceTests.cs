@@ -291,4 +291,70 @@ public sealed class PatchScanServiceTests
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         return await db.ConfigChangeEvents.CountAsync();
     }
+
+    private async Task<Endpoint> WithFeatureUpdateAsync(string osName, EndpointClass endpointClass)
+    {
+        var (_, endpoint) = await LinuxAsync();
+        await StateAsync(endpoint, Now);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(e => e.OsPlatform, "windows").SetProperty(e => e.OsName, osName).SetProperty(e => e.DetectedClass, endpointClass));
+        foreach (var feature in new[] { true, false })
+        {
+            db.EndpointMissingUpdates.Add(new EndpointMissingUpdate
+            {
+                Id = Guid.NewGuid(), EndpointId = endpoint.Id, ClientId = endpoint.ClientId, ExternalUpdateId = feature ? "up:1" : "kb:1",
+                Name = feature ? "Windows, new version" : "Cumulative Update", IsFeatureUpdate = feature, UpdatedAt = Now, FirstSeenAt = Now
+            });
+        }
+
+        await db.SaveChangesAsync();
+        return endpoint;
+    }
+
+    [Fact]
+    public async Task A_feature_update_is_shown_apart_and_deployed_alone_on_a_workstation_only()
+    {
+        var workstation = await WithFeatureUpdateAsync("Windows 11 Pro", EndpointClass.Workstation);
+        var view = await Patches.GetAsync(WebFixture.Technician(), workstation.Id);
+        Assert.Equal("kb:1", Assert.Single(view!.MissingUpdates).Id);
+        Assert.Equal("up:1", Assert.Single(view.FeatureUpdates).Id);
+        Assert.Null(view.FeatureUpdateNote);
+
+        var together = await Patches.StartDeploymentAsync(WebFixture.Technician(), [workstation.Id], ["up:1", "kb:1"]);
+        Assert.False(together.Success);
+        Assert.Contains("on its own", together.Problem);
+        Assert.True((await Patches.StartDeploymentAsync(WebFixture.Technician(), [workstation.Id], ["up:1"])).Success);
+
+        var server = await WithFeatureUpdateAsync("Windows Server 2022 Standard", EndpointClass.Server);
+        Assert.Contains("never installed on a server", (await Patches.GetAsync(WebFixture.Technician(), server.Id))!.FeatureUpdateNote);
+        var refused = await Patches.StartDeploymentAsync(WebFixture.Technician(), [server.Id], ["up:1"]);
+        Assert.False(refused.Success);
+        Assert.Contains("never installed on a server", refused.Problem);
+    }
+
+    [Fact]
+    public async Task The_tab_says_that_the_operating_system_gets_no_security_updates_any_more()
+    {
+        var (_, endpoint) = await LinuxAsync();
+        await StateAsync(endpoint, Now);
+        Assert.Null((await Patches.GetAsync(WebFixture.Technician(), endpoint.Id))!.SupportNote);
+
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.OsName, "Ubuntu 14.04.6 LTS"));
+            await db.EndOfLifeReleases.Where(r => r.Product == EndOfLifeProduct.Ubuntu && r.Release == "14.04").ExecuteDeleteAsync();
+            db.EndOfLifeReleases.Add(new EndOfLifeReleaseRecord
+            {
+                Product = EndOfLifeProduct.Ubuntu, Release = "14.04", Label = "14.04 'Trusty Tahr' (LTS)", EndOfLifeOn = new DateOnly(2019, 4, 25), FetchedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Contains("no security updates since 2019-04-25", (await Patches.GetAsync(WebFixture.Technician(), endpoint.Id))!.SupportNote);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.EndOfLifeReleases.Where(r => r.Product == EndOfLifeProduct.Ubuntu && r.Release == "14.04").ExecuteDeleteAsync();
+        }
+    }
 }

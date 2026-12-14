@@ -39,6 +39,26 @@ public static class PatchRules
                 ? $"Update the agent to {MinimumInstallAgentVersion} or newer to install updates through Fleeto."
                 : null;
 
+    /// <summary>
+    /// The most searches followed by an installation one job does on Windows (0.9.0, <c>PATCHING.md</c> §18.1): some updates only apply
+    /// once the updates before them are installed. Only when the job installs everything missing.
+    /// </summary>
+    public const int MaxPasses = 3;
+
+    /// <summary>
+    /// Why the Fleeto agent may not install the chosen updates because of a feature update, a new version of Windows, among them
+    /// (<c>PATCHING.md</c> §18.4); null when it may. Never on a server, also not one whose class was overridden to workstation; on a
+    /// workstation only alone. Judged by web when the deployment starts and by fleeto-signer again.
+    /// </summary>
+    public static string? FeatureUpdateProblem(EndpointClass endpointClass, string? osName, int chosen, int featureUpdates) =>
+        featureUpdates == 0
+            ? null
+            : endpointClass == EndpointClass.Server || osName?.Contains("Server", StringComparison.OrdinalIgnoreCase) == true
+                ? "A new version of Windows is never installed on a server by Fleeto: it is another product version with its own license. Plan the upgrade by hand."
+                : chosen > 1
+                    ? "A new version of Windows is installed on its own. Deploy it without other updates."
+                    : null;
+
     /// <summary>One line of an installation job about one update: its status, id and title.</summary>
     public sealed record InstallLine(string Status, string Id, string Title);
 

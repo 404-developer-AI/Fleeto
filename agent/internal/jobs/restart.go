@@ -127,6 +127,9 @@ func (m *Manager) recoverRestart(id string) bool {
 		line := fmt.Sprintf("The endpoint restarted at %s.\n", boot.UTC().Format(time.RFC3339))
 		if record.Patch != nil {
 			m.opts.Logger.Info("the endpoint restarted for updates", "jobId", id, "bootTime", boot.UTC().Format(time.RFC3339))
+			if m.continuePatchInstall(id, record.Patch, line) {
+				return true
+			}
 			m.complete(id, m.patchCompletion(id, record.Patch, agentv1.JobResult_JOB_RESULT_EXITED, "", line))
 			m.afterPatchInstall()
 			return true

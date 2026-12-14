@@ -37,8 +37,8 @@ It is not:
 - **The guests of a Proxmox VE host**: a VM or container is an endpoint of its own when it runs the agent (as `VULNERABILITIES.md`
   §1). Hosts and VMs discovered through an integration, without an agent, get nothing.
 - **Synology DSM**: DSM updates itself; the agent never touches its packages (`SupportedProducts`).
-- **Feature updates of Windows** (24H2 to 25H2) and **drivers**: left out by default, a patch policy can include drivers; feature
-  updates come in a later version (§14, decision 5).
+- **Feature updates of Windows** (24H2 to 25H2) and **drivers**: left out by default, a patch policy can include drivers; a feature
+  update is only installed by hand, on a workstation (§18.4).
 - **Rollback**: Fleeto shows what was installed; uninstalling an update is a job or a remote terminal, as it is for an administrator.
 - **Snapshots before patching**: not in 0.9.0; a task before the round can do it where the customer wants it.
 
@@ -291,8 +291,8 @@ client-owned row with its own `ClientId` and composite foreign keys.
   of the endpoint for severity, CVEs and advisory (§4), writes `EndpointPatchStates` and replaces `EndpointMissingUpdates`, keeps
   `FirstSeenAt`, evaluates the "Missing updates" checks with the existing `MissingUpdateAge` (the check loses its "Windows only"
   platform in `CheckCatalog`; its minimum severity and release date rules apply as they are), rebuilds the compliance counts the
-  dashboard reads, and resolves or opens the `patch_state` alert (no scan for more than 7 days while the agent is online, or a
-  scan that keeps failing with the same `problem`). `PatchStateWriter` of Action1 is not touched; both write the same tables.
+  dashboard reads, and resolves or opens the `patch_state` alert (no scan for more than 7 days, or scans that keep
+  failing for 2 days, while the agent is online; only a scan that read the updates resolves it, §18.3). `PatchStateWriter` of Action1 is not touched; both write the same tables.
 - **`PatchRoundService`** (a `WorkerLoop`, every minute, woken on `fleeto_jobs` and a new notification `fleeto_patch_policies` that
   web raises when a patch policy or a patch policy link changes): for every enabled
   patch policy with engine `Fleeto`, the occurrences of its schedule per time zone (`PatchPolicies.Occurrences`, written like
@@ -477,6 +477,7 @@ Taken with the developer on 2026-11-04: every recommendation of the proposal, wi
 3. **A Fleeto policy on an endpoint with an Action1 agent** installs nothing and says so (§2).
 4. **Linux selection by default**: everything (`dist-upgrade`), with "Security updates only" as a policy option (§6).
 5. **Drivers and feature updates on Windows**: drivers behind a policy option, feature updates not in 0.9.0.
+   *Changed 2026-12-14*: by hand on a workstation, never by a round and never on a server (§18).
 6. **Third-party applications on Windows**: not in 0.9.0, noted under "Not yet scheduled" in `ROADMAP.md`.
 7. **Restart rules** as §5 (policy `AutoReboot`, the notice and the message; a manual deployment chooses; never otherwise; no consent
    prompt). *Changed*: on a workstation with a signed-in user the notice is always shown, whatever the policy says about the message.
@@ -609,7 +610,7 @@ To check while building, in the step that needs it:
 - Step 4: whether a round should also count as maintenance for its endpoints while it runs (the offline alert during the restart, as
   for a restart step of a task today: not special-cased). Parked until a round has run on the test VPS.
 - Later: Windows endpoints in the vulnerability overview can now come from the CVEs of missing updates for endpoints with engine
-  *Fleeto* (`ROADMAP.md`, Not yet scheduled, lists it for Action1); third-party applications; feature updates; a limit per site for
+  *Fleeto* (`ROADMAP.md`, Not yet scheduled, lists it for Action1); third-party applications; feature updates by a patch policy (§18.6); a limit per site for
   clusters.
 
 ## 16. One choice for the instance (decided 2026-11-27)
@@ -834,3 +835,93 @@ Taken with the developer on 2026-11-30, on the proposal of the same day:
 8. The latest restart is fixed (answer time plus postpone limit after the updates), so the time a card stands open counts against what is
    left (§17.3).
 9. *Changed 2026-12-02*, after the test VPS: Restart now restarts at once instead of after the final minute (§17.1).
+
+## 18. Searching again, and Windows versions (decided and built 2026-12-14)
+
+Asked by the developer on 2026-12-14 after two endpoints on the test VPS, and built the same day except §18.6. To be tested on the VPS
+(`ROADMAP.md`). What each one showed:
+
+- **A Windows server** installed five updates, among them Office 2007 SP3, and then reported two Office updates of 2013 and 2015 as
+  missing. Most likely they apply only once the service pack is installed. They are not a fault, but they wait for the next round.
+- **A Windows 11 workstation** stayed on 24H2 past its end of support (2026-10-13). Its rounds of engine Fleeto failed because a group
+  policy named a WSUS server that could not be reached (`0x80240438`), so it got no updates at all; that Fleeto skips feature updates was
+  not the cause. It did show that a feature update is only visible as one more missing update.
+
+Steps 18.1 to 18.5 are in 0.9.0; 18.6 is for a later version.
+
+### 18.1 Searching again after an installation (Windows, servers and workstations)
+
+- Only for `ALL_MISSING`: a deployment of chosen updates installs exactly those.
+- After a pass that installed something, the agent searches again and installs what the same filter of the signed job selects, up to
+  **3 passes** per job. It stops earlier when nothing new is selected.
+- It also searches after the restart, because some updates only apply then. Without a permitted restart (`NEVER`) it does not; the next
+  round installs the rest.
+- An update that was tried in this job, succeeded or failed, is never tried again in it, so a failing update cannot cause a loop.
+- The passes share the timeout of the job. A further restart follows the rules of §5 and §17 like the first, with the notice.
+- Feature updates are never part of a pass. The output names every pass and what it found.
+
+As built (`PatchInstallJob.max_passes`, `repeat_filter`; `install_wua.go`, `jobs/patch_install.go`):
+
+- fleeto-signer sets 3 passes for everything missing on Windows, by hand and for a round. An older agent does one.
+- A round with filters or a wait after release installs a list of update ids that only knows the last scan. The later passes get the
+  filters of the policy instead (`PatchRounds.RepeatClassifications`, `RepeatReleasedBefore`), never wider than that list; a policy whose
+  update types are no classification of the Windows Update Agent (only "Unknown") does one pass.
+- No pass starts while a restart is required: it waits for the restart, and without a permitted one the next round does the rest. No pass
+  starts within 10 minutes of the timeout, which counts from the start of the job.
+- The passes done and the updates tried are kept with the job over the restart. After it the agent verifies the signed job again before it
+  continues, and continues at most once per restart, so a crash cannot repeat it.
+- Every restart has its own notice and its own latest moment (§17). A failing search in a later pass is written in the output and does not
+  make the installation fail.
+
+### 18.2 A Windows version without support
+
+- The Patches tab says that the version of the operating system no longer gets security updates, or until when it does, from the dates of
+  the End of life report (`VULNERABILITIES.md` §12). A paid extension counts as it does there.
+- A new check for monitoring templates, evaluated by the workers: the days until the end of support, with a warning and a critical
+  threshold. It opens an alert, which the report, made on a schedule, does not.
+- For servers and workstations, and for every operating system the End of life report knows.
+
+As built: the tab warns for every managed endpoint, whoever patches it, within the period of the report ("ending soon"). The check is
+**End of life** (`end_of_life`, warning 90 and critical 30 days by default, negative after the end), written by `EndOfLifeService` every 4
+hours and after "Refresh now". An extension that is marked, or Ubuntu Pro, already counts before the end. An operating system without a
+known date gets no result and loses an earlier state; while the dates were never fetched nothing is judged. No monitoring template gets
+the check by itself.
+
+### 18.3 Scans that keep failing
+
+The patch state alert opened when no scan read the updates for 7 days while the endpoint was online (`PatchScanWriter.AlertAsync`).
+Two changes, built as `PatchScanRules.FailingAfter`:
+
+- A scan that keeps failing opens it after **2 days** instead of 7, with the cause. An endpoint that simply was not scanned keeps 7 days.
+- The alert no longer resolves because the endpoint goes offline. It did, with the reason of a fresh scan, and opened again when the
+  endpoint was back, so a workstation that is switched off every evening opened it every day. Only a scan that read the updates resolves it.
+
+Still to check on the VPS: whether the alert opened for the workstation above, and who was notified.
+
+### 18.4 A feature update by hand, workstations only
+
+- Neither web, the signer nor the agent refused a feature update that was chosen by hand, on a server either. It is a rule now, enforced
+  in all three (`PatchRules.FeatureUpdateProblem`, `PatchInstallJob.feature_update`). An endpoint that is a server by its class or by the
+  name of its operating system is a server here, so overriding the class opens nothing; the agent looks at Windows itself.
+- **Workstation**: allowed, alone in its deployment, after a confirmation that says it replaces the Windows version, can take an hour or
+  more and needs a restart.
+- **Server**: refused, with the reason (§18.5).
+
+### 18.5 Servers
+
+Windows Server has no yearly feature update like Windows 10 and 11, but Microsoft does offer one through Windows Update: the in-place
+upgrade of Windows Server 2019 and 2022 to 2025, as an optional update with the classification Upgrades (`DeploymentAction=OptionalInstallation`).
+In November 2024 patch management tools installed it on servers unasked. Microsoft paused the offer at some point; its state today was not checked. It is another
+product version with its own license, and Microsoft advises against an in-place upgrade of a domain controller. So:
+
+- Fleeto never installs it on a server, by a round or by hand. The existing rule already keeps it out of every round and of "all missing
+  updates"; the tests get a case for it.
+- It does not count as a missing update, or a fully patched Server 2019 or 2022 is never up to date. The same holds on a workstation: the
+  Patches tab shows it apart as "Feature update available", and the "Missing updates" check leaves it out. A version that is too old is
+  found by the End of life check instead (§18.2).
+
+### 18.6 Later: feature updates by a patch policy
+
+Not in 0.9.0. An option of its own, off by default and never implied by "all updates", with the highest version allowed (such as 26H2) and
+its own wait after release; workstations only, alone in its round. The update type "Feature Updates" cannot be reused: `WindowsUpdateType`
+gives it to the classification Feature Packs, while a new Windows version is "Upgrades".

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 )
@@ -39,6 +42,8 @@ func (f *fakeWUAInstall) Collect(ids []string) ([]string, error) {
 	}
 	return f.collected, nil
 }
+
+func (f *fakeWUAInstall) Forget() {}
 
 func (f *fakeWUAInstall) Download() (wuaOperation, error) {
 	f.steps = append(f.steps, "download")
@@ -226,5 +231,220 @@ func TestWindowsInstallationSearchesDriversWhenTheJobOrTheConfigurationIncludesT
 		true, newInstallOutput(&buf, &buf), func(time.Duration) {})
 	if !slices.Equal(f.collected, []string{driverID + ":4"}) || result.Installed != 1 {
 		t.Fatalf("collected %v, result %+v\n%s", f.collected, result, buf.String())
+	}
+}
+
+// passesWUA is a Windows Update Agent whose missing updates change with every search.
+type passesWUA struct {
+	fakeWUAInstall
+	found   [][]wuaUpdate
+	errs    []error
+	forgets int
+	done    []string
+}
+
+func (f *passesWUA) Forget() { f.forgets++ }
+
+func (f *passesWUA) Search(criteria string, selection int32, serviceID string) (wuaSearchResult, error) {
+	n := len(f.searches)
+	f.searches = append(f.searches, criteria)
+	if n < len(f.errs) && f.errs[n] != nil {
+		return wuaSearchResult{}, f.errs[n]
+	}
+	return wuaSearchResult{ResultCode: wuaResultSucceeded, Updates: f.found[min(n, len(f.found)-1)]}, nil
+}
+
+func (f *passesWUA) Collect(ids []string) ([]string, error) { f.collected = ids; return ids, nil }
+
+func (f *passesWUA) Install() (wuaOperation, error) {
+	op := wuaOperation{ResultCode: wuaResultSucceeded, RebootRequired: f.install.RebootRequired}
+	for _, id := range f.collected {
+		f.done = append(f.done, id)
+		op.Updates = append(op.Updates, wuaUpdateResult{ResultCode: wuaResultSucceeded})
+	}
+	return op, nil
+}
+
+func guid(n int) string { return fmt.Sprintf("%08d-0000-0000-0000-000000000000", n) }
+
+func update(n int, title, classification string) wuaUpdate {
+	u := wuaUpdate{UpdateID: guid(n), RevisionNumber: 1, Title: title,
+		LastDeploymentChangeTime: time.Date(2013, 9, 10, 17, 0, 0, 0, time.UTC)}
+	if classification != "" {
+		u.Categories = []wuaCategory{{ID: classification, Type: "UpdateClassification"}}
+	}
+	return u
+}
+
+const (
+	securityClass = "0fa1201d-4330-4fa8-8ae9-b877473b6441"
+	upgradesClass = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5"
+)
+
+func allMissing(passes uint32) *agentv1.PatchInstallJob {
+	return &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING, MaxPasses: passes}
+}
+
+func runPasses(f *passesWUA, reg fakeRegistry, job *agentv1.PatchInstallJob, opts InstallOptions) (InstallResult, string) {
+	var buf bytes.Buffer
+	result := installWUAPasses(context.Background(), f, reg, job, opts, newInstallOutput(&buf, &buf), func(time.Duration) {})
+	return result, buf.String()
+}
+
+func TestWindowsSearchesAgainUntilNothingNewAppearsAndNeverTriesAnUpdateTwice(t *testing.T) {
+	sp, a, b := update(1, "Office 2007 Service Pack 3", ""), update(2, "Security Update for Office", securityClass), update(3, "Another", securityClass)
+	// The service pack keeps being reported: it is not installed again.
+	f := &passesWUA{found: [][]wuaUpdate{{sp}, {sp, a}, {sp, a}}}
+	result, out := runPasses(f, fakeRegistry{}, allMissing(3), InstallOptions{})
+	if !slices.Equal(f.done, []string{guid(1) + ":1", guid(2) + ":1"}) || result.Installed != 2 || result.ExitCode != 0 || result.Progress.Passes != 3 {
+		t.Fatalf("installed %v, result %+v\n%s", f.done, result, out)
+	}
+	if strings.Count(out, linePrefix+StatusInstalled) != 2 || !strings.Contains(out, "No further updates appeared.") {
+		t.Fatalf("output:\n%s", out)
+	}
+
+	// New updates keep appearing: the job stops after its passes.
+	f = &passesWUA{found: [][]wuaUpdate{{sp}, {a}, {b}, {update(4, "Never reached", securityClass)}}}
+	if result, _ = runPasses(f, fakeRegistry{}, allMissing(3), InstallOptions{}); len(f.done) != 3 || result.Progress.Passes != 3 {
+		t.Fatalf("installed %v, result %+v", f.done, result)
+	}
+
+	// A job of an older server does one pass, and so does one whose time is up.
+	for _, c := range []struct {
+		passes uint32
+		opts   InstallOptions
+	}{{0, InstallOptions{}}, {3, InstallOptions{Deadline: time.Now().Add(-time.Second)}}} {
+		f = &passesWUA{found: [][]wuaUpdate{{sp}, {a}}}
+		if runPasses(f, fakeRegistry{}, allMissing(c.passes), c.opts); len(f.searches) != 1 {
+			t.Fatalf("passes %d: %d searches", c.passes, len(f.searches))
+		}
+	}
+}
+
+func TestWindowsWaitsForTheRestartBeforeItSearchesAgainAndContinuesAfterIt(t *testing.T) {
+	sp, a := update(1, "Office 2007 Service Pack 3", ""), update(2, "Security Update for Office", securityClass)
+	f := &passesWUA{found: [][]wuaUpdate{{sp}, {a}}}
+	f.install.RebootRequired = true
+	job := allMissing(3)
+	result, _ := runPasses(f, fakeRegistry{}, job, InstallOptions{})
+	if len(f.searches) != 1 || !result.RestartRequired || !SearchesAgain(job, result.Progress) || !slices.Equal(result.Progress.Tried, []string{guid(1) + ":1"}) {
+		t.Fatalf("searches %d, result %+v", len(f.searches), result)
+	}
+
+	// After the restart the search fails at first, then the update that needed the service pack is there.
+	after := &passesWUA{found: [][]wuaUpdate{nil, {sp, a}, {a}}, errs: []error{&wuaError{Op: "Search", Code: hrNoConnection}}}
+	result, out := runPasses(after, fakeRegistry{}, job, InstallOptions{Progress: result.Progress})
+	if !slices.Equal(after.done, []string{guid(2) + ":1"}) || result.Installed != 1 || result.ExitCode != 0 || after.forgets == 0 {
+		t.Fatalf("installed %v, result %+v\n%s", after.done, result, out)
+	}
+
+	// A search that keeps failing after the restart does not turn the installation into a failure.
+	dead := &wuaError{Op: "Search", Code: hrNoConnection}
+	broken := &passesWUA{found: [][]wuaUpdate{nil}, errs: []error{dead, dead, dead, dead}}
+	result, _ = runPasses(broken, fakeRegistry{}, job, InstallOptions{Progress: Progress{Passes: 1}})
+	if result.ExitCode != 0 || result.Error != "" || len(broken.searches) != repeatSearchTries {
+		t.Fatalf("searches %d, result %+v", len(broken.searches), result)
+	}
+}
+
+func TestARepeatedPassFollowsTheFilterOfThePolicyInsteadOfTheListOfTheLastScan(t *testing.T) {
+	first := update(1, "Service pack", securityClass)
+	recent := update(5, "Too new", securityClass)
+	recent.LastDeploymentChangeTime = time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	f := &passesWUA{found: [][]wuaUpdate{{first}, {update(2, "Old security update", securityClass), update(3, "Silverlight 5 Runtime", securityClass),
+		update(4, "Windows 11, version 26H2", upgradesClass), recent, update(6, "Not a security update", "")}}}
+	job := allMissing(2)
+	job.Filter = &agentv1.PatchInstallFilter{RestrictToIds: true, AllowedIds: []string{guid(1) + ":1"}}
+	job.RepeatFilter = &agentv1.PatchInstallFilter{Classifications: []string{"Security Updates"}, ExcludedPatterns: []string{"silverlight*"},
+		ReleasedBefore: timestamppb.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))}
+	if err := ValidateInstallJob(withRestart(job), EngineWindowsUpdate); err != nil {
+		t.Fatal(err)
+	}
+	runPasses(f, fakeRegistry{}, job, InstallOptions{})
+	if !slices.Equal(f.done, []string{guid(1) + ":1", guid(2) + ":1"}) {
+		t.Fatalf("installed %v", f.done)
+	}
+}
+
+func withRestart(job *agentv1.PatchInstallJob) *agentv1.PatchInstallJob {
+	job.Restart = agentv1.PatchRestart_PATCH_RESTART_NEVER
+	return job
+}
+
+func TestAFeatureUpdateIsInstalledOnlyByAJobThatSaysSoAndNeverOnAServer(t *testing.T) {
+	workstation := fakeRegistry{strings: map[string]string{productOptionsKey + `\ProductType`: "WinNT"}}
+	server := fakeRegistry{strings: map[string]string{productOptionsKey + `\ProductType`: "ServerNT"}}
+	id := guid(4) + ":1"
+	cases := []struct {
+		name    string
+		reg     fakeRegistry
+		allowed bool
+		want    string
+	}{
+		{"a workstation and a job for it", workstation, true, ""},
+		{"a workstation without permission", workstation, false, problemFeatureUpdate},
+		{"a server", server, true, problemFeatureUpdateServer},
+		{"an edition that cannot be read", fakeRegistry{}, true, problemFeatureUpdateServer},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &passesWUA{found: [][]wuaUpdate{{update(4, "Windows 11, version 26H2", upgradesClass)}}}
+			result, out := runPasses(f, c.reg, &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_SPECIFIED,
+				Updates: []*agentv1.PatchInstallUpdate{{Id: id, Title: "26H2"}}, FeatureUpdate: c.allowed}, InstallOptions{})
+			if c.want == "" {
+				if len(f.done) != 1 || result.ExitCode != 0 {
+					t.Fatalf("installed %v, result %+v\n%s", f.done, result, out)
+				}
+				return
+			}
+			if len(f.done) != 0 || result.ExitCode != 1 || !strings.Contains(out, c.want) || !strings.Contains(out, "fleeto-patch: failed "+id) {
+				t.Fatalf("installed %v, result %+v\n%s", f.done, result, out)
+			}
+		})
+	}
+}
+
+func TestExcludedPatterns(t *testing.T) {
+	for _, c := range []struct {
+		pattern, title string
+		want           bool
+	}{
+		{"*silverlight*", "Microsoft Silverlight (KB1)", true}, {"silverlight", "Microsoft Silverlight", false},
+		{"Microsoft Silverlight", "microsoft silverlight", true}, {"a*b*c", "aXbYc", true}, {"a*b", "abc", false},
+		{"a*a", "a", false}, {"*", "anything", true}, {"  ", "x", false}, {"a**b", "ab", true},
+	} {
+		if got := matchesPattern(c.pattern, c.title); got != c.want {
+			t.Errorf("%q against %q: %v", c.pattern, c.title, got)
+		}
+	}
+}
+
+func TestValidateRefusesPassesAndFeatureUpdatesThatDoNotFit(t *testing.T) {
+	named := func(n int) *agentv1.PatchInstallJob {
+		job := &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_SPECIFIED}
+		for i := range n {
+			job.Updates = append(job.Updates, &agentv1.PatchInstallUpdate{Id: guid(i+1) + ":1"})
+		}
+		return withRestart(job)
+	}
+	feature := func(job *agentv1.PatchInstallJob) *agentv1.PatchInstallJob { job.FeatureUpdate = true; return job }
+	repeats := named(1)
+	repeats.MaxPasses = 2
+	for name, c := range map[string]struct {
+		job    *agentv1.PatchInstallJob
+		engine string
+		ok     bool
+	}{
+		"three passes":                        {withRestart(allMissing(3)), EngineWindowsUpdate, true},
+		"four passes":                         {withRestart(allMissing(4)), EngineWindowsUpdate, false},
+		"passes on Linux":                     {withRestart(allMissing(2)), EngineApt, false},
+		"passes of named updates":             {repeats, EngineWindowsUpdate, false},
+		"one feature update":                  {feature(named(1)), EngineWindowsUpdate, true},
+		"a feature update with another":       {feature(named(2)), EngineWindowsUpdate, false},
+		"a feature update of all that misses": {feature(withRestart(allMissing(1))), EngineWindowsUpdate, false},
+	} {
+		if err := ValidateInstallJob(c.job, c.engine); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

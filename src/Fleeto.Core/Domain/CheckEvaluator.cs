@@ -138,6 +138,9 @@ public static class CheckEvaluator
                 ? $"Disk {target} on {hostname} is failing according to SMART. Back up its data and replace the disk."
                 : $"Disk {target} on {hostname} shows signs of wear in SMART. Plan to replace it; see the detail on the endpoint page.",
             CheckType.DiskTemperature => $"Disk {target} on {hostname} is {v} °C, above the {t} °C threshold. Check the fans and the airflow.",
+            CheckType.EndOfLife => value <= 0
+                ? $"The operating system of {hostname} no longer gets security updates. Upgrade it to a supported version."
+                : $"The operating system of {hostname} gets security updates for {v} more days. Plan the upgrade to a supported version.",
             _ => $"{hostname}: check \"{definition.Name}\" is {status.ToString().ToLowerInvariant()}."
         };
     }

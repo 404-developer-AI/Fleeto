@@ -75,6 +75,9 @@ public sealed record EndOfLifeRelease(EndOfLifeProduct Product, string Release, 
 /// <summary>The verdict on one endpoint.</summary>
 public sealed record EndOfLifeVerdict(EndOfLifeStatus Status, EndOfLifeProduct? Product, EndOfLifeRelease? Release, bool ExtensionCounted);
 
+/// <summary>The release an endpoint runs and the first day it gets no security updates any more; <paramref name="Extended"/> with a paid extension.</summary>
+public sealed record EndOfLifeSupport(EndOfLifeRelease Release, DateOnly Until, bool Extended);
+
 /// <summary>The schedule of the report, set by an admin in Settings, Vulnerabilities.</summary>
 public sealed record EndOfLifeSchedule(EndOfLifeScheduleKind Kind, DayOfWeek WeekDay, int MonthDay, int Hour, string TimeZone)
 {
@@ -292,6 +295,58 @@ public static partial class EndOfLife
                        (extensionRelease == release.Release || (product == EndOfLifeProduct.Ubuntu && ubuntuPro));
         return new EndOfLifeVerdict(extended ? EndOfLifeStatus.Extended : EndOfLifeStatus.EndOfLife, product, release, extended);
     }
+
+    /// <summary>
+    /// How long an endpoint still gets security updates (0.9.0, <c>PATCHING.md</c> §18.2), for the check and the Patches tab; null when its
+    /// operating system is not recognised or has no announced date. An extension that was bought counts before the end too, so nobody is
+    /// warned about a date that is already covered.
+    /// </summary>
+    public static EndOfLifeSupport? SupportOf(string? osPlatform, string? osName, string? osVersion, IReadOnlyCollection<EndOfLifeRelease> releases,
+        string? extensionRelease, bool ubuntuPro)
+    {
+        if (ProductOf(osPlatform, osName) is not { } product || ReleaseOf(product, osName, osVersion, releases) is not { EndOfLifeOn: { } end } release)
+        {
+            return null;
+        }
+
+        var bought = extensionRelease == release.Release || (product == EndOfLifeProduct.Ubuntu && ubuntuPro);
+        return bought && release.ExtensionUntil is { } until && until > end
+            ? new EndOfLifeSupport(release, until, true)
+            : new EndOfLifeSupport(release, end, false);
+    }
+
+    /// <summary>
+    /// What the Patches tab says about the support of the operating system: that it ended, or that it ends within the period of the
+    /// report; null while it is supported for longer.
+    /// </summary>
+    public static string? DescribeSupport(EndOfLifeSupport? support, DateOnly today, int periodMonths)
+    {
+        if (support is null || support.Until > today.AddMonths(Math.Clamp(periodMonths, MinPeriodMonths, MaxPeriodMonths)))
+        {
+            return null;
+        }
+
+        return DescribeSupportDate(support, today) +
+               (support.Until <= today ? " Upgrade this endpoint to a supported version." : " Plan the upgrade to a supported version.");
+    }
+
+    /// <summary>"Windows 11 24H2 (W) gets security updates until 2026-10-13.", the detail of the end of life check.</summary>
+    public static string DescribeSupportDate(EndOfLifeSupport support, DateOnly today)
+    {
+        var name = Info(support.Release.Product).Name;
+        var label = support.Release.Label.StartsWith(name, StringComparison.OrdinalIgnoreCase) ||
+                    support.Release.Label.StartsWith("DSM", StringComparison.Ordinal)
+            ? support.Release.Label
+            : $"{name} {support.Release.Label}";
+        var day = support.Until.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return support.Until <= today
+            ? $"{label} has had no security updates since {day}."
+            : $"{label} gets security updates until {day}{(support.Extended ? ", with its paid extension" : string.Empty)}.";
+    }
+
+    /// <summary>True when the packages an agent reported (<c>InventorySnapshot.PackageInfoJson</c>) hold the Ubuntu Pro service that extends a release.</summary>
+    public static bool HasUbuntuPro(string? packageInfoJson) =>
+        PackageInventory.Parse(packageInfoJson)?.UbuntuProServices.Contains(UbuntuProService, StringComparer.Ordinal) == true;
 
     /// <summary>The Ubuntu Pro service that extends an Ubuntu release, as the agent reports it (§6).</summary>
     public const string UbuntuProService = "esm-infra";

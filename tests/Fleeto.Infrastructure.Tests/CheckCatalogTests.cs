@@ -301,4 +301,14 @@ public sealed class CheckCatalogTests
             }
         }
     }
+
+    [Fact]
+    public void The_end_of_life_check_is_evaluated_by_Fleeto_and_stays_critical_after_the_end()
+    {
+        var info = CheckCatalog.Get(CheckType.EndOfLife);
+        Assert.True(info.EvaluatedByFleeto);
+        var definition = Definition(CheckType.EndOfLife, P(), 90, 30);
+        Assert.Contains("for 60 more days", CheckEvaluator.AlertTitle("PC-01", definition, "", CheckStatus.Warning, 60, null));
+        Assert.Contains("no longer gets security updates", CheckEvaluator.AlertTitle("PC-01", definition, "", CheckStatus.Critical, -12, null));
+    }
 }

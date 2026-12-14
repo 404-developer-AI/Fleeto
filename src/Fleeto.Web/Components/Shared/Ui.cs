@@ -253,6 +253,7 @@ public static class Ui
             {
                 "%" => number + "%",
                 "" => number,
+                _ when type == CheckType.EndOfLife => v <= 0 ? "No longer supported" : $"{number} days left",
                 var unit => type == CheckType.CertificateExpiry && v < 0 ? "Expired" : $"{number} {unit}"
             }
         };

@@ -41,7 +41,8 @@ public static class MissingUpdateChecks
             .Where(s => ids.Contains(s.EndpointId))
             .ToDictionaryAsync(s => s.EndpointId, cancellationToken);
         var missing = (await db.EndpointMissingUpdates.AsNoTracking()
-                .Where(u => ids.Contains(u.EndpointId))
+                // A feature update is not a missing update (PATCHING.md section 18.4).
+                .Where(u => ids.Contains(u.EndpointId) && !u.IsFeatureUpdate)
                 .Select(u => new { u.EndpointId, u.Name, u.KbNumber, u.Severity, u.ReleaseDate, u.ApprovalStatus, u.FirstSeenAt })
                 .ToListAsync(cancellationToken))
             // A Linux update without an advisory date counts from the day Fleeto first saw it missing (0.9.0, PATCHING.md §4); an

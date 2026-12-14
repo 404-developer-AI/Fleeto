@@ -888,6 +888,16 @@ message PatchInstallJob {
   // True when Fleeto counts the endpoint as a server (the class override counts): the notice then offers Restart now only while one user
   // is signed in, so one user never ends the sessions of others on a terminal server.
   bool restart_server = 11;
+  // Searching again (0.9.0, PATCHING.md section 18.1): the most searches followed by an installation this job does, 0 or 1 for one, at
+  // most 3. SCOPE_ALL_MISSING on Windows only. The agent searches again after a pass that installed something, and after the restart when
+  // the job allows one, because some updates only apply then; an update it tried is never tried again by the same job.
+  uint32 max_passes = 12;
+  // What a pass after the first installs when filter.restrict_to_ids is set: allowed_ids only knows what the last scan before the job
+  // found, so the signer writes the filters of the patch policy here. Unset: filter itself.
+  PatchInstallFilter repeat_filter = 13;
+  // True only for the installation of one chosen feature update (a new version of Windows) on a workstation (PATCHING.md section 18.4).
+  // Without it the agent refuses to install a feature update, and a Windows Server edition refuses it always.
+  bool feature_update = 14;
 }
 
 enum PatchInstallScope {
@@ -933,6 +943,9 @@ message PatchInstallFilter {
   // scan before the installation finds that is not listed is left out (status excluded), so a deferral is never skipped.
   repeated string allowed_ids = 7;
   bool restrict_to_ids = 8;
+  // Windows (0.9.0): never these titles: case-insensitive patterns over the whole title with * as a wildcard, as a patch policy writes
+  // them; at most 20. Only used in PatchInstallJob.repeat_filter.
+  repeated string excluded_patterns = 9;
 }
 
 enum JobRunAs {

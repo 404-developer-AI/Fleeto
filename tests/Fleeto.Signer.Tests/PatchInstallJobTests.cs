@@ -227,4 +227,62 @@ public sealed class PatchInstallJobTests
         var error = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
         Assert.Equal("42501", Assert.IsType<PostgresException>(error.InnerException).SqlState);
     }
+
+    private async Task<(Endpoint Endpoint, Guid TechnicianId)> WindowsAsync(string osName, EndpointClass endpointClass)
+    {
+        var (endpoint, technicianId) = await ScopeAsync();
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(e => e.OsPlatform, "windows").SetProperty(e => e.OsName, osName).SetProperty(e => e.DetectedClass, endpointClass));
+        await db.EndpointMissingUpdates.Where(u => u.EndpointId == endpoint.Id).ExecuteDeleteAsync();
+        db.EndpointMissingUpdates.AddRange(
+            new EndpointMissingUpdate
+            {
+                Id = Guid.NewGuid(), EndpointId = endpoint.Id, ClientId = endpoint.ClientId, ExternalUpdateId = "kb:1", Name = "Cumulative Update",
+                UpdatedAt = _fixture.Now
+            },
+            new EndpointMissingUpdate
+            {
+                Id = Guid.NewGuid(), EndpointId = endpoint.Id, ClientId = endpoint.ClientId, ExternalUpdateId = "up:1", Name = "Windows 11, version 26H2",
+                IsFeatureUpdate = true, UpdatedAt = _fixture.Now
+            });
+        await db.SaveChangesAsync();
+        return (await db.Endpoints.AsNoTracking().SingleAsync(e => e.Id == endpoint.Id), technicianId);
+    }
+
+    [Fact]
+    public async Task Everything_missing_on_Windows_searches_again_and_on_Linux_once()
+    {
+        var (windows, technicianId) = await WindowsAsync("Windows Server 2022 Standard", EndpointClass.Server);
+        var install = JobPayload.Parser.ParseFrom((await SignAsync(await DeployAsync(windows, technicianId))).Payload).PatchInstall;
+        Assert.Equal((uint)PatchRules.MaxPasses, install.MaxPasses);
+        Assert.Null(install.RepeatFilter);
+        Assert.False(install.FeatureUpdate);
+
+        var (linux, otherId) = await ScopeAsync();
+        Assert.Equal(0u, JobPayload.Parser.ParseFrom((await SignAsync(await DeployAsync(linux, otherId))).Payload).PatchInstall.MaxPasses);
+    }
+
+    [Fact]
+    public async Task A_feature_update_is_signed_alone_on_a_workstation_and_never_on_a_server()
+    {
+        var (workstation, technicianId) = await WindowsAsync("Windows 11 Pro", EndpointClass.Workstation);
+        var signed = await SignAsync(await DeployAsync(workstation, technicianId, PatchDeploymentScope.Specified, chosen: ["up:1"]));
+        Assert.Equal(JobState.Queued, signed.State);
+        var install = JobPayload.Parser.ParseFrom(signed.Payload).PatchInstall;
+        Assert.True(install.FeatureUpdate);
+        Assert.Equal(0u, install.MaxPasses);
+        Assert.Equal("up:1", Assert.Single(install.Updates).Id);
+
+        var (other, otherId) = await WindowsAsync("Windows 11 Pro", EndpointClass.Workstation);
+        var together = await SignAsync(await DeployAsync(other, otherId, PatchDeploymentScope.Specified, chosen: ["up:1", "kb:1"]));
+        Assert.Equal(JobState.Refused, together.State);
+        Assert.Null(together.Signature);
+
+        // Also when somebody overrode the class of the server to workstation.
+        var (server, serverTechnicianId) = await WindowsAsync("Windows Server 2019 Standard", EndpointClass.Workstation);
+        var refused = await SignAsync(await DeployAsync(server, serverTechnicianId, PatchDeploymentScope.Specified, chosen: ["up:1"]));
+        Assert.Equal(JobState.Refused, refused.State);
+        Assert.Null(refused.Signature);
+    }
 }

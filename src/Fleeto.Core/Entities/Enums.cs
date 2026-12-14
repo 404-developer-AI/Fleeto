@@ -109,7 +109,12 @@ public enum CheckType
     /// </summary>
     DiskHealth,
     /// <summary>Linux: the temperature of a disk in °C from SMART, per disk (0.8.0).</summary>
-    DiskTemperature
+    DiskTemperature,
+    /// <summary>
+    /// Days until the version of the operating system no longer gets security updates, negative after it (0.9.0). Evaluated by the workers
+    /// from the dates of the end-of-life report, never sent to the agent.
+    /// </summary>
+    EndOfLife
 }
 
 /// <summary>Which endpoint class a check definition applies to.</summary>

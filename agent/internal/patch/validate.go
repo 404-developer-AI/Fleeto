@@ -21,12 +21,15 @@ const (
 	MaxAllowedIDs = 2000
 	// MaxExcludedNames is the most names a filter may exclude.
 	MaxExcludedNames = 20
+	// MaxPasses is the most passes (a search and an installation) one job does.
+	MaxPasses = 3
 	// MinRestartNotice and MaxRestartNotice bound the seconds between the notice and the restart.
 	MinRestartNotice = 60
 	MaxRestartNotice = 86400
 
 	maxFilterValues   = 20
 	maxFilterValueLen = 100
+	maxPatternLen     = 800
 	maxRestartMessage = 2000
 	// maxRestartText bounds the title and labels of the restart notice in bytes; the agent cuts them to their characters when it shows them.
 	maxRestartText     = 400
@@ -128,7 +131,54 @@ func ValidateInstallJob(job *agentv1.PatchInstallJob, engine string) error {
 		return errors.New("the job does not say what to install")
 	}
 
-	f := job.GetFilter()
+	specified := job.GetScope() == agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_SPECIFIED
+	if n := job.GetMaxPasses(); n > MaxPasses {
+		return fmt.Errorf("the job asks for %d passes; at most %d are allowed", n, MaxPasses)
+	} else if n > 1 && (specified || !windows) {
+		return errors.New("only an installation of everything missing on Windows searches again")
+	}
+	if job.GetFeatureUpdate() && (!specified || !windows || len(job.GetUpdates()) != 1) {
+		return errors.New("a feature update is installed alone, chosen by name, on Windows")
+	}
+	if err := validateFilter(job.GetFilter(), engine); err != nil {
+		return err
+	}
+	if err := validateFilter(job.GetRepeatFilter(), engine); err != nil {
+		return err
+	}
+
+	switch job.GetRestart() {
+	case agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED:
+		if s := job.GetRestartNoticeSeconds(); s < MinRestartNotice || s > MaxRestartNotice {
+			return fmt.Errorf("the restart notice of %d seconds is outside %d to %d", s, MinRestartNotice, MaxRestartNotice)
+		}
+	case agentv1.PatchRestart_PATCH_RESTART_NEVER:
+		if s := job.GetRestartNoticeSeconds(); s != 0 && (s < MinRestartNotice || s > MaxRestartNotice) {
+			return fmt.Errorf("the restart notice of %d seconds is outside %d to %d", s, MinRestartNotice, MaxRestartNotice)
+		}
+	default:
+		return errors.New("the job does not say whether the endpoint may restart")
+	}
+	if len(job.GetRestartMessage()) > maxRestartMessage || !utf8.ValidString(job.GetRestartMessage()) {
+		return errors.New("the restart message is too long or not valid text")
+	}
+	// Postponing (PATCHING.md section 17): the answer time plus the postpone limit never puts the restart off past a day.
+	if limit := uint64(job.GetRestartPostponeLimitSeconds()); limit > 0 &&
+		uint64(job.GetRestartNoticeSeconds())+limit > MaxRestartNotice {
+		return fmt.Errorf("the restart can be postponed by %d seconds after a notice of %d seconds; together at most %d are allowed",
+			limit, job.GetRestartNoticeSeconds(), MaxRestartNotice)
+	}
+	for _, text := range []string{job.GetRestartTitle(), job.GetRestartPostponeLabel(), job.GetRestartNowLabel()} {
+		if len(text) > maxRestartText || !utf8.ValidString(text) {
+			return errors.New("a text of the restart notice is too long or not valid text")
+		}
+	}
+	return nil
+}
+
+// validateFilter checks a filter of an installation for the engine; a nil filter is valid.
+func validateFilter(f *agentv1.PatchInstallFilter, engine string) error {
+	windows := engine == EngineWindowsUpdate
 	if n := len(f.GetExcludedNames()); n > MaxExcludedNames {
 		return fmt.Errorf("the filter excludes %d names; at most %d are allowed", n, MaxExcludedNames)
 	}
@@ -159,31 +209,12 @@ func ValidateInstallJob(job *agentv1.PatchInstallJob, engine string) error {
 			}
 		}
 	}
-
-	switch job.GetRestart() {
-	case agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED:
-		if s := job.GetRestartNoticeSeconds(); s < MinRestartNotice || s > MaxRestartNotice {
-			return fmt.Errorf("the restart notice of %d seconds is outside %d to %d", s, MinRestartNotice, MaxRestartNotice)
-		}
-	case agentv1.PatchRestart_PATCH_RESTART_NEVER:
-		if s := job.GetRestartNoticeSeconds(); s != 0 && (s < MinRestartNotice || s > MaxRestartNotice) {
-			return fmt.Errorf("the restart notice of %d seconds is outside %d to %d", s, MinRestartNotice, MaxRestartNotice)
-		}
-	default:
-		return errors.New("the job does not say whether the endpoint may restart")
+	if n := len(f.GetExcludedPatterns()); n > MaxExcludedNames {
+		return fmt.Errorf("the filter excludes %d titles; at most %d are allowed", n, MaxExcludedNames)
 	}
-	if len(job.GetRestartMessage()) > maxRestartMessage || !utf8.ValidString(job.GetRestartMessage()) {
-		return errors.New("the restart message is too long or not valid text")
-	}
-	// Postponing (PATCHING.md section 17): the answer time plus the postpone limit never puts the restart off past a day.
-	if limit := uint64(job.GetRestartPostponeLimitSeconds()); limit > 0 &&
-		uint64(job.GetRestartNoticeSeconds())+limit > MaxRestartNotice {
-		return fmt.Errorf("the restart can be postponed by %d seconds after a notice of %d seconds; together at most %d are allowed",
-			limit, job.GetRestartNoticeSeconds(), MaxRestartNotice)
-	}
-	for _, text := range []string{job.GetRestartTitle(), job.GetRestartPostponeLabel(), job.GetRestartNowLabel()} {
-		if len(text) > maxRestartText || !utf8.ValidString(text) {
-			return errors.New("a text of the restart notice is too long or not valid text")
+	for _, p := range f.GetExcludedPatterns() {
+		if !windows || strings.TrimSpace(p) == "" || !plainText(p, maxPatternLen) {
+			return fmt.Errorf("the excluded title pattern %q is not plain text of at most %d characters, or not for Windows", cut(p, 100), maxPatternLen)
 		}
 	}
 	return nil

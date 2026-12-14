@@ -84,6 +84,12 @@ public static class PatchScanRules
     /// <summary>A scan this old while the agent is online is stale, and so is its patch state: the patch state alert opens.</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromDays(7);
 
+    /// <summary>
+    /// Scans that keep failing for this long open the patch state alert with their cause (<c>PATCHING.md</c> §18.3): an endpoint that is not
+    /// patched at all is found within days, not after <see cref="StaleAfter"/>.
+    /// </summary>
+    public static readonly TimeSpan FailingAfter = TimeSpan.FromDays(2);
+
     /// <summary>The tools a scan can come from, as the agent names them.</summary>
     public static readonly IReadOnlyList<string> Tools = ["apt", "dnf", "windows_update"];
 
@@ -131,6 +137,13 @@ public static class PatchScanRules
         "Upgrades" => "Upgrades",
         _ => "Unknown"
     };
+
+    /// <summary>Every classification <see cref="WindowsUpdateType"/> knows.</summary>
+    public static readonly IReadOnlyList<string> WindowsClassifications =
+    [
+        "Security Updates", "Critical Updates", "Updates", "Update Rollups", "Definition Updates", "Feature Packs", "Service Packs", "Tools",
+        "Drivers", "Upgrades"
+    ];
 
     /// <summary>
     /// The scan interval for the signed configuration: <see cref="DefaultIntervalHours"/> for a managed endpoint whose engine is Fleeto

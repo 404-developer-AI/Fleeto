@@ -463,7 +463,12 @@ Decisions of 2026-11-04 (0.9.0, the design and build plan in `MD-Files/PATCHING.
 - **Installing is a signed job** that fleeto-signer composes from the deployment and the policy (identifiers, filters and switches,
   never a script); a round of a patch policy is written only by the workers, only for an enabled Fleeto policy that applies, and
   checked again by the signer. Linux installs everything (`dist-upgrade`) unless the policy says security updates only; drivers on
-  Windows only by a policy option; no feature updates of Windows and no third-party applications in 0.9.0.
+  Windows only by a policy option; no third-party applications in 0.9.0.
+- **Searching again and feature updates** (decided 2026-12-14, `MD-Files/PATCHING.md` §18): on Windows an installation of everything missing
+  searches again after installing and after its restart, at most 3 passes, never wider than the policy. A feature update (a new version of
+  Windows) never counts as missing and no round installs it: only a user by hand, alone, on a workstation; never on a server, whatever its
+  class override says. Scans that keep failing open the patch state alert after 2 days, and only a scan that read the updates resolves it.
+  The Patches tab warns about an operating system without security updates, and the check **End of life** counts the days until then.
 - **Restarts** only when the policy (`AutoReboot`) or the technician's deployment allows them, never with a consent prompt; on a
   workstation with a signed-in user the notice is always shown first. The user can postpone it within the limit of the patch policy, never
   past a day, and without an answer the endpoint restarts when the countdown ends (decided 2026-11-30, `MD-Files/PATCHING.md` §17). A

@@ -38,6 +38,15 @@
             }
         }
 
+        @if (FeatureUpdate)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                This replaces the version of Windows on the endpoint. It can take an hour or more and is only finished after a restart, during
+                which the endpoint cannot be used. Make sure there is a recent backup and that its applications support the new version.
+            </MudAlert>
+            <MudCheckBox T="bool" @bind-Value="_understood" Color="Color.Primary" Label="Install the new version of Windows on this endpoint" />
+        }
+
         <MudSwitch T="bool" @bind-Value="_autoReboot" Color="Color.Primary" Label="Restart the endpoint when an update needs it" />
         <MudText Typo="Typo.caption" Class="muted d-block mb-2">
             @if (_autoReboot && Engine == DeployEngine.Action1)
@@ -95,7 +104,7 @@
     </DialogContent>
     <DialogActions>
         <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync" Disabled="_busy">Deploy</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync" Disabled="@(_busy || (FeatureUpdate && !_understood))">Deploy</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -124,12 +133,16 @@
     /// </summary>
     [Parameter] public PatchRounds.RestartNotice? RestartNotice { get; set; }
 
+    /// <summary>The chosen update is a new version of Windows (0.9.0, PATCHING.md section 18.4), which asks a confirmation of its own.</summary>
+    [Parameter] public bool FeatureUpdate { get; set; }
+
     /// <summary>Starts the deployment with the chosen options and returns true when it was accepted.</summary>
     [Parameter] public Func<DeployChoice, Task<bool>> OnSubmit { get; set; } = _ => Task.FromResult(true);
 
     private bool _autoReboot;
     private bool _securityOnly;
     private bool _allowPostpone = true;
+    private bool _understood;
     private bool _busy;
 
     /// <summary>What a restart by Fleeto looks like for this deployment (PATCHING.md section 17).</summary>

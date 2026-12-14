@@ -575,6 +575,7 @@ public sealed class EndpointCheckService
             {
                 CheckType.FolderGrowth => "Start a scan on the Storage tab instead.",
                 CheckType.Action1Agent => "The Patches tab shows where the Action1 agent stands.",
+                CheckType.EndOfLife => "Choose Refresh now on the End of life tab of Vulnerabilities instead.",
                 _ => "Sync the patch state on the Patches tab instead."
             };
             return ServiceResult<bool>.Fail($"Fleeto evaluates this check {evaluated.EvaluatedWhen}, not the agent. {instead}");

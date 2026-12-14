@@ -304,6 +304,25 @@ public static class PatchRounds
         return true;
     }
 
+    /// <summary>
+    /// The classifications of the Windows Update Agent the update types of a filtered policy stand for, for the searches after the first of
+    /// a round (<c>PATCHING.md</c> §18.1), which the list of <see cref="Allows"/> cannot cover. Null when the policy filters on no type; empty
+    /// when none of its types is a classification, and then a round must not search again: an empty filter would install everything.
+    /// </summary>
+    public static IReadOnlyList<string>? RepeatClassifications(PatchPolicy policy) =>
+        policy.Scope != PatchUpdateScope.Filtered || policy.UpdateTypes.Count == 0
+            ? null
+            : [.. PatchScanRules.WindowsClassifications.Where(c => policy.UpdateTypes.Contains(PatchScanRules.WindowsUpdateType(c), StringComparer.Ordinal))];
+
+    /// <summary>
+    /// An update released before this moment is old enough for the wait after release of the policy, exactly as <see cref="Allows"/> judges a
+    /// release date; null without a wait.
+    /// </summary>
+    public static DateTime? RepeatReleasedBefore(PatchPolicy policy, DateTime nowUtc) =>
+        policy.InstallDelayDays > 0
+            ? DateTime.SpecifyKind(nowUtc.AddDays(-policy.InstallDelayDays).Date.AddDays(1), DateTimeKind.Utc)
+            : null;
+
     /// <summary>A name pattern of a policy, with * as a wildcard, against a name; case-insensitive and whole.</summary>
     public static bool Matches(string pattern, string value)
     {

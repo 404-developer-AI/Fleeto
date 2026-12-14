@@ -50,6 +50,8 @@ const (
 	// lineReserve is the part of the output limit kept for the lines of the agent, so the output of the package manager cannot cut
 	// the lines the server reads.
 	lineReserve = 1 << 20
+	// repeatMargin is the time a job needs left to search again: less, and the pass would only make a job that succeeded time out.
+	repeatMargin = 10 * time.Minute
 )
 
 // The patch package and the operating system are reached through these variables, so a test installs nothing.
@@ -66,6 +68,17 @@ type patchRestart struct {
 	Error     string      `json:"error,omitempty"`
 	Truncated bool        `json:"truncated,omitempty"`
 	Stdout    streamState `json:"stdout"`
+	// Progress is set when the job searches again after the restart (PATCHING.md section 18.1).
+	Progress *patch.Progress `json:"progress,omitempty"`
+}
+
+// newPatchRestart is what a job keeps over the restart its updates need.
+func newPatchRestart(job *agentv1.PatchInstallJob, result patch.InstallResult, truncated bool, stdout streamState) *patchRestart {
+	p := &patchRestart{ExitCode: result.ExitCode, Error: result.Error, Truncated: truncated, Stdout: stdout}
+	if patch.SearchesAgain(job, result.Progress) {
+		p.Progress = &result.Progress
+	}
+	return p
 }
 
 // streamState is a stream writer at a moment: its next chunk, its bytes and the state of its hash.
@@ -197,13 +210,23 @@ func (m *Manager) runPatchInstall(id string, payload *agentv1.JobPayload) {
 	budget := &outputBudget{remaining: limit}
 	stdout := &streamWriter{m: m, id: id, stream: agentv1.JobStream_JOB_STREAM_STDOUT, budget: budget, hash: sha256.New()}
 	out := &patchOutput{w: stdout, toolLeft: limit - min(limit/2, lineReserve)}
-	timeout := Timeout(payload)
+	m.installPatches(id, payload, release, started.Add(Timeout(payload)), out, stdout, budget, nil)
+}
+
+// installPatches runs the passes of an installation job until deadline and completes the job or restarts the endpoint. earlier is what a
+// job that continues after its restart already did, nil for a new one. It owns release, the installation guard.
+func (m *Manager) installPatches(id string, payload *agentv1.JobPayload, release func(), deadline time.Time, out *patchOutput,
+	stdout *streamWriter, budget *outputBudget, earlier *patchRestart) {
 	job := payload.GetPatchInstall()
+	timeout := max(deadline.Sub(m.opts.Now()), 0)
 	logger := m.opts.Logger
 	logger.Info("patch installation started", "jobId", id, "scope", job.GetScope().String(), "updates", len(job.GetUpdates()),
 		"restart", job.GetRestart().String(), "timeout", timeout.String(), "initiatedBy", payload.GetInitiatedBy())
 
-	installOpts := patch.InstallOptions{JobID: id, Drivers: m.opts.PatchIncludeDrivers(), OutputDir: dir}
+	installOpts := patch.InstallOptions{JobID: id, Drivers: m.opts.PatchIncludeDrivers(), OutputDir: m.dir(id), Deadline: deadline.Add(-repeatMargin)}
+	if earlier != nil {
+		installOpts.Progress = *earlier.Progress
+	}
 	done := make(chan patch.InstallResult, 1)
 	// Not part of the manager's wait group: the installation may outlive the job and the agent's Close, and is never stopped.
 	go func() {
@@ -247,7 +270,76 @@ func (m *Manager) runPatchInstall(id string, payload *agentv1.JobPayload) {
 		return
 	}
 	stdout.flushPartial()
-	m.finishPatchInstall(id, payload, result, stdout, func() bool { return budget.truncated() || out.truncated() })
+	if earlier != nil {
+		result.ExitCode = max(result.ExitCode, earlier.ExitCode)
+		if earlier.Error != "" {
+			result.Error = earlier.Error
+		}
+	}
+	m.finishPatchInstall(id, payload, result, stdout, earlier != nil, func() bool {
+		return budget.truncated() || out.truncated() || (earlier != nil && earlier.Truncated)
+	})
+}
+
+// continuePatchInstall searches again after the restart a job's updates needed, because some updates only apply then. It returns false
+// when the job is done instead: no pass is left, its time is up, or the stored job no longer verifies against the pinned key and the
+// applied configuration (its expiry is judged at its start, which was in time).
+func (m *Manager) continuePatchInstall(id string, p *patchRestart, line string) bool {
+	if p.Progress == nil {
+		return false
+	}
+	dir := m.dir(id)
+	data, err := os.ReadFile(filepath.Join(dir, startedFile))
+	if err != nil {
+		return false
+	}
+	started, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+	if err != nil {
+		return false
+	}
+	var sj agentv1.SignedJob
+	if data, err = os.ReadFile(filepath.Join(dir, jobFile)); err != nil || proto.Unmarshal(data, &sj) != nil {
+		return false
+	}
+	payload, err := VerifyApplied(&sj, m.opts.Trust(), m.applied(), started)
+	if err != nil {
+		m.opts.Logger.Warn("a patch job does not search again after its restart", "jobId", id, "reason", err)
+		return false
+	}
+	deadline := started.Add(Timeout(payload))
+	if payload.GetType() != agentv1.JobType_JOB_TYPE_PATCH_INSTALL || !patch.SearchesAgain(payload.GetPatchInstall(), *p.Progress) ||
+		!m.opts.Now().Before(deadline.Add(-repeatMargin)) {
+		return false
+	}
+	stdout, err := m.resumeStream(id, p.Stdout)
+	if err != nil {
+		return false
+	}
+	release, ok := beginPatchInstall()
+	if !ok {
+		return false
+	}
+	// From here the job is a running installation again: when the agent stops now it is reported as interrupted, never run twice.
+	if err := os.Remove(filepath.Join(dir, restartFile)); err != nil {
+		release()
+		m.opts.Logger.Warn("a patch job does not search again after its restart", "jobId", id, "error", err)
+		return false
+	}
+	_, _ = stdout.Write([]byte(line))
+	out := &patchOutput{w: stdout, toolLeft: lineReserve / 2}
+	m.wg.Add(1)
+	safego.Go(m.opts.Logger, "job "+id, func() {
+		defer m.wg.Done()
+		select {
+		case m.sem <- struct{}{}:
+		case <-m.ctx.Done():
+			release()
+			return
+		}
+		defer func() { <-m.sem }()
+		m.installPatches(id, payload, release, deadline, out, stdout, stdout.budget, p)
+	})
+	return true
 }
 
 // endPatchEarly answers a job whose installation still runs: its output ends here, the installation goes on.
@@ -261,10 +353,13 @@ func (m *Manager) endPatchEarly(id string, out *patchOutput, stdout *streamWrite
 	m.complete(id, completion)
 }
 
-// finishPatchInstall writes the restart line and completes the job, or restarts the endpoint first.
-func (m *Manager) finishPatchInstall(id string, payload *agentv1.JobPayload, result patch.InstallResult, stdout *streamWriter, truncated func() bool) {
+// finishPatchInstall writes the restart line and completes the job, or restarts the endpoint first. restarted: the job restarted the
+// endpoint already and needs no other restart, so its last restart line stays what is true.
+func (m *Manager) finishPatchInstall(id string, payload *agentv1.JobPayload, result patch.InstallResult, stdout *streamWriter, restarted bool,
+	truncated func() bool) {
 	job := payload.GetPatchInstall()
 	switch {
+	case !result.RestartRequired && restarted:
 	case !result.RestartRequired:
 		_, _ = stdout.Write([]byte(patch.RestartLine(patch.RestartNotRequired)))
 	case job.GetRestart() != agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED || result.Installed == 0:
@@ -316,7 +411,7 @@ func (m *Manager) restartAfterPatch(id string, payload *agentv1.JobPayload, resu
 	}
 	now := m.opts.Now().UTC()
 	record := restartRecord{BootTime: boot.UTC(), RequestedAt: now, Deadline: now.Add(notice + patchRestartGrace),
-		Patch: &patchRestart{ExitCode: result.ExitCode, Error: result.Error, Truncated: truncated(), Stdout: state}}
+		Patch: newPatchRestart(job, result, truncated(), state)}
 	data, _ := json.Marshal(record)
 	path := filepath.Join(m.dir(id), restartFile)
 	if err := platform.WriteFileAtomic(path, data, m.opts.Access); err != nil {
@@ -351,7 +446,7 @@ func (m *Manager) restartWithNotice(id string, job *agentv1.PatchInstallJob, boo
 		return notRestarted("The restart could not be recorded, so the endpoint is not restarted: " + err.Error())
 	}
 	record := restartRecord{BootTime: boot.UTC(), RequestedAt: now, Deadline: n.Plan.LatestAt.Add(patchRestartGrace),
-		Patch: &patchRestart{ExitCode: result.ExitCode, Error: result.Error, Truncated: truncated(), Stdout: state}, Notice: n}
+		Patch: newPatchRestart(job, result, truncated(), state), Notice: n}
 	if err := m.startNotice(id, record); err != nil {
 		return notRestarted("The restart could not be recorded, so the endpoint is not restarted: " + err.Error())
 	}

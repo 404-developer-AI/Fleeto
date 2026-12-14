@@ -346,7 +346,15 @@ public static partial class CheckCatalog
             [new("disk", "Disk", ParameterKind.Text, Required: true, Default: "*", MaxLength: 20,
                 Help: "* for every disk, or one, for example sda, sata1 or nvme0n1.", Validate: DiskName)],
             900, 50, 60, _ => ThresholdKind.HigherIsWorse, _ => "°C",
-            "Alert when a disk reaches or exceeds these temperatures in °C.")
+            "Alert when a disk reaches or exceeds these temperatures in °C."),
+        new CheckTypeInfo(CheckType.EndOfLife, "End of life",
+            "Days until the version of the operating system no longer gets security updates, from the dates of the End of life tab under " +
+            "Vulnerabilities. A paid extension counts when it is marked there; Ubuntu Pro counts by itself. Fleeto evaluates it every " +
+            "4 hours; an operating system Fleeto does not recognise, or without an announced date, gets no result.",
+            CheckPlatforms.Windows | CheckPlatforms.Linux, [],
+            FleetoEvaluatedIntervalSeconds, 90, 30, _ => ThresholdKind.LowerIsWorse, _ => "days",
+            "Alert when security updates end within this many days. After the end the check stays critical until the endpoint is upgraded.",
+            EvaluatedWhen: "every 4 hours")
     }.ToDictionary(t => t.Type);
 
     /// <summary>Parameter of a script check holding the script id.</summary>

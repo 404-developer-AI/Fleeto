@@ -198,4 +198,54 @@ public sealed class PatchRoundJobTests
         var movedJob = await RoundAsync(moved, movedPolicy, RoundAt.AddMinutes(-7));
         Assert.Equal(JobHandler.RoundScheduleReason, (await SignAsync(movedJob)).RefusalReason);
     }
+
+    private async Task<(Endpoint Endpoint, PatchPolicy Policy)> WindowsAsync(Action<PatchPolicy>? configure = null)
+    {
+        var (endpoint, policy) = await ScopeAsync("Windows Server 2022 Standard", configure);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.OsPlatform, "windows"));
+        return (await db.Endpoints.AsNoTracking().SingleAsync(e => e.Id == endpoint.Id), policy);
+    }
+
+    private async Task<PatchInstallJob> InstallAsync(Endpoint endpoint, PatchPolicy policy)
+    {
+        var signed = await SignAsync(await RoundAsync(endpoint, policy));
+        Assert.Equal(JobState.Queued, signed.State);
+        return JobPayload.Parser.ParseFrom(signed.Payload).PatchInstall;
+    }
+
+    [Fact]
+    public async Task A_round_on_Windows_searches_again_with_the_filters_of_its_policy()
+    {
+        var (plain, plainPolicy) = await WindowsAsync();
+        var install = await InstallAsync(plain, plainPolicy);
+        Assert.Equal((uint)PatchRules.MaxPasses, install.MaxPasses);
+        Assert.Null(install.RepeatFilter);
+
+        var (filtered, filteredPolicy) = await WindowsAsync(p =>
+        {
+            p.Scope = PatchUpdateScope.Filtered;
+            p.UpdateTypes = ["Security Updates", "Regular Updates"];
+            p.ExcludedNames = ["*SQL Server*"];
+            p.InstallDelayDays = 3;
+        });
+        install = await InstallAsync(filtered, filteredPolicy);
+        Assert.Equal("libssl3:amd64", Assert.Single(install.Filter.AllowedIds));
+        Assert.Equal((uint)PatchRules.MaxPasses, install.MaxPasses);
+        Assert.Equal(["Security Updates", "Updates"], install.RepeatFilter.Classifications);
+        Assert.Equal(["*SQL Server*"], install.RepeatFilter.ExcludedPatterns);
+        Assert.Empty(install.RepeatFilter.Severities);
+        Assert.Equal(_fixture.Now.AddDays(-3).Date.AddDays(1), install.RepeatFilter.ReleasedBefore.ToDateTime());
+        Assert.False(install.RepeatFilter.RestrictToIds);
+        Assert.False(install.RepeatFilter.IncludeDrivers);
+    }
+
+    [Fact]
+    public void A_policy_whose_types_cannot_be_written_as_a_filter_searches_once()
+    {
+        var install = new PatchInstallJob();
+        JobHandler.SetRepeat(install, new PatchPolicy { Scope = PatchUpdateScope.Filtered, UpdateTypes = ["Unknown"] }, _fixture.Now);
+        Assert.Equal(0u, install.MaxPasses);
+        Assert.Null(install.RepeatFilter);
+    }
 }

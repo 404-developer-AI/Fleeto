@@ -27,6 +27,22 @@ type InstallResult struct {
 	RestartRequired bool
 	// Error says why the tool or the scan failed; empty otherwise.
 	Error string
+	// Progress is how far the job came, so it can search again after a restart (PATCHING.md section 18.1).
+	Progress Progress
+}
+
+// Progress is what a job that searches again remembers over a restart.
+type Progress struct {
+	// Passes counts the searches followed by an installation.
+	Passes int `json:"passes"`
+	// Tried are the ids of the updates the job tried to install, installed or not; it never tries one again.
+	Tried []string `json:"tried,omitempty"`
+}
+
+// SearchesAgain reports whether a job has a pass left after progress.
+func SearchesAgain(job *agentv1.PatchInstallJob, progress Progress) bool {
+	return job.GetScope() == agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING &&
+		progress.Passes < int(min(job.GetMaxPasses(), MaxPasses))
 }
 
 // InstallOptions is what an installation needs besides its job.
@@ -39,6 +55,10 @@ type InstallOptions struct {
 	// OutputDir is a directory of the job (Linux) where the output of the package manager is written to a file the agent reads, so
 	// the package manager never writes to a pipe that ends with the agent. Empty uses a pipe.
 	OutputDir string
+	// Progress continues a job after the restart its updates needed (Windows); empty for a new job.
+	Progress Progress
+	// Deadline is when the job times out: no pass starts after it. Zero is no limit.
+	Deadline time.Time
 }
 
 // installing guards the one installation that may run on the endpoint; it stays set while the package manager runs, also after

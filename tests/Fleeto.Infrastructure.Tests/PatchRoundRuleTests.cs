@@ -232,4 +232,53 @@ public sealed class PatchRoundRuleTests
         Assert.Equal(WindowsUpdateRules.Describe(false, WindowsUpdateRules.StateTurnedOff),
             WindowsUpdateRules.DescribeWaitingForFleeto(false, WindowsUpdateRules.StateTurnedOff));
     }
+
+    [Fact]
+    public void The_later_searches_of_a_round_are_never_wider_than_the_list_of_the_first()
+    {
+        var now = Utc("2026-11-11T20:00:00");
+        Assert.Null(PatchRounds.RepeatClassifications(Policy()));
+        Assert.Null(PatchRounds.RepeatReleasedBefore(Policy(), now));
+
+        var filtered = Policy(p => (p.Scope, p.UpdateTypes) = (PatchUpdateScope.Filtered, ["Security Updates", "Critical - Non-Security", "Unknown"]));
+        Assert.Equal(["Security Updates", "Critical Updates"], PatchRounds.RepeatClassifications(filtered));
+        // Only a type no classification stands for: nothing to search for, never everything.
+        Assert.Empty(PatchRounds.RepeatClassifications(Policy(p => (p.Scope, p.UpdateTypes) = (PatchUpdateScope.Filtered, ["Unknown"])))!);
+
+        // The wait after release gives the same answer as the list, on both sides of its last day.
+        var delayed = Policy(p => p.InstallDelayDays = 7);
+        var before = PatchRounds.RepeatReleasedBefore(delayed, now)!.Value;
+        foreach (var day in new[] { new DateOnly(2026, 11, 3), new DateOnly(2026, 11, 4), new DateOnly(2026, 11, 5) })
+        {
+            Assert.Equal(PatchRounds.Allows(delayed, Update("KB", released: day), "windows", now), day.ToDateTime(new TimeOnly(18, 0)) < before);
+        }
+    }
+
+    [Fact]
+    public void Every_classification_has_an_update_type()
+    {
+        Assert.DoesNotContain("Unknown", PatchScanRules.WindowsClassifications.Select(PatchScanRules.WindowsUpdateType));
+        Assert.Equal(PatchScanRules.WindowsClassifications.Count, PatchScanRules.WindowsClassifications.Select(PatchScanRules.WindowsUpdateType).Distinct().Count());
+    }
+
+    [Theory]
+    [InlineData(EndpointClass.Workstation, "Windows 11 Pro", 1, 1, null)]
+    [InlineData(EndpointClass.Workstation, "Windows 11 Pro", 3, 0, null)]
+    [InlineData(EndpointClass.Workstation, "Windows 11 Pro", 2, 1, "on its own")]
+    [InlineData(EndpointClass.Server, "Windows Server 2022 Standard", 1, 1, "never installed on a server")]
+    [InlineData(EndpointClass.Server, "Windows 11 Pro", 1, 1, "never installed on a server")]
+    // The class override never opens the door on a server.
+    [InlineData(EndpointClass.Workstation, "Windows Server 2022 Standard", 1, 1, "never installed on a server")]
+    public void A_feature_update_goes_alone_and_never_on_a_server(EndpointClass endpointClass, string osName, int chosen, int featureUpdates, string? problem)
+    {
+        var actual = PatchRules.FeatureUpdateProblem(endpointClass, osName, chosen, featureUpdates);
+        if (problem is null)
+        {
+            Assert.Null(actual);
+        }
+        else
+        {
+            Assert.Contains(problem, actual);
+        }
+    }
 }

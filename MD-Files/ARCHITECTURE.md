@@ -897,7 +897,9 @@ written after every patch sync, every sync of one endpoint and every change of a
 such an automation gets no result, and its checks of this type lose their state. The fourth is **Action1 agent**: 1 when
 Action1 reports the endpoint, 0 with the reason when its agent is missing or an installation failed, written by
 `Action1AgentInstallService` when what it says changes and every 4 hours; nothing while an installation runs, and no
-result for an endpoint whose agent was removed through Fleeto (below, *Installing the Action1 agent*).
+result for an endpoint whose agent was removed through Fleeto (below, *Installing the Action1 agent*). The fifth is **End of
+life** (0.9.0): the days until the operating system gets no security updates any more, from `EndOfLifeReleases`, written by
+`EndOfLifeService` every 4 hours and after "Refresh now" (`EndOfLifeChecks`, `PATCHING.md` §18.2).
 
 **Instance health (0.6.0).** Every 5 minutes, and at once when web notifies `fleeto_instance_health` after the backup
 setting is saved, `InstanceHealthService` in the workers takes a sample: disk, memory, swap,
@@ -2809,7 +2811,7 @@ Windows Update Agent (COM), apt or dnf of the endpoint; Fleeto keeps no catalog.
   15 minutes), keeps the report on disk until `PatchScanAck`, and the gateway writes it to `PatchScans` before the ack.
   `PatchScanWriter` (workers) turns the newest scan into `EndpointPatchStates` and `EndpointMissingUpdates`, joins the vulnerability
   findings of a Linux endpoint for CVEs and severity, keeps `FirstSeenAt`, evaluates "Missing updates" and raises the patch state alert
-  of stale or failing scans. A scan changes nothing on the endpoint.
+  of stale scans (7 days) or failing ones (2 days). A feature update is stored but not counted. A scan changes nothing on the endpoint.
 - **Installations**: a job of type `PatchInstall` bound to one endpoint of one deployment of engine `Fleeto` (`TR_Jobs_PatchOrigin`,
   `TR_Jobs_PatchBinding`), whose body fleeto-signer composes from the deployment and, for a round, the policy: identifiers, filters and
   switches, never a command. The agent scans again, selects, runs the package manager in argv form (on Linux in a systemd scope of its

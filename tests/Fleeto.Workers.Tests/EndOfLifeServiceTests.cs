@@ -260,4 +260,48 @@ public sealed class EndOfLifeServiceTests
             Assert.False(await db.OutboxEmails.AnyAsync(e => e.SentAt == null && (e.ToAddress == everything || e.ToAddress == onlyFirst)));
         }
     }
+
+    [Fact]
+    public async Task The_end_of_life_check_gets_the_days_left_and_an_unknown_system_gets_no_result()
+    {
+        await ResetAsync();
+        var service = Service(new FakeEndOfLifeDate());
+        var (_, site) = await _fixture.CreateClientAndSiteAsync();
+        var check = await _fixture.CreateCheckAsync(site, CheckType.EndOfLife, 90, 30);
+        var old = await EndpointAsync(site, "WS-OLD", "windows", "Windows 10 Pro", "10.0.19045");
+        var esu = await EndpointAsync(site, "WS-ESU", "windows", "Windows 10 Pro", "10.0.19045", extension: "10-22h2");
+        var fedora = await EndpointAsync(site, "WS-FEDORA", "linux", "Fedora Linux 41", "6.11.0");
+        var free = await EndpointAsync(site, "WS-FREE", "windows", "Windows 10 Pro", "10.0.19045", EndpointTier.AgentOnly);
+        Guid[] all = [old.Id, esu.Id, fedora.Id, free.Id];
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            // The system of this endpoint became one Fleeto does not know: its old state goes.
+            db.CheckStates.Add(new CheckState
+            {
+                ClientId = fedora.ClientId, EndpointId = fedora.Id, CheckDefinitionId = check.Id, Target = string.Empty, Status = CheckStatus.Critical
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Before the dates were fetched nothing is judged.
+        await service.EvaluateChecksAsync(_fixture.Now, CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.False(await db.CheckResults.AnyAsync(r => all.Contains(r.EndpointId)));
+        }
+
+        await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None);
+        await service.EvaluateChecksAsync(_fixture.Now, CancellationToken.None);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var results = await db.CheckResults.AsNoTracking().Where(r => all.Contains(r.EndpointId)).ToDictionaryAsync(r => r.EndpointId);
+            Assert.Equal(2, results.Count);
+            var today = DateOnly.FromDateTime(_fixture.Now);
+            Assert.Equal(new DateOnly(2025, 10, 14).DayNumber - today.DayNumber, results[old.Id].Value);
+            Assert.Contains("no security updates since 2025-10-14", results[old.Id].Detail);
+            Assert.Equal(new DateOnly(2099, 10, 10).DayNumber - today.DayNumber, results[esu.Id].Value);
+            Assert.False(await db.CheckStates.AnyAsync(s => s.EndpointId == fedora.Id));
+        }
+    }
 }

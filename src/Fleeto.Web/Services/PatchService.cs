@@ -5,6 +5,7 @@ using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Services;
+using Fleeto.Infrastructure.Settings;
 using Fleeto.Web.Security;
 using Microsoft.EntityFrameworkCore;
 
@@ -61,14 +62,21 @@ public sealed record PatchRoundView(string PolicyName, string Schedule, bool Ena
 /// <param name="Engine">Who can patch this endpoint (0.9.0, <see cref="PatchEngineRules"/>); Action1 for every view before 0.9.0.</param>
 /// <param name="ScanNote">For an endpoint whose engine is Fleeto: why it is not scanned yet (an older agent, Windows before step 2); null when it is.</param>
 /// <param name="LastScanRequest">The newest "Scan now" of this endpoint (0.9.0).</param>
+/// <param name="SupportNote">That the operating system gets no security updates any more, or not for long (0.9.0); null otherwise.</param>
+/// <param name="FeatureUpdateNote">Why Fleeto never installs a new version of Windows on this endpoint (a server, 0.9.0); null when it can.</param>
 /// <param name="Manager">The patch management of the instance (0.9.0): with Fleeto, an Action1 agent on the endpoint is only removed.</param>
 public sealed record EndpointPatchView(bool Managed, bool Configured, EndpointPatchState? State, IReadOnlyList<MissingUpdateView> Missing,
     DateTime? DetailUpdatedAt, bool CanInstallAgent = false, string AgentOnEndpoint = "", PatchScheduleView? Schedule = null,
     PatchRequestView? LastRequest = null, bool CanRemoveAgentByJob = false, AgentInstallView? AgentInstall = null,
     PatchEngineResult? Engine = null, string? ScanNote = null, PatchScanRequestView? LastScanRequest = null, string? PolicyNote = null,
     string? InstallNote = null, PatchRoundView? Rounds = null, PatchManager Manager = PatchManager.Action1,
-    PatchRounds.RestartNotice? DeployRestart = null)
+    PatchRounds.RestartNotice? DeployRestart = null, string? SupportNote = null, string? FeatureUpdateNote = null)
 {
+    /// <summary>The missing updates without the feature updates, which are shown apart and never count as missing (0.9.0, PATCHING.md §18.4).</summary>
+    public IReadOnlyList<MissingUpdateView> MissingUpdates => [.. Missing.Where(u => !u.IsFeatureUpdate)];
+
+    public IReadOnlyList<MissingUpdateView> FeatureUpdates => [.. Missing.Where(u => u.IsFeatureUpdate)];
+
     /// <summary>True when the Fleeto agent patches this endpoint (0.9.0).</summary>
     public bool ByFleeto => Engine?.Engine == EndpointPatchEngine.Fleeto;
 }
@@ -195,9 +203,38 @@ public sealed class PatchService
         caller.Ensure(Permissions.PatchesView);
         await using var db = _dbFactory.Create(caller.Scope);
         var view = await BuildAsync(db, endpointId, cancellationToken);
+        if (view is { Managed: true })
+        {
+            view = view with { SupportNote = await SupportNoteAsync(db, endpointId, cancellationToken) };
+        }
+
         return view is not null && await PatchManagers.GetAsync(db, cancellationToken) == PatchManager.Fleeto
             ? view with { CanInstallAgent = false, Manager = PatchManager.Fleeto }
             : view;
+    }
+
+    /// <summary>
+    /// That the operating system of the endpoint no longer gets security updates, or will not within the period of the end-of-life report
+    /// (0.9.0, <c>PATCHING.md</c> §18.2); null otherwise. Without those, "Up to date" says little.
+    /// </summary>
+    private async Task<string?> SupportNoteAsync(FleetoDbContext db, Guid endpointId, CancellationToken cancellationToken)
+    {
+        var endpoint = await db.Endpoints.AsNoTracking().SingleAsync(e => e.Id == endpointId, cancellationToken);
+        if (EndOfLife.ProductOf(endpoint.OsPlatform, endpoint.OsName) is not { } product)
+        {
+            return null;
+        }
+
+        var releases = product == EndOfLifeProduct.SynologyDsm
+            ? EndOfLife.SynologyDsmReleases
+            : [.. (await db.EndOfLifeReleases.AsNoTracking().Where(r => r.Product == product).ToListAsync(cancellationToken)).Select(r => r.ToRelease())];
+        var packages = product == EndOfLifeProduct.Ubuntu
+            ? await db.InventorySnapshots.AsNoTracking().Where(i => i.EndpointId == endpointId).Select(i => i.PackageInfoJson).FirstOrDefaultAsync(cancellationToken)
+            : null;
+        var period = await db.Settings.AsNoTracking().Where(s => s.Key == SettingKeys.EndOfLifePeriodMonths).Select(s => s.Value).FirstOrDefaultAsync(cancellationToken);
+        return EndOfLife.DescribeSupport(
+            EndOfLife.SupportOf(endpoint.OsPlatform, endpoint.OsName, endpoint.OsVersion, releases, endpoint.EndOfLifeExtensionRelease, EndOfLife.HasUbuntuPro(packages)),
+            DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime), EndOfLife.PeriodMonths(period));
     }
 
     private async Task<EndpointPatchView?> BuildAsync(FleetoDbContext db, Guid endpointId, CancellationToken cancellationToken)
@@ -330,7 +367,8 @@ public sealed class PatchService
             Engine: engine, ScanNote: PatchScanRules.Problem(endpoint.OsPlatform, endpoint.AgentVersion), LastScanRequest: lastScanRequest,
             PolicyNote: policyNote, InstallNote: PatchRules.InstallProblem(endpoint.OsPlatform, endpoint.AgentVersion),
             Rounds: policy is { Engine: PatchEngine.Fleeto } ? await RoundsAsync(db, endpoint, policy, now, cancellationToken) : null,
-            DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true));
+            DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true),
+            FeatureUpdateNote: PatchRules.FeatureUpdateProblem(endpoint.EffectiveClass, endpoint.OsName, 1, missing.Count(u => u.IsFeatureUpdate)));
     }
 
     /// <summary>The rounds of a patch policy of engine Fleeto on one endpoint (0.9.0 step 4): the next one in the endpoint's time, the last one.</summary>
@@ -763,6 +801,13 @@ public sealed class PatchService
             {
                 return ServiceResult<DeploymentStartResult>.Fail(
                     $"Action1 reports no version for {unversioned.Name}, so Fleeto cannot deploy that update by name. Deploy every missing update instead.");
+            }
+
+            if (engines.GetValueOrDefault(ids[0]).Engine == EndpointPatchEngine.Fleeto &&
+                PatchRules.FeatureUpdateProblem(endpoints[0].EffectiveClass, endpoints[0].OsName, missing.Count, missing.Count(u => u.IsFeatureUpdate)) is
+                    { } featureProblem)
+            {
+                return ServiceResult<DeploymentStartResult>.Fail(featureProblem);
             }
 
             updates = [.. missing.Select(u => new PatchDeploymentUpdate

@@ -11,6 +11,11 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- The check "End of life" for monitoring templates: the days until the operating system of an endpoint no longer gets security updates,
+  with a warning (90 days by default) and a critical threshold (30 days), evaluated by Fleeto every 4 hours from the dates of the End of
+  life tab; a paid extension counts. In the public API as `end_of_life`. The Patches tab warns about it too.
+- A feature update, a new version of Windows, is shown apart on the Patches tab of an endpoint patched by Fleeto and can be installed by
+  hand on a workstation, on its own and after a confirmation. On a server Fleeto never installs one.
 - Move an endpoint to another client without enrolling it again: "Move to another client" in the right-click menu of an endpoint. The
   agent reconnects by itself under the new client. The license tier, description, inventory, checks of its own, check history,
   storage scans, missing updates and vulnerabilities go along; alerts, jobs, task runs, installations, remote session history, past
@@ -171,6 +176,12 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Changed
 
+- An installation of every missing update on Windows by the Fleeto agent, by a round or by hand, searches again after it installed
+  something and after its restart, at most 3 times in all, because some updates only apply once others are installed. The later searches
+  follow the filters of the patch policy, and an update is tried once per installation.
+- Feature updates of Windows no longer count as missing updates, also not for the "Missing updates" check, so a fully patched endpoint
+  shows as up to date.
+- Scans for missing updates that keep failing open the patch state alert after 2 days instead of 7, with the cause.
 - Only a patch policy patched by Action1 becomes an Action1 automation.
 - The Patches tab of an endpoint without patch management says why: agent-only, DSM updates itself, or an operating system Fleeto
   does not patch.
@@ -214,6 +225,8 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- The patch state alert of an endpoint patched by Fleeto resolved when the endpoint went offline, as if it had been scanned again, and
+  opened again when it came back. Only a scan that read the missing updates resolves it now.
 - Retention removed nothing on an instance with TimescaleDB once check results were compressed (found in the performance export of
   the first VPS, 2026-12-04: 2,049 of 2,049 runs failed with "tuple decompression limit exceeded"). Its delete of the check results of
   deleted endpoints reached the compressed chunks of every endpoint, and every data type after it waited. That delete now stays

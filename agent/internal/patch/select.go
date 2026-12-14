@@ -57,6 +57,8 @@ type Selection struct {
 	Targets []Target
 	// Outcomes are the updates that are not installed: not-missing, held and excluded, in order.
 	Outcomes []Outcome
+	// Refused are named updates this job may not install: a feature update without permission for it. They are reported as failed.
+	Refused []Target
 	// Narrowed is set when the selection leaves out something a full upgrade would install: the job named updates, or its filter
 	// left out or excluded a missing update. Without it apt runs a dist-upgrade.
 	Narrowed bool
@@ -124,6 +126,8 @@ func selectSpecified(job *agentv1.PatchInstallJob, report *agentv1.PatchScanRepo
 		case found.GetRemoval():
 			// A package an upgrade would remove cannot be installed by name.
 			sel.Outcomes = append(sel.Outcomes, Outcome{StatusExcluded, id, title})
+		case found.GetIsFeatureUpdate() && !job.GetFeatureUpdate():
+			sel.Refused = append(sel.Refused, targetOf(found, named.GetVersion(), title))
 		default:
 			sel.Targets = append(sel.Targets, targetOf(found, named.GetVersion(), title))
 		}
@@ -169,11 +173,43 @@ func excludedByName(u *agentv1.PatchUpdate, f *agentv1.PatchInstallFilter, windo
 			return true
 		}
 	}
+	for _, pattern := range f.GetExcludedPatterns() {
+		if windows && matchesPattern(pattern, u.GetName()) {
+			return true
+		}
+	}
 	return false
 }
 
+// matchesPattern matches a whole title against a pattern with * as a wildcard, case-insensitive, as the server judges the excluded names
+// of a patch policy (PatchRounds.Matches).
+func matchesPattern(pattern, title string) bool {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return false
+	}
+	parts := strings.Split(strings.ToLower(pattern), "*")
+	rest := strings.ToLower(title)
+	if len(parts) == 1 {
+		return rest == parts[0]
+	}
+	first, last := parts[0], parts[len(parts)-1]
+	if !strings.HasPrefix(rest, first) {
+		return false
+	}
+	rest = rest[len(first):]
+	for _, part := range parts[1 : len(parts)-1] {
+		i := strings.Index(rest, part)
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+len(part):]
+	}
+	return strings.HasSuffix(rest, last)
+}
+
 // passesFilter applies the filter of ALL_MISSING: security only on Linux; classifications, severities, the release date and drivers
-// on Windows. Feature updates are not installed in 0.9.0.
+// on Windows. Feature updates never pass: one is only installed alone and by name (PATCHING.md section 18.4).
 func passesFilter(u *agentv1.PatchUpdate, f *agentv1.PatchInstallFilter, windows bool) bool {
 	if !windows {
 		return !f.GetSecurityOnly() || u.GetClassification() == classificationSecurity
