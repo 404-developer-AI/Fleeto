@@ -590,7 +590,7 @@ Taken with the developer on 2026-11-04: every recommendation of the proposal, wi
   follows, so stopping the agent kills neither (no SIGPIPE).
 - Rollback: `deploy/release-rollback` is `restore`, so a failed update to 0.9.0 restores the backup made before it.
 
-To check on the test VPS before the release (`ROADMAP.md`):
+Not checked one by one on the test VPS (dropped as a condition for the release by the developer on 2026-12-14; taken up again when a problem turns up):
 
 - Windows: `AddService2` and `RemoveService` of Microsoft Update as SYSTEM, and that the next scan then searches Microsoft Update; the
   driver search and a driver installation.
@@ -839,8 +839,9 @@ Taken with the developer on 2026-11-30, on the proposal of the same day:
 
 ## 18. Searching again, and Windows versions (decided and built 2026-12-14)
 
-Asked by the developer on 2026-12-14 after two endpoints on the test VPS, and built the same day. To be tested on the VPS
-(`ROADMAP.md`). What each one showed:
+Asked by the developer on 2026-12-14 after two endpoints on the test VPS, and built the same day. Separate tests on the VPS were
+dropped as a condition for the release by the developer on 2026-12-14; taken up again when a problem turns up.
+Not proven yet: that the Windows Update Agent installs a real feature update through its API. What each one showed:
 
 - **A Windows server** installed five updates, among them Office 2007 SP3, and then reported two Office updates of 2013 and 2015 as
   missing. Most likely they apply only once the service pack is installed. They are not a fault, but they wait for the next round.
