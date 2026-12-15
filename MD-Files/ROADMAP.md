@@ -15,13 +15,13 @@ Synology web interfaces, the dashboard designer, column layouts and the end-of-l
 **0.9.0** — in test: patch management by the Fleeto agent itself on Windows, Windows Server, Ubuntu, Debian, AlmaLinux and Proxmox
 VE, next to Action1 (designed in `PATCHING.md`), with deployment tokens for Intune and Autopilot, moving an endpoint to another
 client, recovering an agent and feature updates of Windows. Everything is built and runs on the test VPS, the latest build being
-`v0.9.0-alpha.22` (2026-12-15); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
+`v0.9.0-alpha.23` (2026-12-15); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
 (decided 2026-11-05). To do before the release:
 
 - [open] **1. Check `v0.9.0-alpha.21` on the test VPS** (installed 2026-12-14). LP-DW-07 got its first patch scan. Still to see: the first scan
   of LP-DW-03, which was offline, and a scan of NUC (client 304) that ends. With alpha.21 and alpha.22 its scans still ran to the limit of
   2 hours, while Windows Update seemed to answer within minutes (2026-12-15); the next alpha logs every step of the search and reports
-  before it closes the session of the Windows Update Agent. Check its agent log for "the Windows Update search" after its next scan.
+  before it closes the session of the Windows Update Agent (`v0.9.0-alpha.23`). Check its agent log for "the Windows Update search" after its next scan.
 - [open] **2. Test following a patch scan, and scans that hang** (built 2026-12-14, `PATCHING.md` §19) with `v0.9.0-alpha.21` on the test VPS: a
   refused request says why at once; a scan shows its time; a laptop that is shut down during a scan scans again by itself after it
   starts; and a search process that is held up is gone after the limit and the next scan works.
