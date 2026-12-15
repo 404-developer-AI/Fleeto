@@ -38,8 +38,22 @@ func TestMain(m *testing.M) {
 		data, _ := proto.Marshal(&agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Source: "windows_update", RequestId: "from the process",
 			Updates: []*agentv1.PatchUpdate{{Id: "a:1", Name: "Update"}}})
 		_, _ = os.Stdout.Write(data)
+	case "close-hangs":
+		// The search is done, but closing the session of the Windows Update Agent never ends.
+		searchFunc = func(_ bool, logger *slog.Logger, done func(*agentv1.PatchScanReport)) *agentv1.PatchScanReport {
+			logger.Info("the search answered", "updates", 1)
+			done(&agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Source: "windows_update", Updates: []*agentv1.PatchUpdate{{Id: "a:1", Name: "Update"}}})
+			time.Sleep(time.Hour)
+			return nil
+		}
+		os.Exit(SearchMain(nil, os.Stdin, os.Stdout, os.Stderr))
+	case "early":
+		searchFunc = func(bool, *slog.Logger, func(*agentv1.PatchScanReport)) *agentv1.PatchScanReport {
+			return &agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Problem: problemWUAInternal}
+		}
+		os.Exit(SearchMain(nil, os.Stdin, os.Stdout, os.Stderr))
 	case "hang":
-		fmt.Fprintf(os.Stderr, "pid=%d\n", os.Getpid())
+		fmt.Fprintf(os.Stderr, "time=x level=INFO msg=\"the search answered\" pid=%d\n", os.Getpid())
 		time.Sleep(time.Hour)
 	case "crash":
 		panic("the search crashed")
@@ -107,6 +121,9 @@ func TestASearchThatHangsIsGoneAfterTheLimit(t *testing.T) {
 	if alive(uint32(pid)) {
 		t.Fatal("the process still runs")
 	}
+	if !strings.Contains(log.b.String(), "ended before it reported; its last step") {
+		t.Fatalf("the steps of the search are not in the log: %q", log.b.String())
+	}
 	// The next scan is not blocked by the one that hung.
 	if next := runSearch(context.Background(), fakeSearch(t, "ok"), slog.New(slog.DiscardHandler)); len(next.GetUpdates()) != 1 {
 		t.Fatalf("next report %+v", next)
@@ -121,6 +138,47 @@ func alive(pid uint32) bool {
 	defer windows.CloseHandle(process)
 	event, err := windows.WaitForSingleObject(process, 0)
 	return err == nil && event == uint32(windows.WAIT_TIMEOUT)
+}
+
+func TestAReportIsReturnedAlsoWhenClosingTheSessionHangs(t *testing.T) {
+	var log syncBuffer
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r := runSearch(ctx, fakeSearch(t, "close-hangs"), slog.New(slog.NewTextHandler(&log, nil)))
+	if ctx.Err() != nil || r.GetProblem() != "" || len(r.GetUpdates()) != 1 {
+		t.Fatalf("report %+v, context %v", r, ctx.Err())
+	}
+	if !strings.Contains(log.b.String(), "logged its steps") || !strings.Contains(log.b.String(), "the search answered") {
+		t.Fatalf("log %q", log.b.String())
+	}
+}
+
+func TestASearchThatEndedEarlyStillReportsItsFailure(t *testing.T) {
+	r := runSearch(context.Background(), fakeSearch(t, "early"), slog.New(slog.DiscardHandler))
+	if r.GetProblem() != problemWUAInternal || len(r.GetUpdates()) != 0 {
+		t.Fatalf("report %+v", r)
+	}
+}
+
+func TestTheLogOfASearchSaysWhereItStopped(t *testing.T) {
+	cases := []struct {
+		text  string
+		ended bool
+		want  string
+	}{
+		{"", true, `level=WARN msg="the Windows Update search was ended before it reported, and logged no step"`},
+		{`level=INFO msg="the search answered"`, true, `level=WARN msg="the Windows Update search was ended before it reported; its last step`},
+		{`level=WARN msg="COM could not be initialized"`, false, `level=WARN msg="the Windows Update search logged a problem"`},
+		{`level=INFO msg="the search answered"`, false, `level=INFO msg="the Windows Update search logged its steps"`},
+		{"", false, ""},
+	}
+	for _, c := range cases {
+		var log strings.Builder
+		logSearch(slog.New(slog.NewTextHandler(&log, nil)), []byte(c.text), c.ended)
+		if c.want == "" && log.Len() != 0 || !strings.Contains(log.String(), c.want) {
+			t.Fatalf("%q ended=%v: log %q", c.text, c.ended, log.String())
+		}
+	}
 }
 
 func TestABrokenSearchProcessIsAFailedScan(t *testing.T) {

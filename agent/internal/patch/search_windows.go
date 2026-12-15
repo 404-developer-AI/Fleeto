@@ -90,9 +90,7 @@ func runSearch(ctx context.Context, p searchProcess, logger *slog.Logger) *agent
 		logger.Warn("the Windows Update search is not in a job object; it still ends with the agent", "error", err)
 	}
 	err = cmd.Wait()
-	if text := bytes.TrimSpace(stderr.data); len(text) > 0 {
-		logger.Warn("the Windows Update search logged a problem", "log", string(text))
-	}
+	logSearch(logger, bytes.TrimSpace(stderr.data), ctx.Err() != nil && !errors.Is(context.Cause(ctx), errSearchOutput))
 	if ctx.Err() != nil {
 		if errors.Is(context.Cause(ctx), errSearchOutput) {
 			logger.Error("the Windows Update search wrote too much and was ended", "limitBytes", maxOutputBytes)
@@ -116,8 +114,26 @@ func runSearch(ctx context.Context, p searchProcess, logger *slog.Logger) *agent
 
 var errSearchOutput = errors.New("the search wrote too much")
 
+// logSearch writes the log of a search process to the agent log: its steps, so a search that never ended tells where it stopped.
+func logSearch(logger *slog.Logger, text []byte, ended bool) {
+	switch {
+	case ended && len(text) == 0:
+		logger.Warn("the Windows Update search was ended before it reported, and logged no step")
+	case ended:
+		logger.Warn("the Windows Update search was ended before it reported; its last step is the last line of its log", "log", string(text))
+	case bytes.Contains(text, []byte("level=WARN")) || bytes.Contains(text, []byte("level=ERROR")):
+		logger.Warn("the Windows Update search logged a problem", "log", string(text))
+	case len(text) > 0:
+		logger.Info("the Windows Update search logged its steps", "log", string(text))
+	}
+}
+
+// searchFunc is the search of the search process; a test replaces it.
+var searchFunc = searchWUA
+
 // SearchMain is the search process: it searches once, writes the report to stdout and ends. It ends at once when stdin closes, because
-// the agent that started it is gone.
+// the agent that started it is gone, and right after the report is written, without waiting until the session of the Windows Update
+// Agent is closed (searchWUA).
 func SearchMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	drivers := false
 	for _, arg := range args {
@@ -131,17 +147,21 @@ func SearchMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		_, _ = io.Copy(io.Discard, stdin)
 		os.Exit(1)
 	}()
-	report := searchWUA(drivers, slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	Finalize(report)
-	data, err := proto.Marshal(report)
-	if err == nil {
-		_, err = stdout.Write(data)
+	write := func(report *agentv1.PatchScanReport) int {
+		Finalize(report)
+		data, err := proto.Marshal(report)
+		if err == nil {
+			_, err = stdout.Write(data)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
 	}
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	return 0
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Only when the search ended before its report was ready (a panic) does searchFunc return without calling done.
+	return write(searchFunc(drivers, logger, func(report *agentv1.PatchScanReport) { os.Exit(write(report)) }))
 }
 
 // newKillJob makes a job object that ends its processes when its handle closes.

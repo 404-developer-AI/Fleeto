@@ -28,10 +28,14 @@ const (
 
 // searchWUA reads the missing updates with the Windows Update Agent on the calling goroutine, and with drivers also the missing
 // drivers. It only searches: nothing is downloaded, installed or registered. A search cannot be stopped once it started, so it runs in
-// a process of its own (search_windows.go), never inside the agent.
-func searchWUA(drivers bool, logger *slog.Logger) (report *agentv1.PatchScanReport) {
+// a process of its own (search_windows.go), never inside the agent. It logs every step at Info, so the agent can tell where a search
+// that never ended stopped, and hands the report to done before it closes the session: releasing the objects of the Windows Update
+// Agent and CoUninitialize can wait on the service, and a report that is ready must never wait for them. done does not return in the
+// search process; when it does, the session is closed as usual.
+func searchWUA(drivers bool, logger *slog.Logger, done func(*agentv1.PatchScanReport)) (report *agentv1.PatchScanReport) {
 	report = &agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Problem: problemWUAInternal}
 	defer safego.Recover(logger, "windows update search")
+	logger.Info("the Windows Update search started", "drivers", drivers)
 	// Never unlocked: the process ends after the search.
 	runtime.LockOSThread()
 	if err := ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED); err != nil && oleCode(err) != hrSFalse {
@@ -40,9 +44,11 @@ func searchWUA(drivers bool, logger *slog.Logger) (report *agentv1.PatchScanRepo
 		return report
 	}
 	defer ole.CoUninitialize()
-	sess := &comSession{logger: logger}
+	sess := &comSession{logger: logger, trace: true}
 	defer sess.close()
 	report = scanWUA(sess, windowsRegistry{}, drivers)
+	logger.Info("the Windows Update search is done; the report is written before the session closes", "updates", len(report.GetUpdates()))
+	done(report)
 	return report
 }
 
@@ -74,6 +80,8 @@ func wrap(op string, err error) error {
 type comSession struct {
 	logger  *slog.Logger
 	session *ole.IDispatch
+	// trace logs every step of a scan at Info (searchWUA); an installation does not.
+	trace bool
 	// keep holds on to the updates of every search in kept.
 	keep bool
 	kept []*ole.IDispatch
@@ -95,6 +103,13 @@ func (s *comSession) close() {
 	s.kept = nil
 }
 
+// step logs one step of a scan, with the seconds since began.
+func (s *comSession) step(msg string, began time.Time, args ...any) {
+	if s.trace {
+		s.logger.Info(msg, append(args, "seconds", int(time.Since(began).Seconds()))...)
+	}
+}
+
 func createObject(progID string) (*ole.IDispatch, error) {
 	unknown, err := oleutil.CreateObject(progID)
 	if err != nil {
@@ -108,7 +123,10 @@ func createObject(progID string) (*ole.IDispatch, error) {
 	return disp, nil
 }
 
-func (s *comSession) MicrosoftUpdateRegistered() (bool, error) {
+func (s *comSession) MicrosoftUpdateRegistered() (registered bool, err error) {
+	defer func(began time.Time) {
+		s.step("the services of Windows Update were read", began, "microsoftUpdate", registered, "failed", err != nil)
+	}(time.Now())
 	manager, err := createObject("Microsoft.Update.ServiceManager")
 	if err != nil {
 		return false, err
@@ -146,7 +164,8 @@ func (s *comSession) MicrosoftUpdateRegistered() (bool, error) {
 	return false, nil
 }
 
-func (s *comSession) RebootRequired() (bool, error) {
+func (s *comSession) RebootRequired() (restart bool, err error) {
+	defer func(began time.Time) { s.step("the restart state was read", began, "failed", err != nil) }(time.Now())
 	info, err := createObject("Microsoft.Update.SystemInfo")
 	if err != nil {
 		return false, err
@@ -180,8 +199,11 @@ func (s *comSession) Search(criteria string, serverSelection int32, serviceID st
 			return result, err
 		}
 	}
+	began := time.Now()
+	s.step("searching", began, "criteria", criteria)
 	searchResult, err := callObject(searcher, "Search", criteria)
 	if err != nil {
+		s.step("the search failed", began, "code", fmt.Sprintf("0x%08X", errorCode(err)))
 		return result, err
 	}
 	defer searchResult.Release()
@@ -201,7 +223,10 @@ func (s *comSession) Search(criteria string, serverSelection int32, serviceID st
 	if err != nil {
 		return result, err
 	}
+	s.step("the search answered", began, "updates", count)
+	read := time.Now()
 	count = min(max(count, 0), wuaMaxRead)
+	defer func() { s.step("the updates of the search were read", read, "updates", len(result.Updates)) }()
 	for i := range count {
 		u, err := readUpdate(updates, int32(i))
 		if err != nil {

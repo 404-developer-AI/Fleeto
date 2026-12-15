@@ -2215,7 +2215,8 @@
             <tbody>
                 <tr><td class="muted">Missing, critical</td><td>@state.MissingCritical</td></tr>
                 <tr><td class="muted">Missing, other</td><td>@state.MissingOther</td></tr>
-                <tr><td class="muted">Fleeto agent</td><td>@(string.IsNullOrEmpty(state.ProductAgentVersion) ? "-" : state.ProductAgentVersion)</td></tr>
+                @* The agent that runs now: the state keeps the one that sent the last scan, which looks outdated after an update. *@
+                <tr><td class="muted">Fleeto agent</td><td>@(string.IsNullOrEmpty(_endpoint?.AgentVersion) ? "-" : _endpoint.AgentVersion)</td></tr>
             </tbody>
         </MudSimpleTable>
 

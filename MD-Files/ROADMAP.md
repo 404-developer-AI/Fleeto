@@ -19,8 +19,9 @@ client, recovering an agent and feature updates of Windows. Everything is built 
 (decided 2026-11-05). To do before the release:
 
 - [open] **1. Check `v0.9.0-alpha.21` on the test VPS** (installed 2026-12-14). LP-DW-07 got its first patch scan. Still to see: the first scan
-  of LP-DW-03, which was offline, and a scan of NUC (client 304) that ends. Its scans take longer than the 15 minutes after which an agent
-  before alpha.21 stops them, so it needs the new agent first.
+  of LP-DW-03, which was offline, and a scan of NUC (client 304) that ends. With alpha.21 and alpha.22 its scans still ran to the limit of
+  2 hours, while Windows Update seemed to answer within minutes (2026-12-15); the next alpha logs every step of the search and reports
+  before it closes the session of the Windows Update Agent. Check its agent log for "the Windows Update search" after its next scan.
 - [open] **2. Test following a patch scan, and scans that hang** (built 2026-12-14, `PATCHING.md` §19) with `v0.9.0-alpha.21` on the test VPS: a
   refused request says why at once; a scan shows its time; a laptop that is shut down during a scan scans again by itself after it
   starts; and a search process that is held up is gone after the limit and the next scan works.

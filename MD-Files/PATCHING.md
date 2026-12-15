@@ -987,7 +987,12 @@ Found on the test VPS with `0.9.0-alpha.20`, and by reading the code:
    that the agent lives, not that Windows Update makes progress, so no sign of life ever extends this limit. From 60 minutes the tab says
    that it takes unusually long. A scan of 70 minutes succeeds.
 3. **The search of Windows Update runs in a process of its own**, which the agent can end. A new scan starts only when the earlier process is
-   gone, so nothing piles up and a search that hangs no longer blocks later scans.
+   gone, so nothing piles up and a search that hangs no longer blocks later scans. The process logs every step (services read, each
+   search sent and answered, the updates read, the restart state) with its seconds, and the agent writes them to its log; when it ends a
+   search at the limit, the last step says where it stopped. The process writes its report as soon as it is ready and ends, without
+   closing the session of the Windows Update Agent first: releasing its objects and `CoUninitialize` can wait on the service, and a
+   report that is ready never waits for them (2026-12-15, after the event log of Windows Update on NUC, on the test VPS, seemed to show its searches
+   answered within minutes while every scan ran to the limit).
 4. **An interrupted scan is repeated once**, 5 to 15 minutes after the agent started. The first interruption is not reported as a failure; when
    the repeat is interrupted too, it is, and the normal schedule of 6 hours applies again. So an endpoint never scans in a loop.
 5. **After 2 hard stops in a row** the problem of the scan says that Windows Update does not answer, with the next step, and scheduled scans
@@ -1044,7 +1049,8 @@ The outcome of a request stays on the tab for an hour. A result that arrives lat
 
 1. **Agent**: limits, reason codes, repeat after an interruption, once a day after 2 hard stops. Tests in `manager_test.go` with the fake clock.
 2. **Agent, Windows**: the search process and an installation that stops a scan. Tests with a fake process that hangs, crashes, writes too much
-   or writes nonsense, and that nothing is left after a stop.
+   or writes nonsense, and that nothing is left after a stop; one whose closing hangs after its report still delivers it, and the log
+   of one ended at the limit names its last step.
 3. **Protocol, gateway and database**: message, table, migration, grants, move. Tests for every change, an interrupted scan, an agent-only
    endpoint, another client, and an agent that sends too many.
 4. **Core and web**: `PatchScanProgress` with a test per row of §19.3, then the tab. `PatchScanRequestView.IsPending` goes.

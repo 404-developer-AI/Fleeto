@@ -244,6 +244,11 @@ When a third released version is added, the oldest entry moves to the top of
   of its own that the agent ends after 2 hours. After two scans in a row that had to be stopped, the tab says that Windows Update does not
   answer and the agent tries once a day.
 - A patch scan that needs more than 15 minutes, for example on a slow connection, never succeeded. A scan may now take 2 hours.
+- The search process of a patch scan on Windows now writes its report before it closes its session of the Windows Update Agent, so a
+  close that hangs can no longer cost a scan, and the agent log names every step of the search, also the last one of a search it had
+  to end. Before, a scan that ran to its limit of 2 hours left no trace of where it stopped.
+- The Patches tab of an endpoint patched by Fleeto showed the version of the Fleeto agent that sent the last scan, so after an update
+  it looked outdated until the next scan. It shows the version that runs now.
 - A Windows endpoint whose Action1 agent was removed could stay without patch scans by Fleeto (found on the test VPS with
   0.9.0-alpha.19): the Patches tab kept saying "Not scanned yet" and its rounds were refused. The workers had the configuration of an
   endpoint that Fleeto started to patch signed again only on Linux; they now do it on Windows too, and also when an Action1 agent came
