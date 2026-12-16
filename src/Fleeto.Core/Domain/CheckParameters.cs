@@ -69,6 +69,11 @@ public static class CheckParameters
             problems.Add("Failures before alert must be between 1 and 100.");
         }
 
+        if (definition.SuccessesBeforeResolve is < 1 or > 100)
+        {
+            problems.Add("Successes before resolve must be between 1 and 100.");
+        }
+
         if (!Enum.IsDefined(definition.Type))
         {
             problems.Add("Choose a check type.");

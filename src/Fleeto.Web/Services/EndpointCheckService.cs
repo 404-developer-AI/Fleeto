@@ -288,7 +288,7 @@ public sealed class EndpointCheckService
         return c is null
             ? null
             : new CheckDefinitionView(c.Id, c.Name, c.Type, c.IntervalSeconds, CheckParameters.Parse(c.ParametersJson), c.WarningThreshold,
-                c.CriticalThreshold, c.FailuresBeforeAlert, c.AppliesTo, c.Enabled);
+                c.CriticalThreshold, c.FailuresBeforeAlert, c.AppliesTo, c.Enabled, c.OperatingSystem, c.SuccessesBeforeResolve);
     }
 
     /// <summary>Adds (checkId null) or changes a check that exists only on this endpoint. It runs whatever the endpoint class.</summary>
@@ -366,6 +366,7 @@ public sealed class EndpointCheckService
         check.WarningThreshold = input.WarningThreshold;
         check.CriticalThreshold = input.CriticalThreshold;
         check.FailuresBeforeAlert = input.FailuresBeforeAlert;
+        check.SuccessesBeforeResolve = input.SuccessesBeforeResolve ?? CheckCatalog.DefaultSuccessesBeforeResolve(input.Type);
         check.AppliesTo = CheckAppliesTo.All;
         check.OperatingSystem = CheckOperatingSystem.All;
         check.Enabled = input.Enabled;

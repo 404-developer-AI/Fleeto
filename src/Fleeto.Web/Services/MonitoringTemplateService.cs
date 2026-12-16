@@ -30,14 +30,16 @@ public sealed record TemplateLevels(bool ForClients, bool ForSites, bool ForEndp
 
 public sealed record CheckDefinitionView(Guid Id, string Name, CheckType Type, int IntervalSeconds, IReadOnlyDictionary<string, string> Parameters,
     double? WarningThreshold, double? CriticalThreshold, int FailuresBeforeAlert, CheckAppliesTo AppliesTo, bool Enabled,
-    CheckOperatingSystem OperatingSystem = CheckOperatingSystem.All);
+    CheckOperatingSystem OperatingSystem = CheckOperatingSystem.All, int SuccessesBeforeResolve = 1);
 
 public sealed record MonitoringTemplateDetail(Guid Id, string Name, string? Description, Guid? ClientId, string? ClientCode, int SiteCount,
     IReadOnlyList<CheckDefinitionView> Checks, CheckAppliesTo AppliesTo = CheckAppliesTo.All, TemplateLevels? Levels = null);
 
+/// <param name="SuccessesBeforeResolve">OK results in a row before an open alert resolves (0.9.0); null: the default of the type
+/// (<see cref="CheckCatalog.DefaultSuccessesBeforeResolve"/>).</param>
 public sealed record CheckDefinitionInput(string? Name, CheckType Type, int IntervalSeconds, IReadOnlyDictionary<string, string> Parameters,
     double? WarningThreshold, double? CriticalThreshold, int FailuresBeforeAlert, CheckAppliesTo AppliesTo, bool Enabled,
-    CheckOperatingSystem OperatingSystem = CheckOperatingSystem.All);
+    CheckOperatingSystem OperatingSystem = CheckOperatingSystem.All, int? SuccessesBeforeResolve = null);
 
 /// <summary>
 /// Monitoring templates (global or per client) and their checks. Linked, not copied: a change applies at once to every
@@ -89,7 +91,7 @@ public sealed class MonitoringTemplateService
         return new MonitoringTemplateDetail(template.Id, template.Name, template.Description, template.ClientId, clientCode, siteCount,
             template.Checks.OrderBy(c => c.Name).Select(c => new CheckDefinitionView(c.Id, c.Name, c.Type, c.IntervalSeconds,
                 CheckParameters.Parse(c.ParametersJson), c.WarningThreshold, c.CriticalThreshold, c.FailuresBeforeAlert, c.AppliesTo, c.Enabled,
-                c.OperatingSystem)).ToList(),
+                c.OperatingSystem, c.SuccessesBeforeResolve)).ToList(),
             template.AppliesTo, new TemplateLevels(template.ForClients, template.ForSites, template.ForEndpoints));
     }
 
@@ -353,6 +355,7 @@ public sealed class MonitoringTemplateService
         check.WarningThreshold = input.WarningThreshold;
         check.CriticalThreshold = input.CriticalThreshold;
         check.FailuresBeforeAlert = input.FailuresBeforeAlert;
+        check.SuccessesBeforeResolve = input.SuccessesBeforeResolve ?? CheckCatalog.DefaultSuccessesBeforeResolve(input.Type);
         check.AppliesTo = input.AppliesTo;
         check.OperatingSystem = input.OperatingSystem;
         check.Enabled = input.Enabled;
@@ -554,6 +557,7 @@ public sealed class MonitoringTemplateService
                 WarningThreshold = check.WarningThreshold,
                 CriticalThreshold = check.CriticalThreshold,
                 FailuresBeforeAlert = check.FailuresBeforeAlert,
+                SuccessesBeforeResolve = check.SuccessesBeforeResolve,
                 AppliesTo = check.AppliesTo,
                 OperatingSystem = check.OperatingSystem,
                 Enabled = check.Enabled,

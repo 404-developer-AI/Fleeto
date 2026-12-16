@@ -165,12 +165,18 @@ public sealed class EndpointCheckTests
     public async Task A_reset_resolves_the_alert_neutralizes_the_state_and_ignores_older_results()
     {
         var (site, endpoint) = await ManagedEndpointAsync();
-        var disk = await _fixture.CreateCheckAsync(site, CheckType.DiskFree, 15, 5, failuresBeforeAlert: 2, parameters: """{"drive":"C:"}""");
+        // Three OK results before resolve (0.9.0): a reset still resolves at once and starts the count over.
+        var disk = await _fixture.CreateCheckAsync(site, CheckType.DiskFree, 15, 5, failuresBeforeAlert: 2, parameters: """{"drive":"C:"}""",
+            successesBeforeResolve: 3);
         var evaluation = _fixture.CheckEvaluation();
         await _fixture.InsertResultAsync(endpoint, disk, 3, target: "C:");
         await _fixture.InsertResultAsync(endpoint, disk, 3, target: "C:");
         await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
         Assert.Single(await AlertsAsync(endpoint.Id));
+        await _fixture.InsertResultAsync(endpoint, disk, 60, target: "C:");
+        await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
+        Assert.Equal(AlertState.Open, Assert.Single(await AlertsAsync(endpoint.Id)).State);
+        Assert.Equal(1, Assert.Single(await StatesAsync(endpoint.Id)).ConsecutiveOk);
 
         // A result ingested before the reset but evaluated after it.
         await _fixture.InsertResultAsync(endpoint, disk, 2, target: "C:");
@@ -186,6 +192,7 @@ public sealed class EndpointCheckTests
         Assert.Equal(CheckStatus.Unknown, state.Status);
         Assert.Null(state.Value);
         Assert.Equal(0, state.ConsecutiveNonOk);
+        Assert.Equal(0, state.ConsecutiveOk);
         Assert.True(state.RerunRequested);
 
         await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);

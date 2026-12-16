@@ -508,13 +508,17 @@ public sealed class CheckEvaluationService : WorkerLoop
             state.Detail = Truncate(result.Detail, 1000);
             state.Error = Truncate(result.Error, 1000);
             state.ConsecutiveNonOk = status == CheckStatus.Ok ? 0 : Math.Min(state.ConsecutiveNonOk + 1, 1_000_000);
+            state.ConsecutiveOk = status == CheckStatus.Ok ? Math.Min(state.ConsecutiveOk + 1, 1_000_000) : 0;
             state.LastResultAt = result.Time;
             state.UpdatedAt = now;
 
             openAlerts.TryGetValue(key, out var alert);
             if (status == CheckStatus.Ok)
             {
-                if (alert is not null)
+                // Successes before resolve (0.9.0): a value that hovers around the threshold keeps its alert open until it stays
+                // OK, instead of resolving and opening a new alert (and notification) again and again. "Reset and run" never
+                // waits for this: the reset itself resolves the alert (CheckRunRequestService).
+                if (alert is not null && state.ConsecutiveOk >= Math.Max(1, definition.SuccessesBeforeResolve))
                 {
                     alert.State = AlertState.Resolved;
                     alert.ResolvedAt = now;

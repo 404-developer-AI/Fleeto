@@ -106,6 +106,13 @@ public sealed record CheckTypeInfo(
 public static partial class CheckCatalog
 {
     /// <summary>
+    /// Successes before resolve of a new check (0.9.0): 3 for CPU, memory and disk space, whose values hover around a threshold and
+    /// are measured often; 1 for every other type, so a check that runs once a day does not keep its alert open for days.
+    /// </summary>
+    public static int DefaultSuccessesBeforeResolve(CheckType type) =>
+        type is CheckType.CpuUsage or CheckType.MemoryUsage or CheckType.DiskFree ? 3 : 1;
+
+    /// <summary>
     /// Parameter of a service check (0.6.0): a service that does not exist, which the agent reports as <see cref="ServiceMissingValue"/>,
     /// is OK instead of a problem.
     /// </summary>

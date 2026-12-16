@@ -11,6 +11,11 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- A check says how many OK results in a row it needs before its alert resolves ("OK results before the alert resolves", 1 to 100), so a
+  value that hovers around a threshold keeps one alert open instead of opening a new one, with a new notification, each time it crosses.
+  New checks of CPU usage, memory usage and disk space get 3, every other type 1, so a script that runs once a day does not keep its
+  alert open for days. Existing CPU, memory and disk space checks are set to 3 by the update; every other check keeps resolving at the
+  first OK result. Reset and run still resolves the alert at once.
 - Slack and Teams messages about an open alert have a second link, Acknowledge, that opens the alert in Fleeto with the acknowledge
   dialog; following the link changes nothing by itself. When somebody acknowledges an alert, the Slack and Teams channels that received
   it get "Acknowledged by" with the name, without the comment, so technicians who share a chat see who picked it up. When somebody else was

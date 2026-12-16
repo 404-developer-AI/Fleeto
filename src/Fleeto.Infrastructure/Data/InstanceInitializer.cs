@@ -193,6 +193,7 @@ public sealed class InstanceInitializer
             CriticalThreshold = critical,
             ParametersJson = parameters,
             FailuresBeforeAlert = failures,
+            SuccessesBeforeResolve = Fleeto.Core.Domain.CheckCatalog.DefaultSuccessesBeforeResolve(type),
             CreatedAt = now,
             UpdatedAt = now
         };

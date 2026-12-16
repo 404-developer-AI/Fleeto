@@ -60,7 +60,11 @@
             </div>
         }
 
-        <MudNumericField T="int" @bind-Value="_failures" Label="Failed results before an alert opens" Variant="Variant.Outlined" Min="1" Max="100" Class="mb-3" />
+        <div class="d-flex gap-2 mb-3">
+            <MudNumericField T="int" @bind-Value="_failures" Label="Failed results before an alert opens" Variant="Variant.Outlined" Min="1" Max="100" />
+            <MudNumericField T="int" @bind-Value="_successes" Label="OK results before the alert resolves" Variant="Variant.Outlined" Min="1" Max="100"
+                             HelperText="In a row, so a value around a threshold keeps one alert open. Reset and run resolves at the first OK result." />
+        </div>
         @if (!ForEndpoint)
         {
             <div class="d-flex gap-2 mb-3">
@@ -119,6 +123,7 @@
     private double? _critical = 95;
     private bool _flagWarningOnly;
     private int _failures = 1;
+    private int _successes = 1;
     private CheckAppliesTo _appliesTo = CheckAppliesTo.All;
     private CheckOperatingSystem _operatingSystem = CheckOperatingSystem.All;
     private bool _enabled = true;
@@ -164,6 +169,7 @@
         if (Existing is not { } c)
         {
             ApplyDefaults(_type);
+            _successes = CheckCatalog.DefaultSuccessesBeforeResolve(_type);
             return;
         }
 
@@ -179,6 +185,7 @@
         _critical = c.CriticalThreshold;
         _flagWarningOnly = c.WarningThreshold >= 1;
         _failures = c.FailuresBeforeAlert;
+        _successes = c.SuccessesBeforeResolve;
         _appliesTo = c.AppliesTo;
         _operatingSystem = c.OperatingSystem;
         _enabled = c.Enabled;
@@ -194,6 +201,7 @@
     {
         _type = type;
         ApplyDefaults(type);
+        _successes = CheckCatalog.DefaultSuccessesBeforeResolve(type);
     }
 
     /// <summary>Sensible defaults for a new check of this type: name, interval, thresholds and parameters.</summary>
@@ -314,7 +322,7 @@
             var warning = kind == ThresholdKind.Flag ? (_flagWarningOnly ? 1d : null) : kind == ThresholdKind.ExitCode ? null : _warning;
             var critical = kind is ThresholdKind.Flag or ThresholdKind.ExitCode ? null : _critical;
             var input = new CheckDefinitionInput(_name, _type, Info.RunsOnAgent ? IntervalSeconds : CheckCatalog.FleetoEvaluatedIntervalSeconds, new Dictionary<string, string>(_values), warning, critical, _failures,
-                _appliesTo, _enabled, ForEndpoint || !OffersOperatingSystem ? CheckOperatingSystem.All : _operatingSystem);
+                _appliesTo, _enabled, ForEndpoint || !OffersOperatingSystem ? CheckOperatingSystem.All : _operatingSystem, _successes);
             if (await OnSubmit(input))
             {
                 MudDialog.Close(DialogResult.Ok(true));

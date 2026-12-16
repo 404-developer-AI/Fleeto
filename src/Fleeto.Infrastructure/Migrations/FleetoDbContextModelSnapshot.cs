@@ -1239,6 +1239,10 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<int>("SuccessesBeforeResolve")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1);
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -1261,6 +1265,8 @@ namespace Fleeto.Infrastructure.Migrations
                             t.HasCheckConstraint("CK_CheckDefinitions_EndpointClient", "\"EndpointId\" IS NULL OR \"ClientId\" IS NOT NULL");
 
                             t.HasCheckConstraint("CK_CheckDefinitions_Owner", "num_nonnulls(\"MonitoringTemplateId\", \"EndpointId\") = 1");
+
+                            t.HasCheckConstraint("CK_CheckDefinitions_SuccessesBeforeResolve", "\"SuccessesBeforeResolve\" BETWEEN 1 AND 100");
                         });
                 });
 
@@ -1518,6 +1524,10 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.Property<int>("ConsecutiveNonOk")
                         .HasColumnType("integer");
+
+                    b.Property<int>("ConsecutiveOk")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
 
                     b.Property<string>("Detail")
                         .IsRequired()

@@ -69,6 +69,9 @@ public class CheckState
     public string Detail { get; set; } = string.Empty;
     public string Error { get; set; } = string.Empty;
     public int ConsecutiveNonOk { get; set; }
+
+    /// <summary>Consecutive OK results (0.9.0): an open alert resolves once it reaches the check's successes before resolve.</summary>
+    public int ConsecutiveOk { get; set; }
     public DateTime LastResultAt { get; set; }
     public DateTime UpdatedAt { get; set; }
 

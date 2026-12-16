@@ -60,6 +60,7 @@ public sealed record EffectiveCheck(
         WarningThreshold = WarningThreshold,
         CriticalThreshold = CriticalThreshold,
         FailuresBeforeAlert = FailuresBeforeAlert,
+        SuccessesBeforeResolve = Definition.SuccessesBeforeResolve,
         AppliesTo = Definition.AppliesTo,
         OperatingSystem = Definition.OperatingSystem,
         Enabled = Definition.Enabled

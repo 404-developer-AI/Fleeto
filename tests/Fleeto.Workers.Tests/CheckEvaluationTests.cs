@@ -138,6 +138,39 @@ public sealed class CheckEvaluationTests
     }
 
     [Fact]
+    public async Task A_value_around_the_threshold_keeps_one_alert_open_until_it_stays_ok()
+    {
+        var (site, endpoint) = await ManagedEndpointAsync();
+        var memory = await _fixture.CreateCheckAsync(site, CheckType.MemoryUsage, 90, 98, successesBeforeResolve: 3);
+        var evaluation = _fixture.CheckEvaluation();
+
+        await _fixture.InsertResultAsync(endpoint, memory, 90.1);
+        await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
+        var opened = Assert.Single(await AlertsAsync(endpoint.Id));
+
+        // Flapping: OK, above, OK, OK. The count of OK results starts over, so the one alert stays open and no new one opens.
+        foreach (var value in new[] { 89.8, 90.2, 89.9, 89.7 })
+        {
+            await _fixture.InsertResultAsync(endpoint, memory, value);
+            await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
+        }
+
+        var stillOpen = Assert.Single(await AlertsAsync(endpoint.Id));
+        Assert.Equal(opened.Id, stillOpen.Id);
+        Assert.Equal(AlertState.Open, stillOpen.State);
+        var state = Assert.Single(await StatesAsync(endpoint.Id));
+        Assert.Equal(CheckStatus.Ok, state.Status);
+        Assert.Equal(2, state.ConsecutiveOk);
+
+        // The third OK result in a row resolves it.
+        await _fixture.InsertResultAsync(endpoint, memory, 60);
+        await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
+        var resolved = Assert.Single(await AlertsAsync(endpoint.Id));
+        Assert.Equal(AlertState.Resolved, resolved.State);
+        Assert.Equal(CheckEvaluationService.ResolvedReasonOk, resolved.ResolvedReason);
+    }
+
+    [Fact]
     public async Task A_CPU_alert_names_the_processes_using_the_most_without_their_users()
     {
         var (site, endpoint) = await ManagedEndpointAsync();

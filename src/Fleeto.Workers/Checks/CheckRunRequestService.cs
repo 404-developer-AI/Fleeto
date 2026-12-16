@@ -161,6 +161,7 @@ public sealed class CheckRunRequestService : WorkerLoop
                             .SetProperty(x => x.Detail, string.Empty)
                             .SetProperty(x => x.Error, string.Empty)
                             .SetProperty(x => x.ConsecutiveNonOk, 0)
+                            .SetProperty(x => x.ConsecutiveOk, 0)
                             .SetProperty(x => x.ResetAt, now)
                             .SetProperty(x => x.UpdatedAt, now), cancellationToken);
 

@@ -163,6 +163,12 @@ public class CheckDefinition
     /// <summary>Consecutive non-OK results before an alert opens.</summary>
     public int FailuresBeforeAlert { get; set; } = 1;
 
+    /// <summary>
+    /// Consecutive OK results before its open alert resolves (0.9.0), so a value that hovers around a threshold does not open and
+    /// resolve an alert again and again. A reset of the check resolves at the first OK result whatever this says.
+    /// </summary>
+    public int SuccessesBeforeResolve { get; set; } = 1;
+
     public CheckAppliesTo AppliesTo { get; set; } = CheckAppliesTo.All;
 
     /// <summary>The operating system a template check runs on (0.6.0); an endpoint-only check is always <see cref="CheckOperatingSystem.All"/>.</summary>

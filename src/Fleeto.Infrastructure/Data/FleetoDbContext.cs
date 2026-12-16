@@ -572,7 +572,9 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             {
                 t.HasCheckConstraint("CK_CheckDefinitions_Owner", "num_nonnulls(\"MonitoringTemplateId\", \"EndpointId\") = 1");
                 t.HasCheckConstraint("CK_CheckDefinitions_EndpointClient", "\"EndpointId\" IS NULL OR \"ClientId\" IS NOT NULL");
+                t.HasCheckConstraint("CK_CheckDefinitions_SuccessesBeforeResolve", "\"SuccessesBeforeResolve\" BETWEEN 1 AND 100");
             });
+            entity.Property(c => c.SuccessesBeforeResolve).HasDefaultValue(1).ValueGeneratedNever();
             CheckDefinitionOwned(entity);
         });
 
@@ -834,6 +836,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(s => s.Status).HasConversion<string>().HasMaxLength(20);
             entity.Property(s => s.Detail).HasMaxLength(1000);
             entity.Property(s => s.Error).HasMaxLength(1000);
+            entity.Property(s => s.ConsecutiveOk).HasDefaultValue(0).ValueGeneratedNever();
             entity.Ignore(s => s.RerunRequested);
             entity.HasOne<CheckDefinition>().WithMany().HasForeignKey(s => s.CheckDefinitionId).OnDelete(DeleteBehavior.Cascade);
             EndpointChild(entity, s => new { s.EndpointId, s.ClientId });

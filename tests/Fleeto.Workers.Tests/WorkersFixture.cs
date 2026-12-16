@@ -136,7 +136,8 @@ public sealed class WorkersFixture : IAsyncLifetime
 
     /// <summary>A global monitoring template with one check, linked to <paramref name="site"/> when given.</summary>
     public async Task<CheckDefinition> CreateCheckAsync(Site? site, CheckType type, double? warning, double? critical,
-        int failuresBeforeAlert = 1, CheckAppliesTo appliesTo = CheckAppliesTo.All, string name = "Check", string parameters = "{}")
+        int failuresBeforeAlert = 1, CheckAppliesTo appliesTo = CheckAppliesTo.All, string name = "Check", string parameters = "{}",
+        int successesBeforeResolve = 1)
     {
         await using var db = Db.DbFactory.CreateSystem();
         var now = Now;
@@ -150,6 +151,7 @@ public sealed class WorkersFixture : IAsyncLifetime
             WarningThreshold = warning,
             CriticalThreshold = critical,
             FailuresBeforeAlert = failuresBeforeAlert,
+            SuccessesBeforeResolve = successesBeforeResolve,
             AppliesTo = appliesTo,
             ParametersJson = parameters,
             CreatedAt = now,
