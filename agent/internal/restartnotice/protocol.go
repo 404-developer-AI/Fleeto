@@ -27,7 +27,13 @@ const (
 	// HideMinAnswer is the shortest answer time with which the card can be hidden; it shows again HideUntilLeft before the end of the bar.
 	HideMinAnswer = 5 * time.Minute
 	HideUntilLeft = 5 * time.Minute
+	// FinalMinute is the notice of the operating system after the bar, which no card shows.
+	FinalMinute = time.Minute
 )
+
+// WarningReminders are the moments before the restart at which a hidden warning of a server shows again (decided 2026-12-16); the final
+// minute is the notice of the operating system.
+var WarningReminders = []time.Duration{15 * time.Minute, 10 * time.Minute, 5 * time.Minute}
 
 // State is what the card shows.
 type State struct {
@@ -42,6 +48,9 @@ type State struct {
 	Choices []int `json:"choices,omitempty"`
 	// RestartNow shows the button.
 	RestartNow bool `json:"restartNow"`
+	// Warning is the warning of a server (decided 2026-12-16): the card only tells when the server restarts, with an OK button that hides
+	// it until the next of WarningReminders; never postponing or Restart now.
+	Warning bool `json:"warning,omitempty"`
 }
 
 // Clean bounds a state the card read: the texts made effective, the answer time inside the limits of a job, and only durations of the
@@ -57,14 +66,56 @@ func (s State) Clean() State {
 		}
 	}
 	s.Choices = choices
+	if s.Warning {
+		s.Postponing, s.RestartNow = false, false
+	}
 	if !s.Postponing {
 		s.Choices, s.Left = nil, 0
 	}
 	return s
 }
 
-// Hideable reports whether the card can be hidden: not with an answer time of 5 minutes or less.
-func (s State) Hideable() bool { return time.Duration(s.Answer)*time.Second > HideMinAnswer }
+// Hideable reports whether the card can be hidden: a warning always, a notice not with an answer time of 5 minutes or less.
+func (s State) Hideable() bool {
+	return s.Warning || time.Duration(s.Answer)*time.Second > HideMinAnswer
+}
+
+// RestartAt is when the card says the endpoint restarts: the end of the bar, or for a warning the end of the final minute after it, the
+// moment the server really restarts.
+func (s State) RestartAt() time.Time {
+	if s.Warning {
+		return s.DueAt.Add(FinalMinute)
+	}
+	return s.DueAt
+}
+
+// Remaining is the time until RestartAt and the full length of the bar, for the bar and the countdown.
+func (s State) Remaining(now time.Time) (left, total time.Duration) {
+	total = time.Duration(s.Answer) * time.Second
+	if s.Warning {
+		total += FinalMinute
+	}
+	return max(s.RestartAt().Sub(now), 0), max(total, time.Second)
+}
+
+// NextReminder is the first moment of WarningReminders after after, before the restart; none when only the final minute is left.
+func (s State) NextReminder(after time.Time) (time.Time, bool) {
+	for _, before := range WarningReminders {
+		if at := s.RestartAt().Add(-before); at.After(after) {
+			return at, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// Countdown is the line under the bar.
+func (s State) Countdown(now time.Time) string {
+	left, _ := s.Remaining(now)
+	if s.Warning {
+		return WarningLine(left)
+	}
+	return CountdownLine(left)
+}
 
 // Answer is one answer of the card, about the bar that ends at DueAt.
 type Answer struct {

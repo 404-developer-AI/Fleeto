@@ -1,7 +1,12 @@
 @using Fleeto.Core.Domain
 @* The restart of an installation by Fleeto while its notice waits (0.9.0, PATCHING.md section 17): counting down, or postponed by the user at
-   the endpoint. Never the name of that user. *@
-@if (Postponed)
+   the endpoint. Never the name of that user. Without minutes left it is the warning of a server (section 17.8), which nobody answers. *@
+@if (LeftMinutes is null && !Postponed)
+{
+    <StatusChip Text="Restart announced" Kind="StatusKind.Active" />
+    <span class="muted">signed-in users are warned, restarts at <TimeText Value="DueAt" Absolute="true" /></span>
+}
+else if (Postponed)
 {
     <StatusChip Text="Restart postponed" Kind="StatusKind.Active" />
     <span class="muted">

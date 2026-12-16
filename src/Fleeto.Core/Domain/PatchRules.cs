@@ -65,14 +65,17 @@ public static class PatchRules
     /// <summary>
     /// One thing that happened to the restart notice of an installation by Fleeto (0.9.0, <c>PATCHING.md</c> §17), from the lines
     /// <c>fleeto-patch: restart postponed &lt;minutes&gt; &lt;due&gt; &lt;minutes left&gt;</c>, <c>restart now</c>, <c>restart no-answer</c> and
-    /// <c>restart no-card &lt;reason&gt;</c>. Never the name of the user who answered.
+    /// <c>restart no-card &lt;reason&gt; [warning]</c>, and of the warning of a server (§17.8) <c>restart warning &lt;restart&gt;</c>. Never the
+    /// name of the user who answered.
     /// </summary>
-    public sealed record RestartEvent(string Kind, int? Minutes = null, DateTime? DueAt = null, int? LeftMinutes = null, string? Reason = null);
+    /// <param name="Warning">The event belongs to the warning of a server, which nobody answers.</param>
+    public sealed record RestartEvent(string Kind, int? Minutes = null, DateTime? DueAt = null, int? LeftMinutes = null, string? Reason = null,
+        bool Warning = false);
 
     /// <summary>What an installation job reported: its update lines in order, and its restart.</summary>
     /// <param name="Restart">The restart state, null when not reported.</param>
-    /// <param name="RestartDueAt">While the notice waits (<c>waiting</c> or <c>postponed</c> was the last restart line): when it restarts without an answer.</param>
-    /// <param name="RestartLeftMinutes">With <paramref name="RestartDueAt"/>: the minutes the user can still postpone.</param>
+    /// <param name="RestartDueAt">While the notice waits (<c>waiting</c>, <c>postponed</c> or <c>warning</c> was the last restart line): when it restarts without an answer.</param>
+    /// <param name="RestartLeftMinutes">With <paramref name="RestartDueAt"/>: the minutes the user can still postpone; null for the warning of a server, which nobody answers.</param>
     /// <param name="Postponed">The last restart line is <c>postponed</c>: the user postponed the restart and the job waits for it.</param>
     public sealed record InstallReport(IReadOnlyList<InstallLine> Updates, PatchTargetRestart? Restart, DateTime? RestartDueAt, int? RestartLeftMinutes,
         IReadOnlyList<RestartEvent> RestartEvents, bool Postponed = false);
@@ -100,6 +103,7 @@ public static class PatchRules
         DateTime? dueAt = null;
         int? left = null;
         var postponed = false;
+        var warned = false;
         foreach (var raw in (stdout ?? string.Empty).Split('\n'))
         {
             var line = raw.TrimEnd('\r');
@@ -128,6 +132,11 @@ public static class PatchRules
                     case "waiting" when words.Length >= 4 && Due(words[2]) is { } waitingDue && Minutes(words[3]) is { } waitingLeft:
                         (restart, dueAt, left) = (PatchTargetRestart.Restarted, waitingDue, waitingLeft);
                         break;
+                    case "warning" when words.Length >= 3 && Due(words[2]) is { } restartAt:
+                        (restart, dueAt, left) = (PatchTargetRestart.Restarted, restartAt, null);
+                        warned = true;
+                        AddEvent(events, new RestartEvent("warning", DueAt: restartAt, Warning: true));
+                        break;
                     case "postponed" when words.Length >= 5 && Minutes(words[2]) is { } minutes && Due(words[3]) is { } postponedDue &&
                                           Minutes(words[4]) is { } postponedLeft:
                         (restart, dueAt, left) = (PatchTargetRestart.Restarted, postponedDue, postponedLeft);
@@ -139,11 +148,12 @@ public static class PatchRules
                         break;
                     case "no-answer":
                         (restart, dueAt, left) = (PatchTargetRestart.Restarted, null, null);
-                        AddEvent(events, new RestartEvent("no-answer"));
+                        AddEvent(events, new RestartEvent("no-answer", Warning: warned));
                         break;
                     case "no-card":
                         (restart, dueAt, left) = (PatchTargetRestart.Restarted, null, null);
-                        AddEvent(events, new RestartEvent("no-card", Reason: words.Length >= 3 ? Cut(words[2], 40) : null));
+                        AddEvent(events, new RestartEvent("no-card", Reason: words.Length >= 3 ? Cut(words[2], 40) : null,
+                            Warning: words.Length >= 4 && words[3] == "warning"));
                         break;
                     default:
                         known = false;
@@ -195,8 +205,12 @@ public static class PatchRules
             $"{e.DueAt?.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC. " +
             (e.LeftMinutes is > 0 ? $"{DescribeMinutes(e.LeftMinutes.Value)} left to postpone." : "It can no longer be postponed.")),
         "now" => ("Restarting", "The user chose Restart now."),
+        "warning" => ("Info",
+            $"The signed-in users see the warning of Fleeto; the server restarts at " +
+            $"{e.DueAt?.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC."),
+        "no-answer" when e.Warning => ("Restarting", "Restarted when the warning of Fleeto ended."),
         "no-answer" => ("Restarting", "Restarted when the countdown of the restart notice ended without an answer."),
-        "no-card" => ("Info", "Postponing was not possible: " + (e.Reason switch
+        "no-card" => ("Info", (e.Warning ? "The warning of Fleeto was not shown: " : "Postponing was not possible: ") + (e.Reason switch
         {
             "nobody-signed-in" => "nobody is signed in on this endpoint.",
             "no-display" => "nobody can see a window on this endpoint.",

@@ -141,4 +141,67 @@ public sealed class RestartPostponeRuleTests
 
         Assert.Equal(["1 minute", "45 minutes", "1 hour", "2 hours", "1 h 30 min"], new[] { 1, 45, 60, 120, 90 }.Select(PatchRules.DescribeMinutes));
     }
+
+    [Fact]
+    public void A_server_is_warned_for_the_time_of_its_policy_or_restarts_after_the_final_minute()
+    {
+        // PATCHING.md section 17.8 (decided 2026-12-16): never postponing on a server, also when the policy allows it for workstations.
+        var round = PatchRounds.RoundNotice(Policy(p => (p.ServerWarningMinutes, p.RebootTitle, p.RebootMessageText) = (30, "Herstart", "Server gaat herstarten")),
+            EndpointClass.Server);
+        Assert.Equal(new PatchRounds.RestartNotice(29 * 60, 0, "Server gaat herstarten", "Herstart", string.Empty, string.Empty, Warning: true), round);
+        Assert.Equal(30, round.RestartMinutes);
+
+        var off = PatchRounds.RoundNotice(Policy(p => p.RebootMessage = false), EndpointClass.Server);
+        Assert.Equal((60, 0, false), (off.NoticeSeconds, off.PostponeSeconds, off.Warning));
+
+        // A deployment by hand: the switch of the deployment decides, the time comes from a Fleeto policy, 15 minutes without one.
+        var byHand = PatchRounds.DeploymentNotice(Policy(p => (p.ServerWarningMinutes, p.RebootMessage) = (45, false)), allowPostpone: true,
+            EndpointClass.Server, warnServerUsers: true);
+        Assert.Equal((44 * 60, 0, true, PatchRules.RebootMessage), (byHand.NoticeSeconds, byHand.PostponeSeconds, byHand.Warning, byHand.Message));
+        Assert.Equal(15, PatchRounds.DeploymentNotice(null, allowPostpone: true, EndpointClass.Server).RestartMinutes);
+        Assert.Equal(15, PatchRounds.DeploymentNotice(Policy(p => (p.Engine, p.ServerWarningMinutes) = (PatchEngine.Action1, 60)), allowPostpone: true,
+            EndpointClass.Server).RestartMinutes);
+        var quiet = PatchRounds.DeploymentNotice(Policy(), allowPostpone: true, EndpointClass.Server, warnServerUsers: false);
+        Assert.Equal((60, 0, false), (quiet.NoticeSeconds, quiet.PostponeSeconds, quiet.Warning));
+
+        // A workstation is not touched by the switch of servers.
+        Assert.Equal((15 * 60, 120 * 60, false), PatchRounds.DeploymentNotice(Policy(), allowPostpone: true, EndpointClass.Workstation,
+            warnServerUsers: false) is var w ? (w.NoticeSeconds, w.PostponeSeconds, w.Warning) : default);
+
+        Assert.Null(PatchPolicyRules.Validate(Policy(p => p.ServerWarningMinutes = 240)));
+        Assert.Contains("warning of a server", PatchPolicyRules.Validate(Policy(p => p.ServerWarningMinutes = 4)));
+        Assert.Contains("warning of a server", PatchPolicyRules.Validate(Policy(p => p.ServerWarningMinutes = 241)));
+
+        Assert.Contains("15 minutes before the restart, with an OK button that hides it; it shows again 10 and 5 minutes before the restart.",
+            PatchRounds.DescribeServerWarning(15));
+        Assert.Contains("it shows again 15, 10 and 5 minutes", PatchRounds.DescribeServerWarning(60));
+        Assert.Contains("5 minutes before the restart, with an OK button that hides it. In the final minute", PatchRounds.DescribeServerWarning(5));
+    }
+
+    [Fact]
+    public void The_warning_of_a_server_is_read_with_the_moment_of_the_restart_and_no_minutes_to_postpone()
+    {
+        var report = PatchRules.ReadInstallOutput("""
+            fleeto-patch: restart restarting
+            fleeto-patch: restart warning 2026-12-16T21:53:15Z
+            """);
+        Assert.Equal(PatchTargetRestart.Restarted, report.Restart);
+        Assert.Equal(new DateTime(2026, 12, 16, 21, 53, 15, DateTimeKind.Utc), report.RestartDueAt);
+        Assert.Null(report.RestartLeftMinutes);
+        Assert.False(report.Postponed);
+        var warned = Assert.Single(report.RestartEvents);
+        Assert.Equal(("Info", "The signed-in users see the warning of Fleeto; the server restarts at 2026-12-16 21:53 UTC."),
+            PatchRules.DescribeRestartEvent(warned));
+
+        var ended = PatchRules.ReadInstallOutput("fleeto-patch: restart warning 2026-12-16T21:53:15Z\nfleeto-patch: restart no-answer\n");
+        Assert.Null(ended.RestartDueAt);
+        Assert.Equal(("Restarting", "Restarted when the warning of Fleeto ended."), PatchRules.DescribeRestartEvent(ended.RestartEvents[^1]));
+
+        var nobody = PatchRules.ReadInstallOutput("fleeto-patch: restart no-card nobody-signed-in warning\n");
+        Assert.Equal("The warning of Fleeto was not shown: nobody is signed in on this endpoint.",
+            PatchRules.DescribeRestartEvent(Assert.Single(nobody.RestartEvents)).Details);
+        Assert.StartsWith("Postponing was not possible",
+            PatchRules.DescribeRestartEvent(Assert.Single(PatchRules.ReadInstallOutput("fleeto-patch: restart no-card nobody-signed-in\n").RestartEvents)).Details);
+        Assert.Null(PatchRules.ReadInstallOutput("fleeto-patch: restart warning soon\n").RestartDueAt);
+    }
 }

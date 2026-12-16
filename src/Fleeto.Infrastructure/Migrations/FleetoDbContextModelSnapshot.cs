@@ -5104,6 +5104,11 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<bool>("WarnServerUsers")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.HasKey("Id");
 
                     b.HasAlternateKey("Id", "ClientId");
@@ -5444,6 +5449,11 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<int>("ServerWarningMinutes")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(15);
+
                     b.PrimitiveCollection<List<string>>("Severities")
                         .IsRequired()
                         .HasColumnType("text[]");
@@ -5503,6 +5513,8 @@ namespace Fleeto.Infrastructure.Migrations
                             t.HasCheckConstraint("CK_PatchPolicies_RebootTimeoutMinutes", "\"RebootTimeoutMinutes\" BETWEEN 1 AND 1440");
 
                             t.HasCheckConstraint("CK_PatchPolicies_RetryHours", "\"RetryHours\" BETWEEN 1 AND 168");
+
+                            t.HasCheckConstraint("CK_PatchPolicies_ServerWarningMinutes", "\"ServerWarningMinutes\" BETWEEN 5 AND 240");
 
                             t.HasCheckConstraint("CK_PatchPolicies_StartMinute", "\"StartMinute\" BETWEEN 0 AND 1439");
 

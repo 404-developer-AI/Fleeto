@@ -2660,7 +2660,8 @@
             { d => d.OnSubmit, async (DeployUpdatesDialog.DeployChoice choice) =>
                 {
                     var started = await RunForValueAsync(caller => PatchSvc.StartDeploymentAsync(caller, [endpoint.Id], updateIds, choice.AutoReboot,
-                        securityOnly: choice.SecurityOnly, allowRestartPostpone: choice.AllowRestartPostpone), null);
+                        securityOnly: choice.SecurityOnly, allowRestartPostpone: choice.AllowRestartPostpone,
+                        warnServerUsers: choice.WarnServerUsers), null);
                     if (started?.Value is not { } run)
                     {
                         return false;

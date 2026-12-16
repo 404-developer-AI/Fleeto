@@ -300,10 +300,12 @@ public sealed class PatchScanServiceTests
             RebootMaxPostponeMinutes: 90, RebootTitle: " Herstart nodig ", RebootPostponeLabel: "Later", RebootNowLabel: "Nu");
 
         Assert.False((await policies.CreateAsync(WebFixture.Admin(), client.Id, input with { RebootMaxPostponeMinutes = 1430 })).Success);
-        var created = await policies.CreateAsync(WebFixture.Admin(), client.Id, input);
+        Assert.False((await policies.CreateAsync(WebFixture.Admin(), client.Id, input with { ServerWarningMinutes = 300 })).Success);
+        var created = await policies.CreateAsync(WebFixture.Admin(), client.Id, input with { ServerWarningMinutes = 30 });
         Assert.True(created.Success, created.Problem);
         var saved = await policies.GetAsync(WebFixture.Admin(), created.Value);
         Assert.Equal((90, "Herstart nodig", "Later", "Nu"), (saved!.RebootMaxPostponeMinutes, saved.RebootTitle, saved.RebootPostponeLabel, saved.RebootNowLabel));
+        Assert.Equal(30, saved.ServerWarningMinutes);
 
         // Switching the policy to Action1 drops what only Fleeto has, so it stays valid.
         Assert.True((await policies.UpdateAsync(WebFixture.Admin(), created.Value, input with { Engine = PatchEngine.Action1 })).Success);
@@ -311,11 +313,13 @@ public sealed class PatchScanServiceTests
         Assert.Equal((0, (string?)null), (action1!.RebootMaxPostponeMinutes, action1.RebootTitle));
 
         await StateAsync(endpoint, Now, "curl");
-        var started = await Patches.StartDeploymentAsync(WebFixture.Technician(), [endpoint.Id], autoReboot: true, allowRestartPostpone: false);
+        var started = await Patches.StartDeploymentAsync(WebFixture.Technician(), [endpoint.Id], autoReboot: true, allowRestartPostpone: false,
+            warnServerUsers: false);
         Assert.True(started.Success, started.Problem);
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         var deployment = await db.PatchDeployments.AsNoTracking().SingleAsync(d => d.Id == started.Value!.Deployments[0].Id);
         Assert.False(deployment.AllowRestartPostpone);
+        Assert.False(deployment.WarnServerUsers);
         Assert.True(deployment.FollowUntil > Now + PatchRules.InstallValidity + PatchRules.RestartWaitAllowance);
     }
 

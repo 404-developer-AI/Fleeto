@@ -279,3 +279,48 @@ func TestTheLayout(t *testing.T) {
 		t.Fatalf("200 %% scaling: %d x %d", double.W, double.H)
 	}
 }
+
+func TestTheWarningOfAServerHidesWithOKAndComesBackAtTheReminders(t *testing.T) {
+	// The bar ends at t0+29 min, so the server restarts at t0+30 min, after the final minute.
+	s := State{Texts: Texts{}.Effective(), DueAt: t0.Add(29 * time.Minute), Answer: 29 * 60, Warning: true, RestartNow: true, Postponing: true,
+		Left: 30, Choices: []int{1, 5}}.Clean()
+	if s.RestartNow || s.Postponing || len(s.Choices) != 0 || !s.Hideable() {
+		t.Fatalf("a warning offers OK only: %+v", s)
+	}
+	if left, total := s.Remaining(t0); left != 30*time.Minute || total != 30*time.Minute {
+		t.Fatalf("the bar runs until the real restart: %v %v", left, total)
+	}
+	if got := s.Countdown(t0.Add(15*time.Minute + 28*time.Second)); got != "Restarts in 14:32" {
+		t.Fatalf("nobody answers a warning: %q", got)
+	}
+
+	now := t0
+	m := NewModel(s)
+	m.Now = func() time.Time { return now }
+	if m.Focus != PartOK || m.Key(KeyEnter) != ActionHide || !m.Hidden {
+		t.Fatal("Enter on the warning is OK, which hides it")
+	}
+	if m.KeepOnTop(now) || m.Tick(t0.Add(14*time.Minute)) != ActionNone {
+		t.Fatal("hidden until the first reminder")
+	}
+	for _, at := range []time.Duration{15, 20, 25} {
+		now = t0.Add(at * time.Minute)
+		if m.Tick(now) != ActionShow || m.Hidden {
+			t.Fatalf("the warning shows again %v before the restart", 30*time.Minute-at*time.Minute)
+		}
+		if m.KeepOnTop(now) {
+			t.Fatal("a warning never forces itself on top")
+		}
+		if m.Click(PartOK) != ActionHide {
+			t.Fatal("OK hides it, also in the last minutes")
+		}
+	}
+	if m.Tick(t0.Add(29*time.Minute)) != ActionNone {
+		t.Fatal("after the last reminder only the final minute of the operating system follows")
+	}
+
+	l := LayoutCard(NewModel(s), Measures{Scale: func(v int) int { return v }, OKWidth: 20})
+	if l.OK.Empty() || !l.Postpone.Empty() || !l.RestartNow.Empty() || l.Hit(l.OK.Left+1, l.OK.Top+1) != PartOK {
+		t.Fatalf("the card of a warning has OK only: %+v", l)
+	}
+}

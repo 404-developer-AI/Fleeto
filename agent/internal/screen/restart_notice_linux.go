@@ -115,7 +115,8 @@ func showNoticeX11(ctx context.Context, conn *xgb.Conn, first restartnotice.Stat
 		chars := max(restartnotice.InnerWidth(scale)/ui.charW, 20)
 		lines := len(wrapText(model.State.Texts.Message, chars))
 		return restartnotice.LayoutCard(model, restartnotice.Measures{Scale: scale, MessageHeight: lines * (ui.lineHeight() + 4),
-			ChoiceWidth: choiceW, PostponeWidth: ui.width(model.State.Texts.Postpone), NowWidth: ui.width(model.State.Texts.Now)})
+			ChoiceWidth: choiceW, PostponeWidth: ui.width(model.State.Texts.Postpone), NowWidth: ui.width(model.State.Texts.Now),
+			OKWidth: ui.width(restartnotice.OK)})
 	}
 	l := measure()
 	area := primaryMonitorOf(conn, screen)
@@ -177,14 +178,14 @@ func showNoticeX11(ctx context.Context, conn *xgb.Conn, first restartnotice.Stat
 		for i, line := range wrapText(model.State.Texts.Message, chars) {
 			ui.text(d, bodyGC, l.Message.Left, l.Message.Top+ui.ascent+i*(ui.lineHeight()+4), line)
 		}
-		remaining := max(time.Until(model.State.DueAt), 0)
-		total := max(time.Duration(model.State.Answer)*time.Second, time.Second)
+		now := time.Now()
+		remaining, total := model.State.Remaining(now)
 		bar := rectOf(l.Bar)
 		xproto.PolyFillRectangle(conn, d, track, []xproto.Rectangle{bar})
 		if filled := int(float64(bar.Width) * min(float64(remaining)/float64(total), 1)); filled > 0 {
 			xproto.PolyFillRectangle(conn, d, fill, []xproto.Rectangle{{X: bar.X, Y: bar.Y, Width: uint16(filled), Height: bar.Height}})
 		}
-		ui.text(d, mutedGC, l.Countdown.Left, baseline(l.Countdown), restartnotice.CountdownLine(remaining))
+		ui.text(d, mutedGC, l.Countdown.Left, baseline(l.Countdown), model.State.Countdown(now))
 		ring := func(r restartnotice.Rect) {
 			frame(fill, restartnotice.Rect{Left: r.Left - 2, Top: r.Top - 2, Right: r.Right + 2, Bottom: r.Bottom + 2})
 		}
@@ -227,6 +228,13 @@ func showNoticeX11(ctx context.Context, conn *xgb.Conn, first restartnotice.Stat
 				ring(l.RestartNow)
 			}
 			centered(nowText, l.RestartNow, model.State.Texts.Now)
+		}
+		if !l.OK.Empty() {
+			xproto.PolyFillRectangle(conn, d, fill, []xproto.Rectangle{rectOf(l.OK)})
+			if model.Focus == restartnotice.PartOK {
+				ring(l.OK)
+			}
+			ui.boldText(d, onTeal, l.OK.Left+(l.OK.Right-l.OK.Left-ui.width(restartnotice.OK))/2, baseline(l.OK), restartnotice.OK)
 		}
 		if !l.Left.Empty() {
 			ui.text(d, mutedGC, l.Left.Left, baseline(l.Left), restartnotice.LeftLine(model.State.Left))
@@ -309,7 +317,7 @@ func showNoticeX11(ctx context.Context, conn *xgb.Conn, first restartnotice.Stat
 			relayout()
 		case <-tick.C:
 			apply(model.Tick(time.Now()))
-			if !model.Hidden && time.Until(model.State.DueAt) <= restartnotice.HideUntilLeft {
+			if model.KeepOnTop(time.Now()) {
 				ui.raise(win)
 			}
 			draw()

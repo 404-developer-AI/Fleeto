@@ -933,6 +933,12 @@ message PatchInstallJob {
   // True only for the installation of one chosen feature update (a new version of Windows) on a workstation (PATCHING.md section 18.4).
   // Without it the agent refuses to install a feature update, and a Windows Server edition refuses it always.
   bool feature_update = 14;
+  // The warning of a server (0.9.0, PATCHING.md section 17.8, decided 2026-12-16): the card of Fleeto only tells the signed-in users when
+  // the server restarts, with an OK button that hides it; no postponing and no Restart now. It shows again 15, 10 and 5 minutes before
+  // the restart, and the final minute is the notice of the operating system. Set only with restart_server, restart_notice_seconds the time
+  // until the final minute and restart_postpone_limit_seconds 0. An agent older than 0.9.0-alpha.25 ignores it and shows its notice
+  // without postponing.
+  bool restart_warning = 15;
 }
 
 enum PatchInstallScope {

@@ -558,6 +558,10 @@ func (m *Manager) restartWithNotice(id string, job *agentv1.PatchInstallJob, boo
 	n := newNoticeRecord(job, now)
 	line := "The updates need a restart. Signed-in users see the restart notice of Fleeto; without an answer the endpoint restarts after " +
 		restartnotice.Duration(int(n.Plan.Answer/time.Minute))
+	if n.Warning {
+		line = fmt.Sprintf("The updates need a restart. Signed-in users see the warning of Fleeto; the server restarts after %s, at %s",
+			restartnotice.Duration(int((n.Plan.Answer+restartnotice.FinalMinute)/time.Minute)), utc(n.restartAt()))
+	}
 	if n.Postponing {
 		line += fmt.Sprintf(", and they can postpone it by %s at most, until %s",
 			restartnotice.Duration(int((n.Plan.LatestAt.Sub(now)-n.Plan.Answer)/time.Minute)), utc(n.Plan.LatestAt))

@@ -814,7 +814,7 @@ the same day (§17.7); it is built in a new alpha of 0.9.0, before the release.
 - No new input reaches a command: the restart command and its message in the final minute are fixed, the policy texts are drawn as plain
   text and cut, and the card answers with one of two words and a number from the list.
 - Servers keep their rule (the notice when the policy asks for it, and the policy decides whether it can be postponed); workstations keep
-  "the notice is never skipped" (§5).
+  "the notice is never skipped" (§5). *Changed 2026-12-16*: a server gets a warning without postponing, or the final minute alone (§17.8).
 
 ### 17.6 Tests and build
 
@@ -845,6 +845,42 @@ Taken with the developer on 2026-11-30, on the proposal of the same day:
 8. The latest restart is fixed (answer time plus postpone limit after the updates), so the time a card stands open counts against what is
    left (§17.3).
 9. *Changed 2026-12-02*, after the test VPS: Restart now restarts at once instead of after the final minute (§17.1).
+10. *Changed 2026-12-16*: servers no longer get this notice, but the warning of §17.8.
+
+### 17.8 The warning of a server (decided 2026-12-16)
+
+Asked by the developer on 2026-12-16, after a deployment by hand on a Windows Server with several signed-in users: the Patches tab said
+*Waiting for an answer* for two hours, while the card offered nothing to answer (no postponing, and no Restart now with more than one user).
+On a server the users are not the ones who decide when it restarts; the technician or the policy does. So a server gets one of two things,
+and workstations keep §17.1 unchanged:
+
+- **Warn signed-in users before the restart** (the switch `RebootMessage` of the policy, and a switch of the same name on a deployment by
+  hand, `PatchDeployments.WarnServerUsers`, default on): the card of Fleeto shows the title and message of the policy, a bar and "Restarts
+  in 14:32", and one button, **OK**, which hides it so the user can go on working. It shows again 15, 10 and 5 minutes before the restart
+  (those that fall inside the warning), never on top of other windows; the final minute is the notice of the operating system, as on a
+  workstation. The warning lasts `PatchPolicies.ServerWarningMinutes` (5 to 240, default 15, policies before it 15) from the installation
+  to the restart; a deployment by hand takes it from the endpoint's patch policy of engine Fleeto, or 15 minutes without one. Nobody can
+  postpone the restart of a server or restart it now.
+- **Off**: the server restarts after the final minute of the operating system alone, whether somebody is signed in or not (rounds did this
+  before; a deployment by hand used the answer time of the policy).
+
+How it is carried:
+
+- The signer sets `restart_warning` on the signed job (`agent.proto`, field 15) only for a server, with `restart_notice_seconds` the warning
+  minus the final minute and no postpone limit (`PatchRounds.ServerNotice`). An agent before 0.9.0-alpha.25 ignores the field and shows its
+  notice without postponing for that time; an agent that gets the field for a workstation ignores it.
+- The agent shows the card on every session as in §17.3 (also on sessions that sign in later), ignores any answer, and writes
+  `fleeto-patch: restart warning <restart>` with the moment of the restart, once. Without a session that can show it: `no-card <reason>
+  warning` and the notice of the operating system, as in §17.3.
+- The workers store the moment as `RestartDueAt` with no minutes left; the Patches tab shows *Restart announced, signed-in users are warned,
+  restarts at 22:53* instead of *Waiting for an answer*. The history says "The signed-in users see the warning of Fleeto; the server
+  restarts at …" and "Restarted when the warning of Fleeto ended."
+- The patch policy dialog shows the part for workstations (answer time, postponing, button labels) and the part for servers (the switch and
+  the warning time) according to whom the policy is for; the message and title count for both. The deploy dialog shows the switch for
+  servers on a server, and both switches for a selection.
+- Tests: the card model and layout of a warning (OK only, the reminders, never kept on top), the agent ignoring answers and restarting after
+  the final minute, the rules of `PatchRounds` for rounds and deployments, the signer, the parsing of the line and the policy validation.
+- Public API: `serverWarningMinutes` on the patch policy and `warnServerUsers` on starting a deployment, both on `API-WAITLIST.md`.
 
 ## 18. Searching again, and Windows versions (decided and built 2026-12-14)
 

@@ -5812,8 +5812,14 @@ type PatchInstallJob struct {
 	// True only for the installation of one chosen feature update (a new version of Windows) on a workstation (PATCHING.md section 18.4).
 	// Without it the agent refuses to install a feature update, and a Windows Server edition refuses it always.
 	FeatureUpdate bool `protobuf:"varint,14,opt,name=feature_update,json=featureUpdate,proto3" json:"feature_update,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// The warning of a server (0.9.0, PATCHING.md section 17.8, decided 2026-12-16): the card of Fleeto only tells the signed-in users when
+	// the server restarts, with an OK button that hides it; no postponing and no Restart now. It shows again 15, 10 and 5 minutes before
+	// the restart, and the final minute is the notice of the operating system. Set only with restart_server, restart_notice_seconds the time
+	// until the final minute and restart_postpone_limit_seconds 0. An agent older than 0.9.0-alpha.25 ignores it and shows its notice
+	// without postponing.
+	RestartWarning bool `protobuf:"varint,15,opt,name=restart_warning,json=restartWarning,proto3" json:"restart_warning,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *PatchInstallJob) Reset() {
@@ -5940,6 +5946,13 @@ func (x *PatchInstallJob) GetRepeatFilter() *PatchInstallFilter {
 func (x *PatchInstallJob) GetFeatureUpdate() bool {
 	if x != nil {
 		return x.FeatureUpdate
+	}
+	return false
+}
+
+func (x *PatchInstallJob) GetRestartWarning() bool {
+	if x != nil {
+		return x.RestartWarning
 	}
 	return false
 }
@@ -8058,7 +8071,7 @@ const file_agent_proto_rawDesc = "" +
 	"\n" +
 	"RecoverJob\"\f\n" +
 	"\n" +
-	"RestartJob\"\xe2\x05\n" +
+	"RestartJob\"\x8b\x06\n" +
 	"\x0fPatchInstallJob\x128\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\".fleeto.agent.v1.PatchInstallScopeR\x05scope\x12=\n" +
 	"\aupdates\x18\x02 \x03(\v2#.fleeto.agent.v1.PatchInstallUpdateR\aupdates\x12;\n" +
@@ -8075,7 +8088,8 @@ const file_agent_proto_rawDesc = "" +
 	"\n" +
 	"max_passes\x18\f \x01(\rR\tmaxPasses\x12H\n" +
 	"\rrepeat_filter\x18\r \x01(\v2#.fleeto.agent.v1.PatchInstallFilterR\frepeatFilter\x12%\n" +
-	"\x0efeature_update\x18\x0e \x01(\bR\rfeatureUpdate\"T\n" +
+	"\x0efeature_update\x18\x0e \x01(\bR\rfeatureUpdate\x12'\n" +
+	"\x0frestart_warning\x18\x0f \x01(\bR\x0erestartWarning\"T\n" +
 	"\x12PatchInstallUpdate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x18\n" +

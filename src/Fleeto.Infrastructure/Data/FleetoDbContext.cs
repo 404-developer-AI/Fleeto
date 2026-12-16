@@ -689,8 +689,12 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(p => p.RebootTitle).HasMaxLength(PatchPolicyRules.MaxRebootTitleLength);
             entity.Property(p => p.RebootPostponeLabel).HasMaxLength(PatchPolicyRules.MaxRebootLabelLength);
             entity.Property(p => p.RebootNowLabel).HasMaxLength(PatchPolicyRules.MaxRebootLabelLength);
+            // The warning of a server (0.9.0, PATCHING.md section 17.8): a policy made before it, or inserted by an older web, warns 15 minutes.
+            entity.Property(p => p.ServerWarningMinutes).HasDefaultValue(PatchPolicyRules.DefaultServerWarningMinutes).HasSentinel(-1);
             entity.ToTable(table =>
             {
+                table.HasCheckConstraint("CK_PatchPolicies_ServerWarningMinutes",
+                    $"\"ServerWarningMinutes\" BETWEEN {PatchPolicyRules.MinServerWarningMinutes} AND {PatchPolicyRules.MaxServerWarningMinutes}");
                 table.HasCheckConstraint("CK_PatchPolicies_InstallTimeoutMinutes",
                     $"\"InstallTimeoutMinutes\" BETWEEN {PatchPolicyRules.MinInstallTimeoutMinutes} AND {PatchPolicyRules.MaxInstallTimeoutMinutes}");
                 table.HasCheckConstraint("CK_PatchPolicies_RandomDelayMinutes",
@@ -1649,6 +1653,8 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(d => d.SecurityOnly).HasDefaultValue(false);
             // 0.9.0 section 17: a deployment an older web writes lets the user postpone, as a new one does by default.
             entity.Property(d => d.AllowRestartPostpone).HasDefaultValue(true).HasSentinel(true);
+            // 0.9.0 section 17.8: a deployment an older web writes warns the users of its servers, as a new one does by default.
+            entity.Property(d => d.WarnServerUsers).HasDefaultValue(true).HasSentinel(true);
             entity.Property(d => d.FeatureUpdate).HasDefaultValue(false);
             entity.ToTable(table =>
             {

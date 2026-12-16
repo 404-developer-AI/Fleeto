@@ -57,6 +57,14 @@ func CountdownLine(remaining time.Duration) string {
 	return fmt.Sprintf("Restarts in %d:%02d without an answer", seconds/60, seconds%60)
 }
 
+// WarningLine is the line under the bar of the warning of a server: "Restarts in 14:32"; nobody answers it.
+func WarningLine(remaining time.Duration) string {
+	return strings.TrimSuffix(CountdownLine(remaining), " without an answer")
+}
+
+// OK is the label of the button that hides the warning of a server.
+const OK = "OK"
+
 // LeftLine is the line with what is left of the postpone limit.
 func LeftLine(left int) string {
 	if left < 1 {

@@ -129,6 +129,12 @@ public class PatchPolicy
     /// </summary>
     public int RebootMaxPostponeMinutes { get; set; }
 
+    /// <summary>
+    /// Engine Fleeto, a server with <see cref="RebootMessage"/> on (0.9.0, <c>PATCHING.md</c> §17.8, decided 2026-12-16): minutes before
+    /// the restart that the signed-in users see the warning of Fleeto, with OK only. Policies made before it have 15.
+    /// </summary>
+    public int ServerWarningMinutes { get; set; } = Domain.PatchPolicyRules.DefaultServerWarningMinutes;
+
     /// <summary>Engine Fleeto (0.9.0): the title of the restart notice; null for the English default.</summary>
     public string? RebootTitle { get; set; }
 

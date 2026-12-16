@@ -70,14 +70,15 @@ public sealed record PatchPolicyInput(
     string? RebootPostponeLabel = null,
     string? RebootNowLabel = null,
     string? FeatureUpdateMaxVersion = null,
-    int FeatureUpdateDelayDays = FeatureUpdateRules.DefaultDelayDays)
+    int FeatureUpdateDelayDays = FeatureUpdateRules.DefaultDelayDays,
+    int ServerWarningMinutes = PatchPolicyRules.DefaultServerWarningMinutes)
 {
     public static PatchPolicyInput From(PatchPolicy p) => new(p.Name, p.Description, p.Enabled, p.ScheduleKind, p.WeekDays, p.MonthDay, p.MonthWeek,
         p.MonthWeekday, p.StartMinute, p.EndpointLocalTime, p.Scope, p.UpdateSources, p.UpdateTypes, p.Severities, p.ExcludedNames,
         p.ExcludedVendors, p.RequireApproval, p.InstallDelayDays, p.AutoReboot, p.RebootMessage, p.RebootMessageText, p.RebootTimeoutMinutes,
         p.RetryHours, p.AppliesTo, p.AutoInstallAgent, p.TurnOffWindowsUpdate, p.Engine, p.LinuxSecurityOnly, p.IncludeDrivers, p.MicrosoftUpdate,
         p.TurnOffDistributionUpdates, p.InstallTimeoutMinutes, p.RandomDelayMinutes, p.RebootMaxPostponeMinutes, p.RebootTitle, p.RebootPostponeLabel,
-        p.RebootNowLabel, p.FeatureUpdateMaxVersion, p.FeatureUpdateDelayDays);
+        p.RebootNowLabel, p.FeatureUpdateMaxVersion, p.FeatureUpdateDelayDays, p.ServerWarningMinutes);
 }
 
 /// <summary>
@@ -414,6 +415,7 @@ public sealed class PatchPolicyService
         policy.RebootTitle = fleeto ? ServiceSupport.Clean(input.RebootTitle) : null;
         policy.RebootPostponeLabel = fleeto ? ServiceSupport.Clean(input.RebootPostponeLabel) : null;
         policy.RebootNowLabel = fleeto ? ServiceSupport.Clean(input.RebootNowLabel) : null;
+        policy.ServerWarningMinutes = fleeto ? input.ServerWarningMinutes : PatchPolicyRules.DefaultServerWarningMinutes;
         policy.FeatureUpdateMaxVersion = fleeto ? FeatureUpdateRules.Normalize(input.FeatureUpdateMaxVersion) : null;
         policy.FeatureUpdateDelayDays = fleeto ? input.FeatureUpdateDelayDays : FeatureUpdateRules.DefaultDelayDays;
         policy.UpdatedAt = now;
@@ -441,6 +443,7 @@ public sealed class PatchPolicyService
         policy.RebootMessage,
         policy.RebootTimeoutMinutes,
         policy.RebootMaxPostponeMinutes,
+        policy.ServerWarningMinutes,
         RebootTexts = !string.IsNullOrEmpty(policy.RebootTitle) || !string.IsNullOrEmpty(policy.RebootPostponeLabel) ||
                       !string.IsNullOrEmpty(policy.RebootNowLabel),
         policy.RetryHours,

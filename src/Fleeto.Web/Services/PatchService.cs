@@ -378,7 +378,7 @@ public sealed class PatchService
                 lastDurationMs is { } ms ? TimeSpan.FromMilliseconds(ms) : null),
             PolicyNote: policyNote, InstallNote: PatchRules.InstallProblem(endpoint.OsPlatform, endpoint.AgentVersion),
             Rounds: policy is { Engine: PatchEngine.Fleeto } ? await RoundsAsync(db, endpoint, policy, now, cancellationToken) : null,
-            DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true),
+            DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true, endpoint.EffectiveClass, warnServerUsers: true),
             FeatureUpdateNote: PatchRules.FeatureUpdateProblem(endpoint.EffectiveClass, endpoint.OsName, 1, missing.Count(u => u.IsFeatureUpdate)),
             FeatureUpdatePlans: await FeatureUpdatePlansAsync(db, endpoint, policy, rows, now, cancellationToken));
     }
@@ -760,9 +760,11 @@ public sealed class PatchService
     /// <param name="securityOnly">Engine Fleeto on Linux (0.9.0): only the updates the scan classified as security.</param>
     /// <param name="allowRestartPostpone">Engine Fleeto with the restart on (0.9.0 §17): the user may postpone the restart within the limit of
     /// the endpoint's patch policy.</param>
+    /// <param name="warnServerUsers">Engine Fleeto with the restart on, its servers (0.9.0 §17.8): the signed-in users see the warning of
+    /// Fleeto for the time of the endpoint's patch policy; off, a server restarts after the final minute alone.</param>
     public async Task<ServiceResult<DeploymentStartResult>> StartDeploymentAsync(Caller caller, IReadOnlyCollection<Guid> endpointIds,
         IReadOnlyCollection<string>? updateIds = null, bool autoReboot = false, CancellationToken cancellationToken = default,
-        bool securityOnly = false, bool allowRestartPostpone = true)
+        bool securityOnly = false, bool allowRestartPostpone = true, bool warnServerUsers = true)
     {
         if (!caller.Has(Permissions.PatchesDeploy))
         {
@@ -918,7 +920,7 @@ public sealed class PatchService
             if (fleetoTargets.Count > 0)
             {
                 deployments.Add(AddFleetoDeployment(db, caller, group.Key, batchId, scope, autoReboot, securityOnly, allowRestartPostpone,
-                    fleetoTargets, updates, fleetoJobs, now));
+                    warnServerUsers, fleetoTargets, updates, fleetoJobs, now));
             }
 
             if (targets.Count == 0)
@@ -1025,7 +1027,7 @@ public sealed class PatchService
     /// the deployment. Audited as a deployment, never with a package list.
     /// </summary>
     private static PatchDeployment AddFleetoDeployment(FleetoDbContext db, Caller caller, Guid clientId, Guid batchId, PatchDeploymentScope scope,
-        bool autoReboot, bool securityOnly, bool allowRestartPostpone, List<PatchDeploymentTarget> targets, List<PatchDeploymentUpdate> updates,
+        bool autoReboot, bool securityOnly, bool allowRestartPostpone, bool warnServerUsers, List<PatchDeploymentTarget> targets, List<PatchDeploymentUpdate> updates,
         List<Job> jobs, DateTime now)
     {
         var deployment = new PatchDeployment
@@ -1042,6 +1044,7 @@ public sealed class PatchService
             FollowUntil = now + PatchRules.InstallValidity + TimeSpan.FromSeconds(PatchRules.InstallTimeoutSeconds) + TimeSpan.FromHours(1) +
                           (autoReboot ? PatchRules.RestartWaitAllowance : TimeSpan.Zero),
             AllowRestartPostpone = allowRestartPostpone,
+            WarnServerUsers = warnServerUsers,
             RequestedByUserId = caller.UserId,
             RequestedByName = Cut(caller.Name, 200),
             RequestedAt = now
@@ -1101,6 +1104,7 @@ public sealed class PatchService
                 Scope = scope.ToString(),
                 deployment.AutoReboot,
                 deployment.AllowRestartPostpone,
+                deployment.WarnServerUsers,
                 deployment.SecurityOnly,
                 Endpoints = targets.Select(t => new { t.EndpointId, t.Hostname }),
                 Updates = updates.Count

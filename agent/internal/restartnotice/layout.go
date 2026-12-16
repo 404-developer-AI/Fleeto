@@ -23,6 +23,8 @@ type Measures struct {
 	MessageHeight int
 	// ChoiceWidth is the width of the longest duration of the dropdown; PostponeWidth and NowWidth of the two labels.
 	ChoiceWidth, PostponeWidth, NowWidth int
+	// OKWidth is the width of the label of the OK button of a warning.
+	OKWidth int
 }
 
 // Layout is where the parts stand.
@@ -31,6 +33,7 @@ type Layout struct {
 	Accent, Close                         Rect
 	Brand, Title, Message, Bar, Countdown Rect
 	Label, Dropdown, Postpone, RestartNow Rect
+	OK                                    Rect
 	Left                                  Rect
 	List                                  Rect
 	Items                                 []Rect
@@ -54,6 +57,8 @@ func LayoutCard(m *Model, ms Measures) Layout {
 	dropdownW := max(s(150), ms.ChoiceWidth+s(48))
 	postponeW := max(s(104), ms.PostponeWidth+s(40))
 	nowW := max(s(120), ms.NowWidth+s(40))
+	okW := max(s(104), ms.OKWidth+s(40))
+	warning := m.State.Warning
 	row := 0
 	if canPostpone {
 		row = dropdownW + s(10) + postponeW
@@ -63,6 +68,9 @@ func LayoutCard(m *Model, ms Measures) Layout {
 			row += s(16)
 		}
 		row += nowW
+	}
+	if warning {
+		row = okW
 	}
 	// A long label of the policy widens the card rather than cutting a button.
 	l.W = max(l.W, row+2*pad)
@@ -92,8 +100,11 @@ func LayoutCard(m *Model, ms Measures) Layout {
 	if m.State.RestartNow {
 		l.RestartNow = Rect{l.W - pad - nowW, y, l.W - pad, y + buttonH}
 	}
+	if warning {
+		l.OK = Rect{l.W - pad - okW, y, l.W - pad, y + buttonH}
+	}
 	bottom := y
-	if canPostpone || m.State.RestartNow {
+	if canPostpone || m.State.RestartNow || warning {
 		bottom = y + buttonH
 	}
 	if postponing {
@@ -127,7 +138,7 @@ func (l Layout) Hit(x, y int) Part {
 	for _, p := range []struct {
 		part Part
 		r    Rect
-	}{{PartClose, l.Close}, {PartDropdown, l.Dropdown}, {PartPostpone, l.Postpone}, {PartRestartNow, l.RestartNow}} {
+	}{{PartClose, l.Close}, {PartDropdown, l.Dropdown}, {PartPostpone, l.Postpone}, {PartRestartNow, l.RestartNow}, {PartOK, l.OK}} {
 		if !p.r.Empty() && p.r.Contains(x, y) {
 			return p.part
 		}

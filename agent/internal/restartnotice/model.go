@@ -18,6 +18,8 @@ const (
 	PartPostpone
 	PartRestartNow
 	PartClose
+	// PartOK hides the warning of a server.
+	PartOK
 	// PartItem is the first item of the open list; item i is PartItem + i.
 	PartItem
 )
@@ -67,6 +69,8 @@ type Model struct {
 	Focus     Part
 	Hover     Part
 	Hidden    bool
+	// HiddenAt is when the card was hidden; a warning shows again at the first of WarningReminders after it.
+	HiddenAt time.Time
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -96,6 +100,9 @@ func (m *Model) SetState(s State) {
 func (m *Model) CanPostpone() bool { return len(m.State.Choices) > 0 }
 
 func (m *Model) defaultFocus() Part {
+	if m.State.Warning {
+		return PartOK
+	}
 	if m.CanPostpone() {
 		return PartPostpone
 	}
@@ -105,6 +112,9 @@ func (m *Model) defaultFocus() Part {
 // focusable is the parts Tab moves through, in order.
 func (m *Model) focusable() []Part {
 	var parts []Part
+	if m.State.Warning {
+		return []Part{PartOK}
+	}
 	if m.CanPostpone() {
 		parts = append(parts, PartDropdown, PartPostpone)
 	}
@@ -133,6 +143,10 @@ func (m *Model) Key(k Key) Action {
 			return ActionResize
 		}
 		return ActionNone
+	}
+	if m.State.Warning && (k == KeyEnter || k == KeySpace) {
+		// The only answer of a warning is OK, which hides it.
+		return m.hide()
 	}
 	switch k {
 	case KeyEnter:
@@ -207,6 +221,10 @@ func (m *Model) Click(p Part) Action {
 		}
 	case PartClose:
 		return m.hide()
+	case PartOK:
+		if m.State.Warning {
+			return m.hide()
+		}
 	}
 	return ActionNone
 }
@@ -223,21 +241,36 @@ func (m *Model) Move(p Part) Action {
 	return ActionRedraw
 }
 
-// Tick shows a hidden card again shortly before the end of the bar.
+// Tick shows a hidden card again: a notice shortly before the end of the bar, a warning at the next of WarningReminders.
 func (m *Model) Tick(now time.Time) Action {
-	if m.Hidden && m.State.DueAt.Sub(now) <= HideUntilLeft {
-		m.Hidden = false
-		return ActionShow
+	if !m.Hidden {
+		return ActionNone
 	}
-	return ActionNone
+	if m.State.Warning {
+		if reminder, ok := m.State.NextReminder(m.HiddenAt); !ok || now.Before(reminder) {
+			return ActionNone
+		}
+	} else if m.State.DueAt.Sub(now) > HideUntilLeft {
+		return ActionNone
+	}
+	m.Hidden = false
+	return ActionShow
+}
+
+// KeepOnTop reports whether the card stays above windows raised later: a notice in its last minutes; a warning never, so OK leaves the
+// user alone until the next reminder.
+func (m *Model) KeepOnTop(now time.Time) bool {
+	return !m.Hidden && !m.State.Warning && m.State.DueAt.Sub(now) <= HideUntilLeft
 }
 
 func (m *Model) hide() Action {
-	if !m.State.Hideable() || m.State.DueAt.Sub(m.now()) <= HideUntilLeft {
+	now := m.now()
+	if !m.State.Hideable() || (!m.State.Warning && m.State.DueAt.Sub(now) <= HideUntilLeft) {
 		return ActionNone
 	}
 	m.Open = false
 	m.Hidden = true
+	m.HiddenAt = now
 	return ActionHide
 }
 

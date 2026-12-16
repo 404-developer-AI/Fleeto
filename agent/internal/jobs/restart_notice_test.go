@@ -411,3 +411,56 @@ func TestTheNoticeRecordIsBoundedByTheJob(t *testing.T) {
 		t.Fatal("the card shows unless the notice is the final minute alone")
 	}
 }
+
+func TestTheWarningOfAServerOnlyTellsWhenItRestartsAndNobodyCanAnswerIt(t *testing.T) {
+	useFakeRestart(t, time.Now().Add(-time.Hour))
+	fake := useFakePatch(t, patch.EngineApt)
+	fake.result = patch.InstallResult{Installed: 1, RestartRequired: true}
+	// One signed-in user: on a server notice that would offer Restart now; a warning never does.
+	scr := useFakeScreen(t, []string{"1"}, 1)
+	f := newFixture(t)
+	id := "56666666-6666-6666-6666-666666666666"
+	m := f.noticeManager(t.TempDir(), fake, scr)
+	payload := f.noticePayload(id, 14*60, 0, true)
+	payload.PatchInstall.RestartWarning = true
+	m.Accept(f.sign(payload))
+
+	card, state := scr.waitCard(t)
+	if !state.Warning || state.RestartNow || state.Postponing || len(state.Choices) != 0 || state.Answer != 14*60 {
+		t.Fatalf("a warning only tells: %+v", state)
+	}
+	waitFor(t, "the warning line", func() bool { return strings.Contains(pendingOutput(m, id), "fleeto-patch: restart warning ") })
+	out := pendingOutput(m, id)
+	if !strings.Contains(out, "Signed-in users see the warning of Fleeto; the server restarts after 15 min") ||
+		!strings.Contains(out, "fleeto-patch: restart warning "+utc(state.DueAt.Add(time.Minute))) {
+		t.Fatalf("the warning names the real restart: %q", out)
+	}
+	for _, a := range []restartnotice.Answer{
+		{Answer: restartnotice.AnswerRestartNow, DueAt: state.DueAt},
+		{Answer: restartnotice.AnswerPostpone, Minutes: 1, DueAt: state.DueAt},
+	} {
+		card.answers <- a
+	}
+	time.Sleep(150 * time.Millisecond)
+	if card.closed.Load() || len(fake.restartCalls()) != 0 {
+		t.Fatal("no answer moves the restart of a warning")
+	}
+
+	scr.advance(14*time.Minute + time.Second)
+	waitFor(t, "the final minute", func() bool { return len(fake.restartCalls()) == 1 })
+	if got := fake.restartCalls()[0]; got != "1m0s|"+restartnotice.FinalMessage {
+		t.Fatalf("the final minute is the notice of the operating system: %q", got)
+	}
+}
+
+func TestAWarningWithoutAServerIsAnOrdinaryNotice(t *testing.T) {
+	payload := &agentv1.PatchInstallJob{RestartNoticeSeconds: 600, RestartPostponeLimitSeconds: 1200, RestartWarning: true}
+	n := newNoticeRecord(payload, time.Now())
+	if n.Warning || !n.Postponing {
+		t.Fatalf("only a server gets the warning: %+v", n)
+	}
+	payload.RestartServer = true
+	if n = newNoticeRecord(payload, time.Now()); !n.Warning || n.Postponing || n.Plan.Left(time.Now()) != 0 {
+		t.Fatalf("a warning cannot be postponed, whatever the job says: %+v", n)
+	}
+}

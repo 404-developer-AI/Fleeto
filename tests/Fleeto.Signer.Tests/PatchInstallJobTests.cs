@@ -129,7 +129,6 @@ public sealed class PatchInstallJobTests
             db.PatchPolicies.Add(policy);
             await db.SaveChangesAsync();
             db.ClientPatchPolicies.Add(new ClientPatchPolicy { ClientId = endpoint.ClientId, PatchPolicyId = policy.Id });
-            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.ClassOverride, EndpointClass.Server));
             await db.SaveChangesAsync();
         }
 
@@ -139,7 +138,8 @@ public sealed class PatchInstallJobTests
         // The technician chose to restart: the message of Fleeto, also when the policy switched its own off.
         Assert.Equal(PatchRules.RebootMessage, install.RestartMessage);
         Assert.Equal(("Herstart", "Uitstellen", "Nu herstarten"), (install.RestartTitle, install.RestartPostponeLabel, install.RestartNowLabel));
-        Assert.True(install.RestartServer);
+        Assert.False(install.RestartServer);
+        Assert.False(install.RestartWarning);
 
         var job = await DeployAsync(endpoint, technicianId, autoReboot: true);
         await using (var db = _fixture.Database.DbFactory.CreateSystem())
@@ -150,6 +150,31 @@ public sealed class PatchInstallJobTests
         var strict = JobPayload.Parser.ParseFrom((await SignAsync(job)).Payload).PatchInstall;
         Assert.Equal(20u * 60, strict.RestartNoticeSeconds);
         Assert.Equal(0u, strict.RestartPostponeLimitSeconds);
+
+        // A server (PATCHING.md section 17.8) is warned for the time of the policy and never postponed, whatever the deployment allows.
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.ClassOverride, EndpointClass.Server));
+            await db.PatchPolicies.Where(p => p.ClientId == endpoint.ClientId).ExecuteUpdateAsync(s => s.SetProperty(p => p.ServerWarningMinutes, 30));
+        }
+
+        var warned = JobPayload.Parser.ParseFrom((await SignAsync(await DeployAsync(endpoint, technicianId, autoReboot: true))).Payload).PatchInstall;
+        Assert.True(warned.RestartServer);
+        Assert.True(warned.RestartWarning);
+        Assert.Equal(29u * 60, warned.RestartNoticeSeconds);
+        Assert.Equal(0u, warned.RestartPostponeLimitSeconds);
+        Assert.Equal(("Herstart", PatchRules.RebootMessage), (warned.RestartTitle, warned.RestartMessage));
+
+        var quietJob = await DeployAsync(endpoint, technicianId, autoReboot: true);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.PatchDeployments.Where(d => d.Id == quietJob.PatchDeploymentId).ExecuteUpdateAsync(s => s.SetProperty(d => d.WarnServerUsers, false));
+        }
+
+        var quiet = JobPayload.Parser.ParseFrom((await SignAsync(quietJob)).Payload).PatchInstall;
+        Assert.False(quiet.RestartWarning);
+        Assert.Equal(60u, quiet.RestartNoticeSeconds);
+        Assert.Equal(0u, quiet.RestartPostponeLimitSeconds);
     }
 
     [Fact]

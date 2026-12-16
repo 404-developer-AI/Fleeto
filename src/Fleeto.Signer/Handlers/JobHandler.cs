@@ -777,7 +777,8 @@ public sealed class JobHandler : ISigningRequestHandler
             Filter = new PatchInstallFilter { SecurityOnly = deployment.SecurityOnly && endpoint.OsPlatform == "linux" },
             Restart = deployment.AutoReboot ? PatchRestart.IfRequired : PatchRestart.Never
         };
-        SetRestartNotice(install, PatchRounds.DeploymentNotice(effectivePolicy, deployment.AllowRestartPostpone), endpoint.EffectiveClass);
+        SetRestartNotice(install, PatchRounds.DeploymentNotice(effectivePolicy, deployment.AllowRestartPostpone, endpoint.EffectiveClass,
+            deployment.WarnServerUsers), endpoint.EffectiveClass);
         if (deployment.Scope == PatchDeploymentScope.Specified)
         {
             // A chosen update that is no longer missing is left out, not refused (PATCHING.md section 8).
@@ -985,6 +986,12 @@ public sealed class JobHandler : ISigningRequestHandler
         install.RestartPostponeLabel = Cut(notice.PostponeLabel, PatchPolicyRules.MaxRebootLabelLength);
         install.RestartNowLabel = Cut(notice.NowLabel, PatchPolicyRules.MaxRebootLabelLength);
         install.RestartServer = endpointClass == EndpointClass.Server;
+        // The warning of a server (PATCHING.md section 17.8): only for a server, and never with postponing.
+        install.RestartWarning = notice.Warning && install.RestartServer;
+        if (install.RestartWarning)
+        {
+            install.RestartPostponeLimitSeconds = 0;
+        }
     }
 
     private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];

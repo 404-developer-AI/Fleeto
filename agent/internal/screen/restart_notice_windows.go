@@ -211,6 +211,7 @@ func (w *noticeWindow) relayout() {
 		ChoiceWidth:   choiceW,
 		PostponeWidth: int(w.measureLine(w.fonts.button, texts.Postpone)),
 		NowWidth:      int(w.measureLine(w.fonts.button, texts.Now)),
+		OKWidth:       int(w.measureLine(w.fonts.button, restartnotice.OK)),
 	})
 }
 
@@ -330,7 +331,7 @@ func noticeWndProc(hwnd, message, wParam, lParam uintptr) (result uintptr) {
 			w.apply(w.model.Tick(time.Now()))
 			if !w.model.Hidden {
 				// In the last minutes the card stays on top of windows raised later, without taking the focus, as the consent prompt does.
-				if time.Until(w.model.State.DueAt) <= restartnotice.HideUntilLeft {
+				if w.model.KeepOnTop(time.Now()) {
 					procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 				}
 				procInvalidateRect.Call(hwnd, 0, 0)
@@ -429,8 +430,8 @@ func (w *noticeWindow) paint(hwnd uintptr) {
 	r = toRect(l.Message)
 	drawText(mem, w.fonts.body, rgbBody, m.State.Texts.Message, &r, dtWordBreak|dtNoPrefix|dtEditControl)
 
-	remaining := max(time.Until(m.State.DueAt), 0)
-	total := max(time.Duration(m.State.Answer)*time.Second, time.Second)
+	now := time.Now()
+	remaining, total := m.State.Remaining(now)
 	bar := toRect(l.Bar)
 	barH := bar.Bottom - bar.Top
 	roundRect(mem, bar, barH, rgbTealTint, rgbTealTint, 1)
@@ -438,7 +439,7 @@ func (w *noticeWindow) paint(hwnd uintptr) {
 		roundRect(mem, rect{bar.Left, bar.Top, bar.Left + fill, bar.Bottom}, barH, rgbTeal, rgbTeal, 1)
 	}
 	r = toRect(l.Countdown)
-	drawText(mem, w.fonts.small, rgbMuted, restartnotice.CountdownLine(remaining), &r, single)
+	drawText(mem, w.fonts.small, rgbMuted, m.State.Countdown(now), &r, single)
 
 	ring := w.scale(3)
 	focusRing := func(p restartnotice.Rect) {
@@ -488,6 +489,18 @@ func (w *noticeWindow) paint(hwnd uintptr) {
 		roundRect(mem, toRect(l.RestartNow), radius, nowFill, rgbBorderDeep, 1)
 		r = toRect(l.RestartNow)
 		drawText(mem, w.fonts.button, rgbInk, m.State.Texts.Now, &r, dtCenter|single|dtEndEllipsis)
+	}
+	if !l.OK.Empty() {
+		if m.Focus == restartnotice.PartOK {
+			focusRing(l.OK)
+		}
+		okFill := uint32(rgbTeal)
+		if m.Hover == restartnotice.PartOK {
+			okFill = rgbTealHover
+		}
+		roundRect(mem, toRect(l.OK), radius, okFill, okFill, 1)
+		r = toRect(l.OK)
+		drawText(mem, w.fonts.button, rgbWhite, restartnotice.OK, &r, dtCenter|single|dtEndEllipsis)
 	}
 	if !l.Left.Empty() {
 		r = toRect(l.Left)

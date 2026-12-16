@@ -231,13 +231,41 @@ public static class PatchRounds
         policy.AutoReboot && EndOfLife.ProductOf(osPlatform, osName) != EndOfLifeProduct.ProxmoxVe;
 
     /// <summary>
-    /// The seconds between the notice and the restart: the time of the policy. With the message off a server restarts after a minute; on a
-    /// workstation with a signed-in user the agent always shows the notice for this time (decided 2026-11-04).
+    /// The seconds between the notice and the restart. On a workstation the answer time of the policy: with a signed-in user the agent
+    /// always shows the notice for this time (decided 2026-11-04). On a server (decided 2026-12-16) the warning time of the policy minus the
+    /// final minute, or with the message off the final minute alone.
     /// </summary>
     public static int NoticeSeconds(PatchPolicy policy, EndpointClass endpointClass) =>
-        !policy.RebootMessage && endpointClass == EndpointClass.Server
-            ? 60
+        endpointClass == EndpointClass.Server
+            ? policy.RebootMessage ? ServerWarningSeconds(policy.ServerWarningMinutes) : FinalMinuteSeconds
             : Math.Clamp(policy.RebootTimeoutMinutes, PatchPolicyRules.MinRebootTimeoutMinutes, PatchPolicyRules.MaxRebootTimeoutMinutes) * 60;
+
+    /// <summary>The minutes before the restart at which a hidden warning of a server shows again (decided 2026-12-16), as the agent has them.</summary>
+    public static readonly IReadOnlyList<int> ServerWarningReminders = [15, 10, 5];
+
+    /// <summary>What the signed-in users of a server see with a warning of <paramref name="minutes"/>, for the policy and deploy dialogs.</summary>
+    public static string DescribeServerWarning(int minutes)
+    {
+        var again = ServerWarningReminders.Where(r => r < minutes).Select(r => r.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        var when = again.Count switch
+        {
+            0 => string.Empty,
+            1 => $"; it shows again {again[0]} minutes before the restart",
+            _ => $"; it shows again {string.Join(", ", again[..^1])} and {again[^1]} minutes before the restart"
+        };
+        return $"Signed-in users see a warning of Fleeto {PatchRules.DescribeMinutes(minutes)} before the restart, with an OK button that hides it{when}. " +
+               "In the final minute the operating system shows its own message. Nobody can postpone the restart.";
+    }
+
+    /// <summary>The final minute before a restart, the notice of the operating system that no card shows.</summary>
+    public const int FinalMinuteSeconds = 60;
+
+    /// <summary>
+    /// The bar of the warning of a server (0.9.0, <c>PATCHING.md</c> §17.8): the warning time minus the final minute, so the server restarts
+    /// exactly the warning time after its updates.
+    /// </summary>
+    public static int ServerWarningSeconds(int warningMinutes) =>
+        (Math.Clamp(warningMinutes, PatchPolicyRules.MinServerWarningMinutes, PatchPolicyRules.MaxServerWarningMinutes) * 60) - FinalMinuteSeconds;
 
     /// <summary>The text of the notice; empty lets the agent use its own wording.</summary>
     public static string NoticeMessage(PatchPolicy policy) =>
@@ -248,18 +276,51 @@ public static class PatchRounds
     /// answer time, how long the user can postpone in total (the two together at most a day), the message and the texts of the notice
     /// (empty for the English default of the agent).
     /// </summary>
-    public sealed record RestartNotice(int NoticeSeconds, int PostponeSeconds, string Message, string Title, string PostponeLabel, string NowLabel);
+    /// <param name="Warning">
+    /// A server (decided 2026-12-16): the card only warns, with OK, and shows again 15, 10 and 5 minutes before the restart; nothing can be
+    /// postponed and nobody can restart now. False for a workstation, and for a server that restarts after the final minute alone.
+    /// </param>
+    public sealed record RestartNotice(int NoticeSeconds, int PostponeSeconds, string Message, string Title, string PostponeLabel, string NowLabel,
+        bool Warning = false)
+    {
+        /// <summary>The minutes from the updates until the restart without an answer: the bar plus, for a warning, the final minute.</summary>
+        public int RestartMinutes => (NoticeSeconds + (Warning ? FinalMinuteSeconds : 0)) / 60;
+    }
 
     /// <summary>
-    /// The restart notice of a round, from its policy. A server whose policy switches the message off restarts after a minute without
-    /// postponing (<see cref="NoticeSeconds"/>); everywhere else the policy decides.
+    /// The restart notice of a round, from its policy. A server gets the warning of the policy, or with the message off the final minute
+    /// alone (<see cref="NoticeSeconds"/>), and never postpones; on a workstation the policy decides.
     /// </summary>
     public static RestartNotice RoundNotice(PatchPolicy policy, EndpointClass endpointClass)
     {
+        if (endpointClass == EndpointClass.Server)
+        {
+            return ServerNotice(policy, policy.RebootMessage);
+        }
+
+        // A workstation always shows the notice (decided 2026-11-04), so its text counts whatever the message switch of servers says.
         var notice = NoticeSeconds(policy, endpointClass);
-        var silent = !policy.RebootMessage && endpointClass == EndpointClass.Server;
-        return new RestartNotice(notice, silent ? 0 : PostponeSeconds(notice, policy.RebootMaxPostponeMinutes), NoticeMessage(policy),
+        return new RestartNotice(notice, PostponeSeconds(notice, policy.RebootMaxPostponeMinutes), MessageOf(policy),
             Text(policy.RebootTitle), Text(policy.RebootPostponeLabel), Text(policy.RebootNowLabel));
+    }
+
+    /// <summary>
+    /// The restart of a server (0.9.0, <c>PATCHING.md</c> §17.8, decided 2026-12-16): with <paramref name="warn"/> the warning for the time
+    /// of a Fleeto patch policy (15 minutes without one), with its message and title; otherwise the final minute of the operating system
+    /// alone, signed-in users or not. Never postponing, never Restart now.
+    /// </summary>
+    public static RestartNotice ServerNotice(PatchPolicy? policy, bool warn)
+    {
+        if (!warn)
+        {
+            return new RestartNotice(FinalMinuteSeconds, 0, string.Empty, string.Empty, string.Empty, string.Empty);
+        }
+
+        var fleeto = policy is { Engine: PatchEngine.Fleeto };
+        var minutes = fleeto ? policy!.ServerWarningMinutes : PatchPolicyRules.DefaultServerWarningMinutes;
+        var message = fleeto && !string.IsNullOrWhiteSpace(policy!.RebootMessageText) ? policy.RebootMessageText.Trim() : PatchRules.RebootMessage;
+        return new RestartNotice(ServerWarningSeconds(minutes), 0, message, fleeto ? Text(policy!.RebootTitle) : string.Empty, string.Empty,
+            string.Empty, Warning: true);
     }
 
     /// <summary>
@@ -267,10 +328,16 @@ public static class PatchRounds
     /// endpoint's effective patch policy when it patches by Fleeto, otherwise <see cref="PatchRules.RestartAnswerMinutes"/> and
     /// <see cref="PatchRules.RestartPostponeMinutes"/> (decided 2026-11-30). The message is the policy's own text or the one of Fleeto, also
     /// when the policy switched its message off: the technician chose to restart. Without <paramref name="allowPostpone"/> nothing can be
-    /// postponed.
+    /// postponed. A server gets <see cref="ServerNotice"/>: the warning with <paramref name="warnServerUsers"/>, otherwise the final minute.
     /// </summary>
-    public static RestartNotice DeploymentNotice(PatchPolicy? policy, bool allowPostpone)
+    public static RestartNotice DeploymentNotice(PatchPolicy? policy, bool allowPostpone, EndpointClass endpointClass = EndpointClass.Workstation,
+        bool warnServerUsers = true)
     {
+        if (endpointClass == EndpointClass.Server)
+        {
+            return ServerNotice(policy, warnServerUsers);
+        }
+
         if (policy is not { Engine: PatchEngine.Fleeto })
         {
             return new RestartNotice(PatchRules.RestartAnswerMinutes * 60, allowPostpone ? PatchRules.RestartPostponeMinutes * 60 : 0,
@@ -286,6 +353,10 @@ public static class PatchRounds
     /// <summary>The postpone limit in seconds, held so that the answer time and the limit together never pass a day.</summary>
     private static int PostponeSeconds(int noticeSeconds, int postponeMinutes) =>
         Math.Clamp(postponeMinutes * 60, 0, Math.Max(PatchPolicyRules.MaxRebootTimeoutMinutes * 60 - noticeSeconds, 0));
+
+    /// <summary>The text of the restart notice of Fleeto: the policy's own, or the one of Fleeto.</summary>
+    private static string MessageOf(PatchPolicy policy) =>
+        string.IsNullOrWhiteSpace(policy.RebootMessageText) ? PatchRules.RebootMessage : policy.RebootMessageText.Trim();
 
     private static string Text(string? value) => string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim();
 

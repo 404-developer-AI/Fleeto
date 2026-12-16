@@ -70,12 +70,22 @@
         </MudText>
         @if (_autoReboot && Engine != DeployEngine.Action1)
         {
-            <MudSwitch T="bool" @bind-Value="_allowPostpone" Color="Color.Primary" Label="Let the user postpone the restart" />
-            <MudText Typo="Typo.caption" Class="muted d-block mb-2">
-                @(_allowPostpone
-                    ? "The restart notice of Fleeto offers to postpone the restart, within the limit above. Turn it off for a fix that cannot wait."
-                    : "The restart notice only counts down; the user can restart at once, not later.")
-            </MudText>
+            @if (ForWorkstations)
+            {
+                <MudSwitch T="bool" @bind-Value="_allowPostpone" Color="Color.Primary"
+                           Label="@(ForServers ? "Let the user of a workstation postpone the restart" : "Let the user postpone the restart")" />
+                <MudText Typo="Typo.caption" Class="muted d-block mb-2">
+                    @(_allowPostpone
+                        ? "The restart notice of Fleeto offers to postpone the restart, within the limit above. Turn it off for a fix that cannot wait."
+                        : "The restart notice only counts down; the user can restart at once, not later.")
+                </MudText>
+            }
+            @if (ForServers)
+            {
+                <MudSwitch T="bool" @bind-Value="_warnServerUsers" Color="Color.Primary"
+                           Label="@(ForWorkstations ? "Warn the signed-in users of a server before the restart" : "Warn signed-in users before the restart")" />
+                <MudText Typo="Typo.caption" Class="muted d-block mb-2">@ServerText</MudText>
+            }
         }
 
         <MudText Typo="Typo.caption" Class="muted d-block">
@@ -142,6 +152,32 @@
     private bool _autoReboot;
     private bool _securityOnly;
     private bool _allowPostpone = true;
+    private bool _warnServerUsers = true;
+
+    /// <summary>One server, or a selection that may hold servers (0.9.0 §17.8): the warning switch shows.</summary>
+    private bool ForServers => RestartNotice is null || RestartNotice.Warning;
+
+    /// <summary>One workstation, or a selection that may hold workstations: the postpone switch shows.</summary>
+    private bool ForWorkstations => RestartNotice is null || !RestartNotice.Warning;
+
+    /// <summary>What the signed-in users of a server see (PATCHING.md section 17.8).</summary>
+    private string ServerText
+    {
+        get
+        {
+            if (!_warnServerUsers)
+            {
+                return "The server restarts one minute after the updates, with only the message of the operating system, whether somebody is " +
+                       "signed in or not.";
+            }
+
+            return RestartNotice is { Warning: true } notice
+                ? PatchRounds.DescribeServerWarning(notice.RestartMinutes) + " The patch policy of the endpoint decides the time."
+                : "Signed-in users of a server see a warning of Fleeto for the time of its patch policy " +
+                  $"({PatchRules.DescribeMinutes(PatchPolicyRules.DefaultServerWarningMinutes)} without one), with an OK button that hides it. " +
+                  "Nobody can postpone the restart of a server.";
+        }
+    }
     private bool _understood;
     private bool _busy;
 
@@ -150,6 +186,11 @@
     {
         get
         {
+            if (RestartNotice is { Warning: true })
+            {
+                return "The server restarts when the updates are installed and need it. The switch below decides whether signed-in users are warned first.";
+            }
+
             if (RestartNotice is { } notice)
             {
                 var answer = PatchRules.DescribeMinutes(notice.NoticeSeconds / 60);
@@ -159,7 +200,7 @@
                        " The patch policy of the endpoint decides these times.";
             }
 
-            var start = Engine == DeployEngine.Fleeto ? "A signed-in user" : "On endpoints the Fleeto agent patches, a signed-in user";
+            var start = Engine == DeployEngine.Fleeto ? "On a workstation, a signed-in user" : "On workstations the Fleeto agent patches, a signed-in user";
             return $"{start} sees the restart notice of Fleeto, with the times of each endpoint's patch policy, or without one a countdown of " +
                    $"{PatchRules.DescribeMinutes(PatchRules.RestartAnswerMinutes)}" +
                    (_allowPostpone ? $" and up to {PatchRules.DescribeMinutes(PatchRules.RestartPostponeMinutes)} of postponing." : ".") +
@@ -181,7 +222,8 @@
         _busy = true;
         try
         {
-            if (await OnSubmit(new DeployChoice(_autoReboot, _securityOnly && UpdateNames.Count == 0 && OffersSecurityOnly, _allowPostpone)))
+            if (await OnSubmit(new DeployChoice(_autoReboot, _securityOnly && UpdateNames.Count == 0 && OffersSecurityOnly, _allowPostpone,
+                    _warnServerUsers)))
             {
                 MudDialog.Close(DialogResult.Ok(true));
             }
@@ -201,5 +243,5 @@
     }
 
     /// <summary>What the technician chose.</summary>
-    public sealed record DeployChoice(bool AutoReboot, bool SecurityOnly, bool AllowRestartPostpone = true);
+    public sealed record DeployChoice(bool AutoReboot, bool SecurityOnly, bool AllowRestartPostpone = true, bool WarnServerUsers = true);
 }

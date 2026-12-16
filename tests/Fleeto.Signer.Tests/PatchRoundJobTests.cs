@@ -150,6 +150,23 @@ public sealed class PatchRoundJobTests
         Assert.Equal(60u, quiet.RestartNoticeSeconds);
         Assert.Equal(0u, quiet.RestartPostponeLimitSeconds);
         Assert.True(quiet.RestartServer);
+        Assert.False(quiet.RestartWarning);
+
+        // With the message on a server gets the warning of its policy (PATCHING.md section 17.8), never postponing.
+        var (warnedServer, warning) = await ScopeAsync(configure: p =>
+        {
+            p.RebootMaxPostponeMinutes = 120;
+            p.ServerWarningMinutes = 15;
+        });
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == warnedServer.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.ClassOverride, EndpointClass.Server));
+        }
+
+        var warned = JobPayload.Parser.ParseFrom((await SignAsync(await RoundAsync(warnedServer, warning))).Payload).PatchInstall;
+        Assert.True(warned.RestartWarning);
+        Assert.Equal(14u * 60, warned.RestartNoticeSeconds);
+        Assert.Equal(0u, warned.RestartPostponeLimitSeconds);
     }
 
     [Fact]

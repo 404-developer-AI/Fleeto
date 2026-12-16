@@ -119,7 +119,8 @@ public sealed class PatchRoundRuleTests
         Assert.False(PatchRounds.Restarts(Policy(), "linux", "Ubuntu 24.04.1 LTS"));
 
         Assert.Equal(15 * 60, PatchRounds.NoticeSeconds(policy, EndpointClass.Workstation));
-        Assert.Equal(15 * 60, PatchRounds.NoticeSeconds(policy, EndpointClass.Server));
+        // A server is warned for its warning time; the final minute after the bar completes it (PATCHING.md section 17.8).
+        Assert.Equal(14 * 60, PatchRounds.NoticeSeconds(policy, EndpointClass.Server));
         policy.RebootMessage = false;
         Assert.Equal(60, PatchRounds.NoticeSeconds(policy, EndpointClass.Server));
         // The notice on a workstation is never skipped (decided 2026-11-04); the agent uses its own words.

@@ -210,7 +210,7 @@
 
         <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">Restart</MudText>
         <MudSwitch T="bool" @bind-Value="_m.AutoReboot" Color="Color.Primary" Label="Restart the endpoint when an update needs it" />
-        @if (_m.AutoReboot)
+        @if (_m.AutoReboot && !Fleeto)
         {
             <div class="fl-panel pa-3 mt-2">
                 <MudSwitch T="bool" @bind-Value="_m.RebootMessage" Color="Color.Primary" Label="Show a message to the signed-in user first" />
@@ -220,8 +220,20 @@
                                   MaxLength="@PatchPolicyRules.MaxRebootMessageLength" Class="mt-2" Placeholder="@PatchPolicyRules.DefaultRebootMessage"
                                   HelperText="Empty uses the text shown here." />
                 }
-                @if (Fleeto)
+                <MudNumericField T="int" @bind-Value="_m.RebootTimeoutMinutes" Label="Restart after (minutes)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                 Min="@PatchPolicyRules.MinRebootTimeoutMinutes" Max="@PatchPolicyRules.MaxRebootTimeoutMinutes" Style="max-width:220px" Class="mt-2" />
+            </div>
+        }
+        else if (_m.AutoReboot)
+        {
+            <div class="fl-panel pa-3 mt-2">
+                @if (ForWorkstations)
                 {
+                    @if (ForServers)
+                    {
+                        <MudText Typo="Typo.body2" Class="mb-1">Workstations</MudText>
+                    }
+                    <MudText Typo="Typo.caption" Class="muted d-block">A signed-in user always sees the restart notice of Fleeto first.</MudText>
                     <div class="d-flex gap-2 flex-wrap mt-2">
                         <MudNumericField T="int" @bind-Value="_m.RebootTimeoutMinutes" Label="Restart without an answer after (minutes)" Variant="Variant.Outlined"
                                          Margin="Margin.Dense" Min="@PatchPolicyRules.MinRebootTimeoutMinutes" Max="@PatchPolicyRules.MaxRebootTimeoutMinutes"
@@ -232,35 +244,53 @@
                                          Min="0" Max="59" Style="max-width:140px" HelperText="Both 0: no postponing." />
                     </div>
                     <MudText Typo="Typo.caption" Class="muted d-block mt-1">@LatestRestart</MudText>
-                    <MudText Typo="Typo.body2" Class="mt-3">Texts of the restart notice</MudText>
-                    <MudText Typo="Typo.caption" Class="muted d-block">
-                        Empty uses the English default. The durations, the countdown and the time left stay in English.
+                }
+                @if (ForServers)
+                {
+                    @if (ForWorkstations)
+                    {
+                        <MudText Typo="Typo.body2" Class="mt-3 mb-1">Servers</MudText>
+                    }
+                    <MudSwitch T="bool" @bind-Value="_m.RebootMessage" Color="Color.Primary" Label="Warn signed-in users before the restart" />
+                    @if (_m.RebootMessage)
+                    {
+                        <MudNumericField T="int" @bind-Value="_m.ServerWarningMinutes" Label="Warn this long before the restart (minutes)" Variant="Variant.Outlined"
+                                         Margin="Margin.Dense" Min="@PatchPolicyRules.MinServerWarningMinutes" Max="@PatchPolicyRules.MaxServerWarningMinutes"
+                                         Style="max-width:300px" Class="mt-1" />
+                    }
+                    <MudText Typo="Typo.caption" Class="muted d-block mt-1">
+                        @(_m.RebootMessage
+                            ? PatchRounds.DescribeServerWarning(Math.Clamp(_m.ServerWarningMinutes, PatchPolicyRules.MinServerWarningMinutes, PatchPolicyRules.MaxServerWarningMinutes))
+                            : "The server restarts one minute after the updates, with only the message of the operating system, whether somebody is signed in or not.")
                     </MudText>
-                    <div class="d-flex gap-2 flex-wrap mt-1">
-                        <MudTextField @bind-Value="_m.RebootTitle" Label="Title" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                      MaxLength="@PatchPolicyRules.MaxRebootTitleLength" Placeholder="Restart to finish updates" Style="min-width:260px" />
+                }
+                <MudText Typo="Typo.body2" Class="mt-3">Texts of the restart notice</MudText>
+                <MudText Typo="Typo.caption" Class="muted d-block">
+                    Empty uses the English default. The durations, the countdown and the time left stay in English.
+                </MudText>
+                <MudTextField @bind-Value="_m.RebootMessageText" Label="Message" Variant="Variant.Outlined" Lines="2" Margin="Margin.Dense"
+                              MaxLength="@PatchPolicyRules.MaxRebootMessageLength" Class="mt-1" Placeholder="@PatchPolicyRules.DefaultRebootMessage" />
+                <div class="d-flex gap-2 flex-wrap mt-1">
+                    <MudTextField @bind-Value="_m.RebootTitle" Label="Title" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  MaxLength="@PatchPolicyRules.MaxRebootTitleLength" Placeholder="Restart for updates" Style="min-width:260px" />
+                    @if (ForWorkstations)
+                    {
                         <MudTextField @bind-Value="_m.RebootPostponeLabel" Label="Postpone button" Variant="Variant.Outlined" Margin="Margin.Dense"
                                       MaxLength="@PatchPolicyRules.MaxRebootLabelLength" Placeholder="Postpone" Style="max-width:180px" />
                         <MudTextField @bind-Value="_m.RebootNowLabel" Label="Restart now button" Variant="Variant.Outlined" Margin="Margin.Dense"
                                       MaxLength="@PatchPolicyRules.MaxRebootLabelLength" Placeholder="Restart now" Style="max-width:180px" />
-                    </div>
-                }
-                else
-                {
-                    <MudNumericField T="int" @bind-Value="_m.RebootTimeoutMinutes" Label="Restart after (minutes)" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                     Min="@PatchPolicyRules.MinRebootTimeoutMinutes" Max="@PatchPolicyRules.MaxRebootTimeoutMinutes" Style="max-width:220px" Class="mt-2" />
-                }
+                    }
+                </div>
             </div>
         }
-        else
+        @if (!_m.AutoReboot)
         {
             <MudText Typo="Typo.caption" Class="muted d-block">Updates that need a restart finish at the next restart somebody makes.</MudText>
         }
         @if (Fleeto && _m.AutoReboot)
         {
             <MudText Typo="Typo.caption" Class="muted d-block mt-1">
-                A signed-in user on a workstation always sees the restart notice first; on a server the message switch decides. A round never restarts a
-                Proxmox VE host: its Patches tab says that a restart is required.
+                A round never restarts a Proxmox VE host: its Patches tab says that a restart is required.
             </MudText>
         }
 
@@ -375,6 +405,7 @@
         public bool TurnOffDistributionUpdates { get; set; }
         public int InstallTimeoutMinutes { get; set; } = PatchPolicyRules.DefaultInstallTimeoutMinutes;
         public int RandomDelayMinutes { get; set; } = PatchPolicyRules.DefaultRandomDelayMinutes;
+        public int ServerWarningMinutes { get; set; } = PatchPolicyRules.DefaultServerWarningMinutes;
 
         /// <summary>
         /// What is saved: the options of the other engine are left out (Action1-only filters, approval and agent for Fleeto), so a policy
@@ -391,7 +422,8 @@
                 LinuxSecurityOnly, IncludeDrivers, MicrosoftUpdate, TurnOffDistributionUpdates, InstallTimeoutMinutes, RandomDelayMinutes,
                 fleeto ? PostponeTotal : 0, fleeto ? RebootTitle : null, fleeto ? RebootPostponeLabel : null, fleeto ? RebootNowLabel : null,
                 fleeto && FeatureUpdates ? FeatureUpdateMaxVersion ?? string.Empty : null,
-                fleeto && FeatureUpdates ? FeatureUpdateDelayDays : FeatureUpdateRules.DefaultDelayDays);
+                fleeto && FeatureUpdates ? FeatureUpdateDelayDays : FeatureUpdateRules.DefaultDelayDays,
+                fleeto ? ServerWarningMinutes : PatchPolicyRules.DefaultServerWarningMinutes);
         }
 
         /// <summary>How long the user can postpone the restart in total, in minutes.</summary>
@@ -419,7 +451,8 @@
             RandomDelayMinutes = p.RandomDelayMinutes, PostponeHours = p.RebootMaxPostponeMinutes / 60,
             PostponeMinutes = p.RebootMaxPostponeMinutes % 60, RebootTitle = p.RebootTitle, RebootPostponeLabel = p.RebootPostponeLabel,
             RebootNowLabel = p.RebootNowLabel, FeatureUpdates = p.FeatureUpdateMaxVersion is not null,
-            FeatureUpdateMaxVersion = p.FeatureUpdateMaxVersion, FeatureUpdateDelayDays = p.FeatureUpdateDelayDays
+            FeatureUpdateMaxVersion = p.FeatureUpdateMaxVersion, FeatureUpdateDelayDays = p.FeatureUpdateDelayDays,
+            ServerWarningMinutes = p.ServerWarningMinutes
         };
 
         private static List<string> Split(string? text) =>
@@ -440,6 +473,12 @@
 
     private bool IsEdit => Existing is not null;
     private bool Fleeto => _m.Engine == PatchEngine.Fleeto;
+
+    /// <summary>The policy can apply to servers (0.9.0, PATCHING.md section 17.8): their warning shows.</summary>
+    private bool ForServers => _m.AppliesTo != CheckAppliesTo.Workstation;
+
+    /// <summary>The policy can apply to workstations: their restart notice with postponing shows.</summary>
+    private bool ForWorkstations => _m.AppliesTo != CheckAppliesTo.Server;
 
     /// <summary>The promise of the policy (PATCHING.md section 17): the latest restart after the updates are installed.</summary>
     private string LatestRestart

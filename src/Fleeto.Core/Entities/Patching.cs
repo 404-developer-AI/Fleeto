@@ -325,6 +325,13 @@ public class PatchDeployment
     public bool AllowRestartPostpone { get; set; } = true;
 
     /// <summary>
+    /// Engine Fleeto, a deployment a technician started with the restart on, for its servers (0.9.0, <c>PATCHING.md</c> §17.8): the
+    /// signed-in users see the warning of Fleeto for the time of the endpoint's patch policy. Off, a server restarts after the final minute
+    /// of the operating system alone.
+    /// </summary>
+    public bool WarnServerUsers { get; set; } = true;
+
+    /// <summary>
     /// A round of a patch policy of engine Fleeto (0.9.0 step 4): the occurrence of its schedule in UTC. One deployment per client, patch
     /// policy and occurrence (unique index), written only by the workers; null for every other deployment.
     /// </summary>

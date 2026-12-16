@@ -44,6 +44,9 @@ type noticeRecord struct {
 	Texts      restartnotice.Texts `json:"texts"`
 	Postponing bool                `json:"postponing"`
 	Server     bool                `json:"server"`
+	// Warning is the warning of a server (decided 2026-12-16): the cards only tell when it restarts, with OK; nobody can postpone or
+	// restart now.
+	Warning bool `json:"warning,omitempty"`
 	// Shown is the ShowAt of the last period a card was asked for, so a period writes its "waiting" line once.
 	Shown time.Time `json:"shown"`
 	// Final is set once the final minute was asked of the operating system.
@@ -83,24 +86,41 @@ func newNoticeRecord(job *agentv1.PatchInstallJob, now time.Time) *noticeRecord 
 	answer := time.Duration(min(max(job.GetRestartNoticeSeconds(), patch.MinRestartNotice), patch.MaxRestartNotice)) * time.Second
 	limit := time.Duration(min(uint64(job.GetRestartPostponeLimitSeconds()), uint64(patch.MaxRestartNotice))) * time.Second
 	limit = min(limit, time.Duration(patch.MaxRestartNotice)*time.Second-answer)
+	warning := job.GetRestartWarning() && job.GetRestartServer()
+	if warning {
+		limit = 0
+	}
 	return &noticeRecord{
 		Plan: restartnotice.NewPlan(now, answer, limit),
 		Texts: restartnotice.Texts{Title: job.GetRestartTitle(), Message: job.GetRestartMessage(), Postpone: job.GetRestartPostponeLabel(),
 			Now: job.GetRestartNowLabel()}.Effective(),
 		Postponing: limit >= time.Minute,
 		Server:     job.GetRestartServer(),
+		Warning:    warning,
 	}
 }
 
 // noticeState is what the cards show at now.
 func (n *noticeRecord) state(now time.Time, users int) restartnotice.State {
 	s := restartnotice.State{Texts: n.Texts, DueAt: n.Plan.DueAt, Answer: int(n.Plan.Answer / time.Second), Postponing: n.Postponing,
-		RestartNow: n.restartNowAllowed(users)}
+		RestartNow: !n.Warning && n.restartNowAllowed(users), Warning: n.Warning}
 	if n.Postponing {
 		s.Left = n.Plan.Left(now)
 		s.Choices = n.Plan.Fits(now)
 	}
 	return s
+}
+
+// restartAt is when the endpoint restarts when nobody answers: the end of the bar plus the final minute.
+func (n *noticeRecord) restartAt() time.Time { return n.Plan.DueAt.Add(restartnotice.FinalMinute) }
+
+// waitingLine is the line of a period in which the cards show: the server shows the time of the restart, and for a notice what can still
+// be postponed.
+func (n *noticeRecord) waitingLine(now time.Time, users int) string {
+	if n.Warning {
+		return noticeLine("warning %s", utc(n.restartAt()))
+	}
+	return noticeLine("waiting %s %d", utc(n.Plan.DueAt), n.state(now, users).Left)
 }
 
 // restartNowAllowed: on a workstation always (decided 2026-11-30); on a server only while one user is signed in, so one user never ends
@@ -185,7 +205,7 @@ func (m *Manager) waitForNotice(id string, record restartRecord) {
 					return
 				}
 				n.Shown = n.Plan.ShowAt
-				record = m.noticeOutput(id, record, noticeLine("waiting %s %d", utc(n.Plan.DueAt), n.state(now, users).Left))
+				record = m.noticeOutput(id, record, n.waitingLine(now, users))
 			}
 		}
 		wake := minTime(n.Plan.DueAt, now.Add(noticeRescan))
@@ -232,6 +252,10 @@ func (m *Manager) waitForNotice(id string, record restartRecord) {
 					"dueAt", utc(plan.DueAt), "left", plan.Left(plan.ShowAt))
 				record = m.noticeOutput(id, record, noticeLine("postponed %d %s %d", a.answer.Minutes, utc(plan.DueAt), plan.Left(plan.ShowAt)))
 			case restartnotice.AnswerRestartNow:
+				if n.Warning {
+					logger.Warn("ignored Restart now on the warning of a server", "jobId", id)
+					continue
+				}
 				if _, count, err := noticeSessions(); err == nil && !n.restartNowAllowed(count) {
 					logger.Warn("ignored Restart now on a server with more than one signed-in user", "jobId", id, "users", count)
 					continue
@@ -347,8 +371,13 @@ func (m *Manager) noticeFallback(id string, record restartRecord, reason string)
 	n.Final = true
 	n.Postponing = false
 	record.Deadline = n.Plan.DueAt.Add(patchRestartGrace)
-	record = m.noticeOutput(id, record, "Postponing was not possible: "+explain+". The endpoint restarts at "+utc(n.Plan.DueAt)+".\n"+
-		noticeLine("no-card %s", reason))
+	shown, kind := "Postponing was not possible: ", ""
+	if n.Warning {
+		// The server reads the last word to tell the warning of a server from a notice; an older server ignores it.
+		shown, kind = "The warning of Fleeto was not shown: ", " warning"
+	}
+	record = m.noticeOutput(id, record, shown+explain+". The endpoint restarts at "+utc(n.Plan.DueAt)+".\n"+
+		noticeLine("no-card %s%s", reason, kind))
 	delay := (n.Plan.DueAt.Sub(now) + time.Second - 1).Truncate(time.Second)
 	if err := requestRestartAfter(m.ctx, delay, patchRestartNotice(n.Texts.Message, uint32(delay/time.Second))); err != nil {
 		m.notRestartedAfterNotice(id, record, "The endpoint could not be restarted: "+err.Error())

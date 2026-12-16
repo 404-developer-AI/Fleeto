@@ -29,6 +29,16 @@ public static class PatchPolicyRules
 
     public const int DefaultFleetoRebootMaxPostponeMinutes = PatchRules.RestartPostponeMinutes;
 
+    /// <summary>
+    /// Engine Fleeto, a server (0.9.0, <c>PATCHING.md</c> §17.8, decided 2026-12-16): how long before the restart the signed-in users see
+    /// the warning of Fleeto. It shows again 15, 10 and 5 minutes before the restart; the final minute is the notice of the operating system.
+    /// </summary>
+    public const int MinServerWarningMinutes = 5;
+
+    public const int MaxServerWarningMinutes = 240;
+
+    public const int DefaultServerWarningMinutes = 15;
+
     public const int MinRetryHours = 1;
     public const int MaxRetryHours = 7 * 24;
 
@@ -149,6 +159,11 @@ public static class PatchPolicyRules
                                                     !string.IsNullOrWhiteSpace(policy.RebootPostponeLabel) || !string.IsNullOrWhiteSpace(policy.RebootNowLabel)))
         {
             return "Postponing the restart and the texts of the restart notice exist only for patching by Fleeto; Action1 shows its own message.";
+        }
+
+        if (policy.ServerWarningMinutes is < MinServerWarningMinutes or > MaxServerWarningMinutes)
+        {
+            return $"The warning of a server must come between {MinServerWarningMinutes} and {MaxServerWarningMinutes} minutes before the restart.";
         }
 
         if (policy.RebootMaxPostponeMinutes is < 0 or > MaxRebootTimeoutMinutes)

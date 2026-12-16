@@ -195,6 +195,12 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Changed
 
+- A server patched by Fleeto is never postponed. With "Warn signed-in users before the restart" on in the patch policy, and on a deployment
+  by hand, the signed-in users see a warning of Fleeto 15 minutes before the restart (5 to 240 minutes, set per patch policy) with only an OK
+  button, which hides it so they can go on working; it comes back 15, 10 and 5 minutes before the restart, and the operating system shows
+  its own message in the final minute. With the switch off the server restarts after that final minute alone, whether somebody is signed
+  in or not. The Patches tab says "Restart announced" with the time instead of "Waiting for an answer". Workstations keep their restart
+  notice with postponing. Needs the agent of this version; an older agent shows its notice without postponing.
 - An installation of every missing update on Windows by the Fleeto agent, by a round or by hand, searches again after it installed
   something and after its restart, at most 3 times in all, because some updates only apply once others are installed. The later searches
   follow the filters of the patch policy, and an update is tried once per installation.
