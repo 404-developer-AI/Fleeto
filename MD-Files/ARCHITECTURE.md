@@ -1144,11 +1144,22 @@ site names, the alert title and detail and a link, never check output. A deliver
 disabled or deleted before it went out is dropped. The notification channels page shows the last delivery
 per webhook channel and can send a test message.
 
+**Acknowledging from a chat (0.9.0, asked 2026-12-16).** When several technicians share a Slack or Teams chat, the chat shows
+who picked an alert up. A message about an open alert carries a second link, Acknowledge, next to Open the endpoint:
+`/alerts?acknowledge=<alert id>`. Following it changes nothing (Safe Links and link previews open links by themselves): the
+alerts page opens the acknowledge dialog for a user with that permission, who acknowledges with a comment as always; when
+somebody was first, the page says who and when. A link in a card cannot say who in Teams clicked it, and a workflow webhook
+cannot change a card it posted, so Fleeto does not claim an alert on a click. Acknowledging queues, in the same transaction,
+`Acknowledged by <name>: <title>` (`alert.acknowledged`, `AlertAcknowledgedNotifications`) for every Slack and Teams channel that
+receives the alert under the routing rules (not tied to resolves); not while the alert is on hold, never by email and never to a
+generic webhook, whose payload stays version 1 without the link. The comment stays in Fleeto. Buttons that act inside Teams would
+need a Teams bot with a route into the instance: not built.
+
 **Notifications during a flood (0.6.0).** Every pass of the email and webhook outbox starts by combining alert
 notifications (`NotificationBundler`, rule in `NotificationDigest`, decided with the developer on 2026-09-24): per email
 address, and per Slack or Teams channel, the first 5 within 10 minutes go out on their own; what comes after is written
-into one digest per 10 minutes in the same outbox, for as long as the flood lasts. Opened, escalated, resolved and
-hold-ended notifications all count. A generic webhook always gets every notification on its own, and an email that is
+into one digest per 10 minutes in the same outbox, for as long as the flood lasts. Opened, escalated, resolved,
+hold-ended and (chat only) acknowledged notifications all count. A generic webhook always gets every notification on its own, and an email that is
 not an alert is never combined. Each alert notification carries its digest line (JSON) from the moment it is queued; a
 combined row is marked with its digest (`BundledInto`) and counts as done, and the digest is delivered, retried and given
 up like any other row. The digest email lists at most 100 alerts grouped by client and site, a chat digest at most 30,

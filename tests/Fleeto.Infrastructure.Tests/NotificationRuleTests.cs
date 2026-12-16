@@ -37,6 +37,12 @@ public class NotificationRuleTests
         Assert.False(NotificationRouting.Receives(critical, none, ClientA, AlertSeverity.Warning, NotificationEvent.Opened));
         Assert.True(NotificationRouting.Receives(critical, none, ClientA, AlertSeverity.Critical, NotificationEvent.Escalated));
         Assert.False(NotificationRouting.Receives(off, none, ClientA, AlertSeverity.Critical, NotificationEvent.Opened));
+
+        // An acknowledgement (0.9.0) follows the opening: not tied to the resolve switch, still to clients and severity.
+        Assert.True(NotificationRouting.Receives(onlyA, a, ClientA, AlertSeverity.Warning, NotificationEvent.Acknowledged));
+        Assert.False(NotificationRouting.Receives(onlyA, a, ClientB, AlertSeverity.Critical, NotificationEvent.Acknowledged));
+        Assert.False(NotificationRouting.Receives(critical, none, ClientA, AlertSeverity.Warning, NotificationEvent.Acknowledged));
+        Assert.Equal("alert.acknowledged", NotificationRouting.EventName(NotificationEvent.Acknowledged));
     }
 
     [Theory]
@@ -111,6 +117,58 @@ public class NotificationRuleTests
         Assert.StartsWith("whsec_", secret);
         Assert.Equal(6 + 43, secret.Length);
         Assert.NotEqual(secret, WebhookTargets.NewSigningSecret());
+    }
+
+    [Fact]
+    public void Chat_messages_of_an_open_alert_link_to_acknowledge_and_an_acknowledgement_says_who()
+    {
+        const string acknowledgeUrl = "https://rmm.example.com/alerts?acknowledge=1";
+        var opened = Alert(NotificationEvent.Opened) with { AcknowledgeUrl = acknowledgeUrl };
+
+        using var teams = JsonDocument.Parse(WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt));
+        var actions = teams.RootElement.GetProperty("attachments")[0].GetProperty("content").GetProperty("actions");
+        Assert.Equal(2, actions.GetArrayLength());
+        Assert.Equal("Open the endpoint", actions[0].GetProperty("title").GetString());
+        Assert.Equal("Acknowledge", actions[1].GetProperty("title").GetString());
+        Assert.Equal(acknowledgeUrl, actions[1].GetProperty("url").GetString());
+        Assert.All(actions.EnumerateArray(), a => Assert.Equal("Action.OpenUrl", a.GetProperty("type").GetString()));
+
+        using var slack = JsonDocument.Parse(WebhookPayloads.Alert(WebhookFormat.Slack, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt));
+        Assert.Equal($"<https://rmm.example.com/endpoints/1|Open the endpoint>  ·  <{acknowledgeUrl}|Acknowledge>",
+            slack.RootElement.GetProperty("blocks")[2].GetProperty("elements")[0].GetProperty("text").GetString());
+
+        // The generic format is unchanged: no link, so integrations keep version 1.
+        Assert.DoesNotContain("acknowledge", WebhookPayloads.Alert(WebhookFormat.Generic, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt));
+
+        // A resolve never offers to acknowledge.
+        var resolved = Alert(NotificationEvent.Resolved) with { AcknowledgeUrl = acknowledgeUrl };
+        using var resolvedTeams = JsonDocument.Parse(WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", resolved, resolved.OpenedAt));
+        Assert.Equal(1, resolvedTeams.RootElement.GetProperty("attachments")[0].GetProperty("content").GetProperty("actions").GetArrayLength());
+
+        var at = new DateTime(2026, 9, 15, 8, 30, 0, DateTimeKind.Utc);
+        var acknowledged = Alert(NotificationEvent.Acknowledged) with { AcknowledgedBy = "Christiaan", AcknowledgedAt = at };
+        var text = WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", acknowledged, at);
+        using var card = JsonDocument.Parse(text);
+        var content = card.RootElement.GetProperty("attachments")[0].GetProperty("content");
+        Assert.Equal("Acknowledged by Christiaan: SRV-01 has less than 10% free disk space on C:", content.GetProperty("body")[0].GetProperty("text").GetString());
+        Assert.Equal("Accent", content.GetProperty("body")[0].GetProperty("color").GetString());
+        Assert.Contains("2026-09-15 08:30:00 UTC", text);
+        Assert.DoesNotContain("falling", text);
+        Assert.Equal(1, content.GetProperty("actions").GetArrayLength());
+
+        using var slackAcknowledged = JsonDocument.Parse(WebhookPayloads.Alert(WebhookFormat.Slack, Guid.NewGuid(), "rmm.example.com", acknowledged, at));
+        Assert.Equal("Acknowledged by Christiaan: SRV-01 has less than 10% free disk space on C:", slackAcknowledged.RootElement.GetProperty("text").GetString());
+        Assert.Throws<ArgumentOutOfRangeException>(() => WebhookPayloads.Alert(WebhookFormat.Generic, Guid.NewGuid(), "rmm.example.com", acknowledged, at));
+
+        // In a digest the line says who, at the time of the acknowledgement, and does not count as critical.
+        var line = NotificationDigest.Deserialize(NotificationDigest.Serialize(NotificationDigest.Line(acknowledged)))!;
+        Assert.Equal(at, line.At);
+        Assert.Equal("Acknowledged by Christiaan: SRV-01 has less than 10% free disk space on C:", line.Headline);
+        using var digest = JsonDocument.Parse(WebhookPayloads.Digest(WebhookFormat.Teams, [line], "https://rmm.example.com/alerts"));
+        var digestBody = digest.RootElement.GetProperty("attachments")[0].GetProperty("content").GetProperty("body");
+        Assert.Equal("Acknowledged · [ACME] Monitoring · SRV-01: Acknowledged by Christiaan: SRV-01 has less than 10% free disk space on C:",
+            digestBody[1].GetProperty("text").GetString());
+        Assert.Equal("Warning", digestBody[0].GetProperty("color").GetString());
     }
 
     private static AlertNotification Alert(NotificationEvent kind) => new(kind, Guid.NewGuid(), "SRV-01 has less than 10% free disk space on C:",

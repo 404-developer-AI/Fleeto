@@ -5,6 +5,7 @@
 @inject ClientService ClientSvc
 @inject TimeProvider Clock
 @inject LiveUpdates Live
+@inject IDialogService DialogService
 
 <PageTitle>Alerts - Fleeto</PageTitle>
 
@@ -103,6 +104,77 @@
     private Dictionary<Guid, IReadOnlyList<AlertActivityView>> _activities = [];
     private string? _nextCursor;
     private DebouncedRefresh? _refresh;
+    private Guid? _pendingAcknowledge;
+
+    /// <summary>
+    /// The alert whose acknowledge dialog opens once the page has loaded (0.9.0): the Acknowledge link of a Slack or Teams message.
+    /// Opening the link changes nothing; the user acknowledges in the dialog, with a comment.
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "acknowledge")]
+    public Guid? AcknowledgeId { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (AcknowledgeId is { } id)
+        {
+            _pendingAcknowledge = id;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await base.OnAfterRenderAsync(firstRender);
+        if (_pendingAcknowledge is not { } alertId || Loading || Caller is null)
+        {
+            return;
+        }
+
+        _pendingAcknowledge = null;
+        Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("acknowledge", (string?)null), new NavigationOptions { ReplaceHistoryEntry = true });
+        await AcknowledgeFromLinkAsync(alertId);
+    }
+
+    private async Task AcknowledgeFromLinkAsync(Guid alertId)
+    {
+        AlertService.AcknowledgeTarget? target = null;
+        await LoadAsync(async caller => target = await AlertSvc.GetAcknowledgeTargetAsync(caller, alertId));
+        if (target is null)
+        {
+            if (!LoadFailed)
+            {
+                Snackbar.Add("This alert does not exist or you have no access to it. Ask an admin which groups give you its client.", Severity.Warning);
+            }
+
+            return;
+        }
+
+        var alert = target.Alert;
+        if (alert.State == AlertState.Resolved)
+        {
+            Snackbar.Add($"{alert.Hostname}: this alert is already resolved.", Severity.Info);
+            return;
+        }
+
+        if (alert.State == AlertState.Acknowledged)
+        {
+            var by = target.AcknowledgedBy is { } name ? $" by {name}" : string.Empty;
+            var at = target.AcknowledgedAt is { } time ? $" at {Time.Absolute(time)}" : string.Empty;
+            Snackbar.Add($"{alert.Hostname}: this alert was already acknowledged{by}{at}.", Severity.Info);
+            return;
+        }
+
+        if (!Can(Permissions.AlertsAcknowledge))
+        {
+            Snackbar.Add("Your roles do not allow acknowledging alerts. Ask an admin for the permission \"Acknowledge alerts\".", Severity.Warning);
+            return;
+        }
+
+        if (await AlertActionPrompts.AcknowledgeAsync(DialogService, AlertSvc, alert, RunAsync))
+        {
+            await ReloadAsync();
+            StateHasChanged();
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {

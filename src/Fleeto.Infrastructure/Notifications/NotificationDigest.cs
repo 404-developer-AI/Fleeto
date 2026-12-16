@@ -15,7 +15,8 @@ public sealed record DigestLine(
     string ClientName,
     string SiteName,
     DateTime At,
-    string EndpointUrl)
+    string EndpointUrl,
+    string? AcknowledgedBy = null)
 {
     /// <summary>What happened, as the single notification would have said it.</summary>
     public string Headline => Event switch
@@ -23,6 +24,7 @@ public sealed record DigestLine(
         NotificationEvent.Escalated => $"Now {Severity.ToString().ToLowerInvariant()}: {Title}",
         NotificationEvent.Resolved => $"Resolved: {Title}",
         NotificationEvent.HoldEnded => $"Still open after hold: {Title}",
+        NotificationEvent.Acknowledged => $"Acknowledged by {AcknowledgedBy}: {Title}",
         _ => Title
     };
 }
@@ -36,8 +38,8 @@ public readonly record struct DigestDecision(int Individually, bool BundleNow, D
 /// <summary>
 /// Alert notifications during a flood (0.6.0, decided with the developer on 2026-09-24). Per email address, and per Slack
 /// or Teams channel: the first <see cref="IndividualLimit"/> within <see cref="Window"/> go out on their own; what comes
-/// after is combined into one digest per <see cref="Window"/> for as long as the flood lasts. Opened, escalated, resolved
-/// and hold-ended notifications all count. Generic webhooks always get every notification on its own: an integration
+/// after is combined into one digest per <see cref="Window"/> for as long as the flood lasts. Opened, escalated, resolved,
+/// hold-ended and (chat only, 0.9.0) acknowledged notifications all count. Generic webhooks always get every notification on its own: an integration
 /// needs each event.
 /// </summary>
 public static class NotificationDigest
@@ -55,7 +57,9 @@ public static class NotificationDigest
     };
 
     public static DigestLine Line(AlertNotification alert) => new(alert.Event, alert.Severity, Cut(alert.Title, 500), Cut(alert.Hostname, 255),
-        alert.ClientCode, Cut(alert.ClientName, 200), Cut(alert.SiteName, 200), alert.ResolvedAt ?? alert.OpenedAt, alert.EndpointUrl);
+        alert.ClientCode, Cut(alert.ClientName, 200), Cut(alert.SiteName, 200),
+        alert.Event == NotificationEvent.Acknowledged ? alert.AcknowledgedAt ?? alert.OpenedAt : alert.ResolvedAt ?? alert.OpenedAt, alert.EndpointUrl,
+        alert.AcknowledgedBy is { } by ? Cut(by, 200) : null);
 
     public static string Serialize(DigestLine line) => JsonSerializer.Serialize(line, Json);
 

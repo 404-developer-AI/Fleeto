@@ -11,6 +11,10 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- Slack and Teams messages about an open alert have a second link, Acknowledge, that opens the alert in Fleeto with the acknowledge
+  dialog; following the link changes nothing by itself. When somebody acknowledges an alert, the Slack and Teams channels that received
+  it get "Acknowledged by" with the name, without the comment, so technicians who share a chat see who picked it up. When somebody else was
+  first, the alerts page says who. Not while the alert is on hold, not by email and not to a generic webhook.
 - The Patches tab follows a patch scan of the Fleeto agent, also a scheduled one: a moving bar with the time since the start and how long
   the last scan took, and a note when it takes unusually long or the endpoint goes offline. Windows Update gives no percentage for a
   search. A scan interrupted by a shutdown is repeated once by itself, within 15 minutes after the agent started again, and an

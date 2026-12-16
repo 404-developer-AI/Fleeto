@@ -4,6 +4,7 @@ using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
+using Fleeto.Infrastructure.Notifications;
 using Fleeto.Web.Security;
 using Microsoft.EntityFrameworkCore;
 
@@ -138,9 +139,40 @@ public sealed class AlertService
         var activity = AddActivity(db, caller, alert, AlertActivityKind.Acknowledged, comment, now);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.AlertAcknowledged, "Alert", alert.Id.ToString(), alert.ClientId,
             new { alert.EndpointId, alert.Endpoint?.Hostname, alert.Title, CommentLength = activity.Comment.Length }), now));
+        if (alert.Endpoint is { } endpoint)
+        {
+            // Slack and Teams channels show who picked the alert up (0.9.0); queued in this transaction, delivered by the workers.
+            await AlertAcknowledgedNotifications.AddAsync(db, alert, endpoint, activity.UserName, now, cancellationToken);
+        }
+
         await db.SaveChangesAsync(cancellationToken);
         await PublishAsync(alert.Id, cancellationToken);
         return ServiceResult.Ok();
+    }
+
+    /// <summary>An alert and who acknowledged it, for the Acknowledge link in Slack and Teams (0.9.0).</summary>
+    public sealed record AcknowledgeTarget(AlertView Alert, string? AcknowledgedBy, DateTime? AcknowledgedAt);
+
+    /// <summary>
+    /// One alert the caller can see, with the name of who acknowledged it, or null. The Acknowledge link of a chat message opens the
+    /// alerts page with it: when somebody else was first, the page says who.
+    /// </summary>
+    public async Task<AcknowledgeTarget?> GetAcknowledgeTargetAsync(Caller caller, Guid alertId, CancellationToken cancellationToken = default)
+    {
+        caller.Ensure(Permissions.AlertsView);
+        await using var db = _dbFactory.Create(caller.Scope);
+        var alert = await Project(db, db.Alerts.AsNoTracking().Where(a => a.Id == alertId)).SingleOrDefaultAsync(cancellationToken);
+        if (alert is null)
+        {
+            return null;
+        }
+
+        var acknowledged = await db.AlertActivities.AsNoTracking()
+            .Where(a => a.AlertId == alertId && a.Kind == AlertActivityKind.Acknowledged)
+            .OrderByDescending(a => a.Id)
+            .Select(a => new { a.UserName, a.Time })
+            .FirstOrDefaultAsync(cancellationToken);
+        return new AcknowledgeTarget(alert, acknowledged?.UserName, acknowledged?.Time ?? alert.AcknowledgedAt);
     }
 
     /// <summary>

@@ -67,6 +67,7 @@ public sealed class AlertNotificationService
                 a.Id,
                 a.ClientId,
                 a.Severity,
+                a.State,
                 a.Title,
                 a.Detail,
                 a.OpenedAt,
@@ -109,7 +110,8 @@ public sealed class AlertNotificationService
 
             var notification = new AlertNotification(transition.Kind, alert.Id, alert.Title, alert.Detail, alert.Severity, alert.OpenedAt,
                 alert.ResolvedAt, alert.ResolvedReason, alert.EndpointId, alert.Hostname, alert.SiteId, alert.SiteName, alert.ClientId,
-                alert.ClientCode, alert.ClientName, instance.EndpointUrl(alert.EndpointId));
+                alert.ClientCode, alert.ClientName, instance.EndpointUrl(alert.EndpointId),
+                AcknowledgeUrl: alert.State == AlertState.Open ? instance.AcknowledgeAlertUrl(alert.Id) : null);
             // Emails and chat channels may be combined into a digest during a flood (0.6.0); a generic webhook never is.
             var digestLine = NotificationDigest.Serialize(NotificationDigest.Line(notification));
             foreach (var channel in receiving.Where(c => c is { Type: NotificationChannelType.Webhook, WebhookFormat: not null }))

@@ -124,7 +124,10 @@ public sealed record AlertNotification(
     Guid ClientId,
     string ClientCode,
     string ClientName,
-    string EndpointUrl);
+    string EndpointUrl,
+    string? AcknowledgeUrl = null,
+    string? AcknowledgedBy = null,
+    DateTime? AcknowledgedAt = null);
 
 /// <summary>Request bodies per <see cref="WebhookFormat"/>. Built when the notification is queued and stored as is.</summary>
 public static class WebhookPayloads
@@ -136,15 +139,26 @@ public static class WebhookPayloads
         NotificationEvent.Escalated => $"Now {alert.Severity.ToString().ToLowerInvariant()}: {alert.Title}",
         NotificationEvent.Resolved => $"Resolved: {alert.Title}",
         NotificationEvent.HoldEnded => $"Still open after hold: {alert.Title}",
+        NotificationEvent.Acknowledged => $"Acknowledged by {alert.AcknowledgedBy}: {alert.Title}",
         _ => alert.Title
     };
 
+    /// <summary>
+    /// An alert notification. Slack and Teams get a link to the endpoint and, while the alert is open, a link that opens the
+    /// acknowledge dialog in Fleeto (0.9.0): following it changes nothing, the user acknowledges there with a comment. An
+    /// acknowledgement goes to Slack and Teams only.
+    /// </summary>
     public static string Alert(WebhookFormat format, Guid deliveryId, string instanceFqdn, AlertNotification alert, DateTime now) => format switch
     {
-        WebhookFormat.Slack => Slack(Headline(alert), Facts(alert), Trim(alert.Event == NotificationEvent.Resolved ? alert.ResolvedReason ?? "" : alert.Detail),
-            alert.EndpointUrl, "Open the endpoint"),
-        WebhookFormat.Teams => Teams(Headline(alert), Facts(alert), Trim(alert.Event == NotificationEvent.Resolved ? alert.ResolvedReason ?? "" : alert.Detail),
-            alert.EndpointUrl, "Open the endpoint", alert.Event == NotificationEvent.Resolved ? "Good" : alert.Severity == AlertSeverity.Critical ? "Attention" : "Warning"),
+        WebhookFormat.Slack => Slack(Headline(alert), Facts(alert), AlertText(alert), AlertLinks(alert)),
+        WebhookFormat.Teams => Teams(Headline(alert), Facts(alert), AlertText(alert), AlertLinks(alert), alert.Event switch
+        {
+            NotificationEvent.Resolved => "Good",
+            NotificationEvent.Acknowledged => "Accent",
+            _ => alert.Severity == AlertSeverity.Critical ? "Attention" : "Warning"
+        }),
+        _ when alert.Event == NotificationEvent.Acknowledged =>
+            throw new ArgumentOutOfRangeException(nameof(format), format, "An acknowledgement goes to Slack and Teams only."),
         _ => Serialize(new JsonObject
         {
             ["id"] = deliveryId,
@@ -423,20 +437,46 @@ public static class WebhookPayloads
     {
         var shown = lines.OrderByDescending(l => l.At).Take(DigestMaxLines).ToList();
         var items = shown.Select(l =>
-            $"{(l.Event == NotificationEvent.Resolved ? "Resolved" : l.Severity.ToString())} · [{l.ClientCode}] {l.SiteName} · {l.Hostname}: {l.Headline}").ToList();
+            $"{DigestState(l)} · [{l.ClientCode}] {l.SiteName} · {l.Hostname}: {l.Headline}").ToList();
         if (lines.Count > shown.Count)
         {
             items.Add($"And {lines.Count - shown.Count} more. The alerts page lists them all.");
         }
 
         var headline = $"{lines.Count} alert notifications, combined because more arrived in a short time than Fleeto posts one by one";
-        var critical = shown.Any(l => l.Event != NotificationEvent.Resolved && l.Severity == AlertSeverity.Critical);
+        var critical = shown.Any(l => l.Event is not (NotificationEvent.Resolved or NotificationEvent.Acknowledged) && l.Severity == AlertSeverity.Critical);
         return format switch
         {
             WebhookFormat.Slack => Slack(headline, [], Trim(string.Join('\n', items)), alertsUrl, "Open the alerts"),
             WebhookFormat.Teams => Teams(headline, [], Trim(string.Join("\n\n", items)), alertsUrl, "Open the alerts", critical ? "Attention" : "Warning"),
             _ => throw new ArgumentOutOfRangeException(nameof(format), format, "A generic webhook gets every notification on its own.")
         };
+    }
+
+    private static string DigestState(DigestLine line) => line.Event switch
+    {
+        NotificationEvent.Resolved => "Resolved",
+        NotificationEvent.Acknowledged => "Acknowledged",
+        _ => line.Severity.ToString()
+    };
+
+    private static string AlertText(AlertNotification alert) => alert.Event switch
+    {
+        NotificationEvent.Resolved => Trim(alert.ResolvedReason ?? string.Empty),
+        // The comment of an acknowledgement stays in Fleeto: who picked the alert up is what the chat needs.
+        NotificationEvent.Acknowledged => string.Empty,
+        _ => Trim(alert.Detail)
+    };
+
+    private static List<(string Text, string Url)> AlertLinks(AlertNotification alert)
+    {
+        var links = new List<(string, string)> { ("Open the endpoint", alert.EndpointUrl) };
+        if (alert.AcknowledgeUrl is { } url && alert.Event is not (NotificationEvent.Resolved or NotificationEvent.Acknowledged))
+        {
+            links.Add(("Acknowledge", url));
+        }
+
+        return links;
     }
 
     private static List<(string Name, string Value)> Facts(AlertNotification alert)
@@ -449,6 +489,11 @@ public static class WebhookPayloads
             ("Site", alert.SiteName),
             ("Opened", Utc(alert.OpenedAt).Replace('T', ' ').TrimEnd('Z') + " UTC")
         };
+        if (alert.Event == NotificationEvent.Acknowledged && alert.AcknowledgedAt is { } acknowledgedAt)
+        {
+            facts.Add(("Acknowledged", Utc(acknowledgedAt).Replace('T', ' ').TrimEnd('Z') + " UTC"));
+        }
+
         if (alert.ResolvedAt is { } resolvedAt)
         {
             facts.Add(("Resolved", Utc(resolvedAt).Replace('T', ' ').TrimEnd('Z') + " UTC"));
@@ -457,7 +502,10 @@ public static class WebhookPayloads
         return facts;
     }
 
-    private static string Slack(string headline, List<(string Name, string Value)> facts, string text, string url, string linkText)
+    private static string Slack(string headline, List<(string Name, string Value)> facts, string text, string url, string linkText) =>
+        Slack(headline, facts, text, [(linkText, url)]);
+
+    private static string Slack(string headline, List<(string Name, string Value)> facts, string text, IReadOnlyList<(string Text, string Url)> links)
     {
         var lines = new StringBuilder($"*{SlackEscape(headline)}*");
         foreach (var (name, value) in facts)
@@ -477,12 +525,23 @@ public static class WebhookPayloads
         blocks.Add(new JsonObject
         {
             ["type"] = "context",
-            ["elements"] = new JsonArray { new JsonObject { ["type"] = "mrkdwn", ["text"] = $"<{SlackEscape(url)}|{SlackEscape(linkText)}>" } }
+            ["elements"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "mrkdwn",
+                    ["text"] = string.Join("  ·  ", links.Select(l => $"<{SlackEscape(l.Url)}|{SlackEscape(l.Text)}>"))
+                }
+            }
         });
         return Serialize(new JsonObject { ["text"] = headline, ["blocks"] = blocks });
     }
 
-    private static string Teams(string headline, List<(string Name, string Value)> facts, string text, string url, string linkText, string color)
+    private static string Teams(string headline, List<(string Name, string Value)> facts, string text, string url, string linkText, string color) =>
+        Teams(headline, facts, text, [(linkText, url)], color);
+
+    private static string Teams(string headline, List<(string Name, string Value)> facts, string text, IReadOnlyList<(string Text, string Url)> links,
+        string color)
     {
         var body = new JsonArray
         {
@@ -510,7 +569,7 @@ public static class WebhookPayloads
             ["type"] = "AdaptiveCard",
             ["version"] = "1.4",
             ["body"] = body,
-            ["actions"] = new JsonArray { new JsonObject { ["type"] = "Action.OpenUrl", ["title"] = linkText, ["url"] = url } }
+            ["actions"] = new JsonArray(links.Select(l => (JsonNode)new JsonObject { ["type"] = "Action.OpenUrl", ["title"] = l.Text, ["url"] = l.Url }).ToArray())
         };
         return Serialize(new JsonObject
         {

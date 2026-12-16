@@ -227,4 +227,64 @@ public sealed class NoteAndHoldTests
         Assert.DoesNotContain(audit, a => a.DetailsJson.Contains("Jan", StringComparison.Ordinal) || a.DetailsJson.Contains("switch", StringComparison.Ordinal));
         Assert.All(audit, a => Assert.Contains("commentLength", a.DetailsJson, StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public async Task Acknowledging_tells_the_slack_and_teams_channels_who_picked_the_alert_up()
+    {
+        var (_, endpoint) = await EndpointAsync();
+        var alertId = Guid.NewGuid();
+        var heldId = Guid.NewGuid();
+        var teamsId = Guid.NewGuid();
+        var genericId = Guid.NewGuid();
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            // One open alert per kind and endpoint: the held one is of another kind.
+            foreach (var (id, kind, held) in new[] { (alertId, AlertKind.Offline, (DateTime?)null), (heldId, AlertKind.AgentStopped, Now.AddHours(1)) })
+            {
+                db.Alerts.Add(new Alert
+                {
+                    Id = id, ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Kind = kind, Severity = AlertSeverity.Critical,
+                    Title = "WS-NOTES has been offline", OpenedAt = Now, UpdatedAt = Now, HeldUntil = held, HeldAt = held is null ? null : Now
+                });
+            }
+
+            foreach (var (id, format) in new[] { (teamsId, WebhookFormat.Teams), (genericId, WebhookFormat.Generic) })
+            {
+                db.NotificationChannels.Add(new NotificationChannel
+                {
+                    Id = id, Name = "Chat " + id.ToString("N")[..6], Type = NotificationChannelType.Webhook, WebhookFormat = format,
+                    WebhookHost = "example.com", EncryptedWebhook = "not-used-here", AllClients = false, NotifyOnResolve = false,
+                    CreatedAt = Now, UpdatedAt = Now
+                });
+                db.NotificationChannelClients.Add(new NotificationChannelClient { NotificationChannelId = id, ClientId = endpoint.ClientId });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var tech = WebFixture.Technician();
+        Assert.True((await Alerts.AcknowledgeAsync(tech, alertId, "Calling the customer about the private details")).Success);
+        Assert.True((await Alerts.AcknowledgeAsync(tech, heldId, "Seen")).Success);
+
+        await using var check = _fixture.Database.DbFactory.CreateSystem();
+        var queued = await check.OutboxWebhooks.AsNoTracking()
+            .Where(w => w.NotificationChannelId == teamsId || w.NotificationChannelId == genericId)
+            .ToListAsync();
+        // One message, to Teams only (a generic webhook never gets it), not for the alert on hold, without the comment.
+        var message = Assert.Single(queued);
+        Assert.Equal(teamsId, message.NotificationChannelId);
+        Assert.Equal("alert.acknowledged", message.Category);
+        Assert.Contains($"Acknowledged by {tech.Name}: WS-NOTES has been offline", message.Payload);
+        Assert.DoesNotContain("private details", message.Payload);
+        Assert.NotNull(message.DigestLine);
+
+        // The Acknowledge link of a later message says who was first.
+        var target = await Alerts.GetAcknowledgeTargetAsync(tech, alertId);
+        Assert.NotNull(target);
+        Assert.Equal(AlertState.Acknowledged, target.Alert.State);
+        Assert.Equal(tech.Name, target.AcknowledgedBy);
+
+        var other = await _fixture.Database.CreateClientAsync();
+        Assert.Null(await Alerts.GetAcknowledgeTargetAsync(WebFixture.CallerWith(new RestrictedClientScope([other.Id]), FleetoRoles.Technician), alertId));
+    }
 }

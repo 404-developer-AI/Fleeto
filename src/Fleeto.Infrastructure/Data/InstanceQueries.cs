@@ -12,6 +12,12 @@ public sealed record InstanceInfo(Guid InstanceId, string Fqdn, string WebBaseUr
     public string BackupsUrl => $"{WebBaseUrl}/settings/backups";
     public string AuditLogUrl => $"{WebBaseUrl}/settings/audit-log";
     public string AlertsUrl => $"{WebBaseUrl}/alerts";
+
+    /// <summary>
+    /// The alerts page with the acknowledge dialog of one alert open (0.9.0, the Acknowledge link in Slack and Teams). Opening it
+    /// changes nothing: the user acknowledges there, with a comment.
+    /// </summary>
+    public string AcknowledgeAlertUrl(Guid alertId) => $"{WebBaseUrl}/alerts?acknowledge={alertId:D}";
     public string InstanceHealthUrl => $"{WebBaseUrl}/settings/instance-health";
 
     public string SecurityUrl => $"{WebBaseUrl}/settings/security";
