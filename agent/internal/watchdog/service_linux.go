@@ -28,6 +28,7 @@ func Serve() error {
 		logger = logging.Discard()
 	} else {
 		defer closer.Close()
+		logging.CaptureCrashes(filepath.Join(dir, "logs"), logging.WatchdogPrefix, logger)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

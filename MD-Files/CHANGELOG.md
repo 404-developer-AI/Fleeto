@@ -11,6 +11,8 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- The agent and the watchdog keep a fatal error with its stack trace in `fleeto-agent-crash.txt` or `fleeto-watchdog-crash.txt` in
+  their log folder, and the next start writes it into the log. Until now a crash of the Windows service left no trace of its cause.
 - A check says how many OK results in a row it needs before its alert resolves ("OK results before the alert resolves", 1 to 100), so a
   value that hovers around a threshold keeps one alert open instead of opening a new one, with a new notification, each time it crosses.
   New checks of CPU usage, memory usage and disk space get 3, every other type 1, so a script that runs once a day does not keep its
@@ -252,6 +254,8 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- An error while the agent read its inventory ended the agent instead of being logged: the protection against it was written so that
+  it never took effect. The agent now logs it and goes on.
 - "Scan now" stayed on "Scanning", with the button off for up to a day, when the agent did not scan: because it had scanned less than 15
   minutes before, updates were being installed, or the endpoint was shut down. The agent now always answers, and the Patches tab says
   what happens and why.

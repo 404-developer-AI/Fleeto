@@ -892,13 +892,16 @@ func (s *session) startInventory(force bool) {
 	a := s.a
 	go func() {
 		var inv *agentv1.Inventory
+		// Deferred first, so it runs last: the session hears about every inventory, also one that panicked.
 		defer func() {
-			safego.Recover(a.logger, "inventory")
 			select {
 			case s.inventoryReady <- inv:
 			case <-s.ctx.Done():
 			}
 		}()
+		// recover only works in a function deferred directly; called inside the closure above it recovered nothing, and a panic of the
+		// inventory ended the agent without a line in its log.
+		defer safego.Recover(a.logger, "inventory")
 		inv = a.opts.Inventory(s.ctx)
 		if inv != nil {
 			inv.WindowsUpdate = a.applyWindowsUpdate(inv.GetAction1AgentId() != "")

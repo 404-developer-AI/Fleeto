@@ -586,6 +586,34 @@ func TestTheConfigurationTurnsWindowsUpdateOff(t *testing.T) {
 	}
 }
 
+// A panic while the inventory is read is logged and the agent goes on: the recover used to sit inside a closure, where it recovered
+// nothing, so a panic there ended the agent without a line in its log (WS-BCK-00, 2026-12-17).
+func TestAPanicOfTheInventoryDoesNotEndTheAgent(t *testing.T) {
+	g := newFakeGateway(t)
+	store := enrollForTest(t, g)
+	var calls atomic.Int32
+	opts := testOptions(store)
+	opts.Inventory = func(ctx context.Context) *agentv1.Inventory {
+		if calls.Add(1) == 1 {
+			panic("inventory test panic")
+		}
+		return testInventory(ctx)
+	}
+	startAgent(t, opts)
+	c := g.accept(t)
+	c.expect(t, "Hello", func(m *agentv1.AgentMessage) bool { return isType[*agentv1.AgentMessage_Hello](m) })
+	c.send(t, &agentv1.ServerMessage{Body: &agentv1.ServerMessage_HelloAck{HelloAck: &agentv1.HelloAck{HeartbeatIntervalSeconds: 30}}})
+	for deadline := time.Now().Add(5 * time.Second); calls.Load() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first inventory did not run")
+		}
+	}
+	// The session hears about the inventory that panicked before it takes the request; give it a moment.
+	time.Sleep(100 * time.Millisecond)
+	c.send(t, &agentv1.ServerMessage{Body: &agentv1.ServerMessage_InventoryRequest{InventoryRequest: &agentv1.InventoryRequest{}}})
+	c.expect(t, "an inventory after the panic", func(m *agentv1.AgentMessage) bool { return m.GetInventory().GetInventory() != nil })
+}
+
 func TestCertificateIsRenewedAfterTwoThirdsOfItsLifetime(t *testing.T) {
 	g := newFakeGateway(t)
 	// 90 minutes lifetime, 70 minutes in: past two thirds.

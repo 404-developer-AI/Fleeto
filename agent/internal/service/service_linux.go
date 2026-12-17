@@ -40,6 +40,7 @@ func Run() error {
 		logger = logging.Discard()
 	} else {
 		defer closer.Close()
+		logging.CaptureCrashes(filepath.Join(stateDir, "logs"), logging.AgentPrefix, logger)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

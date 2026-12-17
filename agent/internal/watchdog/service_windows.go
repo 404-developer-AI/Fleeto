@@ -38,6 +38,7 @@ func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status 
 		logger = logging.Discard()
 	} else {
 		defer closer.Close()
+		logging.CaptureCrashes(filepath.Join(dir, "logs"), logging.WatchdogPrefix, logger)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

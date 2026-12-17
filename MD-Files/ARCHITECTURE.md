@@ -386,6 +386,12 @@ Three kinds of tables:
   new public address or a failover to another line leaves the connection open on the endpoint while nothing arrives and no
   reset comes back; the heartbeat keeps data in flight, so the connection ends within a heartbeat and 2 minutes and the agent
   connects again, instead of after the about 15 minutes Linux retransmits by itself.
+- **A fatal error is kept** (0.9.0, after a crash on a server on 2026-12-17 whose cause was lost): the agent and the watchdog log to
+  `logs/fleeto-agent-YYYYMMDD.log` and `logs/fleeto-watchdog-YYYYMMDD.log` in their state directories (7 days), and send a fatal
+  error of the Go runtime (an unrecovered panic, a concurrent map write) with its stack trace to `fleeto-agent-crash.txt` or
+  `fleeto-watchdog-crash.txt` next to them (`logging.CaptureCrashes`): a Windows service has no stderr, where Go writes it. The next
+  start copies the report into the log (at most 32 KiB) and keeps it as `...-crash-previous.txt`. A stack trace holds function names
+  and addresses, never payloads.
 - **Trust anchors.** The agent trusts exactly three things, and nothing it receives over
   the network can add a fourth:
   - the **Steaan release public keys** (current and one standby), compiled into the binary:
