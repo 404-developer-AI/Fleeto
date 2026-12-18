@@ -842,6 +842,12 @@
                                 <StatusChip Text="@RowStatusText(context)" Kind="@RowStatusKind(context)" />
                             </button>
                         }
+                        else if (!string.IsNullOrWhiteSpace(context.DisabledComment))
+                        {
+                            <MudTooltip Text="@context.DisabledComment" Placement="Placement.Top">
+                                <StatusChip Text="@RowStatusText(context)" Kind="@RowStatusKind(context)" />
+                            </MudTooltip>
+                        }
                         else
                         {
                             <StatusChip Text="@RowStatusText(context)" Kind="@RowStatusKind(context)" />
@@ -895,11 +901,11 @@
                                 <MudMenuItem Icon="@Icons.Material.Outlined.Tune" OnClick="@(() => EditOverrideAsync(context))">Edit for this endpoint</MudMenuItem>
                                 @if (context.DisabledOnEndpoint)
                                 {
-                                    <MudMenuItem Icon="@Icons.Material.Outlined.ToggleOn" OnClick="@(() => SetDisabledAsync(context, false))">Enable on this endpoint</MudMenuItem>
+                                    <MudMenuItem Icon="@Icons.Material.Outlined.ToggleOn" OnClick="@(() => EnableCheckAsync(context))">Enable on this endpoint</MudMenuItem>
                                 }
                                 else
                                 {
-                                    <MudMenuItem Icon="@Icons.Material.Outlined.ToggleOff" OnClick="@(() => SetDisabledAsync(context, true))">Disable on this endpoint</MudMenuItem>
+                                    <MudMenuItem Icon="@Icons.Material.Outlined.ToggleOff" OnClick="@(() => DisableCheckAsync(context))">Disable on this endpoint</MudMenuItem>
                                 }
                             }
                         </MudMenu>
@@ -3625,10 +3631,23 @@
         await AfterActionAsync();
     }
 
-    private async Task SetDisabledAsync(EndpointCheckRow row, bool disabled)
+    private async Task EnableCheckAsync(EndpointCheckRow row)
     {
-        if (await RunAsync(caller => CheckSvc.SetDisabledAsync(caller, EndpointId, row.DefinitionId, disabled),
-                disabled ? $"{row.Name} no longer runs on this endpoint." : $"{row.Name} runs on this endpoint again."))
+        if (await RunAsync(caller => CheckSvc.SetDisabledAsync(caller, EndpointId, row.DefinitionId, false), $"{row.Name} runs on this endpoint again."))
+        {
+            await AfterActionAsync();
+        }
+    }
+
+    private async Task DisableCheckAsync(EndpointCheckRow row)
+    {
+        var parameters = new DialogParameters<DisableCheckDialog>
+        {
+            { d => d.Name, row.Name },
+            { d => d.OnSubmit, reason => RunAsync(caller => CheckSvc.SetDisabledAsync(caller, EndpointId, row.DefinitionId, true, reason), $"{row.Name} no longer runs on this endpoint.") }
+        };
+        var dialog = await DialogService.ShowAsync<DisableCheckDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (!(await dialog.Result)!.Canceled)
         {
             await AfterActionAsync();
         }

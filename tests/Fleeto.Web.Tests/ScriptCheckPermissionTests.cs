@@ -132,7 +132,7 @@ public class ScriptCheckPermissionTests
         var template = await _fixture.Database.CreateMonitoringTemplateAsync(linkSite: site);
         var check = await Templates.SaveCheckAsync(WebFixtureBase.Admin(), template.Id, null, ScriptCheck(script.Id));
         Assert.True(check.Success, check.Problem);
-        Assert.True((await Checks.SetDisabledAsync(WebFixtureBase.Admin(), endpoint.Id, check.Value, true)).Success);
+        Assert.True((await Checks.SetDisabledAsync(WebFixtureBase.Admin(), endpoint.Id, check.Value, true, "#1001: test")).Success);
         var caller = await CallerWithAsync(Permissions.ClientsView, Permissions.ChecksView, Permissions.ChecksEdit);
 
         Assert.Equal(ScriptChecks.PermissionProblem, (await Checks.SetDisabledAsync(caller, endpoint.Id, check.Value, false)).Problem);

@@ -2605,6 +2605,10 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<bool>("Disabled")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("DisabledComment")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<int?>("FailuresBeforeAlert")
                         .HasColumnType("integer");
 

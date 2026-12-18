@@ -239,6 +239,12 @@ public class EndpointCheckOverride
     /// </summary>
     public string? Comment { get; set; }
 
+    /// <summary>
+    /// Why the check was disabled on this endpoint: a ticket number and an explanation, apart from <see cref="Comment"/> so neither
+    /// reason replaces the other. Null when the check is not disabled, or was disabled before a reason was asked.
+    /// </summary>
+    public string? DisabledComment { get; set; }
+
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public Guid? UpdatedByUserId { get; set; }

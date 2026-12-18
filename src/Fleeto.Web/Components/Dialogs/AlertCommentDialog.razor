@@ -12,7 +12,7 @@
             <MudText Typo="Typo.body2" Class="muted mb-3">@Explanation</MudText>
         }
         <MudTextField @bind-Value="_comment" Label="@(Required ? "Comment" : "Comment (optional)")" Required="@Required"
-                      Placeholder="For example: disk cleaned up, ticket 4711" Variant="Variant.Outlined" Lines="3"
+                      Placeholder="Ticket number and explanation, e.g. #12345: disk cleaned up" Variant="Variant.Outlined" Lines="3"
                       MaxLength="@AlertActivity.MaxCommentLength" Counter="@AlertActivity.MaxCommentLength" Immediate="true" AutoFocus="true" />
         <MudText Typo="Typo.caption" Class="muted d-block mt-1">Shown with the alert in the history of the endpoint.</MudText>
     </DialogContent>

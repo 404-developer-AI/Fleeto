@@ -15,7 +15,8 @@ namespace Fleeto.Web.Services;
 public sealed record EndpointCheckRow(
     Guid DefinitionId, string Name, CheckType Type, string Target, CheckStatus? Status, bool RerunRequested, double? Value, string Detail,
     string Error, DateTime? LastResultAt, int IntervalSeconds, CheckSource Source, string? TemplateName, bool DisabledOnEndpoint,
-    bool HasOverrides, AlertView? OpenAlert, IReadOnlyDictionary<string, string> Parameters, string? OverrideComment = null);
+    bool HasOverrides, AlertView? OpenAlert, IReadOnlyDictionary<string, string> Parameters, string? OverrideComment = null,
+    string? DisabledComment = null);
 
 /// <param name="Managed">False for an agent-only endpoint (or an expired license): no checks run and nothing can change.</param>
 /// <param name="ConfigurationPending">The agent has not applied the latest signed configuration yet.</param>
@@ -105,7 +106,7 @@ public sealed class EndpointCheckService
                 alerts.TryGetValue((check.Id, string.Empty), out var alert);
                 rows.Add(new EndpointCheckRow(check.Id, check.Name, check.Type, string.Empty, null, false, null, string.Empty, string.Empty, null,
                     check.IntervalSeconds, check.Source, check.TemplateName, check.DisabledOnEndpoint, check.HasOverrides, alert, parameters,
-                    check.HasOverrides ? check.Override?.Comment : null));
+                    check.HasOverrides ? check.Override?.Comment : null, check.DisabledOnEndpoint ? check.Override?.DisabledComment : null));
                 continue;
             }
 
@@ -145,8 +146,11 @@ public sealed class EndpointCheckService
             o?.FailuresBeforeAlert, CheckParameters.Parse(d.ParametersJson), o?.Comment);
     }
 
-    /// <summary>Switches a template check off or on again for this endpoint.</summary>
-    public async Task<ServiceResult> SetDisabledAsync(Caller caller, Guid endpointId, Guid checkId, bool disabled,
+    /// <summary>
+    /// Switches a template check off or on again for this endpoint. Switching it off needs a reason (ticket number and explanation),
+    /// kept with the check and in the audit log; switching it on again does not.
+    /// </summary>
+    public async Task<ServiceResult> SetDisabledAsync(Caller caller, Guid endpointId, Guid checkId, bool disabled, string? comment = null,
         CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.ChecksEdit))
@@ -180,6 +184,12 @@ public sealed class EndpointCheckService
             return ServiceResult.Fail(ScriptChecks.PermissionProblem);
         }
 
+        var reason = (comment ?? string.Empty).Trim();
+        if (disabled && ReasonProblem(reason) is { } reasonProblem)
+        {
+            return ServiceResult.Fail(reasonProblem);
+        }
+
         if (adjustment is null)
         {
             adjustment = new EndpointCheckOverride { EndpointId = endpointId, CheckDefinitionId = checkId, ClientId = endpoint.ClientId, CreatedAt = now };
@@ -187,6 +197,7 @@ public sealed class EndpointCheckService
         }
 
         adjustment.Disabled = disabled;
+        adjustment.DisabledComment = disabled ? reason : null;
         adjustment.UpdatedAt = now;
         adjustment.UpdatedByUserId = caller.UserId;
         if (adjustment.IsEmpty)
@@ -194,7 +205,9 @@ public sealed class EndpointCheckService
             db.EndpointCheckOverrides.Remove(adjustment);
         }
 
-        Changed(db, caller, endpoint, now, new { Change = disabled ? "check disabled on endpoint" : "check enabled on endpoint", Check = check.Name });
+        Changed(db, caller, endpoint, now, disabled
+            ? new { Change = "check disabled on endpoint", Check = check.Name, Comment = reason }
+            : new { Change = "check enabled on endpoint", Check = check.Name });
         await db.SaveChangesAsync(cancellationToken);
         await PublishStatusAsync(endpointId, cancellationToken);
         return ServiceResult.Ok();
@@ -202,6 +215,12 @@ public sealed class EndpointCheckService
 
     /// <summary>Shown when a change to the overrides of a check comes without a reason.</summary>
     public const string CommentRequiredProblem = "Give a reason for the change: a ticket number and an explanation.";
+
+    /// <summary>The problem with a trimmed reason, or null when it is fine.</summary>
+    private static string? ReasonProblem(string reason) =>
+        reason.Length == 0 ? CommentRequiredProblem
+        : reason.Length > EndpointCheckOverride.CommentMaxLength ? $"The reason is longer than {EndpointCheckOverride.CommentMaxLength} characters."
+        : null;
 
     /// <summary>
     /// Saves the overrides of a template check for this endpoint; an input without overrides removes them. Every save needs a
@@ -235,14 +254,9 @@ public sealed class EndpointCheckService
         }
 
         var comment = (input.Comment ?? string.Empty).Trim();
-        if (comment.Length == 0)
+        if (ReasonProblem(comment) is { } reasonProblem)
         {
-            return ServiceResult.Fail(CommentRequiredProblem);
-        }
-
-        if (comment.Length > EndpointCheckOverride.CommentMaxLength)
-        {
-            return ServiceResult.Fail($"The reason is longer than {EndpointCheckOverride.CommentMaxLength} characters.");
+            return ServiceResult.Fail(reasonProblem);
         }
 
         if (input.IntervalSeconds is not null && CheckCatalog.Get(check.Type) is { EvaluatedByFleeto: true } evaluated)

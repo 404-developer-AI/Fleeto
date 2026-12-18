@@ -66,7 +66,7 @@ public sealed class EndpointCheckServiceTests
         Assert.Null(row.Status);
         Assert.Equal(CheckSource.SiteTemplate, row.Source);
 
-        Assert.True((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true)).Success);
+        Assert.True((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true, "#1001: test")).Success);
         row = Assert.Single((await Service.GetChecksAsync(caller, endpoint.Id))!.Rows);
         Assert.True(row.DisabledOnEndpoint);
 
@@ -138,6 +138,39 @@ public sealed class EndpointCheckServiceTests
     }
 
     [Fact]
+    public async Task Disabling_a_check_needs_a_reason_that_stays_apart_from_the_reason_of_the_overrides()
+    {
+        var (_, _, endpoint, check) = await ManagedWithTemplateAsync();
+        var caller = WebFixture.Technician();
+
+        foreach (var missing in new[] { null, "", "   " })
+        {
+            Assert.Equal(EndpointCheckService.CommentRequiredProblem,
+                (await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true, missing)).Problem);
+        }
+
+        var tooLong = new string('x', EndpointCheckOverride.CommentMaxLength + 1);
+        Assert.False((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true, tooLong)).Success);
+        Assert.False(Assert.Single((await Service.GetChecksAsync(caller, endpoint.Id))!.Rows).DisabledOnEndpoint);
+
+        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, false, null, null, null, "#2001: faster"))).Success);
+        Assert.True((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true, "  #2002: service is replaced ")).Success);
+        var row = Assert.Single((await Service.GetChecksAsync(caller, endpoint.Id))!.Rows);
+        Assert.Equal("#2002: service is replaced", row.DisabledComment);
+        Assert.Equal("#2001: faster", row.OverrideComment);
+
+        // Enabling needs no reason, clears that of the disable and keeps the overrides with theirs.
+        Assert.True((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, false)).Success);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        var adjustment = await db.EndpointCheckOverrides.SingleAsync(o => o.EndpointId == endpoint.Id);
+        Assert.Null(adjustment.DisabledComment);
+        Assert.Equal("#2001: faster", adjustment.Comment);
+        var details = await db.AuditEntries.Where(a => a.Action == AuditActions.EndpointChecksChanged && a.TargetId == endpoint.Id.ToString())
+            .Select(a => a.DetailsJson).ToListAsync();
+        Assert.Contains(details, d => d.Contains("#2002"));
+    }
+
+    [Fact]
     public async Task Endpoint_only_checks_and_template_links_can_be_managed()
     {
         var (client, _, endpoint, _) = await ManagedWithTemplateAsync();
@@ -200,7 +233,7 @@ public sealed class EndpointCheckServiceTests
 
     private async Task AssertAllRefusedAsync(Fleeto.Web.Security.Caller caller, Endpoint endpoint, CheckDefinition check)
     {
-        Assert.False((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true)).Success);
+        Assert.False((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true, "#1001: test")).Success);
         Assert.False((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, false, null, null, null, "#1001: test"))).Success);
         Assert.False((await Service.SaveEndpointCheckAsync(caller, endpoint.Id, null, ServiceCheck())).Success);
         Assert.False((await Service.SetEndpointTemplatesAsync(caller, endpoint.Id, [check.MonitoringTemplateId!.Value])).Success);
@@ -283,7 +316,7 @@ public sealed class EndpointCheckServiceTests
         _fixture.Database.Time.Advance(TimeSpan.FromSeconds(31));
         Assert.True((await Service.RequestRunAsync(caller, endpoint.Id, check.Id, reset: false)).Success);
 
-        Assert.True((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true)).Success);
+        Assert.True((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true, "#1001: test")).Success);
         _fixture.Database.Time.Advance(TimeSpan.FromSeconds(31));
         Assert.False((await Service.RequestRunAsync(caller, endpoint.Id, check.Id, reset: false)).Success);
 

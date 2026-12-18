@@ -1,0 +1,52 @@
+@* Switch a template check off for one endpoint, with the reason that is kept with it (0.9.0). *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Disable @Name on this endpoint</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="muted mb-3">
+            The check no longer runs on this endpoint and opens no alerts for it, until somebody enables it again. Other endpoints keep it.
+        </MudText>
+        <MudTextField T="string" @bind-Value="_comment" Label="Reason" Required="true" RequiredError="@EndpointCheckService.CommentRequiredProblem"
+                      Placeholder="Ticket number and explanation, e.g. #12345: service is replaced next month"
+                      Variant="Variant.Outlined" Lines="3" MaxLength="@EndpointCheckOverride.CommentMaxLength"
+                      Counter="@EndpointCheckOverride.CommentMaxLength" Immediate="true" AutoFocus="true"
+                      HelperText="Shown with the check on this endpoint and kept in the audit log." />
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="Cancel">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_comment))">Disable</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    /// <summary>The name of the check.</summary>
+    [Parameter, EditorRequired] public string Name { get; set; } = string.Empty;
+
+    /// <summary>Receives the reason; returns true when the check was disabled.</summary>
+    [Parameter] public Func<string, Task<bool>> OnSubmit { get; set; } = _ => Task.FromResult(true);
+
+    private string _comment = string.Empty;
+    private bool _busy;
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(_comment.Trim()))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

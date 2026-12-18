@@ -23,7 +23,7 @@
             <DateTimeField @bind-Value="_until" Label="On hold until" Min="@LocalNow" Max="@LocalNow.AddDays(7)" Class="mt-2" />
             <MudText Typo="Typo.caption" Class="muted d-block mt-1">In your time zone. A hold lasts at most 7 days.</MudText>
         }
-        <MudTextField @bind-Value="_comment" Label="Comment" Required="true" Placeholder="For example: waiting for a replacement disk"
+        <MudTextField @bind-Value="_comment" Label="Comment" Required="true" Placeholder="Ticket number and explanation, e.g. #12345: waiting for a replacement disk"
                       Variant="Variant.Outlined" Lines="3" MaxLength="@AlertActivity.MaxCommentLength" Counter="@AlertActivity.MaxCommentLength"
                       Immediate="true" Class="mt-3" />
         <MudText Typo="Typo.caption" Class="muted d-block mt-1">Shown with the alert in the history of the endpoint.</MudText>
