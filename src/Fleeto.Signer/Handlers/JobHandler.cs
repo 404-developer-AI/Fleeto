@@ -774,7 +774,14 @@ public sealed class JobHandler : ISigningRequestHandler
         var install = new PatchInstallJob
         {
             Scope = deployment.Scope == PatchDeploymentScope.Specified ? PatchInstallScope.Specified : PatchInstallScope.AllMissing,
-            Filter = new PatchInstallFilter { SecurityOnly = deployment.SecurityOnly && endpoint.OsPlatform == "linux" },
+            Filter = new PatchInstallFilter
+            {
+                SecurityOnly = deployment.SecurityOnly && endpoint.OsPlatform == "linux",
+                // Every missing update is what the Patches tab lists: with drivers when the endpoint's Fleeto patch policy scans them,
+                // the same condition as patch_include_drivers in AgentConfigBuilder.
+                IncludeDrivers = string.Equals(endpoint.OsPlatform, "windows", StringComparison.OrdinalIgnoreCase) &&
+                    effectivePolicy is { Enabled: true, Engine: PatchEngine.Fleeto, IncludeDrivers: true }
+            },
             Restart = deployment.AutoReboot ? PatchRestart.IfRequired : PatchRestart.Never
         };
         SetRestartNotice(install, PatchRounds.DeploymentNotice(effectivePolicy, deployment.AllowRestartPostpone, endpoint.EffectiveClass,

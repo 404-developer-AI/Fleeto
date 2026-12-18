@@ -356,7 +356,8 @@ job alone):
   the retry window of the policy; the endpoint is managed and its engine is *Fleeto* now (so a round never reaches an endpoint that got
   an Action1 agent since); and no other job of the same round is signed for the endpoint.
 - **It composes the body itself** (`PatchInstallJob` of §5) from the deployment (scope, the chosen updates with their titles and
-  versions, the restart choice) and, for a round, the policy (filter, `released_before` from `InstallDelayDays`, restart, timeout),
+  versions, the restart choice; for a technician's `AllMissing` on Windows `include_drivers` follows the endpoint's enabled Fleeto
+  patch policy, the same switch as `patch_include_drivers`, so it installs what the Patches tab lists) and, for a round, the policy (filter, `released_before` from `InstallDelayDays`, restart, timeout),
   signs it with the context `fleeto-job-v1` as every job, and stores the hash. A deployment that changed since web or the workers asked
   (impossible by the binding trigger, checked anyway) is refused with the reason. The output cap is 1 MiB, the timeout the one of the
   policy or deployment, the validity at most 7 days.

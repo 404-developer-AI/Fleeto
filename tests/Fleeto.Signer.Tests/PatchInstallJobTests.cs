@@ -115,6 +115,58 @@ public sealed class PatchInstallJobTests
     }
 
     [Fact]
+    public async Task Every_missing_update_by_hand_includes_drivers_only_on_Windows_when_the_Fleeto_patch_policy_scans_them()
+    {
+        var (endpoint, technicianId) = await ScopeAsync();
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.OsPlatform, "windows").SetProperty(e => e.OsName, "Windows Server 2022 Standard"));
+        }
+
+        // No patch policy: no drivers, as the scan has none.
+        var none = JobPayload.Parser.ParseFrom((await SignAsync(await DeployAsync(endpoint, technicianId))).Payload).PatchInstall;
+        Assert.False(none.Filter.IncludeDrivers);
+
+        PatchPolicy policy;
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            policy = new PatchPolicy
+            {
+                Id = Guid.NewGuid(), ClientId = endpoint.ClientId, Name = "Drivers " + Guid.NewGuid().ToString("N")[..8], Engine = PatchEngine.Fleeto,
+                IncludeDrivers = true, CreatedAt = _fixture.Now, UpdatedAt = _fixture.Now
+            };
+            db.PatchPolicies.Add(policy);
+            await db.SaveChangesAsync();
+            db.ClientPatchPolicies.Add(new ClientPatchPolicy { ClientId = endpoint.ClientId, PatchPolicyId = policy.Id });
+            await db.SaveChangesAsync();
+        }
+
+        var drivers = JobPayload.Parser.ParseFrom((await SignAsync(await DeployAsync(endpoint, technicianId))).Payload).PatchInstall;
+        Assert.True(drivers.Filter.IncludeDrivers);
+
+        // The policy without drivers: none again.
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.PatchPolicies.Where(p => p.Id == policy.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.IncludeDrivers, false));
+        }
+
+        var off = JobPayload.Parser.ParseFrom((await SignAsync(await DeployAsync(endpoint, technicianId))).Payload).PatchInstall;
+        Assert.False(off.Filter.IncludeDrivers);
+
+        // Linux never has drivers, whatever the policy says.
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.PatchPolicies.Where(p => p.Id == policy.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.IncludeDrivers, true));
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.OsPlatform, "linux").SetProperty(e => e.OsName, "Ubuntu 24.04.1 LTS"));
+        }
+
+        var linux = JobPayload.Parser.ParseFrom((await SignAsync(await DeployAsync(endpoint, technicianId))).Payload).PatchInstall;
+        Assert.False(linux.Filter.IncludeDrivers);
+    }
+
+    [Fact]
     public async Task A_deployment_by_hand_follows_the_restart_notice_of_the_endpoints_Fleeto_patch_policy_and_its_switch()
     {
         var (endpoint, technicianId) = await ScopeAsync();

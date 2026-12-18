@@ -254,6 +254,9 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- A deployment of every missing update by hand left out the drivers on Windows, also when the endpoint's patch policy includes
+  drivers and the Patches tab listed them as missing; only a round of the policy tried them. A deployment by hand now includes them
+  whenever the endpoint's Fleeto patch policy does, so it installs what the Patches tab lists.
 - An error while the agent read its inventory ended the agent instead of being logged: the protection against it was written so that
   it never took effect. The agent now logs it and goes on.
 - "Scan now" stayed on "Scanning", with the button off for up to a day, when the agent did not scan: because it had scanned less than 15
