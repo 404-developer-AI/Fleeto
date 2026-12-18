@@ -604,6 +604,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
         {
             entity.HasKey(o => new { o.EndpointId, o.CheckDefinitionId });
             entity.Ignore(o => o.IsEmpty);
+            entity.Property(o => o.Comment).HasMaxLength(EndpointCheckOverride.CommentMaxLength);
             EndpointChild(entity, o => new { o.EndpointId, o.ClientId });
             entity.HasOne<CheckDefinition>().WithMany().HasForeignKey(o => o.CheckDefinitionId).OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(o => o.CheckDefinitionId);

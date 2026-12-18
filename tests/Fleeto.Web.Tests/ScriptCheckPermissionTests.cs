@@ -137,7 +137,7 @@ public class ScriptCheckPermissionTests
 
         Assert.Equal(ScriptChecks.PermissionProblem, (await Checks.SetDisabledAsync(caller, endpoint.Id, check.Value, false)).Problem);
         Assert.Equal(ScriptChecks.PermissionProblem,
-            (await Checks.SaveOverrideAsync(caller, endpoint.Id, check.Value, new CheckOverrideInput(60, false, null, null, null))).Problem);
+            (await Checks.SaveOverrideAsync(caller, endpoint.Id, check.Value, new CheckOverrideInput(60, false, null, null, null, "#1001: test"))).Problem);
         Assert.DoesNotContain(check.Value.ToString("D"), await ConfiguredChecksAsync(endpoint.Id));
     }
 

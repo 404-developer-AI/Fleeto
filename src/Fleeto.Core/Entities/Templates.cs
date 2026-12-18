@@ -211,6 +211,9 @@ public class EndpointMonitoringTemplate
 /// </summary>
 public class EndpointCheckOverride
 {
+    /// <summary>The longest <see cref="Comment"/>, in characters.</summary>
+    public const int CommentMaxLength = 500;
+
     public Guid EndpointId { get; set; }
     public Guid CheckDefinitionId { get; set; }
     public Guid ClientId { get; set; }
@@ -229,6 +232,12 @@ public class EndpointCheckOverride
 
     public double? WarningThreshold { get; set; }
     public double? CriticalThreshold { get; set; }
+
+    /// <summary>
+    /// Why the template values were changed for this endpoint: a ticket number and an explanation, required for every save of the
+    /// overrides. Null when no interval, threshold or failure count is overridden.
+    /// </summary>
+    public string? Comment { get; set; }
 
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

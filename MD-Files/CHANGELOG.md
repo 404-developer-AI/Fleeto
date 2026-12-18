@@ -11,6 +11,10 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- Edit for this endpoint, on a check that comes from a monitoring template, asks for a reason: a ticket number and an explanation,
+  with an example in grey in the field. Save stays off until it is filled in, also for Revert all to template. The reason is kept with
+  the adjustment, shown on the Checks tab when the pointer rests on "adjusted for this endpoint", shown under the field the next time
+  the dialog opens, and written into the audit log.
 - The agent and the watchdog keep a fatal error with its stack trace in `fleeto-agent-crash.txt` or `fleeto-watchdog-crash.txt` in
   their log folder, and the next start writes it into the log. Until now a crash of the Windows service left no trace of its cause.
 - A check says how many OK results in a row it needs before its alert resolves ("OK results before the alert resolves", 1 to 100), so a

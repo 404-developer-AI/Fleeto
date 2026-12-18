@@ -1,5 +1,6 @@
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
+using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Services;
 using Fleeto.Web.Services;
@@ -82,10 +83,10 @@ public sealed class EndpointCheckServiceTests
         var (_, _, endpoint, check) = await ManagedWithTemplateAsync();
         var caller = WebFixture.Technician();
 
-        var invalid = await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(5, true, 95, 90, null));
+        var invalid = await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(5, true, 95, 90, null, "#1001: test"));
         Assert.False(invalid.Success);
 
-        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, true, 90, 97, 3))).Success);
+        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, true, 90, 97, 3, "#1001: test"))).Success);
         var view = await Service.GetOverrideAsync(caller, endpoint.Id, check.Id);
         Assert.NotNull(view);
         Assert.Equal(60, view.IntervalSeconds);
@@ -93,9 +94,47 @@ public sealed class EndpointCheckServiceTests
         Assert.Equal(300, view.TemplateIntervalSeconds);
         Assert.True(Assert.Single((await Service.GetChecksAsync(caller, endpoint.Id))!.Rows).HasOverrides);
 
-        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(null, false, null, null, null))).Success);
+        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(null, false, null, null, null, "#1001: test"))).Success);
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         Assert.False(await db.EndpointCheckOverrides.AnyAsync(o => o.EndpointId == endpoint.Id));
+    }
+
+    [Fact]
+    public async Task Every_change_to_the_overrides_needs_a_reason_kept_with_them_and_in_the_audit_log()
+    {
+        var (_, _, endpoint, check) = await ManagedWithTemplateAsync();
+        var caller = WebFixture.Technician();
+
+        foreach (var missing in new[] { "", "   " })
+        {
+            var refused = await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, false, null, null, null, missing));
+            Assert.Equal(EndpointCheckService.CommentRequiredProblem, refused.Problem);
+        }
+
+        var tooLong = new string('x', EndpointCheckOverride.CommentMaxLength + 1);
+        Assert.False((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, false, null, null, null, tooLong))).Success);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            Assert.False(await db.EndpointCheckOverrides.AnyAsync(o => o.EndpointId == endpoint.Id));
+        }
+
+        const string reason = "#12345: archive disk, 5 % free space is normal here";
+        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, false, null, null, null, $"  {reason} "))).Success);
+        Assert.Equal(reason, (await Service.GetOverrideAsync(caller, endpoint.Id, check.Id))!.Comment);
+        Assert.Equal(reason, Assert.Single((await Service.GetChecksAsync(caller, endpoint.Id))!.Rows).OverrideComment);
+
+        // A revert to the template needs a reason too; the row goes, the reason stays in the audit log.
+        Assert.Equal(EndpointCheckService.CommentRequiredProblem,
+            (await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(null, false, null, null, null, ""))).Problem);
+        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(null, false, null, null, null, "#12346: back to the template"))).Success);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            Assert.False(await db.EndpointCheckOverrides.AnyAsync(o => o.EndpointId == endpoint.Id));
+            var details = await db.AuditEntries.Where(a => a.Action == AuditActions.EndpointChecksChanged && a.TargetId == endpoint.Id.ToString())
+                .Select(a => a.DetailsJson).ToListAsync();
+            Assert.Contains(details, d => d.Contains("#12345"));
+            Assert.Contains(details, d => d.Contains("#12346"));
+        }
     }
 
     [Fact]
@@ -162,7 +201,7 @@ public sealed class EndpointCheckServiceTests
     private async Task AssertAllRefusedAsync(Fleeto.Web.Security.Caller caller, Endpoint endpoint, CheckDefinition check)
     {
         Assert.False((await Service.SetDisabledAsync(caller, endpoint.Id, check.Id, true)).Success);
-        Assert.False((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, false, null, null, null))).Success);
+        Assert.False((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(60, false, null, null, null, "#1001: test"))).Success);
         Assert.False((await Service.SaveEndpointCheckAsync(caller, endpoint.Id, null, ServiceCheck())).Success);
         Assert.False((await Service.SetEndpointTemplatesAsync(caller, endpoint.Id, [check.MonitoringTemplateId!.Value])).Success);
         Assert.False((await Service.RequestRunAsync(caller, endpoint.Id, check.Id, reset: true)).Success);
@@ -224,8 +263,8 @@ public sealed class EndpointCheckServiceTests
         var run = await Service.RequestRunAsync(caller, endpoint.Id, check.Id, reset: false);
         Assert.False(run.Success);
         Assert.Contains("patch sync", run.Problem);
-        Assert.False((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(3600, false, null, null, null))).Success);
-        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(null, true, 7, 21, null))).Success);
+        Assert.False((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(3600, false, null, null, null, "#1001: test"))).Success);
+        Assert.True((await Service.SaveOverrideAsync(caller, endpoint.Id, check.Id, new CheckOverrideInput(null, true, 7, 21, null, "#1001: test"))).Success);
     }
 
     [Fact]

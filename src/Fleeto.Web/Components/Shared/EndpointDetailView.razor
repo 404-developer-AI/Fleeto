@@ -784,7 +784,20 @@
                         <MudTooltip Text="@SourceTooltip(context.Source)" Placement="Placement.Top">
                             <MudIcon Icon="@SourceIcon(context.Source)" Class="check-source-icon" aria-label="@SourceTooltip(context.Source)" />
                         </MudTooltip>
-                        <span>@SourceText(context)@(context.HasOverrides ? " · adjusted for this endpoint" : "")</span>
+                        <span>@SourceText(context)</span>
+                        @if (context.HasOverrides)
+                        {
+                            @if (string.IsNullOrWhiteSpace(context.OverrideComment))
+                            {
+                                <span>· adjusted for this endpoint</span>
+                            }
+                            else
+                            {
+                                <MudTooltip Text="@context.OverrideComment" Placement="Placement.Top">
+                                    <span class="check-override-reason">· adjusted for this endpoint</span>
+                                </MudTooltip>
+                            }
+                        }
                     </div>
                 </MudTd>
                 <MudTd>@(context.Status is null ? "-" : Ui.CheckValue(context.Type, context.Value, context.Target, context.Parameters))</MudTd>

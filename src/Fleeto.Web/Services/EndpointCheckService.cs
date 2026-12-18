@@ -15,7 +15,7 @@ namespace Fleeto.Web.Services;
 public sealed record EndpointCheckRow(
     Guid DefinitionId, string Name, CheckType Type, string Target, CheckStatus? Status, bool RerunRequested, double? Value, string Detail,
     string Error, DateTime? LastResultAt, int IntervalSeconds, CheckSource Source, string? TemplateName, bool DisabledOnEndpoint,
-    bool HasOverrides, AlertView? OpenAlert, IReadOnlyDictionary<string, string> Parameters);
+    bool HasOverrides, AlertView? OpenAlert, IReadOnlyDictionary<string, string> Parameters, string? OverrideComment = null);
 
 /// <param name="Managed">False for an agent-only endpoint (or an expired license): no checks run and nothing can change.</param>
 /// <param name="ConfigurationPending">The agent has not applied the latest signed configuration yet.</param>
@@ -25,14 +25,16 @@ public sealed record EndpointChecksView(bool Managed, bool ConfigurationPending,
 public sealed record CheckOverrideView(
     Guid DefinitionId, string Name, CheckType Type, string? TemplateName, int TemplateIntervalSeconds, double? TemplateWarningThreshold,
     double? TemplateCriticalThreshold, int TemplateFailuresBeforeAlert, bool Disabled, int? IntervalSeconds, bool OverrideThresholds,
-    double? WarningThreshold, double? CriticalThreshold, int? FailuresBeforeAlert, IReadOnlyDictionary<string, string> Parameters);
+    double? WarningThreshold, double? CriticalThreshold, int? FailuresBeforeAlert, IReadOnlyDictionary<string, string> Parameters,
+    string? Comment = null);
 
 /// <summary>A service seen on an endpoint, for picking the service of a service check.</summary>
 public sealed record ServiceOption(string Name, string DisplayName, string StartType, string State);
 
 /// <summary>Overrides of one template check. Null interval or failures, and OverrideThresholds false, inherit the template.</summary>
+/// <param name="Comment">Why: a ticket number and an explanation. Required for every save, a revert to the template included.</param>
 public sealed record CheckOverrideInput(int? IntervalSeconds, bool OverrideThresholds, double? WarningThreshold, double? CriticalThreshold,
-    int? FailuresBeforeAlert);
+    int? FailuresBeforeAlert, string Comment);
 
 /// <summary>Monitoring templates of an endpoint: through its site (read-only here), linked to the endpoint, and linkable ones.</summary>
 public sealed record EndpointTemplateLinks(IReadOnlyList<LinkOption> SiteTemplates, IReadOnlyList<LinkOption> EndpointTemplates,
@@ -102,7 +104,8 @@ public sealed class EndpointCheckService
             {
                 alerts.TryGetValue((check.Id, string.Empty), out var alert);
                 rows.Add(new EndpointCheckRow(check.Id, check.Name, check.Type, string.Empty, null, false, null, string.Empty, string.Empty, null,
-                    check.IntervalSeconds, check.Source, check.TemplateName, check.DisabledOnEndpoint, check.HasOverrides, alert, parameters));
+                    check.IntervalSeconds, check.Source, check.TemplateName, check.DisabledOnEndpoint, check.HasOverrides, alert, parameters,
+                    check.HasOverrides ? check.Override?.Comment : null));
                 continue;
             }
 
@@ -112,7 +115,7 @@ public sealed class EndpointCheckService
                 rows.Add(new EndpointCheckRow(check.Id, check.Name, check.Type, state.Target, state.Status, state.RerunRequested,
                     state.RerunRequested ? null : state.Value, state.RerunRequested ? string.Empty : state.Detail,
                     state.RerunRequested ? string.Empty : state.Error, state.LastResultAt, check.IntervalSeconds, check.Source, check.TemplateName,
-                    false, check.HasOverrides, alert, parameters));
+                    false, check.HasOverrides, alert, parameters, check.HasOverrides ? check.Override?.Comment : null));
             }
         }
 
@@ -139,7 +142,7 @@ public sealed class EndpointCheckService
         var o = check.Override;
         return new CheckOverrideView(d.Id, d.Name, d.Type, check.TemplateName, d.IntervalSeconds, d.WarningThreshold, d.CriticalThreshold,
             d.FailuresBeforeAlert, o?.Disabled == true, o?.IntervalSeconds, o?.OverrideThresholds == true, o?.WarningThreshold, o?.CriticalThreshold,
-            o?.FailuresBeforeAlert, CheckParameters.Parse(d.ParametersJson));
+            o?.FailuresBeforeAlert, CheckParameters.Parse(d.ParametersJson), o?.Comment);
     }
 
     /// <summary>Switches a template check off or on again for this endpoint.</summary>
@@ -197,7 +200,13 @@ public sealed class EndpointCheckService
         return ServiceResult.Ok();
     }
 
-    /// <summary>Saves the overrides of a template check for this endpoint; an input without overrides removes them.</summary>
+    /// <summary>Shown when a change to the overrides of a check comes without a reason.</summary>
+    public const string CommentRequiredProblem = "Give a reason for the change: a ticket number and an explanation.";
+
+    /// <summary>
+    /// Saves the overrides of a template check for this endpoint; an input without overrides removes them. Every save needs a
+    /// reason (ticket number and explanation), kept with the overrides and in the audit log.
+    /// </summary>
     public async Task<ServiceResult> SaveOverrideAsync(Caller caller, Guid endpointId, Guid checkId, CheckOverrideInput input,
         CancellationToken cancellationToken = default)
     {
@@ -223,6 +232,17 @@ public sealed class EndpointCheckService
         if (check.Type == CheckType.Script && !ScriptChecks.MayManage(caller))
         {
             return ServiceResult.Fail(ScriptChecks.PermissionProblem);
+        }
+
+        var comment = (input.Comment ?? string.Empty).Trim();
+        if (comment.Length == 0)
+        {
+            return ServiceResult.Fail(CommentRequiredProblem);
+        }
+
+        if (comment.Length > EndpointCheckOverride.CommentMaxLength)
+        {
+            return ServiceResult.Fail($"The reason is longer than {EndpointCheckOverride.CommentMaxLength} characters.");
         }
 
         if (input.IntervalSeconds is not null && CheckCatalog.Get(check.Type) is { EvaluatedByFleeto: true } evaluated)
@@ -257,6 +277,8 @@ public sealed class EndpointCheckService
         adjustment.WarningThreshold = input.OverrideThresholds ? input.WarningThreshold : null;
         adjustment.CriticalThreshold = input.OverrideThresholds ? input.CriticalThreshold : null;
         adjustment.FailuresBeforeAlert = input.FailuresBeforeAlert;
+        var overridden = input.IntervalSeconds is not null || input.OverrideThresholds || input.FailuresBeforeAlert is not null;
+        adjustment.Comment = overridden ? comment : null;
         adjustment.UpdatedAt = now;
         adjustment.UpdatedByUserId = caller.UserId;
         if (adjustment.IsEmpty)
@@ -272,7 +294,8 @@ public sealed class EndpointCheckService
             WarningThreshold = input.OverrideThresholds ? input.WarningThreshold : null,
             CriticalThreshold = input.OverrideThresholds ? input.CriticalThreshold : null,
             input.OverrideThresholds,
-            input.FailuresBeforeAlert
+            input.FailuresBeforeAlert,
+            Comment = comment
         });
         await db.SaveChangesAsync(cancellationToken);
         await PublishStatusAsync(endpointId, cancellationToken);
