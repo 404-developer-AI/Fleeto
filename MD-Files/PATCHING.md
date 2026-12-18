@@ -724,8 +724,8 @@ the same day (§17.7); it is built in a new alpha of 0.9.0, before the release.
   (`patchRestartGrace`), and the "Pending restart" check follows it.
 - **Every signed-in session** gets the card (Windows: every active session, console and RDP; Linux: every X11 session the agent can reach,
   as for the consent prompt). One postpone counts for all: the due time and what is left belong to the endpoint, and every card follows them.
-- **Where no card can be shown** the notice is the one of today, without postponing: nobody signed in (the restart follows the answer time,
-  which nobody sees), a Linux endpoint without X11 or with Wayland (the wall message of `shutdown`), Windows Server Core, or a card that cannot
+- **Where no card can be shown** the notice is the one of today, without postponing: nobody signed in (the restart follows after
+  a minute, §17.9), a Linux endpoint without X11 or with Wayland (the wall message of `shutdown`), Windows Server Core, or a card that cannot
   start (the agent logs why and falls back to the message of Windows, as the consent prompt falls back to the message box). The job output
   says which, so the tab can say "Postponing was not possible: nobody can see a window on this endpoint".
 
@@ -891,6 +891,20 @@ How it is carried:
 - Tests: the card model and layout of a warning (OK only, the reminders, never kept on top), the agent ignoring answers and restarting after
   the final minute, the rules of `PatchRounds` for rounds and deployments, the signer, the parsing of the line and the policy validation.
 - Public API: `serverWarningMinutes` on the patch policy and `warnServerUsers` on starting a deployment, both on `API-WAITLIST.md`.
+
+### 17.9 Nobody signed in (decided 2026-12-16, built 2026-12-18)
+
+In the server round of 2026-12-15 endpoints with nobody signed in still waited out the answer time, up to 2 hours, for an answer nobody could
+give. So when no card could be shown as the restart first comes due, the agent asks whether anybody is signed in at all:
+
+- **Nobody**: the endpoint restarts after the final minute of the operating system, on a workstation and a server, in a round and in a
+  deployment by hand. The output says `no-card nobody-signed-in`, as before.
+- **Somebody, but no card can be shown**: unchanged, the notice of the operating system follows the answer time.
+- **Somebody** is broader than the list of signed-in users of the endpoint, which holds active sessions only: on Windows every session that
+  has a user token, so also a disconnected remote desktop session or a user who switched away; on Linux every session of systemd-logind of
+  class `user` that is not closing, with root and SSH. Such a session can hold unsaved work, so it keeps the answer time, with the reason
+  `no-display`. When the agent cannot tell, it waits too.
+- A user who signs out while the notice runs or after postponing changes nothing: the countdown runs on.
 
 ## 18. Searching again, and Windows versions (decided and built 2026-12-14)
 

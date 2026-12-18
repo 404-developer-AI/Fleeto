@@ -211,6 +211,9 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Changed
 
+- With nobody signed in, an endpoint that updates of the Fleeto agent have to restart does so after one minute, instead of after the time a
+  user would get to answer or the warning of a server. It holds for rounds and deployments by hand. A disconnected remote desktop
+  session counts as signed in, because work can still be open in it. Needs agent 0.9.0-alpha.29.
 - A server patched by Fleeto is never postponed. With "Warn signed-in users before the restart" on in the patch policy, and on a deployment
   by hand, the signed-in users see a warning of Fleeto 15 minutes before the restart (5 to 240 minutes, set per patch policy) with only an OK
   button, which hides it so they can go on working; it comes back 15, 10 and 5 minutes before the restart, and the operating system shows

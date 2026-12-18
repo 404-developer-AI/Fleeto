@@ -71,13 +71,14 @@ func useFakePatch(t *testing.T, engine string) *fakePatch {
 	}
 	minTimeout = time.Second
 	// No test shows a card on the screen of the machine it runs on: nobody is signed in, unless a test says otherwise.
-	oldSessions, oldOpen := noticeSessions, openNoticeCard
+	oldSessions, oldOpen, oldNobody := noticeSessions, openNoticeCard, nobodySignedIn
+	nobodySignedIn = func() (bool, error) { return true, nil }
 	noticeSessions = func() ([]string, int, error) { return nil, 0, nil }
 	openNoticeCard = func(context.Context, string) (restartnotice.Card, error) { return nil, screen.ErrNoDisplay }
 	t.Cleanup(func() {
 		patchInstall, patchEngine, requestRestartAfter, minTimeout = oldInstall, oldEngine, oldRestart, oldMin
 		stopGrace, shutdownGrace = oldStop, oldShutdown
-		noticeSessions, openNoticeCard = oldSessions, oldOpen
+		noticeSessions, openNoticeCard, nobodySignedIn = oldSessions, oldOpen, oldNobody
 	})
 	return fake
 }
@@ -302,7 +303,7 @@ func TestAPatchJobThatNeedsARestartCompletesAfterTheEndpointStartedAgain(t *test
 	payload.PatchInstall.RestartMessage = "-h now\nSave your work"
 	m.Accept(f.sign(payload))
 	waitFor(t, "the restart", func() bool { fake.mu.Lock(); defer fake.mu.Unlock(); return len(fake.restarts) == 1 })
-	if got := fake.restarts[0]; got != "5m0s|h now Save your work" {
+	if got := fake.restarts[0]; got != "1m0s|h now Save your work" {
 		t.Fatalf("restart %q: the notice of the job, sanitized", got)
 	}
 	if restart.requested.Load() != 0 {

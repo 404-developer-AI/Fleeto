@@ -58,6 +58,8 @@ var (
 	// noticeSessions is the sessions to show a card on and the number of signed-in users.
 	noticeSessions = osNoticeSessions
 	openNoticeCard = screen.OpenRestartNotice
+	// nobodySignedIn proves that the endpoint has no session of a user, a disconnected one included.
+	nobodySignedIn = osNobodySignedIn
 )
 
 func osNoticeSessions() ([]string, int, error) {
@@ -359,10 +361,23 @@ func (m *Manager) restartAfter(id string, record restartRecord, delay time.Durat
 	m.waitForRestart(id, record)
 }
 
-// noticeFallback is the notice of today when no card can be shown: the operating system shows its message for the answer time.
+// noticeFallback is the notice when no card can be shown: the operating system shows its message for the answer time. With nobody signed in
+// there is nobody to wait for, so the endpoint restarts after the final minute (decided 2026-12-16, PATCHING.md section 17.9); when
+// that is not certain, or a disconnected session still has work open, the answer time stays.
 func (m *Manager) noticeFallback(id string, record restartRecord, reason string) {
 	n := record.Notice
 	now := m.opts.Now().UTC()
+	nobody, err := nobodySignedIn()
+	if err != nil {
+		m.opts.Logger.Warn("could not tell whether nobody is signed in; the restart waits for the answer time", "jobId", id, "error", err)
+	}
+	switch {
+	case err == nil && nobody:
+		reason = noCardNobody
+		n.Plan.DueAt = minTime(n.Plan.DueAt, now.Add(finalNotice))
+	case reason == noCardNobody:
+		reason = noCardDisplay
+	}
 	explain := map[string]string{
 		noCardNobody:  "nobody is signed in on this endpoint",
 		noCardDisplay: "nobody can see a window on this endpoint",

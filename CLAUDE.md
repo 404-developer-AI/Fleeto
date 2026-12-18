@@ -303,7 +303,8 @@ Patching by Fleeto:
 - **Restarts** only when the policy (`AutoReboot`) or the technician's deployment allows them, never with a consent prompt; on a workstation
   with a signed-in user the notice is always shown first. The user can postpone it within the limit of the patch policy, never past a day,
   and without an answer the endpoint restarts when the countdown ends. A server is never postponed (2026-12-16): its signed-in users get a
-  warning with OK only, or with the warning off the final minute alone. A round never restarts a Proxmox VE host (a
+  warning with OK only, or with the warning off the final minute alone. With nobody signed in, a disconnected session counting as signed
+  in, every endpoint restarts after the final minute (2026-12-16). A round never restarts a Proxmox VE host (a
   cluster would lose its quorum): it installs and the tab says "Restart required".
 - **The timeout never kills the package manager**: the job times out and frees its slot, a new patch job waits until the earlier process
   ended, and the next scan tells what was installed.

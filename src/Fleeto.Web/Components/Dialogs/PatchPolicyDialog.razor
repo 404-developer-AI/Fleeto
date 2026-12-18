@@ -233,7 +233,7 @@
                     {
                         <MudText Typo="Typo.body2" Class="mb-1">Workstations</MudText>
                     }
-                    <MudText Typo="Typo.caption" Class="muted d-block">A signed-in user always sees the restart notice of Fleeto first.</MudText>
+                    <MudText Typo="Typo.caption" Class="muted d-block">A signed-in user always sees the restart notice of Fleeto first. With nobody signed in the endpoint restarts after a minute.</MudText>
                     <div class="d-flex gap-2 flex-wrap mt-2">
                         <MudNumericField T="int" @bind-Value="_m.RebootTimeoutMinutes" Label="Restart without an answer after (minutes)" Variant="Variant.Outlined"
                                          Margin="Margin.Dense" Min="@PatchPolicyRules.MinRebootTimeoutMinutes" Max="@PatchPolicyRules.MaxRebootTimeoutMinutes"
@@ -260,7 +260,7 @@
                     }
                     <MudText Typo="Typo.caption" Class="muted d-block mt-1">
                         @(_m.RebootMessage
-                            ? PatchRounds.DescribeServerWarning(Math.Clamp(_m.ServerWarningMinutes, PatchPolicyRules.MinServerWarningMinutes, PatchPolicyRules.MaxServerWarningMinutes))
+                            ? PatchRounds.DescribeServerWarning(Math.Clamp(_m.ServerWarningMinutes, PatchPolicyRules.MinServerWarningMinutes, PatchPolicyRules.MaxServerWarningMinutes)) + " With nobody signed in it restarts after a minute."
                             : "The server restarts one minute after the updates, with only the message of the operating system, whether somebody is signed in or not.")
                     </MudText>
                 }

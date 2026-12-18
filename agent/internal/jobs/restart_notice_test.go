@@ -59,7 +59,12 @@ type fakeScreen struct {
 func useFakeScreen(t *testing.T, sessions []string, users int) *fakeScreen {
 	t.Helper()
 	fake := &fakeScreen{sessions: sessions, users: users}
-	oldSessions, oldOpen, oldRescan := noticeSessions, openNoticeCard, noticeRescan
+	oldSessions, oldOpen, oldRescan, oldNobody := noticeSessions, openNoticeCard, noticeRescan, nobodySignedIn
+	nobodySignedIn = func() (bool, error) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.users == 0, nil
+	}
 	noticeSessions = func() ([]string, int, error) {
 		fake.mu.Lock()
 		defer fake.mu.Unlock()
@@ -73,7 +78,9 @@ func useFakeScreen(t *testing.T, sessions []string, users int) *fakeScreen {
 		return card, nil
 	}
 	noticeRescan = 20 * time.Millisecond
-	t.Cleanup(func() { noticeSessions, openNoticeCard, noticeRescan = oldSessions, oldOpen, oldRescan })
+	t.Cleanup(func() {
+		noticeSessions, openNoticeCard, noticeRescan, nobodySignedIn = oldSessions, oldOpen, oldRescan, oldNobody
+	})
 	return fake
 }
 
@@ -359,6 +366,54 @@ func TestWithoutACardTheNoticeOfTheOperatingSystemFollowsTheAnswerTime(t *testin
 	data, _ := os.ReadFile(filepath.Join(dir, id, restartFile))
 	if err := json.Unmarshal(data, &record); err != nil || record.Notice == nil || !record.Notice.Final {
 		t.Fatalf("the record says the operating system has the restart: %s", data)
+	}
+}
+
+// Decided 2026-12-16: with nobody signed in the restart does not wait for the answer time, on a workstation and on a server; a disconnected
+// session or an unknown answer keeps the wait.
+func TestWithNobodySignedInTheEndpointRestartsAfterAMinute(t *testing.T) {
+	cases := []struct {
+		name    string
+		server  bool
+		nobody  bool
+		err     error
+		delay   string
+		line    string
+		explain string
+	}{
+		{"workstation", false, true, nil, "1m0s|", "no-card nobody-signed-in\n", "nobody is signed in on this endpoint"},
+		{"server with a warning", true, true, nil, "1m0s|", "no-card nobody-signed-in warning\n", "nobody is signed in on this endpoint"},
+		{"disconnected session", false, false, nil, "2h0m0s|", "no-card no-display\n", "nobody can see a window on this endpoint"},
+		{"unknown", false, false, errors.New("access denied"), "2h0m0s|", "no-card no-display\n", "nobody can see a window on this endpoint"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			useFakeRestart(t, time.Now().Add(-time.Hour))
+			fake := useFakePatch(t, patch.EngineApt)
+			fake.result = patch.InstallResult{Installed: 1, RestartRequired: true}
+			scr := useFakeScreen(t, nil, 0)
+			nobodySignedIn = func() (bool, error) { return c.nobody, c.err }
+			f := newFixture(t)
+			dir := t.TempDir()
+			id := "57777777-7777-7777-7777-777777777777"
+			m := f.noticeManager(dir, fake, scr)
+			payload := f.noticePayload(id, 2*60*60, 0, c.server)
+			payload.PatchInstall.RestartWarning = c.server
+			m.Accept(f.sign(payload))
+			waitFor(t, "the restart", func() bool { return len(fake.restartCalls()) == 1 })
+			if got := fake.restartCalls()[0]; !strings.HasPrefix(got, c.delay) {
+				t.Fatalf("restart %q", got)
+			}
+			if out := pendingOutput(m, id); !strings.Contains(out, "fleeto-patch: restart "+c.line) || !strings.Contains(out, c.explain) {
+				t.Fatalf("output %q", out)
+			}
+			// The wait for the restart follows the earlier time, also after the agent started again.
+			var record restartRecord
+			data, _ := os.ReadFile(filepath.Join(dir, id, restartFile))
+			if err := json.Unmarshal(data, &record); err != nil || !record.Deadline.Equal(record.Notice.Plan.DueAt.Add(patchRestartGrace)) {
+				t.Fatalf("record %s", data)
+			}
+		})
 	}
 }
 
