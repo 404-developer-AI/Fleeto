@@ -120,6 +120,9 @@ the tenant boundary inside an instance: every query is scoped by client, and del
 - **Task** (0.6.0): library scripts that run by themselves as steps. Only library scripts, never a command of its own. The workers write a
   run without a user only for an enabled task (database trigger); fleeto-signer signs it only while the task still asks for it, with the
   script approval of the policy.
+- **Restart now and Restart later** (2026-12-18, 0.9.0): permission Restart endpoints, managed only. A planned restart is one open row per
+  endpoint that only web plans and cancels; the workers start it within 30 minutes after its time or never, and the signer checks the user
+  who planned it again at that moment. One that did not happen stays marked behind the host name with its reason.
 - **Storage analysis** (0.6.0): paths are personal data and never appear in logs, alert titles or the audit log.
 - **Templates are linked, not copied**: a change applies at once to every client, site and endpoint that uses it; a copy is independent.
   Adjusting a check on one endpoint keeps the template linked. Who a script is available for never changes; a copy gives it to every client

@@ -77,6 +77,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<AutomationTaskState> AutomationTaskStates => Set<AutomationTaskState>();
     public DbSet<AutomationTaskRun> AutomationTaskRuns => Set<AutomationTaskRun>();
     public DbSet<AutomationTaskRunTarget> AutomationTaskRunTargets => Set<AutomationTaskRunTarget>();
+    public DbSet<EndpointRestart> EndpointRestarts => Set<EndpointRestart>();
     public DbSet<AutomationTaskStepRetry> AutomationTaskStepRetries => Set<AutomationTaskStepRetry>();
     public DbSet<RemoteSession> RemoteSessions => Set<RemoteSession>();
     public DbSet<RemoteSessionParticipant> RemoteSessionParticipants => Set<RemoteSessionParticipant>();
@@ -1219,6 +1220,21 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.HasIndex(r => new { r.RunId, r.EndpointId }).IsUnique().HasFilter("\"FinishedAt\" IS NULL")
                 .HasDatabaseName("IX_AutomationTaskStepRetries_Open");
             entity.HasIndex(r => r.RequestedAt).HasFilter("\"HandledAt\" IS NULL").HasDatabaseName("IX_AutomationTaskStepRetries_Waiting");
+            EndpointOwned(entity);
+        });
+
+        builder.Entity<EndpointRestart>(entity =>
+        {
+            entity.Property(r => r.RequestedByName).HasMaxLength(200);
+            entity.Property(r => r.Reason).HasMaxLength(1000);
+            entity.Property(r => r.State).HasConversion<string>().HasMaxLength(20);
+            EndpointChild(entity, r => new { r.EndpointId, r.ClientId });
+            entity.HasOne<Job>().WithMany().HasForeignKey(r => r.JobId).OnDelete(DeleteBehavior.SetNull);
+            // One open restart per endpoint; the workers read the open ones every few seconds, the endpoint list those of its page.
+            entity.HasIndex(r => r.EndpointId).IsUnique().HasFilter("\"ClosedAt\" IS NULL").HasDatabaseName("IX_EndpointRestarts_Open");
+            entity.HasIndex(r => r.ClosedAt);
+            entity.ToTable(t => t.HasCheckConstraint("CK_EndpointRestarts_Closed",
+                "(\"ClosedAt\" IS NOT NULL) = (\"State\" IN ('Completed', 'Cancelled'))"));
             EndpointOwned(entity);
         });
 

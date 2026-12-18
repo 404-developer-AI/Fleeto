@@ -271,7 +271,7 @@ public sealed class AutomationTaskStepServiceTests : IAsyncLifetime
         Assert.Empty(await JobsAsync(endpoint.Id));
         var target = await TargetAsync(task.Id);
         Assert.Equal(TaskTargetState.Skipped, target.State);
-        Assert.Contains("cannot restart for a task yet", target.Reason);
+        Assert.Contains("cannot restart it yet", target.Reason);
     }
 
     [Fact]

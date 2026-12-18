@@ -212,3 +212,67 @@ func writeRecord(t *testing.T, path string, record restartRecord) {
 		t.Fatal(err)
 	}
 }
+
+// Restart now (0.9.0) does not wait behind running jobs, uses its own command, and is answered by the boot time like every restart.
+func TestAnImmediateRestartPassesWaitingJobsAndCompletesAfterTheStart(t *testing.T) {
+	boot := time.Now().Add(-time.Hour).Truncate(time.Second)
+	fake := useFakeRestart(t, boot)
+	var atOnce atomic.Int32
+	oldAtOnce, oldDelay := restartAtOnce, restartReportDelay
+	t.Cleanup(func() { restartAtOnce, restartReportDelay = oldAtOnce, oldDelay })
+	restartReportDelay = 10 * time.Millisecond
+	restartAtOnce = func(context.Context) error { atOnce.Add(1); return nil }
+	f := newFixture(t)
+	dir := t.TempDir()
+	m := f.manager(dir)
+	// Every slot for jobs is taken.
+	for range cap(m.sem) {
+		m.sem <- struct{}{}
+	}
+
+	id := "35555555-5555-5555-5555-555555555555"
+	payload := f.restartPayload(id, 600)
+	payload.Restart.Immediate = true
+	m.Accept(f.sign(payload))
+	for deadline := time.Now().Add(5 * time.Second); atOnce.Load() == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if atOnce.Load() != 1 || fake.requested.Load() != 0 {
+		t.Fatalf("restart now must restart at once, without the minute of notice: at once %d, with notice %d", atOnce.Load(), fake.requested.Load())
+	}
+
+	m.Close()
+	if exists(filepath.Join(dir, id, completionFile)) {
+		t.Fatal("stopping the agent for the restart must not complete the job")
+	}
+	fake.boot.Store(boot.Add(2 * time.Hour).Unix())
+	if completion, _ := completionOf(t, f.manager(dir), id, 5*time.Second); completion.GetResult() != agentv1.JobResult_JOB_RESULT_EXITED {
+		t.Fatalf("a restart that happened must succeed, got %v: %s", completion.GetResult(), completion.GetError())
+	}
+}
+
+// The restart itself can stop the agent while its command still runs: that is no failure.
+func TestAnImmediateRestartCutOffByItsOwnShutdownStaysOpen(t *testing.T) {
+	useFakeRestart(t, time.Now().Add(-time.Hour))
+	oldAtOnce, oldDelay := restartAtOnce, restartReportDelay
+	t.Cleanup(func() { restartAtOnce, restartReportDelay = oldAtOnce, oldDelay })
+	restartReportDelay = 0
+	asked := make(chan struct{})
+	restartAtOnce = func(ctx context.Context) error { close(asked); <-ctx.Done(); return ctx.Err() }
+	f := newFixture(t)
+	dir := t.TempDir()
+	m := f.manager(dir)
+	id := "36666666-6666-6666-6666-666666666666"
+	payload := f.restartPayload(id, 600)
+	payload.Restart.Immediate = true
+	m.Accept(f.sign(payload))
+	select {
+	case <-asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the agent must ask for the restart")
+	}
+	m.Close()
+	if exists(filepath.Join(dir, id, completionFile)) {
+		t.Fatal("a restart that stopped the agent must stay open until the start answers it")
+	}
+}

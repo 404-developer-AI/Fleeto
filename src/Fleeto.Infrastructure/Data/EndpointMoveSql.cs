@@ -39,7 +39,7 @@ public static class EndpointMoveSql
     /// <summary>Tables whose rows of the endpoint are deleted, in this order: work done for the old client, and requests still waiting.</summary>
     public static readonly IReadOnlyList<string> DeletedTables =
     [
-        "AutomationTaskStepRetries", "AutomationTaskRunTargets", "PatchDeploymentTargets", "Jobs",
+        "AutomationTaskStepRetries", "AutomationTaskRunTargets", "PatchDeploymentTargets", "EndpointRestarts", "Jobs",
         "RemoteSessionClaims", "RemoteSessionActions", "RemoteSessionParticipants", "RemoteSessions", "AlertActivities", "Alerts",
         "CheckRunRequests", "PatchRequests", "PatchScanRequests", "StorageScanRequests", "EnrollmentTokens"
     ];

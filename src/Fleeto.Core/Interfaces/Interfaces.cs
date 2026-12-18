@@ -307,6 +307,10 @@ public static class AuditActions
 
     /// <summary>An endpoint moved to another client (0.9.0); one entry under each of the two clients.</summary>
     public const string EndpointMovedClient = "endpoint.moved_client";
+    /// <summary>Restart later (0.9.0): a user planned or cancelled a restart, or the workers found that it did not happen.</summary>
+    public const string EndpointRestartPlanned = "endpoint.restart_planned";
+    public const string EndpointRestartCancelled = "endpoint.restart_cancelled";
+    public const string EndpointRestartFailed = "endpoint.restart_failed";
     public const string EndpointDeleted = "endpoint.deleted";
     public const string EndpointChecksChanged = "endpoint.checks_changed";
     /// <summary>The policy or patch policy of one endpoint changed (0.6.0).</summary>

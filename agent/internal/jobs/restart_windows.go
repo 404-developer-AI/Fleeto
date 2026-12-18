@@ -30,6 +30,18 @@ func osRequestRestart(ctx context.Context) error {
 	return nil
 }
 
+// osRestartAtOnce restarts now for a user who confirmed it. A restart that was already planned, for example after updates, would make
+// shutdown refuse, so it is cancelled first. /f closes applications with unsaved work, as the planned restart does after its minute:
+// without it one open document would keep the endpoint from restarting.
+func osRestartAtOnce(ctx context.Context) error {
+	_ = osCancelRestart()
+	out, err := exec.CommandContext(ctx, shutdownExe(), "/r", "/f", "/t", "0", "/d", "p:4:1").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func osCancelRestart() error {
 	return exec.Command(shutdownExe(), "/a").Run()
 }

@@ -220,6 +220,11 @@ func (m *Manager) start(id string, payload *agentv1.JobPayload) {
 			m.runRecover(id, payload)
 			return
 		}
+		// Nor does Restart now (0.9.0): a script that hangs must not keep the endpoint from restarting.
+		if payload.GetType() == agentv1.JobType_JOB_TYPE_RESTART && payload.GetRestart().GetImmediate() {
+			m.runRestart(id, payload)
+			return
+		}
 		select {
 		case m.sem <- struct{}{}:
 		case <-m.ctx.Done():

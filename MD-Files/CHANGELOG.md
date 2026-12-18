@@ -11,6 +11,13 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- "Restart now" and "Restart later" in the right-click menu of a managed endpoint. Restart now asks for a confirmation that names the
+  signed-in user and a running installation of updates, and then restarts the endpoint at once; an agent older than 0.9.0-alpha.28 still
+  gives its one minute of notice. Restart later plans a restart at a date and time, at most 90 days ahead and one per endpoint. An orange
+  mark behind the host name, in the endpoint list and on the endpoint, shows when and by whom, and a click on it cancels the restart. It
+  starts within 30 minutes after its time or not at all, so an endpoint that was offline never restarts in the middle of the next day; it
+  waits for a running installation of updates. The mark stays, with the reason, when the restart did not happen. With the existing
+  permission "Restart endpoints" (admins and technicians by default), which fleeto-signer checks again when a planned restart starts.
 - Edit for this endpoint, on a check that comes from a monitoring template, asks for a reason: a ticket number and an explanation,
   with an example in grey in the field. Save stays off until it is filled in, also for Revert all to template. The reason is kept with
   the adjustment, shown on the Checks tab when the pointer rests on "adjusted for this endpoint", shown under the field the next time

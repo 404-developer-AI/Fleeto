@@ -9,7 +9,7 @@ namespace Fleeto.Infrastructure.Tests;
 /// <summary>
 /// Guarantees the database rules of the steps of tasks (0.6.0, steps) with the production grants: the workers write the job of a
 /// step only as that step says (its script and account, or a restart for a restart step) in a run Fleeto started or a run started
-/// by hand that names its user; nobody else writes a restart; only web writes a run started by hand and only such a run names a
+/// by hand that names its user; nobody else writes a restart of a task; only web writes a run started by hand and only such a run names a
 /// user; what started a run and the step of a job never change; a step runs once per run and endpoint, and again only for a retry a
 /// user asked for through web (0.9.0); and a step runs a global script or one of its task's client.
 /// </summary>
@@ -91,7 +91,7 @@ public sealed class AutomationTaskStepRuleTests
     }
 
     [Fact]
-    public async Task Web_never_writes_a_restart_even_for_a_user()
+    public async Task Web_never_writes_a_restart_of_a_task_even_for_a_user()
     {
         var scope = await ScopeAsync();
         var runId = await RunAsync(scope, TaskTrigger.Schedule);

@@ -238,6 +238,9 @@ html, body {
 /* Health colors of endpoint, site and client icons (0.6.0): maintenance wins over alerts, critical over warning. */
 .health-ok { color: var(--fl-text-muted); }
 .health-warning { color: #D97706; }
+/* The mark of a planned restart behind a host name (0.9.0). */
+.planned-restart { margin-left: 6px; display: inline-flex; vertical-align: middle; }
+.planned-restart-button.mud-icon-button { color: #D97706; }
 .health-critical { color: var(--fl-error); }
 .health-maintenance { color: #16A34A; }
 /* The name takes the whole width of the row and wraps rather than being cut; tags and maintenance sit on a line below it. */

@@ -1,0 +1,69 @@
+@* Restart later (0.9.0): the date and time at which Fleeto restarts the endpoint. *@
+@inject TimeDisplay Time
+@inject TimeProvider Clock
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Restart @Options.Hostname later</MudText>
+    </TitleContent>
+    <DialogContent>
+        <DateTimeField @bind-Value="_at" Label="Restart on" Min="@LocalNow" Max="@LocalNow.Add(RestartRules.MaxPlanAhead)" Class="mt-2" />
+        <MudText Typo="Typo.caption" Class="muted d-block mt-1 mb-3">In your time zone.</MudText>
+        <MudText Typo="Typo.body2">
+            Signed-in users get one minute of notice; unsaved work is lost. When the endpoint is offline or installing updates at that time, it
+            restarts as soon as it can within @((int)RestartRules.PlannedWindow.TotalMinutes) minutes, or not at all.
+        </MudText>
+        @if (Options.IsProxmox)
+        {
+            <MudText Typo="Typo.body2" Class="mt-2">This is a Proxmox VE host: every guest on it goes down with it.</MudText>
+        }
+        <MudText Typo="Typo.body2" Class="mt-2">Until then an orange mark behind the host name shows the restart. Click it to cancel.</MudText>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync" Disabled="@(_busy || _at is null)">Plan restart</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter, EditorRequired] public EndpointRestartOptions Options { get; set; } = default!;
+
+    /// <summary>Receives the time in UTC; returns true when the restart was planned.</summary>
+    [Parameter] public Func<DateTime, Task<bool>> OnSubmit { get; set; } = _ => Task.FromResult(true);
+
+    private DateTime? _at;
+    private bool _busy;
+
+    private DateTime LocalNow => TimeZoneInfo.ConvertTimeFromUtc(Clock.GetUtcNow().UtcDateTime, Time.Zone);
+
+    protected override void OnInitialized()
+    {
+        var suggestion = LocalNow.AddHours(2);
+        _at = suggestion.Date.AddHours(suggestion.Hour);
+    }
+
+    private async Task SubmitAsync()
+    {
+        var local = DateTime.SpecifyKind(_at!.Value, DateTimeKind.Unspecified);
+        if (Time.Zone.IsInvalidTime(local))
+        {
+            local = local.AddHours(1);
+        }
+
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(TimeZoneInfo.ConvertTimeToUtc(local, Time.Zone)))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

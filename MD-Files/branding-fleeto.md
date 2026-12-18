@@ -107,6 +107,7 @@ Use these terms consistently in UI, docs and email; do not introduce synonyms.
 | **Fleeto Connect** | The program on the technician's PC that opens the Proxmox and the Synology web interface (0.8.0). Always the two words; never "helper", "client" or "launcher" in UI text. |
 | **remote terminal** | A command line on an endpoint from the browser (0.3.0). Never "remote shell", "SSH" or "console" in UI text. |
 | **job** | One execution of a script, patch run or task on an endpoint |
+| **restart** | Starting an endpoint again: "Restart now", "Restart later", "Planned restart" (0.9.0). Never "reboot" in UI text. A planned restart shows as an orange mark behind the host name. |
 | **task** | Library scripts that run by themselves as steps, linked to a client, site, endpoint or monitoring template (0.6.0): on a schedule, when an alert of a check opens, when an endpoint becomes managed, or with "Run now". One start is a "run", with a job per step on each endpoint. A step that restarts the endpoint is a "restart" ("Restart the endpoint"), never "reboot". Never "scheduled job", "automation" or "cron" in UI text. |
 | **policy** | Agent behaviour settings linked to a client, site or endpoint; the most specific one applies |
 | **patch policy** | When and how updates are installed, by Fleeto itself or by Action1, linked to a client, site or endpoint (0.6.0; Fleeto from 0.9.0). "Patch policy", never "update policy" or "patch schedule" in UI text. Who installs is "Patched by Fleeto" or "Patched by Action1". What it becomes in Action1 is an "automation". |

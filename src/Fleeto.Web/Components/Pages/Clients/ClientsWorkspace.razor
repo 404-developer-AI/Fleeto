@@ -16,6 +16,7 @@
 @inject JobService JobSvc
 @inject MaintenanceService MaintenanceSvc
 @inject AgentRecoveryService RecoverySvc
+@inject EndpointRestartService RestartSvc
 @inject EndpointClientMoveService ClientMoves
 @inject AgentUpdateService AgentUpdates
 @inject IDialogService DialogService
@@ -387,6 +388,11 @@
                                         {
                                             case EndpointColumns.Hostname:
                                                 <strong>@context.Hostname</strong>
+                                                @if (context.PlannedRestart is { } restart)
+                                                {
+                                                    <PlannedRestartMark Restart="restart" Hostname="@context.Hostname" CanCancel="@Can(Permissions.EndpointsRestart)"
+                                                                        OnCancel="@(r => CancelRestartAsync(context.Id, r))" />
+                                                }
                                                 @if (context.Pending)
                                                 {
                                                     <span class="ml-2"><StatusChip Text="Waiting for approval" Kind="StatusKind.Warning" /></span>
@@ -536,6 +542,18 @@
                                                 <MudMenuItem Icon="@Icons.Material.Outlined.SystemUpdateAlt" OnClick="@(() => DeployUpdatesAsync([row.Id], row.Hostname))">Deploy updates</MudMenuItem>
                                             }
                                             @MaintenanceMenuItems(MaintenanceTarget.Endpoint, row.Id, row.Hostname, false, row.OwnMaintenanceActive ? row.OwnMaintenance : null)
+                                            @if (Can(Permissions.EndpointsRestart))
+                                            {
+                                                <MudMenuItem Icon="@Icons.Material.Outlined.PowerSettingsNew" OnClick="@(() => RestartNowAsync(row))">Restart now</MudMenuItem>
+                                                @if (row.PlannedRestart is { State: not EndpointRestartState.Failed } planned)
+                                                {
+                                                    <MudMenuItem Icon="@Icons.Material.Outlined.Schedule" OnClick="@(() => ShowPlannedRestartAsync(row, planned))">Planned restart</MudMenuItem>
+                                                }
+                                                else
+                                                {
+                                                    <MudMenuItem Icon="@Icons.Material.Outlined.Schedule" OnClick="@(() => RestartLaterAsync(row))">Restart later</MudMenuItem>
+                                                }
+                                            }
                                             @if (Can(Permissions.EndpointsRecover))
                                             {
                                                 <MudMenuItem Icon="@Icons.Material.Outlined.RestartAlt" OnClick="@(() => RecoverAgentAsync(row))">Recover agent</MudMenuItem>
@@ -1051,6 +1069,96 @@
         }
     }
 
+    /// <summary>Restart now (0.9.0): restarts the endpoint at once, after a confirmation that says what goes down with it.</summary>
+    private async Task RestartNowAsync(EndpointRow row)
+    {
+        if ((await RunForValueAsync(caller => RestartSvc.GetOptionsAsync(caller, row.Id), null))?.Value is not { } options)
+        {
+            return;
+        }
+
+        if (options.NowProblem is { } problem)
+        {
+            Snackbar.Add(problem, Severity.Warning);
+            return;
+        }
+
+        var lines = new List<string>
+        {
+            options.AtOnce
+                ? "The endpoint restarts at once, without a warning to signed-in users. Unsaved work is lost."
+                : "The agent of this endpoint is older and gives one minute of notice before it restarts. Unsaved work is lost."
+        };
+        if (!string.IsNullOrEmpty(options.LoggedOnUser))
+        {
+            lines.Add($"Signed in: {options.LoggedOnUser}.");
+        }
+
+        if (options.Installing)
+        {
+            lines.Add("An installation of updates is running on this endpoint. A restart now breaks it off and can leave updates half installed.");
+        }
+
+        if (options.IsProxmox)
+        {
+            lines.Add("This is a Proxmox VE host: every guest on it goes down with it.");
+        }
+
+        if (options.Planned is { State: EndpointRestartState.Planned } planned)
+        {
+            lines.Add($"The restart planned for {Time.Absolute(planned.DueAt)} stays planned.");
+        }
+
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, $"Restart {options.Hostname} now" },
+            { d => d.Message, string.Join("\n\n", lines) },
+            { d => d.ConfirmText, "Restart now" }
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (await dialog.Result is { Canceled: false } &&
+            await RunAsync(caller => RestartSvc.RestartNowAsync(caller, row.Id), $"Asked {row.Hostname} to restart. The outcome appears on the Jobs tab."))
+        {
+            await AfterEndpointActionAsync(row.Id);
+        }
+    }
+
+    /// <summary>Restart later (0.9.0): plans a restart; a mark behind the host name shows it until it happened or was cancelled.</summary>
+    private async Task RestartLaterAsync(EndpointRow row)
+    {
+        if ((await RunForValueAsync(caller => RestartSvc.GetOptionsAsync(caller, row.Id), null))?.Value is not { } options)
+        {
+            return;
+        }
+
+        Func<DateTime, Task<bool>> submit = async at =>
+        {
+            var planned = await RunAsync(caller => RestartSvc.PlanAsync(caller, row.Id, at), $"{row.Hostname} restarts on {Time.Absolute(at)}.");
+            if (planned)
+            {
+                await AfterEndpointActionAsync(row.Id);
+            }
+
+            return planned;
+        };
+        await DialogService.ShowAsync<RestartLaterDialog>(null, new DialogParameters<RestartLaterDialog>
+        {
+            { d => d.Options, options },
+            { d => d.OnSubmit, submit }
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+    }
+
+    private Task ShowPlannedRestartAsync(EndpointRow row, PlannedRestartView planned) =>
+        PlannedRestartDialog.ShowAsync(DialogService, planned, row.Hostname, Can(Permissions.EndpointsRestart), r => CancelRestartAsync(row.Id, r));
+
+    private async Task<bool> CancelRestartAsync(Guid endpointId, PlannedRestartView restart)
+    {
+        var done = await RunAsync(caller => RestartSvc.CancelAsync(caller, restart.Id),
+            restart.State == EndpointRestartState.Failed ? "The mark was removed." : "The planned restart was cancelled.");
+        await AfterEndpointActionAsync(endpointId);
+        StateHasChanged();
+        return done;
+    }
+
     /// <summary>
     /// Rolls the current agent release out again (0.9.0) to one endpoint or a selection: also outside the update ring, and also where it was
     /// rolled back or failed before.
@@ -1111,7 +1219,8 @@
     private bool HasRowMenu => CanSelect || Can(Permissions.EndpointsEdit) || Can(Permissions.EndpointsMove) || Can(Permissions.EndpointsMoveClient) || Can(Permissions.LinksEdit) ||
                                Can(Permissions.EndpointsTier) || Can(Permissions.RemoteControl) || Can(Permissions.RemoteBackground) ||
                                Can(Permissions.MaintenanceManage) || Can(Permissions.AccessView) || Can(Permissions.EndpointsEnroll) ||
-                               Can(Permissions.EndpointsRevoke) || Can(Permissions.EndpointsDelete) || Can(Permissions.EndpointsRecover);
+                               Can(Permissions.EndpointsRevoke) || Can(Permissions.EndpointsDelete) || Can(Permissions.EndpointsRecover) ||
+                               Can(Permissions.EndpointsRestart);
 
     // MudTd suppresses the browser's context menu only when an oncontextmenu handler is present, so a user without actions keeps it.
     private IReadOnlyDictionary<string, object> RowMenu(EndpointRow row) => HasRowMenu

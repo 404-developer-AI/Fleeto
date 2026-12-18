@@ -866,7 +866,7 @@ message JobPayload {
   // user only, the console session first; when the user has no active session the job fails. Empty: the console session first,
   // else the first active session.
   string run_as_user_id = 11;
-  // With JOB_TYPE_RESTART (0.6.0): restart the endpoint for a step of a task. The agent runs a fixed command and completes the job
+  // With JOB_TYPE_RESTART (0.6.0): restart the endpoint for a step of a task, or because a user asked for it (0.9.0). The agent runs a fixed command and completes the job
   // only after the endpoint came back with a newer boot time, or when timeout_seconds passed without a restart.
   RestartJob restart = 12;
   // With JOB_TYPE_PATCH_INSTALL (0.9.0 step 3): install missing updates with the Windows Update Agent, apt or dnf of the endpoint.
@@ -879,8 +879,12 @@ message JobPayload {
 // starts it and waits until it connected again. Everything it does is fixed in the agent and the watchdog.
 message RecoverJob {}
 
-// A restart has no input: everything the agent does is fixed in the agent.
-message RestartJob {}
+// A restart has no command in it: everything the agent does is fixed in the agent.
+message RestartJob {
+  // Restart now (0.9.0): a user asked for it and confirmed it, so the endpoint restarts at once, without the minute of notice, and
+  // the job does not wait behind other jobs. An older agent ignores this and gives the minute.
+  bool immediate = 1;
+}
 
 // Installs updates with the tools of the operating system (0.9.0, PATCHING.md section 5). fleeto-signer composes it from the
 // deployment and, later, the patch policy: identifiers, filters and switches, never a command. The agent validates every name and id

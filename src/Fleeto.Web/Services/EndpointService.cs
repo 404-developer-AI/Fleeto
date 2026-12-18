@@ -20,7 +20,7 @@ public sealed record EndpointDetail(
     string? PublicIpAddress, DateTime? PublicIpSeenAt, EffectiveMaintenance? Maintenance, bool OwnMaintenanceActive,
     bool WatchdogOnline = false, string WatchdogVersion = "", DateTime? WatchdogLastSeenAt = null,
     IReadOnlyList<EndpointComponentView>? Components = null, string? ReleaseVersion = null, ReleaseRingTiming? ReleaseRing = null,
-    string? Description = null, bool Pending = false);
+    string? Description = null, bool Pending = false, PlannedRestartView? PlannedRestart = null);
 
 /// <summary>What the Edit dialog of an endpoint saves; each part only when it changed.</summary>
 public sealed record EndpointEdit(EndpointClass? ClassOverride, bool ClassChanged, Guid SiteId, bool SiteChanged, string? Description,
@@ -55,7 +55,8 @@ public sealed record EndpointRow(Guid Id, string Hostname, Guid ClientId, string
     bool IsOnline, EndpointTier Tier, EndpointClass EffectiveClass, string OsName, string OsVersion, string AgentVersion, string LoggedOnUser,
     DateTime? LastSeenAt, int OpenAlertCount, bool HasCriticalAlert, EffectiveMaintenance? Maintenance = null, bool OwnMaintenanceActive = false,
     MaintenancePeriod? OwnMaintenance = null, string OsPlatform = "", string Desktop = "", DateTime? HeldUntil = null, string? Description = null,
-    string? PublicIpAddress = null, EndpointRowExtras? Extras = null, bool Pending = false);
+    string? PublicIpAddress = null, EndpointRowExtras? Extras = null, bool Pending = false,
+    PlannedRestartView? PlannedRestart = null);
 
 /// <summary>
 /// Data of the optional columns of the endpoint list (0.8.0) that come from the inventory and the patch state, read only when the
@@ -239,7 +240,7 @@ public sealed class EndpointService
                 e.Description,
                 e.PublicIpAddress,
                 null,
-                e.ApprovalState == EndpointApprovalState.Pending),
+                e.ApprovalState == EndpointApprovalState.Pending, null),
                 Own = new MaintenancePeriod(e.MaintenanceStartedAt, e.MaintenanceEndsAt, e.MaintenanceStartedByName, e.MaintenanceReason),
                 Site = new MaintenancePeriod(e.Site.MaintenanceStartedAt, e.Site.MaintenanceEndsAt, e.Site.MaintenanceStartedByName, e.Site.MaintenanceReason),
                 Client = new MaintenancePeriod(e.Site.Client!.MaintenanceStartedAt, e.Site.Client.MaintenanceEndsAt, e.Site.Client.MaintenanceStartedByName,
@@ -251,6 +252,7 @@ public sealed class EndpointService
         var ids = rows.Take(ListLimit).Select(r => r.Row.Id).ToList();
         var windows = await MaintenanceWindowSchedule.RunningByEndpointAsync(db, ids, now, cancellationToken);
         var extras = await LoadExtrasAsync(db, ids, columns, cancellationToken);
+        var restarts = await EndpointRestartService.OpenAsync(db, ids, cancellationToken);
         var sweptAt = await GatewayLiveness.LiveSweptAtAsync(db, now, cancellationToken);
         var page = rows.Take(ListLimit).Select(r => r.Row with
         {
@@ -258,7 +260,8 @@ public sealed class EndpointService
             Extras = extras.GetValueOrDefault(r.Row.Id),
             Maintenance = MaintenanceRules.Effective(r.Own, r.Site, r.Client, now, MaintenanceWindowSchedule.PeriodFor(windows, r.Row.Id, r.Row.EffectiveClass)),
             OwnMaintenanceActive = r.Own.IsActive(now),
-            OwnMaintenance = r.Own
+            OwnMaintenance = r.Own,
+            PlannedRestart = restarts.GetValueOrDefault(r.Row.Id)
         }).ToList();
         return new EndpointListPage(page, serverCount, workstationCount, truncated);
     }
@@ -414,7 +417,8 @@ public sealed class EndpointService
             endpoint.CertificateExpiresAt, endpoint.OpenAlerts, endpoint.HeldAlerts, sites, e.PublicIpAddress, e.PublicIpSeenAt,
             MaintenanceRules.Effective(e.Maintenance, endpoint.Site, endpoint.Client, now, MaintenanceWindowSchedule.PeriodFor(windows, e.Id, e.EffectiveClass)),
             e.Maintenance.IsActive(now), e.WatchdogOnline, e.WatchdogVersion, e.WatchdogLastSeenAt, components, release?.Version, releaseRing,
-            e.Description, e.ApprovalState == EndpointApprovalState.Pending);
+            e.Description, e.ApprovalState == EndpointApprovalState.Pending,
+            (await EndpointRestartService.OpenAsync(db, [e.Id], cancellationToken)).GetValueOrDefault(e.Id));
     }
 
     public async Task<InventoryView?> GetInventoryAsync(Caller caller, Guid endpointId, CancellationToken cancellationToken = default)

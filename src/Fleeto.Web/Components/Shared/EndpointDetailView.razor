@@ -13,6 +13,7 @@
 @inject TaskService TaskSvc
 @inject MaintenanceService MaintenanceSvc
 @inject AgentUpdateService AgentUpdates
+@inject EndpointRestartService RestartSvc
 @using System.Globalization
 @inject IDialogService DialogService
 @inject TimeProvider Clock
@@ -30,6 +31,10 @@
                 <div class="endpoint-detail-heading">
                     <div class="d-flex align-center gap-2 flex-wrap">
                         <span class="endpoint-detail-title">@e.Hostname</span>
+                        @if (e.PlannedRestart is { } restart)
+                        {
+                            <PlannedRestartMark Restart="restart" Hostname="@e.Hostname" CanCancel="@Can(Permissions.EndpointsRestart)" OnCancel="CancelRestartAsync" />
+                        }
                         <StatusChip Text="@(e.IsOnline ? "Online" : "Offline")" Kind="@(e.IsOnline ? StatusKind.Ok : StatusKind.Error)" Dot="true" />
                         <StatusChip Text="@Ui.TierLabel(e.Tier)" Kind="@Ui.TierKind(e.Tier)" />
                         @if (e.OpenAlertCount > 0)
@@ -222,6 +227,16 @@
     private readonly HashSet<string> _storageExpanded = new(StringComparer.OrdinalIgnoreCase);
     private bool _storageScanning;
     private bool _storageExporting;
+    /// <summary>Cancels the planned restart (0.9.0), or dismisses one that did not happen; the notification reloads the list as well.</summary>
+    private async Task<bool> CancelRestartAsync(PlannedRestartView restart)
+    {
+        var done = await RunAsync(caller => RestartSvc.CancelAsync(caller, restart.Id),
+            restart.State == EndpointRestartState.Failed ? "The mark was removed." : "The planned restart was cancelled.");
+        await ReloadAsync();
+        StateHasChanged();
+        return done;
+    }
+
     private DebouncedRefresh? _refresh;
     private bool _refreshing;
 

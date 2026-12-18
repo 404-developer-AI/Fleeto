@@ -90,8 +90,9 @@ public enum JobType
     Action1AgentRemoval,
 
     /// <summary>
-    /// Restarts the endpoint for a step of a task (0.6.0). There is no script: the agent runs a fixed command and reports success
-    /// once the endpoint came back with a newer boot time. Only the workers write it, for a restart step of a task.
+    /// Restarts the endpoint. There is no script: the agent runs a fixed command and reports success once the endpoint came back with a
+    /// newer boot time. The workers write it for a restart step of a task (0.6.0) and for a restart a user planned
+    /// (<see cref="EndpointRestart"/>, 0.9.0); web writes it for Restart now (0.9.0).
     /// </summary>
     Restart,
 

@@ -67,7 +67,8 @@ public sealed class JobHandler : ISigningRequestHandler
     public const string TaskIntervalReason = "This task already ran on this endpoint less than 15 minutes ago, so Fleeto did not start it again.";
     public const string TaskOrderReason =
         "The step before this one has not ended, or ended in a way that stops the run, so Fleeto did not start this step.";
-    public const string RestartUserReason = "Fleeto restarts an endpoint only for a restart step of a task.";
+    public const string RestartValidityReason = "A restart started by hand is valid for at most 10 minutes. Start it again.";
+    public const string PlannedRestartReason = "The planned restart of this job was cancelled, is not due or is too late, so Fleeto did not start it.";
     public const string RecoverValidityReason = "A recovery of the agent is valid for at most 10 minutes. Start it again.";
     public const string RecoverRateReason =
         "This endpoint was recovered 3 times in the last minute, the most Fleeto allows. Wait a minute and try again.";
@@ -132,16 +133,19 @@ public sealed class JobHandler : ISigningRequestHandler
         // without a user.
         var automatic = job.InitiatedByUserId == Action1AgentInstall.AutomaticInitiator;
         // A run of a task Fleeto started (0.6.0) has no user either: the task itself has to ask for it, checked further down. Its
-        // steps (0.6.0) are scripts and restarts; a restart exists only as a step of a task.
-        if (automatic && !(job.Type == JobType.Action1Agent || (job.Type is JobType.Script or JobType.Restart && job.TaskId is not null) ||
+        // steps (0.6.0) are scripts and restarts. A restart without a task is one a user planned (0.9.0), checked further down as that user.
+        if (automatic && !(job.Type is JobType.Action1Agent or JobType.Restart || (job.Type == JobType.Script && job.TaskId is not null) ||
                            (job.Type == JobType.PatchInstall && job.PatchDeploymentId is not null)))
         {
             return SigningOutcome.Refused(AutomaticTypeReason);
         }
 
-        if (!automatic && job.Type == JobType.Restart)
+        // Restart now (0.9.0) is short-lived, like a recovery, and never part of a task.
+        if (!automatic && job.Type == JobType.Restart &&
+            (job.TaskId is not null || job.ValidUntil > job.CreatedAt + RestartRules.NowValidity + TimeSpan.FromMinutes(1) ||
+             job.ValidUntil > now + RestartRules.NowValidity + TimeSpan.FromMinutes(1)))
         {
-            return SigningOutcome.Refused(RestartUserReason);
+            return SigningOutcome.Refused(RestartValidityReason);
         }
 
         // A recovery (0.9.0) is always a user's, and short-lived: a restart nobody waits for any more is not delivered.
@@ -222,6 +226,18 @@ public sealed class JobHandler : ISigningRequestHandler
             return await SignAgentRemovalAsync(db, job, endpoint.Id, endpoint.Hostname, endpoint.OsPlatform, now, cancellationToken);
         }
 
+        // A restart by a user (0.9.0): now, or at the time it was planned for.
+        if (job.Type == JobType.Restart && job.TaskId is null)
+        {
+            if (automatic && await PlannedRestartRefusalAsync(db, job, endpoint.SiteId, now, cancellationToken) is { } restartRefusal)
+            {
+                return SigningOutcome.Refused(restartRefusal);
+            }
+
+            return await SignRestartAsync(db, job, endpoint.Id, endpoint.Hostname, endpoint.OsPlatform, endpoint.AgentVersion, null, !automatic, now,
+                cancellationToken);
+        }
+
         AutomationTaskStep? step = null;
         if (automatic)
         {
@@ -236,7 +252,8 @@ public sealed class JobHandler : ISigningRequestHandler
 
         if (job.Type == JobType.Restart)
         {
-            return await SignRestartAsync(db, job, endpoint.Id, endpoint.Hostname, endpoint.OsPlatform, endpoint.AgentVersion, step!, now, cancellationToken);
+            return await SignRestartAsync(db, job, endpoint.Id, endpoint.Hostname, endpoint.OsPlatform, endpoint.AgentVersion, step!, false, now,
+                cancellationToken);
         }
 
         var version = job.ScriptVersionId is { } versionId
@@ -587,18 +604,44 @@ public sealed class JobHandler : ISigningRequestHandler
         : [Permissions.TasksRun, Permissions.ScriptsRun];
 
     /// <summary>
-    /// Signs the restart of a step of a task (0.6.0). Nothing in it comes from web or the workers: the agent runs a fixed command,
-    /// and the wait is the step's, held inside its bounds. Windows and Linux only, and an agent that knows the job type.
+    /// A restart a user planned (0.9.0, Restart later): the plan names this job and is open, its time came and is not too long ago, and the
+    /// user who planned it may still restart endpoints and still reaches this one. Full control of the workers can so start a planned
+    /// restart once, at its time, and never another.
+    /// </summary>
+    private static async Task<string?> PlannedRestartRefusalAsync(Infrastructure.Data.FleetoDbContext db, Job job, Guid siteId, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var planned = await db.EndpointRestarts.IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(r => r.JobId == job.Id, cancellationToken);
+        if (planned is null || planned.State != EndpointRestartState.Started || planned.EndpointId != job.EndpointId || planned.ClientId != job.ClientId ||
+            planned.DueAt > now || now > planned.DueAt + RestartRules.PlannedWindow || job.ValidUntil > planned.DueAt + RestartRules.PlannedWindow)
+        {
+            return PlannedRestartReason;
+        }
+
+        if (!await ScriptCheckResolver.UserHasPermissionAsync(db, planned.RequestedByUserId, now, Permissions.EndpointsRestart, cancellationToken))
+        {
+            return InitiatorReason;
+        }
+
+        return await UserAccessResolver.MayReachAsync(db, planned.RequestedByUserId, job.ClientId, siteId, job.EndpointId, cancellationToken)
+            ? null
+            : AccessReason;
+    }
+
+    /// <summary>
+    /// Signs a restart: of a step of a task (0.6.0), or by a user (0.9.0, no step), at once when the user chose Restart now. Nothing in it
+    /// comes from web or the workers: the agent runs a fixed command, and the wait is the step's, held inside its bounds. Windows and Linux
+    /// only, and an agent that knows the job type.
     /// </summary>
     private async Task<SigningOutcome> SignRestartAsync(Infrastructure.Data.FleetoDbContext db, Job job, Guid endpointId, string hostname,
-        string osPlatform, string? agentVersion, AutomationTaskStep step, DateTime now, CancellationToken cancellationToken)
+        string osPlatform, string? agentVersion, AutomationTaskStep? step, bool immediate, DateTime now, CancellationToken cancellationToken)
     {
         if (RestartRules.Problem(osPlatform, agentVersion) is { } problem)
         {
             return SigningOutcome.Refused(problem);
         }
 
-        var timeout = RestartRules.TimeoutSeconds(step.RestartWaitMinutes);
+        var timeout = RestartRules.TimeoutSeconds(step?.RestartWaitMinutes);
         var payload = new JobPayload
         {
             JobId = job.Id.ToString("D"),
@@ -610,7 +653,7 @@ public sealed class JobHandler : ISigningRequestHandler
             TimeoutSeconds = (uint)timeout,
             MaxOutputBytes = (ulong)RestartRules.MaxOutputBytes,
             RunAs = Protocol.Agent.V1.JobRunAs.Service,
-            Restart = new RestartJob()
+            Restart = new RestartJob { Immediate = immediate }
         }.ToByteArray();
 
         job.Payload = payload;
@@ -633,7 +676,8 @@ public sealed class JobHandler : ISigningRequestHandler
                 job.ValidUntil,
                 InitiatedBy = job.InitiatedByName,
                 job.TaskId,
-                Step = step.Position
+                Step = step?.Position,
+                Immediate = immediate
             }), now, cancellationToken);
 
         await db.SaveChangesAsync(cancellationToken);

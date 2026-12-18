@@ -186,7 +186,7 @@ public sealed class AutomationTaskStepJobTests
     }
 
     [Fact]
-    public async Task A_restart_is_refused_for_an_agent_that_does_not_know_it_and_for_a_job_a_user_started()
+    public async Task A_restart_is_refused_for_an_agent_that_does_not_know_it_and_for_a_user_for_longer_than_ten_minutes()
     {
         var old = await ScopeAsync(agentVersion: "0.5.0");
         var runId = await CreateRunAsync(old, TaskTrigger.Schedule, LastOccurrence(old.Task));
@@ -210,7 +210,7 @@ public sealed class AutomationTaskStepJobTests
         }
 
         var refusedUser = await SignAsync(byUser);
-        Assert.Equal((JobState.Refused, JobHandler.RestartUserReason), (refusedUser.State, refusedUser.RefusalReason));
+        Assert.Equal((JobState.Refused, JobHandler.RestartValidityReason), (refusedUser.State, refusedUser.RefusalReason));
     }
 
     [Fact]

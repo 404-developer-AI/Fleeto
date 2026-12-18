@@ -36,6 +36,20 @@ func osRequestRestart(ctx context.Context) error {
 	return nil
 }
 
+// osRestartAtOnce restarts now for a user who confirmed it; it replaces a restart that was already planned.
+func osRestartAtOnce(ctx context.Context) error {
+	path, err := shutdownPath()
+	if err != nil {
+		return err
+	}
+	_ = osCancelRestart()
+	out, err := exec.CommandContext(ctx, path, "-r", "now").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func osCancelRestart() error {
 	path, err := shutdownPath()
 	if err != nil {

@@ -1,0 +1,30 @@
+@* The orange mark behind the host name of an endpoint with a planned restart (0.9.0, Restart later): the pointer shows when, a click opens
+   the dialog that cancels it. *@
+@inherits TimeAwareComponent
+@inject IDialogService DialogService
+
+<span class="planned-restart" @onclick:stopPropagation="true">
+    <MudTooltip Text="@Tooltip">
+        <MudIconButton Icon="@Icons.Material.Filled.Error" Size="Size.Small" Class="pa-0 planned-restart-button" aria-label="@Tooltip" OnClick="OpenAsync" />
+    </MudTooltip>
+</span>
+
+@code {
+    [Parameter, EditorRequired] public PlannedRestartView Restart { get; set; } = default!;
+    [Parameter, EditorRequired] public string Hostname { get; set; } = string.Empty;
+
+    /// <summary>Whether the user may cancel it (Restart endpoints).</summary>
+    [Parameter] public bool CanCancel { get; set; }
+
+    /// <summary>Cancels or dismisses it; returns true when that worked, so the dialog closes.</summary>
+    [Parameter] public Func<PlannedRestartView, Task<bool>> OnCancel { get; set; } = _ => Task.FromResult(false);
+
+    private string Tooltip => Restart.State switch
+    {
+        EndpointRestartState.Failed => $"The restart planned for {Time.Absolute(Restart.DueAt)} did not complete. Click for the reason.",
+        EndpointRestartState.Started => $"Restarting, as planned for {Time.Absolute(Restart.DueAt)} by {Restart.RequestedByName}.",
+        _ => $"Restart planned for {Time.Absolute(Restart.DueAt)} by {Restart.RequestedByName}." + (CanCancel ? " Click to cancel it." : string.Empty)
+    };
+
+    private Task OpenAsync() => PlannedRestartDialog.ShowAsync(DialogService, Restart, Hostname, CanCancel, OnCancel);
+}

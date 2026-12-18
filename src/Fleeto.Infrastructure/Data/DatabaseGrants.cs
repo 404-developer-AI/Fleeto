@@ -126,6 +126,9 @@ public static class DatabaseGrants
             ["Scripts"] = Grants(web: ReadWrite, signer: Read, workers: Read),
             ["ScriptVersions"] = Grants(web: ReadWrite, signer: Read, workers: Read),
             ["Jobs"] = Grants(web: "SELECT, INSERT, UPDATE", gateway: "SELECT, UPDATE", signer: "SELECT, UPDATE", workers: "SELECT, INSERT, UPDATE, DELETE"),
+            // A restart planned by a user (0.9.0): web plans and cancels, the workers start it at its time, the signer checks the user.
+            // Who may change what is also enforced by TR_EndpointRestarts_Origin.
+            ["EndpointRestarts"] = Grants(web: "SELECT, INSERT, UPDATE", signer: Read, workers: "SELECT, UPDATE, DELETE"),
             ["JobOutputChunks"] = Grants(web: Read, gateway: "SELECT, INSERT", workers: "SELECT, DELETE"),
             // Tasks (0.6.0): web writes them and their links; the workers only read them to start runs, and the signer reads them
             // again before it signs a job of a run Fleeto started. Runs are written by the workers, and by web for Run now.

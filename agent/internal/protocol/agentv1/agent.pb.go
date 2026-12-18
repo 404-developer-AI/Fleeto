@@ -5544,7 +5544,7 @@ type JobPayload struct {
 	// user only, the console session first; when the user has no active session the job fails. Empty: the console session first,
 	// else the first active session.
 	RunAsUserId string `protobuf:"bytes,11,opt,name=run_as_user_id,json=runAsUserId,proto3" json:"run_as_user_id,omitempty"`
-	// With JOB_TYPE_RESTART (0.6.0): restart the endpoint for a step of a task. The agent runs a fixed command and completes the job
+	// With JOB_TYPE_RESTART (0.6.0): restart the endpoint for a step of a task, or because a user asked for it (0.9.0). The agent runs a fixed command and completes the job
 	// only after the endpoint came back with a newer boot time, or when timeout_seconds passed without a restart.
 	Restart *RestartJob `protobuf:"bytes,12,opt,name=restart,proto3" json:"restart,omitempty"`
 	// With JOB_TYPE_PATCH_INSTALL (0.9.0 step 3): install missing updates with the Windows Update Agent, apt or dnf of the endpoint.
@@ -5721,9 +5721,12 @@ func (*RecoverJob) Descriptor() ([]byte, []int) {
 	return file_agent_proto_rawDescGZIP(), []int{48}
 }
 
-// A restart has no input: everything the agent does is fixed in the agent.
+// A restart has no command in it: everything the agent does is fixed in the agent.
 type RestartJob struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Restart now (0.9.0): a user asked for it and confirmed it, so the endpoint restarts at once, without the minute of notice, and
+	// the job does not wait behind other jobs. An older agent ignores this and gives the minute.
+	Immediate     bool `protobuf:"varint,1,opt,name=immediate,proto3" json:"immediate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5756,6 +5759,13 @@ func (x *RestartJob) ProtoReflect() protoreflect.Message {
 // Deprecated: Use RestartJob.ProtoReflect.Descriptor instead.
 func (*RestartJob) Descriptor() ([]byte, []int) {
 	return file_agent_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *RestartJob) GetImmediate() bool {
+	if x != nil {
+		return x.Immediate
+	}
+	return false
 }
 
 // Installs updates with the tools of the operating system (0.9.0, PATCHING.md section 5). fleeto-signer composes it from the
@@ -8069,9 +8079,10 @@ const file_agent_proto_rawDesc = "" +
 	"\rpatch_install\x18\r \x01(\v2 .fleeto.agent.v1.PatchInstallJobR\fpatchInstall\x125\n" +
 	"\arecover\x18\x0e \x01(\v2\x1b.fleeto.agent.v1.RecoverJobR\arecover\"\f\n" +
 	"\n" +
-	"RecoverJob\"\f\n" +
+	"RecoverJob\"*\n" +
 	"\n" +
-	"RestartJob\"\x8b\x06\n" +
+	"RestartJob\x12\x1c\n" +
+	"\timmediate\x18\x01 \x01(\bR\timmediate\"\x8b\x06\n" +
 	"\x0fPatchInstallJob\x128\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\".fleeto.agent.v1.PatchInstallScopeR\x05scope\x12=\n" +
 	"\aupdates\x18\x02 \x03(\v2#.fleeto.agent.v1.PatchInstallUpdateR\aupdates\x12;\n" +

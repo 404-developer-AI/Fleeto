@@ -1,0 +1,74 @@
+@* The planned restart of an endpoint (0.9.0, Restart later): when and by whom, and the way to cancel it, or to dismiss one that did not
+   happen. *@
+@inject TimeDisplay Time
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Planned restart of @Hostname</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body1" Class="mb-3">@Summary</MudText>
+        @if (Restart.State == EndpointRestartState.Failed)
+        {
+            <MudText Typo="Typo.body2" Class="mb-3">@Restart.Reason</MudText>
+            <MudText Typo="Typo.body2">Dismiss removes the mark. To restart the endpoint, choose Restart now or Restart later.</MudText>
+        }
+        else if (Restart.State == EndpointRestartState.Planned && CanCancel)
+        {
+            <MudText Typo="Typo.body2">To choose another time, cancel this restart and plan a new one.</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())">Close</MudButton>
+        @if (CanCancel && Restart.State is EndpointRestartState.Planned or EndpointRestartState.Failed)
+        {
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync" Disabled="_busy">
+                @(Restart.State == EndpointRestartState.Failed ? "Dismiss" : "Cancel restart")
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter, EditorRequired] public PlannedRestartView Restart { get; set; } = default!;
+    [Parameter, EditorRequired] public string Hostname { get; set; } = string.Empty;
+    [Parameter] public bool CanCancel { get; set; }
+
+    /// <summary>Cancels or dismisses it; returns true when that worked.</summary>
+    [Parameter] public Func<PlannedRestartView, Task<bool>> OnCancel { get; set; } = _ => Task.FromResult(false);
+
+    private bool _busy;
+
+    private string Summary => Restart.State switch
+    {
+        EndpointRestartState.Failed => $"The restart planned for {Time.Absolute(Restart.DueAt)} by {Restart.RequestedByName} did not complete.",
+        EndpointRestartState.Started => $"The restart planned for {Time.Absolute(Restart.DueAt)} by {Restart.RequestedByName} has started. Its job is on the Jobs tab.",
+        _ => $"This endpoint restarts on {Time.Absolute(Restart.DueAt)}, planned by {Restart.RequestedByName}."
+    };
+
+    public static Task ShowAsync(IDialogService dialogs, PlannedRestartView restart, string hostname, bool canCancel,
+        Func<PlannedRestartView, Task<bool>> onCancel) =>
+        dialogs.ShowAsync<PlannedRestartDialog>(null, new DialogParameters<PlannedRestartDialog>
+        {
+            { d => d.Restart, restart }, { d => d.Hostname, hostname }, { d => d.CanCancel, canCancel }, { d => d.OnCancel, onCancel }
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await OnCancel(Restart))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

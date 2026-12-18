@@ -72,6 +72,7 @@ public static class WorkersServiceCollectionExtensions
         services.AddHostedService<PatchRoundService>();
         services.AddHostedService<JobMaintenanceService>();
         services.AddHostedService<AutomationTaskService>();
+        services.AddHostedService<PlannedRestartService>();
         services.AddHostedService<RemoteSessionMaintenanceService>();
         services.AddHostedService<AlertHoldService>();
         services.AddHostedService<Dashboards.DashboardCountService>();

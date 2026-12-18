@@ -162,7 +162,7 @@ public static class Permissions
         new(EndpointsRevoke, EndpointsGroup, "Revoke agents", "Revoke the certificate of an agent.", [ClientsView]),
         new(EndpointsDelete, EndpointsGroup, "Delete endpoints", "Delete an endpoint, optionally uninstalling its agent.", [ClientsView]),
         new(EndpointsRestart, EndpointsGroup, "Restart endpoints",
-            "Save a task with a restart step, and run such a task now. The endpoint restarts when the step's turn comes.", [ClientsView]),
+            "Restart an endpoint now, plan or cancel a later restart, and save or run a task with a restart step.", [ClientsView]),
         new(EndpointsRecover, EndpointsGroup, "Recover agents",
             "Restart the Fleeto agent or the Fleeto watchdog of a managed endpoint; the other service does it.", [ClientsView]),
 

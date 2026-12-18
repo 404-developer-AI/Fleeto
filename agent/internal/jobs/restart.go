@@ -18,8 +18,9 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
 )
 
-// A restart job (0.6.0) restarts the endpoint for a step of a task. The signed payload carries no input: the agent runs a fixed
-// command that restarts the endpoint after a minute's notice, and completes the job only after it started again with a newer
+// A restart job restarts the endpoint for a step of a task (0.6.0), or because a user asked for it, now or at a planned time (0.9.0).
+// The signed payload carries no command: the agent runs a fixed one that restarts the endpoint after a minute's notice, or at once for
+// Restart now, and completes the job only after it started again with a newer
 // boot time. Without a restart within the signed timeout the planned restart is cancelled and the job times out.
 
 const (
@@ -27,15 +28,19 @@ const (
 	// bootTolerance absorbs the jitter of the boot time Windows reports.
 	bootTolerance = 10 * time.Second
 	// restartNotice is shown to a signed-in user.
-	restartNotice = "Fleeto restarts this computer in one minute for a task."
+	restartNotice = "Fleeto restarts this computer in one minute."
 )
 
 // The operating system is reached through these variables, so a test never restarts the machine.
 var (
 	readBootTime   = func() (time.Time, error) { t, err := host.BootTime(); return time.Unix(int64(t), 0), err }
 	requestRestart = osRequestRestart
+	restartAtOnce  = osRestartAtOnce
 	cancelRestart  = osCancelRestart
 )
+
+// restartReportDelay lets the start of a job reach the server before Restart now takes the network down.
+var restartReportDelay = 3 * time.Second
 
 // restartRecord is what the agent knew when it asked for the restart.
 type restartRecord struct {
@@ -48,7 +53,7 @@ type restartRecord struct {
 	Notice *noticeRecord `json:"notice,omitempty"`
 }
 
-// RestartSupported reports whether this operating system restarts for a task.
+// RestartSupported reports whether Fleeto restarts this operating system.
 func RestartSupported() bool { return runtime.GOOS == "windows" || runtime.GOOS == "linux" }
 
 // runRestart records the boot time and the deadline, reports the start and asks the operating system to restart. The job then
@@ -74,12 +79,25 @@ func (m *Manager) runRestart(id string, payload *agentv1.JobPayload) {
 		return
 	}
 	m.signal()
-	if err := requestRestart(m.ctx); err != nil {
+	request := requestRestart
+	if payload.GetRestart().GetImmediate() {
+		request = restartAtOnce
+		select {
+		case <-time.After(restartReportDelay):
+		case <-m.ctx.Done():
+			return
+		}
+	}
+	if err := request(m.ctx); err != nil {
+		if m.ctx.Err() != nil {
+			// The agent is being stopped, most likely by the restart itself: recover answers the job after the start.
+			return
+		}
 		_ = os.Remove(filepath.Join(dir, restartFile))
 		m.complete(id, &agentv1.JobCompletion{Result: agentv1.JobResult_JOB_RESULT_FAILED_TO_START, Error: "The endpoint could not be restarted: " + err.Error()})
 		return
 	}
-	m.opts.Logger.Info("asked the operating system to restart the endpoint for a task", "jobId", id, "initiatedBy", payload.GetInitiatedBy(),
+	m.opts.Logger.Info("asked the operating system to restart the endpoint", "jobId", id, "immediate", payload.GetRestart().GetImmediate(), "initiatedBy", payload.GetInitiatedBy(),
 		"deadline", record.Deadline.Format(time.RFC3339))
 	m.waitForRestart(id, record)
 }
@@ -139,7 +157,7 @@ func (m *Manager) recoverRestart(id string) bool {
 		if err != nil {
 			completion.Error = "Some output could not be stored on the endpoint: " + err.Error()
 		}
-		m.opts.Logger.Info("the endpoint restarted for a task", "jobId", id, "bootTime", boot.UTC().Format(time.RFC3339))
+		m.opts.Logger.Info("the endpoint restarted", "jobId", id, "bootTime", boot.UTC().Format(time.RFC3339))
 		m.complete(id, completion)
 		return true
 	}
@@ -167,7 +185,7 @@ func (m *Manager) recoverRestart(id string) bool {
 		return true
 	}
 	m.complete(id, &agentv1.JobCompletion{Result: agentv1.JobResult_JOB_RESULT_TIMED_OUT,
-		Error: "The agent started again, but the endpoint did not restart before the wait of the step ended."})
+		Error: "The agent started again, but the endpoint did not restart before the wait for the restart ended."})
 	return true
 }
 
