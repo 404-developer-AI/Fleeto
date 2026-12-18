@@ -58,7 +58,8 @@ Counters (one number, a state color and a line of detail; larger sizes show more
   Security, Backups: the tiles of today.
 - New: Endpoints (by class, operating system and tier), Endpoints in maintenance, Alerts on hold, Managed licenses free.
 
-Lists (rows up to the height of the tile, a link to the full page):
+Lists (rows up to the height of the tile, a link to the full page; Endpoints offline and Agents out of date scroll through up to 50 rows, so
+they agree with their counter):
 
 - Open alerts (filter on severity, alert kind, held or not), Recent activity, Recent jobs (filter on result), Security advisories:
   the lists of today.

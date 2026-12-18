@@ -265,6 +265,9 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- The dashboard tiles "Agents out of date list" and "Endpoints offline" stopped without a word at the number of rows that fit the height of
+  the tile (5 at the default height), so the list showed fewer endpoints than the counter. They now scroll through all of them, up to 50,
+  and say so when they stop there.
 - A deployment of every missing update by hand left out the drivers on Windows, also when the endpoint's patch policy includes
   drivers and the Patches tab listed them as missing; only a round of the policy tried them. A deployment by hand now includes them
   whenever the endpoint's Fleeto patch policy does, so it installs what the Patches tab lists.

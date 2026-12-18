@@ -208,6 +208,13 @@ public class DashboardServiceTests
         Assert.False((await Design.ImportAsync(admin, json.Replace(DashboardTiles.AlertList, "alerts.unknown"))).Success);
     }
 
+    [Theory]
+    [InlineData(DashboardTiles.OutOfDateList, 50)]
+    [InlineData(DashboardTiles.OfflineList, 50)]
+    [InlineData(DashboardTiles.RecentJobs, 5)]
+    public void A_list_of_endpoints_in_a_state_never_stops_at_the_height_of_its_tile(string type, int rows) =>
+        Assert.Equal(rows, Fleeto.Web.Components.Dashboards.DashboardTileRows.For(new DashboardTile { Type = type, H = 3 }));
+
     [Fact]
     public async Task Every_source_of_the_catalog_exists_and_reads_without_failing()
     {

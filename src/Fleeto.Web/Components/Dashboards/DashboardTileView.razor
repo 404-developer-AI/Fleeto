@@ -381,6 +381,10 @@ else
                             }
                         </tbody>
                     </table>
+                    @if (endpoints.Count >= DashboardTileRows.Max)
+                    {
+                        <div class="muted mt-1" style="font-size:0.8125rem">Only the first @DashboardTileRows.Max are shown.</div>
+                    }
                 }
 
                 break;
