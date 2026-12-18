@@ -204,6 +204,10 @@ The agent:
   updates after it. Not when the download failed with `0x8024001E` or `0x8007045B`, so a shutdown is still recognised (§20). The causes
   of the common codes are in words, with the next step, in the output and in the error of the job (`install_reason.go`), which the
   Patches tab shows after the number of failed updates; an unknown code gets no guess.
+- **Windows, restart first** (2026-12-18): an update that Windows cancelled (`0x8024000B`, `0x80242008`) while the endpoint waits for a
+  restart is reported with "Restart the endpoint first". SQL Server setup refuses to start in that state, and `RebootRequiredBeforeInstallation`
+  does not tell so beforehand.
+- **Windows, in a process of its own** (2026-12-18): see §21.
 - **Ubuntu, Debian, Proxmox VE**: `DEBIAN_FRONTEND=noninteractive apt-get -y -q -o Dpkg::Options::=--force-confdef
   -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600`, then `install --only-upgrade name=version ...` for the exact
   selection (SPECIFIED, and ALL_MISSING with a filter), or `dist-upgrade` for ALL_MISSING without a filter (what Proxmox VE asks of
@@ -1075,8 +1079,8 @@ The outcome of a request stays on the tab for an hour. A result that arrives lat
 - **Agent, Linux**: apt and dnf are processes of their own already and get SIGTERM at the limit; only the limit changes.
 - **Before an installation** (`BeforePatchInstall`, `Manager.StopForInstall`): the running scan is stopped and waited for, at most a
   minute. The search of an installation on Linux has a limit of its own, 30 minutes instead of 15.
-- **Installations on Windows** keep their search inside the agent, because the updates it finds are installed in the same session. Such a
-  search that hangs still needs "Recover agent". It stays open, see §19.6.
+- **Installations on Windows** search in the process that installs (§21), because the updates it finds are installed in the same session.
+  The agent never ends that process, so a search in it that hangs still needs "Recover agent".
 - **Data**: a table `PatchScanStatuses` (`EndpointPatchScanStatus`), one row per endpoint (`EndpointId`, `ClientId`, `Phase`: Idle,
   Running, Refused or Interrupted, `Refusal?`, `RequestId?`, `StartedAt?`, `UpdatedAt`), written by the gateway on a change only. Storing a
   report sets it to idle in the same transaction; an idle agent never clears a refusal. The duration of the last scan is `PatchScans.DurationMs`. The migration only adds; the grants, the client scope
@@ -1104,7 +1108,7 @@ itself after it starts; and a search process that is held up by hand is gone aft
 ### 19.6 Left out
 
 - A button that restarts the Windows Update service, for a technician, by a signed job. Wanted later when hard stops turn up in practice.
-- The search of an installation in a process of its own (§19.4).
+- A limit on the search of an installation (§19.4).
 
 ## 20. A round that a shutdown interrupts (decided and built 2026-12-14)
 
@@ -1216,3 +1220,27 @@ down in the evening does so the next morning within the window; and a second int
 3. **The second attempt starts right after the first good scan after the start**, usually within 15 minutes. The user is working by then, but the
    installation runs in the background and a restart always shows its notice on a workstation.
 4. **Once per round.**
+
+## 21. An installation on Windows in a process of its own (decided and built 2026-12-18)
+
+**What was wrong.** On Hercules and WS-BCK-00 the agent ended in the same second as "patch installation ended" (event 7031), so the result it
+already had was lost and the job became unknown. There was no crash report of Windows and the crash file was empty. Probable, not proven:
+native code that the Windows Update Agent left in the process fails when the session is closed. The Go runtime writes such an
+exception to standard error only, which a service does not have.
+
+**The rules.**
+
+1. The agent starts `fleeto-agent patch-install` (hidden, like `patch-search`) from its own path and hands the verified job and its options over on
+   standard input. The process writes frames to standard output: the output of the job while it runs, then the result.
+2. The process ends right after its result, without closing the session. A crash or a hang after the result changes nothing; one that hangs is
+   ended after 10 seconds.
+3. A process that ends without a result is a failed installation: "The installation process ended before it reported a result". What was
+   installed shows in the scan that follows. Its standard error, with the trace of a crash, goes to the agent log.
+4. **The agent never ends a process that installs.** When the agent stops it closes the standard input: the process then starts no installation.
+   It ends with the agent (job object), as an installation inside the agent did, so §20 still holds and an agent update can replace the
+   binary. Programs the process started itself are not in the job object.
+5. Nothing of the job is decided in the process that was not signed: the agent verified the job, and only an administrator can start the
+   command with effect.
+
+Tests play the process in the test binary: output and result, a crash before and after the result, a hang after it, nonsense, a stop of the
+agent. Open: an installation on a real endpoint, at best Hercules after its restart.

@@ -268,6 +268,11 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- A Windows endpoint keeps the result of an installation of updates when the agent used to end right after it ("The agent stopped while it
+  installed", result unknown). The Windows Update Agent now installs in a process of its own: when that process ends unexpectedly the agent
+  keeps running, and writes what the process said last into its log. Needs agent 0.9.0-alpha.29.
+- When Windows cancels an update because the endpoint waits for a restart, as SQL Server updates do, the Patches tab says "Restart the
+  endpoint first" instead of only a code. Needs agent 0.9.0-alpha.29.
 - An installation of updates on Windows says why an update failed. After the download the agent checks that Windows really has the files; an
   update without them is left out, so Windows still installs the others instead of not starting them. The output and the Patches tab name
   the cause and the next step for the common codes (files in use by a virus scanner, a full disk, a damaged component store, files that

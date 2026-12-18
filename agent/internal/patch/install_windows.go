@@ -24,11 +24,12 @@ const problemWUAInstallInternal = "The installation through the Windows Update A
 // InstallEngine is the engine that installs updates on this endpoint.
 func InstallEngine() string { return EngineWindowsUpdate }
 
-// Install searches, downloads and installs updates with the Windows Update Agent, on a thread of its own initialized for COM in the
-// multithreaded apartment. The caller holds the installation guard and stopped a running scan. It is synchronous and never stopped:
-// a call of the Windows Update Agent cannot be cancelled, and ctx only keeps an installation from starting after the agent stops.
-// The tool's own output goes to tool, the "fleeto-patch:" lines to lines.
-func Install(ctx context.Context, job *agentv1.PatchInstallJob, opts InstallOptions, tool, lines io.Writer, logger *slog.Logger) InstallResult {
+// installHere searches, downloads and installs updates with the Windows Update Agent inside this process (the installation process,
+// install_process_windows.go), on a thread of its own initialized for COM in the multithreaded apartment. It is never stopped: a call of
+// the Windows Update Agent cannot be cancelled, and ctx only keeps an installation from starting after the agent stops. ready gets the
+// result before the session is closed; installHere returns the same result after it.
+func installHere(ctx context.Context, job *agentv1.PatchInstallJob, opts InstallOptions, tool, lines io.Writer, logger *slog.Logger,
+	ready func(InstallResult)) InstallResult {
 	out := newInstallOutput(tool, lines)
 	done := make(chan InstallResult, 1)
 	go func() {
@@ -46,6 +47,7 @@ func Install(ctx context.Context, job *agentv1.PatchInstallJob, opts InstallOpti
 		sess := &comSession{logger: logger, keep: true}
 		defer sess.close()
 		result = installWUAPasses(ctx, sess, windowsRegistry{}, job, opts, out, time.Sleep)
+		ready(result)
 	}()
 	return <-done
 }

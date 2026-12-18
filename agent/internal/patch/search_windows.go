@@ -56,7 +56,7 @@ func Scan(ctx context.Context, requestID string, opts ScanOptions, logger *slog.
 // runSearch runs a search process and reads its report.
 func runSearch(ctx context.Context, p searchProcess, logger *slog.Logger) *agentv1.PatchScanReport {
 	failed := &agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Problem: problemWUAInternal}
-	job, err := newKillJob()
+	job, err := newKillJob(0)
 	if err != nil {
 		logger.Error("the Windows Update search could not be started", "error", err)
 		return failed
@@ -164,14 +164,14 @@ func SearchMain(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return write(searchFunc(drivers, logger, func(report *agentv1.PatchScanReport) { os.Exit(write(report)) }))
 }
 
-// newKillJob makes a job object that ends its processes when its handle closes.
-func newKillJob() (windows.Handle, error) {
+// newKillJob makes a job object that ends its processes when its handle closes, with extra limit flags.
+func newKillJob(flags uint32) (windows.Handle, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return 0, fmt.Errorf("create a job object: %w", err)
 	}
 	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
-		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE},
+		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | flags},
 	}
 	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&info)),
 		uint32(unsafe.Sizeof(info))); err != nil {

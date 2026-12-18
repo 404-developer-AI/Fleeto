@@ -2900,6 +2900,8 @@ Windows Update Agent (COM), apt or dnf of the endpoint; Fleeto keeps no catalog.
   A scan is stopped for good after 2 hours; on Windows the search runs in a process of its own (`fleeto-agent patch-search`) in a job
   object, so one that hangs is ended and never blocks the agent. The agent reports `PatchScanStatus` on every change, and
   `PatchScanProgress` turns it into what the Patches tab shows; no state keeps "Scan now" off without a limit (`PATCHING.md` §19).
+  An installation on Windows runs in a process of its own too (`fleeto-agent patch-install`), which the agent never ends while it installs;
+  a crash of it costs neither the agent nor a result it already reported (`PATCHING.md` §21).
 - **Installations**: a job of type `PatchInstall` bound to one endpoint of one deployment of engine `Fleeto` (`TR_Jobs_PatchOrigin`,
   `TR_Jobs_PatchBinding`), whose body fleeto-signer composes from the deployment and, for a round, the policy: identifiers, filters and
   switches, never a command. The agent scans again, selects, runs the package manager in argv form (on Linux in a systemd scope of its

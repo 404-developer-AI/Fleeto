@@ -8,6 +8,7 @@ import (
 // The HRESULTs an update commonly fails with, next to those of a search (wua.go).
 const (
 	hrNotDownloaded       = 0x80246007 // WU_E_DM_NOTDOWNLOADED
+	hrHandlerCancelled    = 0x80242008 // WU_E_UH_OPERATIONCANCELLED
 	hrNotApplicable       = 0x80240017 // WU_E_NOT_APPLICABLE
 	hrSharingViolation    = 0x80070020 // ERROR_SHARING_VIOLATION
 	hrDiskFull            = 0x80070070 // ERROR_DISK_FULL
@@ -21,8 +22,8 @@ const (
 const maxReasons = 2
 
 // updateReason states in words why an update was not installed, with the next step. Empty for a code Fleeto does not know: the output
-// has the code, and a guess would send a technician the wrong way.
-func updateReason(code uint32) string {
+// has the code, and a guess would send a technician the wrong way. restart: the endpoint waits for a restart.
+func updateReason(code uint32, restart bool) string {
 	var text string
 	switch code {
 	case hrNotDownloaded:
@@ -44,8 +45,13 @@ func updateReason(code uint32) string {
 		text = "Windows refused access to a file or a setting the update needs (%s). Check whether security software blocks it."
 	case hrServiceStop:
 		text = "The Windows Update service stopped during the installation (%s). Install the update again."
-	case hrCallCancelled:
+	case hrCallCancelled, hrHandlerCancelled:
+		// Hercules on 2026-12-18: SQL Server setup refuses to start while an earlier update waits for a restart.
 		text = "Windows cancelled the installation (%s). Install the update again."
+		if restart {
+			text = "Restart the endpoint first: Windows cancelled the installation while the endpoint waits for a restart (%s). SQL Server " +
+				"updates, for example, do not start before it. Install the update again after the restart."
+		}
 	case hrShutdownInProgress:
 		text = "Windows was shutting down (%s). Install the update again."
 	case hrNameNotResolved, hrInetNameNotResolved, hrInetCannotConnect, hrInetConnectionAborted, hrInetConnectionReset, hrEndpointUnreachable,
@@ -60,7 +66,9 @@ func updateReason(code uint32) string {
 // failureCauses collects why the updates of one installation failed, in the order they failed.
 type failureCauses struct {
 	codes []uint32
-	count map[uint32]int
+	// restart: the endpoint waits for a restart.
+	restart bool
+	count   map[uint32]int
 }
 
 func (f *failureCauses) add(code uint32) {
@@ -76,7 +84,7 @@ func (f *failureCauses) add(code uint32) {
 // say writes every cause Fleeto knows once to the output, with the number of updates it holds for.
 func (f *failureCauses) say(out *installOutput) {
 	for _, code := range f.codes {
-		if reason := updateReason(code); reason != "" {
+		if reason := updateReason(code, f.restart); reason != "" {
 			noun := "updates"
 			if f.count[code] == 1 {
 				noun = "update"
@@ -90,7 +98,11 @@ func (f *failureCauses) say(out *installOutput) {
 func (f *failureCauses) summary() string {
 	var reasons []string
 	for _, code := range f.codes {
-		if reason := updateReason(code); reason != "" && len(reasons) < maxReasons {
+		// Both codes of a cancelled installation say the same: one is enough.
+		if code == hrHandlerCancelled && f.count[hrCallCancelled] > 0 {
+			continue
+		}
+		if reason := updateReason(code, f.restart); reason != "" && len(reasons) < maxReasons {
 			reasons = append(reasons, reason)
 		}
 	}

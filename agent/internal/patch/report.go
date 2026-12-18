@@ -35,10 +35,12 @@ const (
 )
 
 // SearchCommand is the hidden command of the agent binary that searches Windows Update (search_windows.go); searchDriversFlag makes it
-// search the missing drivers too. Only the agent starts it.
+// search the missing drivers too. InstallCommand is the hidden command that installs updates (install_process_windows.go). Only the agent
+// starts them.
 const (
 	SearchCommand     = "patch-search"
 	searchDriversFlag = "--drivers"
+	InstallCommand    = "patch-install"
 )
 
 // cmdResult is the outcome of one command.

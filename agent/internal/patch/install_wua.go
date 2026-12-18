@@ -339,9 +339,10 @@ func installTargets(ctx context.Context, sess wuaInstallSession, reg registryRea
 		}
 		out.say("Installation: %s.", resultName(install.ResultCode))
 	}
+	restart := install.RebootRequired || restartPending(sess, reg)
+	causes.restart = restart
 	causes.say(out)
 	toolError = firstNonEmpty(toolError, causes.summary())
-	restart := install.RebootRequired || restartPending(sess, reg)
 	out.report(all, installed, sel.Outcomes)
 	result := finish(all, installed, toolError, restart)
 	result.ShuttingDown = shuttingDown && result.ExitCode != 0

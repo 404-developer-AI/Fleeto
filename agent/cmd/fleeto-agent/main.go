@@ -93,6 +93,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdRestartNotice(stderr)
 	case patch.SearchCommand:
 		return patch.SearchMain(args[1:], os.Stdin, stdout, stderr)
+	case patch.InstallCommand:
+		return patch.InstallMain(args[1:], os.Stdin, stdout, stderr)
 	case "help", "--help", "-h", "/?":
 		fmt.Fprint(stdout, usage)
 		return exitOK

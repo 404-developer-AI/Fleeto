@@ -28,6 +28,8 @@ func TestMain(m *testing.M) {
 	switch mode := os.Getenv(fakeSearchEnv); mode {
 	case "":
 		os.Exit(m.Run())
+	case "install-live", "install-ok", "install-stopped", "install-crash", "install-crash-after", "install-hang-after", "install-nonsense":
+		playInstall(mode)
 	case "live":
 		var args []string
 		if os.Getenv("FLEETO_WUA_DRIVERS") == "1" {

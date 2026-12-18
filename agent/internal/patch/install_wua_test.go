@@ -531,3 +531,20 @@ func TestAnUnknownCodeGetsNoGuess(t *testing.T) {
 		t.Fatalf("result %+v:\n%s", result, out)
 	}
 }
+
+// Hercules on 2026-12-18: SQL Server setup refused to start until the endpoint restarted, and Windows cancelled the rest with it.
+func TestWindowsSaysRestartFirstWhenACancelledInstallationWaitsForOne(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		f := wuaWithTwoUpdates()
+		f.reboot = restart
+		f.install = wuaOperation{ResultCode: wuaResultFailed, Updates: []wuaUpdateResult{{ResultCode: wuaResultAborted, HResult: hrCallCancelled},
+			{ResultCode: wuaResultFailed, HResult: hrHandlerCancelled}}}
+		result, out, _ := runWUA(t, f, &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING})
+		if result.ExitCode != 1 || result.RestartRequired != restart || strings.Count(result.Error, "Restart the endpoint first") != map[bool]int{true: 1}[restart] {
+			t.Errorf("restart %v: result %+v", restart, result)
+		}
+		if strings.Contains(out, "Why 1 update failed: Restart the endpoint first") != restart {
+			t.Errorf("restart %v:\n%s", restart, out)
+		}
+	}
+}
