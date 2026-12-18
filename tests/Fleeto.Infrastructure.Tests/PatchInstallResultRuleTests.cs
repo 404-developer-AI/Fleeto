@@ -31,7 +31,9 @@ public sealed class PatchInstallResultRuleTests
         PatchRules.InstallLine Line(string status) => new(status, "id", "title");
 
         Assert.Equal("4 of 22 updates could not be installed. The output of the job says why.",
-            PatchRules.FailureMessage([.. Enumerable.Repeat(Line("installed"), 18), .. Enumerable.Repeat(Line("failed"), 4)], "exit code 1"));
+            PatchRules.FailureMessage([.. Enumerable.Repeat(Line("installed"), 18), .. Enumerable.Repeat(Line("failed"), 4)], null));
+        Assert.Equal("1 of 2 updates could not be installed. The disk is full (0x80070070).",
+            PatchRules.FailureMessage([Line("installed"), Line("failed")], "The disk is full (0x80070070)."));
         Assert.Equal("1 of 1 update could not be installed. The output of the job says why.", PatchRules.FailureMessage([Line("failed")], null));
         Assert.Equal("The installation timed out.", PatchRules.FailureMessage([Line("installed")], "The installation timed out."));
         Assert.Equal("An update could not be installed. The output of the job says why.", PatchRules.FailureMessage([], null));

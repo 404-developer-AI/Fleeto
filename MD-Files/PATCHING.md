@@ -199,6 +199,11 @@ The agent:
   when `RebootRequiredBeforeInstallation` is set, installs with `IUpdateInstaller.Install`, and reports per update the
   `ResultCode` and `HResult` of its `IUpdateInstallationResult`, with `RebootRequired` of the whole result. One line per update,
   `Installed KB5031354 Cumulative Update ... — Succeeded`, in the shape the deployment history shows (§6).
+- **Windows, files that are missing** (2026-12-18): after the download the agent reads `IsDownloaded` of every update. One without files is
+  left out of the installation and reported as failed: in the collection it fails with `0x80246007` and Windows then does not start the
+  updates after it. Not when the download failed with `0x8024001E` or `0x8007045B`, so a shutdown is still recognised (§20). The causes
+  of the common codes are in words, with the next step, in the output and in the error of the job (`install_reason.go`), which the
+  Patches tab shows after the number of failed updates; an unknown code gets no guess.
 - **Ubuntu, Debian, Proxmox VE**: `DEBIAN_FRONTEND=noninteractive apt-get -y -q -o Dpkg::Options::=--force-confdef
   -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600`, then `install --only-upgrade name=version ...` for the exact
   selection (SPECIFIED, and ALL_MISSING with a filter), or `dist-upgrade` for ALL_MISSING without a filter (what Proxmox VE asks of

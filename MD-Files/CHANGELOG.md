@@ -265,6 +265,10 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- An installation of updates on Windows says why an update failed. After the download the agent checks that Windows really has the files; an
+  update without them is left out, so Windows still installs the others instead of not starting them. The output and the Patches tab name
+  the cause and the next step for the common codes (files in use by a virus scanner, a full disk, a damaged component store, files that
+  are missing after a download that "succeeded"); a code Fleeto does not know is shown as it is. Needs agent 0.9.0-alpha.28.
 - The dashboard tiles "Agents out of date list" and "Endpoints offline" stopped without a word at the number of rows that fit the height of
   the tile (5 at the default height), so the list showed fewer endpoints than the counter. They now scroll through all of them, up to 50,
   and say so when they stop there.

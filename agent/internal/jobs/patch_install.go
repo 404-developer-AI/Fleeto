@@ -494,9 +494,8 @@ func (m *Manager) finishPatchInstall(id string, payload *agentv1.JobPayload, res
 		if restarting {
 			return
 		}
-		if result.Error == "" {
-			result.Error = reason
-		}
+		// Both matter: why an update failed, and why the endpoint was not restarted for the others.
+		result.Error = strings.TrimSpace(result.Error + " " + reason)
 	}
 	stdout.flushPartial()
 	completion := &agentv1.JobCompletion{Result: agentv1.JobResult_JOB_RESULT_EXITED, ExitCode: result.ExitCode, Error: result.Error,

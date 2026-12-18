@@ -212,6 +212,25 @@ func (s *comSession) Download() (wuaOperation, error) {
 	return readOperation(result, s.collCount(), false), nil
 }
 
+func (s *comSession) Downloaded() ([]bool, error) {
+	if s.coll == nil {
+		return nil, errors.New("nothing to download")
+	}
+	downloaded := make([]bool, s.collCount())
+	for i := range downloaded {
+		update, err := getObject(s.coll, "Item", int32(i))
+		if err != nil {
+			return nil, err
+		}
+		downloaded[i], err = getBool(update, "IsDownloaded")
+		update.Release()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return downloaded, nil
+}
+
 func (s *comSession) ensureInstaller() error {
 	if s.installer != nil {
 		return nil

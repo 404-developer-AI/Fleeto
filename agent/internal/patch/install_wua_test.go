@@ -21,6 +21,7 @@ type fakeWUAInstall struct {
 	collectErr  error
 	notFound    []string
 	download    wuaOperation
+	downloaded  []bool // nil: all of them
 	install     wuaOperation
 	installErr  error
 	busyLooks   int
@@ -35,6 +36,9 @@ func (f *fakeWUAInstall) Collect(ids []string) ([]string, error) {
 	if f.collectErr != nil {
 		return nil, f.collectErr
 	}
+	if f.downloaded != nil {
+		f.collected = nil
+	}
 	for _, id := range ids {
 		if !slices.Contains(f.notFound, id) {
 			f.collected = append(f.collected, id)
@@ -48,6 +52,13 @@ func (f *fakeWUAInstall) Forget() {}
 func (f *fakeWUAInstall) Download() (wuaOperation, error) {
 	f.steps = append(f.steps, "download")
 	return f.download, nil
+}
+
+func (f *fakeWUAInstall) Downloaded() ([]bool, error) {
+	if f.downloaded != nil {
+		return f.downloaded, nil
+	}
+	return slices.Repeat([]bool{true}, len(f.collected)), nil
 }
 
 func (f *fakeWUAInstall) InstallerBusy() (bool, error) {
@@ -464,5 +475,59 @@ func TestValidateRefusesPassesAndFeatureUpdatesThatDoNotFit(t *testing.T) {
 		if err := ValidateInstallJob(c.job, c.engine); (err == nil) != c.ok {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// OK-MGT on 2026-12-16: the download of the cumulative update failed on a locked file, and Windows did not start the updates after it.
+func TestWindowsInstallsTheOtherUpdatesWhenOneWasNotDownloaded(t *testing.T) {
+	f := wuaWithTwoUpdates()
+	f.download = wuaOperation{ResultCode: wuaResultSucceededWithErrors, Updates: []wuaUpdateResult{{ResultCode: 4, HResult: hrSharingViolation}, {ResultCode: 2}}}
+	f.downloaded = []bool{false, true}
+	f.install = wuaOperation{ResultCode: wuaResultSucceeded, Updates: []wuaUpdateResult{{ResultCode: 2}}}
+	result, out, _ := runWUA(t, f, &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING})
+	if !slices.Equal(f.steps, []string{"collect", "download", "collect", "install"}) || !slices.Equal(f.collected, []string{defenderID + ":1"}) {
+		t.Fatalf("steps %v, collected %v", f.steps, f.collected)
+	}
+	if result.Installed != 1 || result.ExitCode != 1 || !strings.Contains(result.Error, "virus scanner (0x80070020)") {
+		t.Fatalf("result %+v", result)
+	}
+	for _, want := range []string{"not downloaded (0x80070020)", "Why 1 update failed: Another program", "fleeto-patch: failed " + cuID, "fleeto-patch: installed " + defenderID} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// OK-MGT on 2026-12-18: the download succeeded according to Windows, which had no files of any of the updates.
+func TestWindowsSaysSoWhenADownloadThatSucceededLeftNoFiles(t *testing.T) {
+	f := wuaWithTwoUpdates()
+	f.downloaded = []bool{false, false}
+	result, out, _ := runWUA(t, f, &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING})
+	if slices.Contains(f.steps, "install") || result.ExitCode != 1 || !strings.Contains(result.Error, "SoftwareDistribution") {
+		t.Fatalf("steps %v, result %+v", f.steps, result)
+	}
+	if strings.Count(out, "Why 2 updates failed:") != 1 || strings.Count(out, "fleeto-patch: failed ") != 2 {
+		t.Errorf("the cause is named once, every update reported:\n%s", out)
+	}
+}
+
+// A service that stops during the download is how a shutdown begins: the installation must still run into the code that says so.
+func TestWindowsStillRecognisesAShutdownThatBeganDuringTheDownload(t *testing.T) {
+	f := wuaWithTwoUpdates()
+	stopped := wuaUpdateResult{ResultCode: 4, HResult: hrServiceStop}
+	f.download = wuaOperation{ResultCode: 4, Updates: []wuaUpdateResult{stopped, stopped}}
+	f.downloaded = []bool{false, false}
+	shutdown := wuaUpdateResult{ResultCode: 4, HResult: hrShutdownInProgress}
+	f.install = wuaOperation{ResultCode: 4, Updates: []wuaUpdateResult{shutdown, shutdown}}
+	if result, _, _ := runWUA(t, f, &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING}); !result.ShuttingDown {
+		t.Fatalf("result %+v", result)
+	}
+}
+
+func TestAnUnknownCodeGetsNoGuess(t *testing.T) {
+	f := wuaWithTwoUpdates()
+	result, out, _ := runWUA(t, f, &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING})
+	if result.Error != "" || strings.Contains(out, "Why ") || !strings.Contains(out, "0x80242016") {
+		t.Fatalf("result %+v:\n%s", result, out)
 	}
 }

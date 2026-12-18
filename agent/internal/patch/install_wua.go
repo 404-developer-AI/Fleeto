@@ -3,6 +3,7 @@ package patch
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,6 +52,8 @@ type wuaInstallSession interface {
 	Collect(ids []string) ([]string, error)
 	// Download runs IUpdateDownloader.Download for the collection.
 	Download() (wuaOperation, error)
+	// Downloaded is IUpdate.IsDownloaded of every update of the collection, in its order: whether Windows really has the files.
+	Downloaded() ([]bool, error)
 	// InstallerBusy is IUpdateInstaller.IsBusy.
 	InstallerBusy() (bool, error)
 	// RebootRequiredBeforeInstallation is IUpdateInstaller.RebootRequiredBeforeInstallation.
@@ -255,6 +258,32 @@ func installTargets(ctx context.Context, sess wuaInstallSession, reg registryRea
 	}
 	out.say("Download: %s.", resultName(download.ResultCode))
 
+	// An update Windows has no files of is left out: in the collection it fails, and Windows then does not start the updates after it.
+	var causes failureCauses
+	ready := downloadedOnly(sess, taken, download)
+	if len(ready) < len(taken) {
+		for i, id := range taken {
+			if !slices.Contains(ready, id) {
+				code := downloadCode(download, i)
+				causes.add(code)
+				out.say("Not installed %s — not downloaded (0x%08X)", describe(byID[id]), code)
+			}
+		}
+		if len(ready) > 0 {
+			taken, err = sess.Collect(ready)
+		} else {
+			taken = nil
+		}
+		if err != nil || len(taken) == 0 {
+			if err != nil {
+				out.say("The updates could not be prepared for installation: %s", err.Error())
+			}
+			causes.say(out)
+			out.report(all, nil, sel.Outcomes)
+			return finish(all, nil, causes.summary(), report.GetRestartRequired())
+		}
+	}
+
 	busySince := 0 * time.Second
 	for {
 		busy, err := sess.InstallerBusy()
@@ -305,15 +334,47 @@ func installTargets(ctx context.Context, sess wuaInstallSession, reg registryRea
 			} else {
 				shuttingDown = shuttingDown || r.HResult == hrShutdownInProgress
 				out.say("Not installed %s — %s (0x%08X)", describe(t), resultName(r.ResultCode), r.HResult)
+				causes.add(r.HResult)
 			}
 		}
 		out.say("Installation: %s.", resultName(install.ResultCode))
 	}
+	causes.say(out)
+	toolError = firstNonEmpty(toolError, causes.summary())
 	restart := install.RebootRequired || restartPending(sess, reg)
 	out.report(all, installed, sel.Outcomes)
 	result := finish(all, installed, toolError, restart)
 	result.ShuttingDown = shuttingDown && result.ExitCode != 0
 	return result
+}
+
+// downloadedOnly returns the updates of the collection Windows has the files of. All of them when Windows does not say, and when the
+// update service stopped or Windows shuts down: the installation then fails with the code that tells so (PATCHING.md section 20).
+func downloadedOnly(sess wuaInstallSession, taken []string, download wuaOperation) []string {
+	for _, r := range download.Updates {
+		if r.HResult == hrServiceStop || r.HResult == hrShutdownInProgress {
+			return taken
+		}
+	}
+	downloaded, err := sess.Downloaded()
+	if err != nil || len(downloaded) != len(taken) {
+		return taken
+	}
+	var ready []string
+	for i, id := range taken {
+		if downloaded[i] {
+			ready = append(ready, id)
+		}
+	}
+	return ready
+}
+
+// downloadCode is why update i was not downloaded: the code of its download, or "not downloaded" when Windows reported none.
+func downloadCode(download wuaOperation, i int) uint32 {
+	if i < len(download.Updates) && !succeeded(download.Updates[i].ResultCode) && download.Updates[i].HResult != 0 {
+		return download.Updates[i].HResult
+	}
+	return hrNotDownloaded
 }
 
 // validWindowsTargets keeps the targets with an update identity of the scan's form.

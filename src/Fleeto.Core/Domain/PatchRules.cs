@@ -252,14 +252,14 @@ public static class PatchRules
         engine == PatchEngine.Fleeto && state == PatchDeploymentTargetState.Failed && stepStatuses.Contains(SucceededStep);
 
     /// <summary>
-    /// What an endpoint whose installation failed says (decided 2026-11-30): how many of its updates failed when the job reported them,
-    /// otherwise the error of the job.
+    /// What an endpoint whose installation failed says (decided 2026-11-30): how many of its updates failed when the job reported them, with
+    /// the cause the agent names (2026-12-18), otherwise the error of the job.
     /// </summary>
     public static string FailureMessage(IReadOnlyList<InstallLine> updates, string? jobError)
     {
         var failed = updates.Count(u => u.Status == "failed");
         return failed > 0
-            ? $"{failed} of {updates.Count} {(updates.Count == 1 ? "update" : "updates")} could not be installed. The output of the job says why."
+            ? $"{failed} of {updates.Count} {(updates.Count == 1 ? "update" : "updates")} could not be installed. {(string.IsNullOrWhiteSpace(jobError) ? "The output of the job says why." : jobError)}"
             : jobError ?? "An update could not be installed. The output of the job says why.";
     }
 
