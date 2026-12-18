@@ -203,8 +203,8 @@ Every user signs in with two factors: local accounts with a password (Argon2id) 
 - **The owner's own people, nobody else**: an instance holds one tenant id; a token from another tenant is refused, and so is a guest account.
   The people of the clients and any external identity sign in with a local account.
 - **A user is linked to a local user by an admin**, members of the tenant only, never guests. No account is created automatically: the local
-  user holds the roles and groups, and unlinking or disabling it closes the door. A user limited to clients is never linked (not enforced in
-  code yet, see `MD-Files/ROADMAP.md`).
+  user holds the roles and groups, and unlinking or disabling it closes the door. A user whose groups give only part of the clients may be
+  linked too (2026-12-18).
 - **Matched on `oid` and `tid` from the token**, never on the email address: an address changes and can be given to somebody else, which would
   hand over the account with it.
 - The second factor of a linked user is the customer's choice (Fleeto's own TOTP by default); switching "Microsoft handles the second factor" off

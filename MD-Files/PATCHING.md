@@ -1023,7 +1023,7 @@ may install (such as 26H2) and a **wait after its release** (0 to 365 days, defa
 
 ## 19. Following a scan, and scans that hang (decided and built 2026-12-14)
 
-For `v0.9.0-alpha.21`. Not tested on the test VPS yet (§19.5).
+For `v0.9.0-alpha.21`. Checked on the test VPS by the developer (2026-12-18).
 
 ### 19.1 What was wrong
 
@@ -1105,7 +1105,7 @@ The outcome of a request stays on the tab for an hour. A result that arrives lat
 - **Security**: the status is shown and decides nothing else. The gateway accepts it from the certificate of a managed endpoint only, with
   values from the enums, and takes at most 60 per connection in 10 minutes. Nothing a user types reaches the search process.
 
-### 19.5 Build plan (built; the check on the VPS is open)
+### 19.5 Build plan (built and checked)
 
 1. **Agent**: limits, reason codes, repeat after an interruption, once a day after 2 hard stops. Tests in `manager_test.go` with the fake clock.
 2. **Agent, Windows**: the search process and an installation that stops a scan. Tests with a fake process that hangs, crashes, writes too much
@@ -1126,7 +1126,7 @@ itself after it starts; and a search process that is held up by hand is gone aft
 
 ## 20. A round that a shutdown interrupts (decided and built 2026-12-14)
 
-For 0.9.0, before the release (`ROADMAP.md`).
+For 0.9.0. Seen on the test VPS in the round of 2026-12-16: LP-DW-05 installed the rest in a second attempt; LP-DW-03 and LP-DW-04 had nothing left.
 
 ### 20.1 What was wrong
 

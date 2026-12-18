@@ -18,20 +18,7 @@ client, recovering an agent and feature updates of Windows. Everything is built 
 `v0.9.0-alpha.28` (2026-12-18); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
 (decided 2026-11-05). To do before the release:
 
-- [open] **1. Check `v0.9.0-alpha.21` on the test VPS** (installed 2026-12-14). LP-DW-07 got its first patch scan. Still to see: the first scan
-  of LP-DW-03, which was offline, and a scan of NUC (client 304) that ends. With alpha.21 and alpha.22 its scans still ran to the limit of
-  2 hours, while Windows Update seemed to answer within minutes (2026-12-15); the next alpha logs every step of the search and reports
-  before it closes the session of the Windows Update Agent (`v0.9.0-alpha.23`). Check its agent log for "the Windows Update search" after its next scan.
-- [open] **2. Test following a patch scan, and scans that hang** (built 2026-12-14, `PATCHING.md` §19) with `v0.9.0-alpha.21` on the test VPS: a
-  refused request says why at once; a scan shows its time; a laptop that is shut down during a scan scans again by itself after it
-  starts; and a search process that is held up is gone after the limit and the next scan works.
-- [open] **3. Entra ID links for users limited to clients**: the rule says a user limited to clients is never linked to an Entra ID account
-  (`CLAUDE.md`, Sign-in), but linking in `UserAdminService` does not check it (found 2026-12-14). Decide whether the rule still holds now
-  that groups give the access (0.6.0), then enforce it with a test or change the rule.
-- [open] **4. A round that a shutdown interrupts** (found on LP-DW-05 and built 2026-12-14, `PATCHING.md` §20): test it on the
-  test VPS with `v0.9.0-alpha.22`. A laptop that is restarted during its round names the cause and installs the rest after its scan; one that is
-  shut down in the evening does so the next morning within the window; and a second interruption ends the round.
-- [open] **5. Release `v0.9.0`** after the approval of the developer on the test VPS.
+- [open] **Release `v0.9.0`** after the approval of the developer on the test VPS.
 
 The separate test rounds, the load test of patch scans at 10,000 agents and the captures of Debian and of a Proxmox VE host without a
 subscription were dropped from this list by the developer on 2026-12-14: some were tested, the others are taken up again when a
