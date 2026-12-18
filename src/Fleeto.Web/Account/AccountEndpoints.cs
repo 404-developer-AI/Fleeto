@@ -42,7 +42,7 @@ public static class AccountEndpoints
     }
 
     private static async Task<IResult> LoginAsync(HttpContext context, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users,
-        IAuditLog audit, TimeProvider time, SignInSecurity security)
+        IAuditLog audit, TimeProvider time, SignInSecurity security, SignInGate gate, IPasswordHasher<ApplicationUser> hasher, FleetoDbContext db)
     {
         var userAgent = SignInSecurity.UserAgent(context);
         var form = await context.Request.ReadFormAsync();
@@ -61,6 +61,7 @@ public static class AccountEndpoints
         {
             // A linked user has no password at all (0.5.0); the answer stays the same as for a wrong password, so the form
             // does not say which accounts sign in with Microsoft. The button for that is on the page.
+            CheckNothing(hasher, password);
             security.Failed(context);
             await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
                 new { Route = "password", Reason = "the account signs in with Microsoft Entra ID", UserAgent = userAgent }));
@@ -69,6 +70,19 @@ public static class AccountEndpoints
 
         if (user is not null)
         {
+            // One attempt at a time per account, each on the count the previous one left, so a burst cannot outrun the lockout.
+            using var turn = await gate.EnterAsync(user.Id, context.RequestAborted);
+            if (turn is null)
+            {
+                CheckNothing(hasher, password);
+                security.Failed(context);
+                await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
+                    new { Route = "password", Reason = "too many attempts at once", UserAgent = userAgent }));
+                return Results.Redirect("/account/login?error=invalid" + returnQuery);
+            }
+
+            await db.Entry(user).ReloadAsync(context.RequestAborted);
+
             // lockoutOnFailure: repeated wrong passwords lock the account (5 attempts, 15 minutes).
             var wasLockedOut = await users.IsLockedOutAsync(user);
             var result = await signIn.PasswordSignInAsync(user, password, isPersistent: false, lockoutOnFailure: true);
@@ -88,6 +102,12 @@ public static class AccountEndpoints
                 return Results.Redirect("/account/two-factor" + (returnUrl == "/" ? string.Empty : "?returnUrl=" + Uri.EscapeDataString(returnUrl)));
             }
 
+            if (wasLockedOut || user.PasswordHash is null)
+            {
+                // Identity did not look at the password.
+                CheckNothing(hasher, password);
+            }
+
             security.Failed(context);
             await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
                 new { Route = "password", Reason = result.IsLockedOut ? "locked out" : result.IsNotAllowed ? "not allowed" : "wrong password", UserAgent = userAgent }));
@@ -95,26 +115,27 @@ public static class AccountEndpoints
             {
                 await audit.WriteAsync(UserRecord(AuditActions.LockedOut, user, context, new { Route = "password" }));
             }
-
-            if (result.IsLockedOut)
-            {
-                return Results.Redirect("/account/login?error=lockedout");
-            }
         }
         else
         {
+            CheckNothing(hasher, password);
             security.Failed(context);
             await audit.WriteAsync(new AuditRecord(AuditActions.LoginFailed, "User", "unknown", null, AuditActorType.User, "unknown",
                 email.Length > 200 ? email[..200] : email, new { Route = "password", Reason = "unknown email address", UserAgent = userAgent },
                 context.RemoteIp()));
         }
 
-        // The same answer for an unknown address and a wrong password, so the form does not reveal which accounts exist.
+        // The same answer for an unknown address, a wrong password and a locked account, so the form does not reveal which accounts
+        // exist. The message on the page tells everybody about the lockout.
         return Results.Redirect("/account/login?error=invalid" + returnQuery);
     }
 
+    /// <summary>Takes the time of a password check where there is no password to check (<see cref="Argon2idPasswordHasher.NoAccountHash"/>).</summary>
+    private static void CheckNothing(IPasswordHasher<ApplicationUser> hasher, string password) =>
+        hasher.VerifyHashedPassword(new ApplicationUser(), Argon2idPasswordHasher.NoAccountHash, password);
+
     private static async Task<IResult> TwoFactorAsync(HttpContext context, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users,
-        IAuditLog audit, TimeProvider time, SignInSecurity security)
+        IAuditLog audit, TimeProvider time, SignInSecurity security, SignInGate gate, FleetoDbContext db)
     {
         var userAgent = SignInSecurity.UserAgent(context);
         var form = await context.Request.ReadFormAsync();
@@ -139,6 +160,17 @@ public static class AccountEndpoints
             ? EntraSignInEndpoints.EntraRoute
             : "password";
 
+        // One attempt at a time per account, as for the password.
+        using var turn = await gate.EnterAsync(user.Id, context.RequestAborted);
+        if (turn is null)
+        {
+            security.Failed(context);
+            await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
+                new { Route = route, Reason = "too many attempts at once", UserAgent = userAgent }));
+            return Results.Redirect("/account/two-factor?error=invalid");
+        }
+
+        await db.Entry(user).ReloadAsync(context.RequestAborted);
         var wasLockedOut = await users.IsLockedOutAsync(user);
         var result = isRecoveryCode
             ? await signIn.TwoFactorRecoveryCodeSignInAsync(code)

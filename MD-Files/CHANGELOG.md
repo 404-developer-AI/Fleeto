@@ -429,6 +429,16 @@ Found by a security review of 0.9.0 and each reproduced with a test before it wa
   issuance in flight and take its certificate along.
 - The gateway could write when an endpoint became managed and so start its tasks again. It may now change only the online state and
   what the agent reports; every other column of an endpoint is refused.
+- Wrong passwords or codes sent at the same moment were checked together and mostly not counted, so an account was not locked after 5
+  attempts. The attempts on one account now go one at a time, also for a fresh code from the authenticator app.
+- Anybody who knew an email address could end the open session of that user with 5 wrong passwords and keep fleeto-signer from signing for
+  it. A lockout now stops new sign-ins only, and a new password or a reset of two-factor authentication by an admin ends it.
+- The sign-in page told by its answer and by its response time which email addresses have an account with a password. Every refused
+  password now gets the same answer after the same work, and the message names the lockout to everybody.
+- An image on any web site pointing at the relay or the public API could still get the address of a visitor blocked. Those requests are
+  now marked as made for another site as well, and no rule blocks on them alone.
+- The performance monitor kept the HTTP method as the caller sent it, so anybody could fill its keys with text of their own. Methods it
+  does not know now count together.
 - The file explorer of remote background followed links a local user planted, so a copy as SYSTEM or root could write behind a
   junction into a protected folder. Copying, deleting, renaming, creating folders and uploading now refuse any link on the way,
   and the listing shows links with where they point.

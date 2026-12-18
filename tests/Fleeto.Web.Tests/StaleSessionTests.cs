@@ -36,12 +36,15 @@ public sealed class AccountHostFixture : WebFixtureBase
 
     public HttpClient Client { get; private set; } = null!;
 
+    public CountingHasher Hasher { get; } = new();
+
     protected override async Task<IServiceProvider> BuildServicesAsync()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" });
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         AddServices(builder.Services);
+        builder.Services.AddSingleton<IPasswordHasher<ApplicationUser>>(Hasher);
 
         // As Program: AddIdentity = cookies + SignInManager + security stamp validator (AddServices already added the core and stores).
         builder.Services.AddAuthentication(options =>
@@ -124,6 +127,23 @@ public sealed class AccountHostFixture : WebFixtureBase
         }
 
         await Database.DisposeAsync();
+    }
+}
+
+/// <summary>The real password hasher, which also counts the passwords it checked.</summary>
+public sealed class CountingHasher : IPasswordHasher<ApplicationUser>
+{
+    private readonly Argon2idPasswordHasher _inner = new();
+    private int _verified;
+
+    public int Verified => Volatile.Read(ref _verified);
+
+    public string HashPassword(ApplicationUser user, string password) => _inner.HashPassword(user, password);
+
+    public PasswordVerificationResult VerifyHashedPassword(ApplicationUser user, string hashedPassword, string providedPassword)
+    {
+        Interlocked.Increment(ref _verified);
+        return _inner.VerifyHashedPassword(user, hashedPassword, providedPassword);
     }
 }
 

@@ -125,6 +125,12 @@ public sealed class PerformanceCoreTests
         Assert.Equal("429", PerfKeys.StatusClass(429));
         Assert.Equal("4xx", PerfKeys.StatusClass(404));
         Assert.Equal("error", PerfKeys.StatusClass(0));
+
+        // The method of a request is text of the caller: only the known ones become a key.
+        Assert.Equal("GET", PerfKeys.Method("GET"));
+        Assert.Equal("POST", PerfKeys.Method("post"));
+        Assert.Equal("OTHER", PerfKeys.Method("X-CALLER-TEXT"));
+        Assert.Equal("OTHER", PerfKeys.Method(null));
     }
 
     [Theory]

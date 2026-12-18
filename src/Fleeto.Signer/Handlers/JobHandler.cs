@@ -156,7 +156,7 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Refused(automatic ? AutomaticTypeReason : RecoverValidityReason);
         }
 
-        if (!automatic && !await ScriptCheckResolver.UserHasPermissionAsync(db, job.InitiatedByUserId, now, PermissionFor(job.Type), cancellationToken))
+        if (!automatic && !await ScriptCheckResolver.UserHasPermissionAsync(db, job.InitiatedByUserId, PermissionFor(job.Type), cancellationToken))
         {
             return SigningOutcome.Refused(InitiatorReason);
         }
@@ -282,7 +282,7 @@ public sealed class JobHandler : ISigningRequestHandler
         var policy = await EffectivePolicies.LoadAsync(db, endpoint.Id, cancellationToken);
         if (policy?.ScriptApprovalRequired == true &&
             (script.CurrentVersionId != version.Id || !version.IsApproved ||
-             !await ScriptCheckResolver.UserHasPermissionAsync(db, version.ApprovedByUserId!.Value, null, Permissions.ScriptsApprove, cancellationToken)))
+             !await ScriptCheckResolver.UserHasPermissionAsync(db, version.ApprovedByUserId!.Value, Permissions.ScriptsApprove, cancellationToken)))
         {
             return SigningOutcome.Refused(ApprovalReason);
         }
@@ -483,7 +483,7 @@ public sealed class JobHandler : ISigningRequestHandler
 
             foreach (var permission in RunNowPermissions(job.Type))
             {
-                if (!await ScriptCheckResolver.UserHasPermissionAsync(db, userId, now, permission, cancellationToken))
+                if (!await ScriptCheckResolver.UserHasPermissionAsync(db, userId, permission, cancellationToken))
                 {
                     return (InitiatorReason, null);
                 }
@@ -576,7 +576,7 @@ public sealed class JobHandler : ISigningRequestHandler
 
         foreach (var permission in RunNowPermissions(job.Type))
         {
-            if (!await ScriptCheckResolver.UserHasPermissionAsync(db, retry.RequestedByUserId, now, permission, cancellationToken))
+            if (!await ScriptCheckResolver.UserHasPermissionAsync(db, retry.RequestedByUserId, permission, cancellationToken))
             {
                 return InitiatorReason;
             }
@@ -618,7 +618,7 @@ public sealed class JobHandler : ISigningRequestHandler
             return PlannedRestartReason;
         }
 
-        if (!await ScriptCheckResolver.UserHasPermissionAsync(db, planned.RequestedByUserId, now, Permissions.EndpointsRestart, cancellationToken))
+        if (!await ScriptCheckResolver.UserHasPermissionAsync(db, planned.RequestedByUserId, Permissions.EndpointsRestart, cancellationToken))
         {
             return InitiatorReason;
         }

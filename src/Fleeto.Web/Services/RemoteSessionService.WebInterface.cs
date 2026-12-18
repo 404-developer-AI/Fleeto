@@ -332,14 +332,13 @@ public sealed partial class RemoteSessionService
         return $"wss://{host}/relay/v1/sessions/{participantId:D}";
     }
 
-    /// <summary>The user of a claim as a caller, from the database as for a signed-in user; null when it may no longer sign in or has no role.</summary>
+    /// <summary>The user of a claim as a caller, from the database as for a signed-in user; null when it no longer exists or has no role.</summary>
     private async Task<Caller?> CallerOfClaimAsync(RemoteSessionClaim claim, string? address, CancellationToken cancellationToken)
     {
         await using var db = _dbFactory.CreateSystem();
-        var now = _time.GetUtcNow();
         var user = await db.Users.AsNoTracking().Where(u => u.Id == claim.UserId)
-            .Select(u => new { u.Id, u.Email, u.LockoutEnd }).SingleOrDefaultAsync(cancellationToken);
-        if (user is null || user.LockoutEnd > now)
+            .Select(u => new { u.Id, u.Email }).SingleOrDefaultAsync(cancellationToken);
+        if (user is null)
         {
             return null;
         }

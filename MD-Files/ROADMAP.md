@@ -15,7 +15,7 @@ Synology web interfaces, the dashboard designer, column layouts and the end-of-l
 **0.9.0** — in test: patch management by the Fleeto agent itself on Windows, Windows Server, Ubuntu, Debian, AlmaLinux and Proxmox
 VE, next to Action1 (designed in `PATCHING.md`), with deployment tokens for Intune and Autopilot, moving an endpoint to another
 client, recovering an agent and feature updates of Windows. Everything is built and runs on the test VPS, the latest build being
-`v0.9.0-alpha.29` (2026-12-18); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
+`v0.9.0-alpha.30` (2026-12-18); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
 (decided 2026-11-05). To do before the release:
 
 - [open] **Release `v0.9.0`** after the approval of the developer on the test VPS.
@@ -68,6 +68,38 @@ What is explicitly out of scope for v1 is in `CLAUDE.md` (Product scope).
 
 Wanted, but not in a version yet: the version is chosen once the open questions are answered. These subjects stay part of
 the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0.
+
+- **Public status pages** for the clients of a customer (asked 2026-12-16, taken up once `v0.9.0` is released): a page without
+  sign-in, like the status page of Microsoft or Telavox, where a client follows the uptime of its servers, the virtual machines on
+  them, its web sites and its internet line, with a history of 90 days, incidents and planned maintenance. Starting point:
+  - **Fleeto measures, a separate status host shows.** Per client, a user names the components that are published ("Mail
+    server", "Web site", "Internet line Ghent office"), each linked to endpoints or checks; host names, addresses and sites never
+    reach the page. The workers push a snapshot once a minute to a status host outside the instance (another provider or a CDN),
+    one way only: the status host holds no key to Fleeto. So no route without sign-in is added to fleeto-web, the page keeps
+    working when the VPS is down, and a rush of visitors during an outage never reaches the instance.
+  - **Never lie**: without a recent snapshot the page says the status is unknown, never green. A running virtual machine is not a
+    working service; a component should rest on a check of the service (HTTP(S) URL, TCP port) where there is one.
+  - **Hosts and virtual machines**: the agent on a Hyper-V or Proxmox VE host reads the state of its virtual machines locally.
+  - **Internet line**: every endpoint of a site going offline at once points to the line or the power of that site; a ping or TCP
+    check from outside to the public address of the firewall confirms it. One VPS is one place to measure from, so a line
+    counts as down only when a second place (the status host) agrees.
+  - **Maintenance** in Fleeto, with its reason, appears as planned maintenance.
+  - Open questions: the status host (static files or a small service, and where it runs), the address of a page (a domain of the
+    client or an address that cannot be guessed), whether a page can be limited to some visitors, managed endpoints only (it uses
+    checks), and how incidents are written. When built: into the public API or onto `API-WAITLIST.md` in the same commit.
+
+- **Microsoft Defender next to another antivirus** (asked 2026-12-18, not in a version yet): on Windows Server, Defender does
+  not step back by itself when another antivirus (such as Sophos) is installed, so both scan in real time. Found on a server
+  where the download of a cumulative update stopped halfway and every retry failed with a sharing violation (0x80070020).
+  Starting point:
+  - **Show it**: the agent reports the running mode of Defender (`Get-MpComputerStatus` AMRunningMode: normal, passive,
+    EDR block, disabled) and the other antivirus products it finds; an endpoint with two real-time scanners gets a warning.
+  - **Fix it from a policy**: a setting that puts Defender in passive mode (`ForceDefenderPassiveMode`) or turns it off when
+    another antivirus runs, and back on when it is gone, so an endpoint is never left without one.
+  - **Exclusions**: list the Defender exclusions per endpoint and flag the ones of software that is no longer installed (a
+    previous RMM agent, for example); unused exclusions are holes in the protection.
+  - Open questions: passive mode or off (passive needs Defender for Endpoint onboarding to mean anything), whether a
+    restart is needed, and whether Fleeto should touch Defender at all when a group policy manages it.
 
 - A code signing certificate for Fleeto Connect on Windows. Until Steaan has one, SmartScreen warns on its first run; its
   integrity comes from the signed release manifest (decided 2026-10-27; moved out of

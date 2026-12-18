@@ -173,10 +173,9 @@ public sealed class JobSigningTests
         var scope = await ScopeAsync();
         var (script, version) = await _fixture.Database.CreateScriptAsync(null, scope.TechnicianId);
         var readOnly = await _fixture.Database.CreateUserAsync(FleetoRoles.ReadOnly);
-        var lockedOut = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician, lockoutEnd: DateTimeOffset.UtcNow.AddYears(1));
         var noTwoFactor = await _fixture.Database.CreateUserAsync(FleetoRoles.Admin, twoFactor: false);
 
-        foreach (var initiator in new[] { readOnly.Id, lockedOut.Id, noTwoFactor.Id, Guid.NewGuid() })
+        foreach (var initiator in new[] { readOnly.Id, noTwoFactor.Id, Guid.NewGuid() })
         {
             var (_, refused) = await SignAsync(await CreateJobAsync(scope, version, script, initiatorId: initiator));
             Assert.Equal(JobState.Refused, refused.State);

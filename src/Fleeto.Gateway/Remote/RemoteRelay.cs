@@ -126,7 +126,8 @@ public sealed class RemoteRelay : BackgroundService
         using var lease = _connectLimiter.AttemptAcquire(address ?? "unknown");
         if (!lease.IsAcquired)
         {
-            context.RequestServices.GetRequiredService<SecuritySignalRecorder>().Record(SecuritySignalKind.RateLimited, guard.ClientAddress(context));
+            context.RequestServices.GetRequiredService<SecuritySignalRecorder>().Record(SecuritySignalKind.RateLimited, guard.ClientAddress(context),
+                GatewayScannerMiddleware.Subject(context.Request));
             context.Response.Headers.RetryAfter = "60";
             await Problems.WriteAsync(context, StatusCodes.Status429TooManyRequests, "Too many sessions",
                 "Too many remote sessions were opened from this address. Wait a minute and try again.");

@@ -90,7 +90,8 @@ public static class PublicApi
             {
                 // Every refusal of every limiter of web is a signal for the security monitor (0.7.0).
                 context.HttpContext.RequestServices.GetRequiredService<SecuritySignalRecorder>()
-                    .Record(SecuritySignalKind.RateLimited, context.HttpContext.Connection.RemoteIpAddress);
+                    .Record(SecuritySignalKind.RateLimited, context.HttpContext.Connection.RemoteIpAddress,
+                        ScannerDetectionMiddleware.Subject(context.HttpContext.Request));
                 if (!IsApiRequest(context.HttpContext))
                 {
                     if (previous is not null)
@@ -225,7 +226,8 @@ public static class PublicApi
         if (authentication.Caller is not { } caller)
         {
             // A malformed, unknown, revoked or expired key, or a wrong secret: a signal for the security monitor (0.7.0).
-            services.GetRequiredService<SecuritySignalRecorder>().Record(SecuritySignalKind.ApiKeyInvalid, http.Connection.RemoteIpAddress);
+            services.GetRequiredService<SecuritySignalRecorder>().Record(SecuritySignalKind.ApiKeyInvalid, http.Connection.RemoteIpAddress,
+                ScannerDetectionMiddleware.Subject(http.Request));
             http.Response.Headers.WWWAuthenticate = "Bearer";
             return ApiProblems.Problem(StatusCodes.Status401Unauthorized, ApiProblems.Unauthorized, authentication.Problem!,
                 "Send a valid key as \"Authorization: Bearer flt_<id>_<secret>\". An admin creates keys in Settings, API keys.");

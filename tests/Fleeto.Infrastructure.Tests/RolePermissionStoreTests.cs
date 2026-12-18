@@ -58,25 +58,25 @@ public class RolePermissionStoreTests
     }
 
     [Fact]
-    public async Task A_user_holds_a_permission_through_any_of_its_roles_and_only_while_it_may_sign_in()
+    public async Task A_user_holds_a_permission_through_any_of_its_roles_also_during_a_lockout()
     {
         var helpdesk = await _db.CreateRoleAsync(Permissions.ClientsView, Permissions.RemoteControl);
         var user = await _db.CreateUserAsync(helpdesk);
         var locked = await _db.CreateUserAsync(helpdesk, lockoutEnd: _db.Time.GetUtcNow().AddDays(1));
         var withoutTwoFactor = await _db.CreateUserAsync(helpdesk, twoFactor: false);
-        var now = _db.Time.GetUtcNow().UtcDateTime;
 
         await using var db = _db.DbFactory.CreateSystem();
-        Assert.True(await ScriptCheckResolver.UserHasPermissionAsync(db, user.Id, now, Permissions.RemoteControl, CancellationToken.None));
-        Assert.False(await ScriptCheckResolver.UserHasPermissionAsync(db, user.Id, now, Permissions.RemoteBackground, CancellationToken.None));
-        Assert.False(await ScriptCheckResolver.UserHasPermissionAsync(db, locked.Id, now, Permissions.RemoteControl, CancellationToken.None));
-        Assert.False(await ScriptCheckResolver.UserHasPermissionAsync(db, withoutTwoFactor.Id, now, Permissions.RemoteControl, CancellationToken.None));
+        Assert.True(await ScriptCheckResolver.UserHasPermissionAsync(db, user.Id, Permissions.RemoteControl, CancellationToken.None));
+        Assert.False(await ScriptCheckResolver.UserHasPermissionAsync(db, user.Id, Permissions.RemoteBackground, CancellationToken.None));
+        // Anybody who knows an email address can cause a lockout: it stops new sign-ins, never what a signed-in user may do.
+        Assert.True(await ScriptCheckResolver.UserHasPermissionAsync(db, locked.Id, Permissions.RemoteControl, CancellationToken.None));
+        Assert.False(await ScriptCheckResolver.UserHasPermissionAsync(db, withoutTwoFactor.Id, Permissions.RemoteControl, CancellationToken.None));
 
         // A second role adds what it gives.
         var scripts = await _db.CreateRoleAsync(Permissions.ScriptsView, Permissions.JobsView, Permissions.ScriptsRun);
         var scriptsRole = await db.Roles.SingleAsync(r => r.NormalizedName == scripts.ToUpperInvariant());
         db.UserRoles.Add(new Microsoft.AspNetCore.Identity.IdentityUserRole<Guid> { UserId = user.Id, RoleId = scriptsRole.Id });
         await db.SaveChangesAsync();
-        Assert.True(await ScriptCheckResolver.UserHasPermissionAsync(db, user.Id, now, Permissions.ScriptsRun, CancellationToken.None));
+        Assert.True(await ScriptCheckResolver.UserHasPermissionAsync(db, user.Id, Permissions.ScriptsRun, CancellationToken.None));
     }
 }

@@ -75,8 +75,8 @@ public sealed class AgentUninstallHandler : ISigningRequestHandler
         }
 
         // Deleted with its endpoint or with its whole client (0.6.0): either permission counts.
-        if (!await ScriptCheckResolver.UserHasPermissionAsync(db, uninstall.RequestedByUserId, now, Permissions.EndpointsDelete, cancellationToken) &&
-            !await ScriptCheckResolver.UserHasPermissionAsync(db, uninstall.RequestedByUserId, now, Permissions.ClientsDelete, cancellationToken))
+        if (!await ScriptCheckResolver.UserHasPermissionAsync(db, uninstall.RequestedByUserId, Permissions.EndpointsDelete, cancellationToken) &&
+            !await ScriptCheckResolver.UserHasPermissionAsync(db, uninstall.RequestedByUserId, Permissions.ClientsDelete, cancellationToken))
         {
             return SigningOutcome.Refused(UserReason);
         }

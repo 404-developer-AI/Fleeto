@@ -18,6 +18,13 @@ public sealed class Argon2idPasswordHasher : IPasswordHasher<ApplicationUser>
     private const int SaltSize = 16;
     private const int HashSize = 32;
 
+    /// <summary>
+    /// A hash no password is checked against for real: verifying it costs what a real check costs. The sign-in uses it for an address
+    /// without a password to check, so the time of the answer does not say which accounts exist.
+    /// </summary>
+    public static readonly string NoAccountHash =
+        $"$argon2id$v=19$m={MemoryKib},t={Iterations},p={Parallelism}${Convert.ToBase64String(new byte[SaltSize])}${Convert.ToBase64String(new byte[HashSize])}";
+
     public string HashPassword(ApplicationUser user, string password)
     {
         var salt = RandomNumberGenerator.GetBytes(SaltSize);

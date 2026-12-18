@@ -473,6 +473,13 @@ public sealed class ScriptService
 
         await using (var scope = _scopeFactory.CreateAsyncScope())
         {
+            // One code at a time per account, so a burst of guesses cannot outrun the lockout.
+            using var turn = await scope.ServiceProvider.GetRequiredService<SignInGate>().EnterAsync(caller.UserId, cancellationToken);
+            if (turn is null)
+            {
+                return ServiceResult.Fail("Too many codes were entered at once. Wait a moment, then try again.");
+            }
+
             var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
             var user = await users.FindByIdAsync(caller.UserId.ToString());
             if (user is null || !user.TwoFactorEnabled)

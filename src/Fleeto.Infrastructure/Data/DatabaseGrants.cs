@@ -319,10 +319,10 @@ public static class DatabaseGrants
         ("AuditEntries", DatabaseRoles.Signer, ["Id"]),
         // The security monitor (0.7.0) checks how API keys are set up; never their hash.
         ("ApiKeys", DatabaseRoles.Workers, ["Id", "Name", "CreatedAt", "ExpiresAt", "LastUsedAt", "RevokedAt"]),
-        // The signer checks that the initiator and the approver of a job still exist, are not locked out and hold the right role;
+        // The signer checks that the initiator and the approver of a job still exist and hold the right role;
         // never password hashes, security stamps or two-factor secrets. Whether a user is linked to Entra ID (0.5.0) tells it
         // that the second factor comes from Microsoft.
-        ("AspNetUsers", DatabaseRoles.Signer, ["Id", "LockoutEnd", "TwoFactorEnabled", "EntraObjectId"]),
+        ("AspNetUsers", DatabaseRoles.Signer, ["Id", "TwoFactorEnabled", "EntraObjectId"]),
         ("AspNetUserRoles", DatabaseRoles.Signer, ["UserId", "RoleId"]),
         ("AspNetRoles", DatabaseRoles.Signer, ["Id", "NormalizedName"]),
     ];

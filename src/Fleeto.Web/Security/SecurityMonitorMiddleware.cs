@@ -96,10 +96,7 @@ public sealed class ScannerDetectionMiddleware
     /// that sends the header itself is still reported.
     /// </summary>
     public static string? Subject(HttpRequest request) =>
-        string.Equals(request.Headers["Sec-Fetch-Site"].ToString(), "cross-site", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(request.Headers["Sec-Fetch-Mode"].ToString(), "no-cors", StringComparison.OrdinalIgnoreCase)
-            ? SecuritySignal.CrossSiteSubject
-            : null;
+        SecuritySignal.SubjectOf(request.Headers["Sec-Fetch-Site"].ToString(), request.Headers["Sec-Fetch-Mode"].ToString());
 
     /// <summary>The signal of a scanner verdict; a certain scanner path (<c>/.env</c>, <c>/.git/</c>) is a sensitive path.</summary>
     public static SecuritySignalKind Kind(ScannerMatch match) => match.Verdict switch

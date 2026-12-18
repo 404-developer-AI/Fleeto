@@ -129,7 +129,7 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
         }
 
         var permission = RemoteSessionRules.Permission(session.Kind);
-        if (!await ScriptCheckResolver.UserHasPermissionAsync(db, participant.UserId, now, permission, cancellationToken))
+        if (!await ScriptCheckResolver.UserHasPermissionAsync(db, participant.UserId, permission, cancellationToken))
         {
             return SigningOutcome.Refused(UserReason);
         }

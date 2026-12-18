@@ -1276,7 +1276,7 @@ entry for the batch, and above the threshold of Settings, Scripts (0.2.1, defaul
 the same transaction queues an email to every admin naming the technician, the script, the endpoint count and the first ten
 host names, so a large run cannot happen unseen → the signer locks
 the job and checks again from the database: still `pending_signature` and within its validity window; the
-initiator exists, has 2FA, is not locked out and holds the permission for this type of job (`scripts.run`); the endpoint is managed with the
+initiator exists, has 2FA and holds the permission for this type of job (`scripts.run`); the endpoint is managed with the
 license; the body of the stored version still has the snapshot hash and the language; the script is global
 or of the endpoint's client; the language runs on the endpoint's platform; and, when the policy of the
 endpoint (endpoint, site or client link, else the default policy) requires approval, the version is the script's current one and
@@ -1499,7 +1499,7 @@ connection. The flow for one technician (a participant):
    the browser's public key, a `SigningRequest` (`RemoteSessionToken`, web only) and the audit entry
    `remote_session.requested` in one transaction, and waits up to 20 seconds.
 2. fleeto-signer decides again from the database (participant still requested and at most 60 seconds old; user exists, has
-   two-factor authentication, is not locked out and holds `remote.control` or `remote.background`; endpoint managed, license included; valid
+   two-factor authentication and holds `remote.control` or `remote.background`; endpoint managed, license included; valid
    browser key) and signs a `RemoteSessionToken` (context `fleeto-remote-session-v1`): participant, session, instance,
    endpoint, kind, serving service, technician, browser key, issued at, valid until (60 seconds), and the policy's idle
    timeout and file size cap. Audited as `remote_session.signed`. A request web gave up on is never signed.
@@ -1784,6 +1784,11 @@ Per instance, on the VPS
   session. A key stored unencrypted by an earlier version is revoked and deleted when web starts; its sessions sign in again.
 - Hashed, not encrypted (verification only, high-entropy input): API key secrets and
   enrollment tokens, both SHA-256. User passwords: Argon2id.
+- **Lockout** (0.9.0): 5 wrong passwords or codes lock an account for 15 minutes. The attempts on one account go one at a time
+  (`SignInGate`, in memory, at most 10 waiting), so a burst cannot outrun the count. A lockout stops new sign-ins and fresh TOTP codes and
+  nothing else: anybody who knows an email address can cause one, so it never ends a session and fleeto-signer does not look at it. A new
+  password or a reset of two-factor authentication by an admin ends it. The sign-in form gives an unknown address, a linked user, a wrong
+  password and a locked account the same answer after the same work (`Argon2idPasswordHasher.NoAccountHash`).
 - Algorithms: AES-256-GCM for data and key wrapping, ed25519 for every signature, X25519
   for key agreement (remote control, backups), mTLS with per-agent certificates.
 - Rotation: DEK rotation re-encrypts the data of that purpose in the background; root key
@@ -2191,7 +2196,7 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   91-day ceiling where TimescaleDB is installed, and the workers delete after 90 days.
 - **Probes a browser makes for another web site** (0.9.0, security review): an `<img src="https://<fqdn>/.env">` on any page
   makes a visitor's browser send a probe without credentials. Such requests (`Sec-Fetch-Site: cross-site` or
-  `Sec-Fetch-Mode: no-cors`) are counted with the subject `cross-site`, raise their incidents, and never lead to an automatic block
+  `Sec-Fetch-Mode: no-cors`; `SecuritySignal.SubjectOf`, in web, the public API and the gateway) are counted with the subject `cross-site`, raise their incidents, and never lead to an automatic block
   on their own: a block needs the threshold reached by requests without that metadata. Trade-off: a scanner that sends the header
   itself is reported, not blocked automatically.
 - **Scanner detection** (`ScannerPatterns`, pure): after routing, so a request that matches a route is never judged by its

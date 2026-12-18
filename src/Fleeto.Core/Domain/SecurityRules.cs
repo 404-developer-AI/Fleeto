@@ -140,11 +140,14 @@ public static class SecurityRules
             var apiKeys = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.ApiKeyInvalid);
             if (apiKeys >= ApiKeyFailures)
             {
+                var block = SumDirect(s, network, c => c.Last10Minutes, SecuritySignalKind.ApiKeyInvalid) >= ApiKeyFailures;
                 findings.Add(new SecurityFinding($"api-keys:{network}", SecurityIncidentKind.ApiKeyMisuse, AlertSeverity.Warning,
                     $"{Count(apiKeys, "public API call")} with an invalid API key from {network} in 10 minutes",
-                    "Somebody is guessing API keys, or an integration uses a revoked or expired key. Fleeto blocks the address. If it is " +
-                    "your integration, give it a valid key and allow its address in Settings, Security.",
-                    network, apiKeys, Block: true));
+                    block
+                        ? "Somebody is guessing API keys, or an integration uses a revoked or expired key. Fleeto blocks the address. If it " +
+                          "is your integration, give it a valid key and allow its address in Settings, Security."
+                        : $"Calls to the public API without a valid key. {CrossSiteNote} No action is needed unless it goes on.",
+                    network, apiKeys, Block: block));
             }
 
             var agentPort = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.AgentCertificateUnknown, SecuritySignalKind.TlsHandshakeFailed);
@@ -199,11 +202,14 @@ public static class SecurityRules
             var limited = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.RateLimited);
             if (limited >= RateLimitRefusals)
             {
+                var block = SumDirect(s, network, c => c.Last10Minutes, SecuritySignalKind.RateLimited) >= RateLimitRefusals;
                 findings.Add(new SecurityFinding($"rate-limit:{network}", SecurityIncidentKind.RateLimitFlood, AlertSeverity.Warning,
                     $"{Count(limited, "request")} over the rate limit from {network} in 10 minutes",
-                    "The address keeps sending after it was told to wait. Fleeto blocks it. If it is your integration, slow it down and " +
-                    "allow its address in Settings, Security.",
-                    network, limited, Block: true));
+                    block
+                        ? "The address keeps sending after it was told to wait. Fleeto blocks it. If it is your integration, slow it down and " +
+                          "allow its address in Settings, Security."
+                        : $"The address keeps sending after it was told to wait. {CrossSiteNote} No action is needed unless it goes on.",
+                    network, limited, Block: block));
             }
         }
     }

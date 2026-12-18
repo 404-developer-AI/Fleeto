@@ -27,6 +27,13 @@ internal static class FreshTotp
         }
 
         await using var scope = scopeFactory.CreateAsyncScope();
+        // One code at a time per account, so a burst of guesses cannot outrun the lockout.
+        using var turn = await scope.ServiceProvider.GetRequiredService<SignInGate>().EnterAsync(caller.UserId);
+        if (turn is null)
+        {
+            return "Too many codes were entered at once. Wait a moment, then try again.";
+        }
+
         var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var user = await users.FindByIdAsync(caller.UserId.ToString());
         if (user is null || !user.TwoFactorEnabled)

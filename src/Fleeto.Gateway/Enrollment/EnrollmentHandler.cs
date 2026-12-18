@@ -168,7 +168,8 @@ public sealed class EnrollmentHandler
             {
                 // A signal for the security monitor (0.7.0).
                 rejected.HttpContext.RequestServices.GetRequiredService<SecuritySignalRecorder>()
-                    .Record(SecuritySignalKind.RateLimited, rejected.HttpContext.Connection.RemoteIpAddress);
+                    .Record(SecuritySignalKind.RateLimited, rejected.HttpContext.Connection.RemoteIpAddress,
+                        GatewayScannerMiddleware.Subject(rejected.HttpContext.Request));
                 var retryAfter = rejected.Lease.TryGetMetadata(MetadataName.RetryAfter, out var value) ? value : TimeSpan.FromMinutes(1);
                 rejected.HttpContext.Response.Headers.RetryAfter =
                     ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);

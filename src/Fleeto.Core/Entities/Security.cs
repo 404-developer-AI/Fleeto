@@ -61,11 +61,21 @@ public class SecuritySignal
     public string? Subject { get; set; }
 
     /// <summary>
-    /// The subject of a scanner or not-found signal from a request a browser sent on behalf of another web site (fetch metadata
+    /// The subject of a signal from a request a browser sent on behalf of another web site (fetch metadata
     /// <c>Sec-Fetch-Site: cross-site</c> or <c>Sec-Fetch-Mode: no-cors</c>): an &lt;img&gt; or a link on any page makes a visitor's
     /// browser send it. Such signals still raise an incident, but never an automatic block on their own.
     /// </summary>
     public const string CrossSiteSubject = "cross-site";
+
+    /// <summary>
+    /// The subject of a signal from its fetch metadata headers: <see cref="CrossSiteSubject"/>, or null. Every signal of an HTTP request
+    /// that any web page can make a visitor send takes its subject from here, in web and in the gateway.
+    /// </summary>
+    public static string? SubjectOf(string? secFetchSite, string? secFetchMode) =>
+        string.Equals(secFetchSite, "cross-site", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(secFetchMode, "no-cors", StringComparison.OrdinalIgnoreCase)
+            ? CrossSiteSubject
+            : null;
 
     public int Count { get; set; }
 }

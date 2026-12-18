@@ -58,6 +58,8 @@ public sealed class SecurityRuleTests
     [InlineData(SecuritySignalKind.AttackPattern, 1, SecurityIncidentKind.Scanner)]
     [InlineData(SecuritySignalKind.ScannerPath, SecurityRules.ScannerPaths, SecurityIncidentKind.Scanner)]
     [InlineData(SecuritySignalKind.NotFound, SecurityRules.NotFoundRequests, SecurityIncidentKind.Enumeration)]
+    [InlineData(SecuritySignalKind.ApiKeyInvalid, SecurityRules.ApiKeyFailures, SecurityIncidentKind.ApiKeyMisuse)]
+    [InlineData(SecuritySignalKind.RateLimited, SecurityRules.RateLimitRefusals, SecurityIncidentKind.RateLimitFlood)]
     public void Probes_a_browser_sent_for_another_web_site_are_reported_but_never_block_on_their_own(SecuritySignalKind kind, int count,
         SecurityIncidentKind expected)
     {

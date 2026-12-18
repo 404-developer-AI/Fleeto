@@ -46,8 +46,8 @@ public sealed class CurrentUser
     }
 
     /// <summary>
-    /// The caller, or null when not signed in, the account no longer exists, is locked out, has no role, or has not
-    /// completed two-factor setup.
+    /// The caller, or null when not signed in, the account no longer exists, has no role, or has not completed
+    /// two-factor setup. A lockout only stops new sign-ins: anybody who knows an email address can cause one, so it never ends a session.
     /// </summary>
     public async Task<Caller?> TryGetAsync(CancellationToken cancellationToken = default)
     {
@@ -66,15 +66,14 @@ public sealed class CurrentUser
         await using var db = _dbFactory.CreateSystem();
         var user = await db.Users.AsNoTracking()
             .Where(u => u.Id == userId)
-            .Select(u => new { u.Id, u.DisplayName, u.Email, u.TwoFactorEnabled, u.EntraObjectId, u.LockoutEnd, u.SecurityStamp })
+            .Select(u => new { u.Id, u.DisplayName, u.Email, u.TwoFactorEnabled, u.EntraObjectId, u.SecurityStamp })
             .FirstOrDefaultAsync(cancellationToken);
         // Two factors by the same rule as TwoFactorGate: a user that signed in through Entra ID with a second factor from
         // Microsoft has no local authenticator, and must not be turned away by every page after the gate let it in.
         // The security stamp is compared on the same row: a session from before a reset of two-factor authentication, a password
         // set by an admin or unlinking from Entra ID is refused at once, not after the five minutes of the cookie validation.
         if (user is null || !TwoFactorGate.HasCurrentStamp(state.User, user.SecurityStamp) ||
-            !TwoFactorGate.HasSecondFactor(user.TwoFactorEnabled, user.EntraObjectId, TwoFactorGate.HasMicrosoftSecondFactor(state.User)) ||
-            user.LockoutEnd > now)
+            !TwoFactorGate.HasSecondFactor(user.TwoFactorEnabled, user.EntraObjectId, TwoFactorGate.HasMicrosoftSecondFactor(state.User)))
         {
             _cached = null;
             return null;

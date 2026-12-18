@@ -43,5 +43,23 @@ public static class PerfKeys
         _ => "error"
     };
 
+    /// <summary>
+    /// The method of an HTTP request as part of a key: one of a fixed set, because a caller may send any text as its method. Every other
+    /// one counts together as <c>OTHER</c>.
+    /// </summary>
+    public static string Method(string? method) => method?.ToUpperInvariant() switch
+    {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "OPTIONS" => "OPTIONS",
+        "CONNECT" => "CONNECT",
+        "TRACE" => "TRACE",
+        _ => "OTHER"
+    };
+
     private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
 }

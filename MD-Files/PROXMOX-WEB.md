@@ -48,7 +48,7 @@ remote sessions.
    `https://<fqdn>/connect/v1/claim` (web, anonymous, 20 a minute per address, the instance's public TLS certificate checked by the system
    trust store). Web compares the hash of the secret in constant time, checks its age, the version of Fleeto Connect and the key, and takes
    the claim once (the update that sets `ClaimedAt` wins). It checks the user of the claim again from the database as for a signed-in user
-   (exists, not locked out, roles, groups) and the endpoint as at the start, then writes the `RemoteSession` of kind `ProxmoxWeb` (served by
+   (exists, roles, groups) and the endpoint as at the start, then writes the `RemoteSession` of kind `ProxmoxWeb` (served by
    the agent), the participant with the id of the claim and the key of Fleeto Connect, the `SigningRequest` and the audit entry
    `remote_session.claimed` (version, platform and address of Fleeto Connect), through the same code as a remote session opened in the
    browser, and waits for the signer. The single-use and immutable binding rules of remote sessions therefore apply unchanged. A Fleeto

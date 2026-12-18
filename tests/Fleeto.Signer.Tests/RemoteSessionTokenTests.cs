@@ -139,19 +139,23 @@ public sealed class RemoteSessionTokenTests
     }
 
     [Fact]
-    public async Task Refused_for_a_read_only_locked_out_unknown_or_two_factor_less_user()
+    public async Task Refused_for_a_read_only_unknown_or_two_factor_less_user_but_not_for_a_locked_out_one()
     {
         var (endpoint, _) = await ScopeAsync();
         var readOnly = await _fixture.Database.CreateUserAsync(FleetoRoles.ReadOnly);
         var locked = await _fixture.Database.CreateUserAsync(FleetoRoles.Admin, lockoutEnd: _fixture.Database.Time.GetUtcNow().AddDays(1));
         var withoutTwoFactor = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician, twoFactor: false);
 
-        foreach (var userId in new[] { readOnly.Id, locked.Id, withoutTwoFactor.Id, Guid.NewGuid() })
+        foreach (var userId in new[] { readOnly.Id, withoutTwoFactor.Id, Guid.NewGuid() })
         {
             var (_, refused) = await SignAsync(await CreateParticipantAsync(endpoint, userId));
             Assert.Equal(RemoteParticipantState.Refused, refused.State);
             Assert.Equal(RemoteSessionTokenHandler.UserReason, refused.EndReason);
         }
+
+        // A lockout, which anybody who knows the email address can cause, only stops new sign-ins.
+        var (_, signed) = await SignAsync(await CreateParticipantAsync(endpoint, locked.Id));
+        Assert.Equal(RemoteParticipantState.Signed, signed.State);
     }
 
     [Fact]

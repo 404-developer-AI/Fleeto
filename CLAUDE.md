@@ -454,7 +454,8 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
   `0700` directory) outside the repository, never in `.env`, never in a Compose file, each mounted only in the containers that need it (root
   key: web and workers; signer key: signer). Database passwords are handled the same way. Offline backups of both keys are part of the key
   ceremony.
-- User passwords: Argon2id. Secrets are never logged, never returned by the API after creation (write-only fields), never included in backups
+- User passwords: Argon2id. A lockout stops new sign-ins only, never a session or a signed job, and the sign-in form never tells which
+  accounts exist (0.9.0). Secrets are never logged, never returned by the API after creation (write-only fields), never included in backups
   in plaintext.
 - **Backups leave the VPS encrypted with a public key**: the VPS holds only the backup public key; the private key is created in the key
   ceremony and stays offline. Backup storage credentials are write-only, so a compromised VPS can neither read nor delete backups. An admin can

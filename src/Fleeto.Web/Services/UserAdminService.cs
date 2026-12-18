@@ -235,6 +235,9 @@ public sealed class UserAdminService
         await users.SetTwoFactorEnabledAsync(user, false);
         await users.RemoveAuthenticationTokenAsync(user, "[AspNetUserStore]", "AuthenticatorKey");
         await users.GenerateNewTwoFactorRecoveryCodesAsync(user, 0);
+        // A lockout by wrong attempts of somebody else ends here: the admin just decided how this user signs in.
+        await users.SetLockoutEndDateAsync(user, null);
+        await users.ResetAccessFailedCountAsync(user);
         // Signs out every session of the user within the security stamp validation interval.
         await users.UpdateSecurityStampAsync(user);
         var now = _time.GetUtcNow().UtcDateTime;
@@ -552,6 +555,9 @@ public sealed class UserAdminService
             return ServiceResult.Fail(Describe(added));
         }
 
+        // A lockout by wrong attempts of somebody else ends here: the admin just decided how this user signs in.
+        await users.SetLockoutEndDateAsync(user, null);
+        await users.ResetAccessFailedCountAsync(user);
         // Every session of this user ends within the security stamp validation interval, and its remote session connections at once.
         await users.UpdateSecurityStampAsync(user);
         var now = _time.GetUtcNow().UtcDateTime;

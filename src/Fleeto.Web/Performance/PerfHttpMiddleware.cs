@@ -55,7 +55,7 @@ public sealed class PerfHttpMiddleware
         {
             context.Response.Body = body;
             var status = failed && !context.Response.HasStarted ? 500 : context.Response.StatusCode;
-            _recorder.Complete(PerfCollector.Http, PerfKind.Http, route, $"{context.Request.Method} {PerfKeys.StatusClass(status)}", scope,
+            _recorder.Complete(PerfCollector.Http, PerfKind.Http, route, $"{PerfKeys.Method(context.Request.Method)} {PerfKeys.StatusClass(status)}", scope,
                 failed || status >= 500, counting.Written);
         }
     }

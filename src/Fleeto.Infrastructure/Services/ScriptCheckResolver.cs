@@ -69,7 +69,7 @@ public static class ScriptCheckResolver
         foreach (var version in approved)
         {
             if (version.IsApproved && Intact(script, version) &&
-                await UserHasPermissionAsync(db, version.ApprovedByUserId!.Value, null, Permissions.ScriptsApprove, cancellationToken))
+                await UserHasPermissionAsync(db, version.ApprovedByUserId!.Value, Permissions.ScriptsApprove, cancellationToken))
             {
                 return new ScriptCheckScript(script, version, null);
             }
@@ -79,20 +79,19 @@ public static class ScriptCheckResolver
     }
 
     /// <summary>
-    /// True when the user exists, has two-factor authentication, holds the permission through one of its roles (0.6.0) and, with
-    /// <paramref name="lockedOutAt"/>, is not locked out at that time. A user linked to Entra ID counts as having two factors: its
-    /// second factor comes from Microsoft, and web lets such a session in only with one (0.5.0). The signer cannot see the session,
-    /// only the link. The permissions of the built-in roles are written to the database on every start, so every role is read the
-    /// same way.
+    /// True when the user exists, has two-factor authentication and holds the permission through one of its roles (0.6.0). A
+    /// lockout does not count: it stops new sign-ins only, and anybody who knows an email address can cause one. A user linked to
+    /// Entra ID counts as having two factors: its second factor comes from Microsoft, and web lets such a session in only with one
+    /// (0.5.0). The signer cannot see the session, only the link. The permissions of the built-in roles are written to the database on
+    /// every start, so every role is read the same way.
     /// </summary>
-    public static async Task<bool> UserHasPermissionAsync(FleetoDbContext db, Guid userId, DateTime? lockedOutAt, string permission,
+    public static async Task<bool> UserHasPermissionAsync(FleetoDbContext db, Guid userId, string permission,
         CancellationToken cancellationToken)
     {
         var user = await db.Users.AsNoTracking().Where(u => u.Id == userId)
-            .Select(u => new { u.LockoutEnd, u.TwoFactorEnabled, Linked = u.EntraObjectId != null })
+            .Select(u => new { u.TwoFactorEnabled, Linked = u.EntraObjectId != null })
             .SingleOrDefaultAsync(cancellationToken);
-        if (user is null || !(user.TwoFactorEnabled || user.Linked) ||
-            (lockedOutAt is { } now && user.LockoutEnd > new DateTimeOffset(now, TimeSpan.Zero)))
+        if (user is null || !(user.TwoFactorEnabled || user.Linked))
         {
             return false;
         }

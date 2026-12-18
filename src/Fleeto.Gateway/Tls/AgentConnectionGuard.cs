@@ -166,7 +166,7 @@ public sealed class GatewayScannerMiddleware
                 ScannerVerdict.AttackPattern => SecuritySignalKind.AttackPattern,
                 _ when match.HighConfidence => SecuritySignalKind.SensitivePath,
                 _ => SecuritySignalKind.ScannerPath
-            }, _guard.ClientAddress(context));
+            }, _guard.ClientAddress(context), Subject(context.Request));
             context.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
@@ -174,7 +174,14 @@ public sealed class GatewayScannerMiddleware
         await _next(context);
         if (!routeExists && context.Response.StatusCode == StatusCodes.Status404NotFound)
         {
-            _signals.Record(SecuritySignalKind.NotFound, _guard.ClientAddress(context));
+            _signals.Record(SecuritySignalKind.NotFound, _guard.ClientAddress(context), Subject(context.Request));
         }
     }
+
+    /// <summary>
+    /// <see cref="SecuritySignal.CrossSiteSubject"/> for a request a browser sent on behalf of another web site: the relay port is
+    /// reachable on the address of the web UI, so a page elsewhere can make a visitor send it.
+    /// </summary>
+    internal static string? Subject(HttpRequest request) =>
+        SecuritySignal.SubjectOf(request.Headers["Sec-Fetch-Site"].ToString(), request.Headers["Sec-Fetch-Mode"].ToString());
 }
