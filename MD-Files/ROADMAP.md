@@ -105,12 +105,12 @@ the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0
     `uptime.example.be` and `uptime.example.be/<client>-<random>`. The general page shows only the shared services of the
     customer and never lists its clients, and the address of a client page ends in a random part that can be renewed, because
     `/client1` can be guessed. In Fleeto these are "status pages": "dashboard" already means something else.
-  - **Its own version and updates** (asked 2026-12-19): an update of Fleeto does not update the status host. It never reads the
+  - **Its own version and updates** (decided 2026-12-19): an update of Fleeto does not update the status host. It never reads the
     database of Fleeto, only snapshots in a format with a version number, so a change of that database does not touch it. New
-    fields are ignored by an older status host; only a new format version needs an update. Either side can go first: the status host keeps accepting the
-    previous format, and Fleeto keeps sending it until the status host says it knows the new one. A test in CI proves both
-    directions. Releases are signed like those of Fleeto.
-  - **Installed and updated with one line** (asked 2026-12-19), on a clean Ubuntu VPS. Proposal:
+    fields are ignored by an older status host; only a new format version needs an update. Either side can go first: the status
+    host keeps accepting the previous format, and Fleeto keeps sending it until the status host says it knows the new one. A test
+    in CI proves both directions. Releases are signed like those of Fleeto.
+  - **Installed and updated with one line** (decided 2026-12-19), on a clean Ubuntu VPS:
     - One script does both, like `install.sh`: it installs the packages it needs (Docker and the rest), asks for the FQDN, checks
       the DNS record and ports 80 and 443, arranges the TLS certificate and starts the status host. Safe to run again; a failed
       update rolls back; `--check` changes nothing.
@@ -118,7 +118,7 @@ the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0
       one line to paste, but never `curl | sudo bash`.
     - No GitHub token on the status host: what it needs is downloadable without one, and verified by signature and digest.
     - Fleeto shows the line that links an instance, with its public key and domains.
-  - **Fleeto says when the status host needs an update** (asked 2026-12-19). Proposal: the status host answers each snapshot with its
+  - **Fleeto says when the status host needs an update** (decided 2026-12-19): the status host answers each snapshot with its
     version and the formats it knows, which Fleeto treats as untrusted input. An update that is needed or available is an
     instance health notice with the line to run, and `install.sh` says it at the end of an update of Fleeto. Until then the
     pages keep working; only what is new is missing.
@@ -151,7 +151,7 @@ the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0
       nothing about your services."
     - A component that was down before the update stays down, and one that does not come back after it counts as down from the
       first failed measurement. What the status host measures itself (web sites, internet line) goes on during the update.
-  - No open questions left but the proposals above. When built: into the public API or onto `API-WAITLIST.md` in the same commit.
+  - No open questions left. When built: into the public API or onto `API-WAITLIST.md` in the same commit.
 
 - **Microsoft Defender next to another antivirus** (asked 2026-12-18, not in a version yet): on Windows Server, Defender does
   not step back by itself when another antivirus (such as Sophos) is installed, so both scan in real time. Found on a server
