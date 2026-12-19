@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,6 +64,9 @@ const (
 // ErrNotProvisioned means the agent has not given the watchdog an identity yet.
 var ErrNotProvisioned = errors.New("the watchdog has no identity yet; the agent provisions it")
 
+// errIdentityReplaced means the agent gave the watchdog another identity than the one it runs with.
+var errIdentityReplaced = errors.New("the agent gave the watchdog a new identity")
+
 // Options configures the watchdog. Zero values get production defaults.
 type Options struct {
 	Store         *state.Store
@@ -77,6 +81,8 @@ type Options struct {
 	Now              func() time.Time
 	// Uninstall removes the installed agent and watchdog on a verified uninstall command (0.6.0); nil refuses it.
 	Uninstall func() error
+	// IdentityCheckInterval is how often a revoked watchdog looks for a new identity; default 1 minute (tests shorten it).
+	IdentityCheckInterval time.Duration
 }
 
 // Watchdog is a provisioned watchdog.
@@ -103,6 +109,9 @@ const JobsDirName = "jobs"
 func New(opts Options) (*Watchdog, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.IdentityCheckInterval <= 0 {
+		opts.IdentityCheckInterval = time.Minute
 	}
 	if opts.HandshakeTimeout <= 0 {
 		opts.HandshakeTimeout = 30 * time.Second
@@ -288,8 +297,12 @@ func (w *Watchdog) Close() error {
 func (w *Watchdog) Run(ctx context.Context) error {
 	update.Recover(w.store.Dir(), w.logger)
 	update.CancelPendingUninstall(w.logger)
-	safego.Go(w.logger, "agent updater", func() { w.updater.Run(ctx) })
-	safego.Go(w.logger, "agent supervisor", func() { w.supervise(ctx) })
+	background, stopBackground := context.WithCancel(ctx)
+	defer stopBackground()
+	var running sync.WaitGroup
+	running.Add(2)
+	safego.Go(w.logger, "agent updater", func() { defer running.Done(); w.updater.Run(background) })
+	safego.Go(w.logger, "agent supervisor", func() { defer running.Done(); w.supervise(background) })
 	defer w.writeHealth(false)
 
 	bo := backoff.New(time.Second, 5*time.Minute)
@@ -297,8 +310,14 @@ func (w *Watchdog) Run(ctx context.Context) error {
 		st := w.st.Load()
 		if st.Revoked {
 			w.logger.Error("the watchdog certificate was revoked; waiting for the agent to provision a new identity")
-			<-ctx.Done()
-			return nil
+			if !w.waitForNewIdentity(ctx) {
+				return nil
+			}
+			// The caller starts a watchdog with the new identity. The updater and the supervisor of this one end first, so the two never
+			// act on the agent together.
+			stopBackground()
+			running.Wait()
+			return errIdentityReplaced
 		}
 		started := w.opts.Now()
 		renewed, err := w.session(ctx)
@@ -617,6 +636,9 @@ func (w *Watchdog) storeRenewal(resp *agentv1.RenewCertificateResponse) bool {
 		return false
 	}
 	updated, err := w.store.Update(func(s *state.State) error {
+		if s.CertificatePEM != st.CertificatePEM {
+			return errIdentityReplaced
+		}
 		s.CertificatePEM = state.EncodeCertificatePEM(cert.Raw)
 		s.CertificateRenewedAt = w.opts.Now().UTC()
 		return nil
@@ -630,18 +652,48 @@ func (w *Watchdog) storeRenewal(resp *agentv1.RenewCertificateResponse) bool {
 	return true
 }
 
+// markRevoked records that the certificate of this watchdog was revoked. Issuing a new watchdog certificate revokes the one before, so
+// the agent may already have stored the new identity when the gateway says so: that one is never marked (0.9.0). This process stops
+// connecting in every case, because it still holds the revoked certificate.
 func (w *Watchdog) markRevoked(reason string) {
-	updated, err := w.store.Update(func(s *state.State) error {
-		s.Revoked = true
-		s.RevokedReason = reason
-		s.RevokedAt = w.opts.Now().UTC()
+	own := *w.st.Load()
+	own.Revoked, own.RevokedReason, own.RevokedAt = true, reason, w.opts.Now().UTC()
+	w.st.Store(&own)
+	_, err := w.store.Update(func(s *state.State) error {
+		if s.CertificatePEM != own.CertificatePEM {
+			return errIdentityReplaced
+		}
+		s.Revoked, s.RevokedReason, s.RevokedAt = own.Revoked, own.RevokedReason, own.RevokedAt
 		return nil
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, errIdentityReplaced):
+		w.logger.Info("the revoked watchdog certificate was already replaced by the agent")
+	case err != nil:
 		w.logger.Error("could not record the revocation", "error", err)
-		return
 	}
-	w.st.Store(updated)
+}
+
+// waitForNewIdentity waits until the stored identity is another one than this watchdog runs with, and reports false when ctx ends
+// first. The agent restarts the watchdog after it stored a new identity; this covers a restart that failed, so it has to see the new
+// identity twice.
+func (w *Watchdog) waitForNewIdentity(ctx context.Context) bool {
+	ticker := time.NewTicker(w.opts.IdentityCheckInterval)
+	defer ticker.Stop()
+	seen := false
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+		}
+		st, err := w.store.Load()
+		replaced := err == nil && !st.Revoked && st.CertificatePEM != w.st.Load().CertificatePEM
+		if replaced && seen {
+			return true
+		}
+		seen = replaced
+	}
 }
 
 func (w *Watchdog) releaseClient() (*http.Client, string, error) {

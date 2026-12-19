@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -186,5 +187,60 @@ func TestTheWatchdogReportsTheAgentAndStopsConnectingWhenRevoked(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the watchdog did not stop")
+	}
+}
+
+// Issuing a new watchdog certificate revokes the one before. A revocation that arrives after the agent stored the new identity is about
+// the previous certificate: the new identity stays untouched, and the watchdog ends so it starts with the new one.
+func TestARevocationOfThePreviousCertificateLeavesTheNewIdentityAlone(t *testing.T) {
+	ca, err := testpki.NewCA("Fleeto Instance CA test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	identity := func(file string) *state.State {
+		key, ref, err := keystore.Create(dir, state.KeyRef{Kind: keystore.KindFile, File: file}, platform.AccessCurrentUser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		csr, _ := keystore.CreateCSR(rand.Reader, key, "test-host")
+		_ = key.Close()
+		der, err := ca.IssueAgent(csr, testEndpoint, testInstance, time.Now().Add(-time.Minute), 90*24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &state.State{
+			Server: "127.0.0.1:1", EndpointID: testEndpoint, InstanceID: testInstance,
+			CACertificatePEM: state.EncodeCertificatePEM(ca.Cert.Raw), SigningPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+			CertificatePEM: state.EncodeCertificatePEM(der), Key: ref, EnrolledAt: time.Now(),
+		}
+	}
+	store := state.NewStore(dir, platform.AccessCurrentUser)
+	if err := store.Save(identity("first.key")); err != nil {
+		t.Fatal(err)
+	}
+	w, err := New(Options{Store: store, AgentStateDir: t.TempDir(), ProgramDir: t.TempDir(), Controller: &stoppedAgent{state: svcctl.StateRunning},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), UpdateMaxDelay: -1, IdentityCheckInterval: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	second := identity("second.key")
+	if err := store.Save(second); err != nil {
+		t.Fatal(err)
+	}
+	w.markRevoked("revoked in a test")
+
+	if !w.st.Load().Revoked {
+		t.Fatal("the watchdog would connect again with its revoked certificate")
+	}
+	if st, err := store.Load(); err != nil || st.Revoked || st.CertificatePEM != second.CertificatePEM {
+		t.Fatalf("the new identity was changed by the revocation of the previous one: %+v %v", st, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := w.Run(ctx); !errors.Is(err, errIdentityReplaced) {
+		t.Fatalf("the watchdog did not end for its new identity: %v", err)
 	}
 }

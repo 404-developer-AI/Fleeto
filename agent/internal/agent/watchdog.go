@@ -40,6 +40,8 @@ const (
 	watchdogCertificateWait = 2 * time.Minute
 	supervisionInterval     = 30 * time.Second
 	identityCheckInterval   = 10 * time.Minute
+	// identityReadAttempts is how many identity checks in a row must fail to read the identity before it is replaced.
+	identityReadAttempts = 3
 )
 
 // WatchdogOptions makes the agent install, supervise and update the watchdog. Only in service mode; nil in foreground development mode.
@@ -67,6 +69,8 @@ type watchdogManager struct {
 	supervisor   *update.Supervisor
 	updater      *update.Updater
 	certificates chan *agentv1.WatchdogCertificateResponse
+	// unreadable counts the identity checks in a row that could not read the identity; used by repairIdentity only.
+	unreadable int
 }
 
 func newWatchdogManager(a *Agent, opts WatchdogOptions) (*watchdogManager, error) {
@@ -181,12 +185,16 @@ func (m *watchdogManager) provision(ctx context.Context, staged string, manifest
 	if update.UninstallInProgress() {
 		return errors.New("the agent is being uninstalled")
 	}
-	if err := m.ensureIdentity(ctx, false); err != nil {
+	issued, err := m.ensureIdentity(ctx)
+	if err != nil {
 		return err
 	}
 	exe := filepath.Join(m.opts.ProgramDir, platform.WatchdogBinaryName)
 	if err := m.opts.Delete(ctx, WatchdogServiceName, time.Minute); err != nil {
 		return fmt.Errorf("remove the previous watchdog service: %w", err)
+	}
+	if err := m.confirmIdentity(issued); err != nil {
+		return err
 	}
 	if err := copyExecutable(staged, exe, binary); err != nil {
 		return err
@@ -206,7 +214,8 @@ func (m *watchdogManager) provision(ctx context.Context, staged string, manifest
 }
 
 // repairIdentity gives an installed watchdog a new certificate when its own is missing, revoked or about to expire unrenewed, then
-// restarts it so it connects with the new certificate.
+// restarts it so it connects with the new certificate. An identity that cannot be read is replaced only when that stays so: a new
+// certificate revokes the one the watchdog is connected with, and a file or key store that is busy for a moment is no reason for that.
 func (m *watchdogManager) repairIdentity(ctx context.Context) error {
 	if update.UninstallInProgress() || !m.a.connected.Load() {
 		return nil
@@ -214,54 +223,104 @@ func (m *watchdogManager) repairIdentity(ctx context.Context) error {
 	if serviceState, err := m.opts.Controller.Query(WatchdogServiceName); err != nil || serviceState == svcctl.StateNotInstalled {
 		return err
 	}
-	changed, err := m.ensureIdentityChanged(ctx)
-	if err != nil || !changed {
+	problem, unreadable := m.identityProblem()
+	if problem == nil {
+		m.unreadable = 0
+		return nil
+	}
+	if unreadable {
+		m.unreadable++
+		if m.unreadable < identityReadAttempts {
+			m.a.logger.Warn("the watchdog identity could not be read; checking it again later", "error", problem, "attempt", m.unreadable)
+			return nil
+		}
+	}
+	issued, err := m.issueIdentity(ctx, problem)
+	if err != nil {
 		return err
 	}
-	_ = m.opts.Controller.Stop(ctx, WatchdogServiceName, time.Minute)
+	m.unreadable = 0
+	if err := m.opts.Controller.Stop(ctx, WatchdogServiceName, time.Minute); err != nil {
+		m.a.logger.Warn("the watchdog did not stop for its new identity", "error", err)
+	}
+	if err := m.confirmIdentity(issued); err != nil {
+		return err
+	}
 	return m.opts.Controller.Start(WatchdogServiceName)
 }
 
-func (m *watchdogManager) ensureIdentityChanged(ctx context.Context) (bool, error) {
-	if m.identityUsable() {
-		return false, nil
-	}
-	return true, m.ensureIdentity(ctx, true)
-}
-
-// identityUsable: the watchdog state exists, is not revoked, its certificate is valid for more than a week and matches its key.
-func (m *watchdogManager) identityUsable() bool {
+// identityProblem says why the watchdog cannot use its identity, nil when it can: the state exists, is not revoked, and its certificate
+// is valid for more than a week and matches its key. unreadable means the state file or the key could not be read, which may pass.
+func (m *watchdogManager) identityProblem() (problem error, unreadable bool) {
 	st, err := state.NewStore(m.opts.StateDir, m.a.store.Access()).Load()
-	if err != nil || st.Revoked {
-		return false
+	if errors.Is(err, state.ErrNotEnrolled) {
+		return errors.New("the watchdog has no identity yet"), false
+	}
+	if err != nil {
+		return err, true
+	}
+	if st.Revoked {
+		return fmt.Errorf("the watchdog certificate was revoked at %s: %s", st.RevokedAt.UTC().Format(time.RFC3339), st.RevokedReason), false
 	}
 	agentState := m.a.State()
 	if st.EndpointID != agentState.EndpointID || st.InstanceID != agentState.InstanceID {
-		return false
+		return errors.New("the watchdog identity is of another endpoint or instance"), false
 	}
 	cert, err := st.Certificate()
-	if err != nil || m.a.opts.Now().Add(7*24*time.Hour).After(cert.NotAfter) {
-		return false
+	if err != nil {
+		return err, false
+	}
+	if m.a.opts.Now().Add(7 * 24 * time.Hour).After(cert.NotAfter) {
+		return fmt.Errorf("the watchdog certificate expires at %s and was not renewed", cert.NotAfter.UTC().Format(time.RFC3339)), false
 	}
 	key, err := keystore.Open(m.opts.StateDir, st.Key)
 	if err != nil {
-		return false
+		return fmt.Errorf("open the watchdog key: %w", err), true
 	}
 	defer key.Close()
-	return keystore.SamePublicKey(cert, key)
+	if !keystore.SamePublicKey(cert, key) {
+		return errors.New("the watchdog certificate does not match its key"), false
+	}
+	return nil, false
 }
 
-// ensureIdentity creates a new watchdog key and gets its certificate over the agent session, unless the current identity is usable.
-func (m *watchdogManager) ensureIdentity(ctx context.Context, force bool) error {
-	if !force && m.identityUsable() {
+// confirmIdentity stores a new identity again when the previous watchdog process changed the file after the agent wrote it: the gateway
+// tells that process that its certificate was revoked at the moment the agent stores the new one. Called once that process has ended.
+func (m *watchdogManager) confirmIdentity(issued *state.State) error {
+	if issued == nil {
 		return nil
 	}
-	if !m.a.connected.Load() {
-		return update.Transient(errors.New("the agent is not connected, so the watchdog cannot get a certificate now"))
+	store := state.NewStore(m.opts.StateDir, m.a.store.Access())
+	if st, err := store.Load(); err == nil && !st.Revoked && st.CertificatePEM == issued.CertificatePEM {
+		return nil
 	}
+	m.a.logger.Info("the previous watchdog changed the new identity; storing it again")
+	if err := store.Save(issued); err != nil {
+		return fmt.Errorf("save the watchdog state: %w", err)
+	}
+	return nil
+}
+
+// ensureIdentity gives a watchdog that is about to be installed an identity, unless it has a usable one. It returns the identity it
+// issued, nil when the current one stays.
+func (m *watchdogManager) ensureIdentity(ctx context.Context) (*state.State, error) {
+	problem, _ := m.identityProblem()
+	if problem == nil {
+		return nil, nil
+	}
+	return m.issueIdentity(ctx, problem)
+}
+
+// issueIdentity creates a new watchdog key, gets its certificate over the agent session and stores both. The signer revokes the
+// certificate before it.
+func (m *watchdogManager) issueIdentity(ctx context.Context, problem error) (*state.State, error) {
+	if !m.a.connected.Load() {
+		return nil, update.Transient(errors.New("the agent is not connected, so the watchdog cannot get a certificate now"))
+	}
+	m.a.logger.Warn("the watchdog needs a new certificate", "reason", problem)
 	access := m.a.store.Access()
 	if err := platform.EnsureProtectedDir(m.opts.StateDir, access); err != nil {
-		return err
+		return nil, err
 	}
 	agentState := m.a.State()
 	ref := state.KeyRef{Kind: agentState.Key.Kind, Machine: agentState.Key.Machine}
@@ -274,16 +333,16 @@ func (m *watchdogManager) ensureIdentity(ctx context.Context, force bool) error 
 		ref.File = "watchdog-identity.tpmkey"
 	}
 	if err := keystore.Delete(m.opts.StateDir, ref); err != nil {
-		return fmt.Errorf("remove the previous watchdog key: %w", err)
+		return nil, fmt.Errorf("remove the previous watchdog key: %w", err)
 	}
 	key, ref, err := keystore.Create(m.opts.StateDir, ref, access)
 	if err != nil {
-		return fmt.Errorf("create the watchdog key: %w", err)
+		return nil, fmt.Errorf("create the watchdog key: %w", err)
 	}
 	defer key.Close()
 	csr, err := keystore.CreateCSR(rand.Reader, key, inventory.Hostname())
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// Drop an answer to an earlier request that is no longer awaited.
@@ -295,34 +354,34 @@ func (m *watchdogManager) ensureIdentity(ctx context.Context, force bool) error 
 	// certificate only with this signature, so a compromised gateway cannot get one for a key of its own.
 	vouch, err := vouchForWatchdog(m.a.key, csr)
 	if err != nil {
-		return fmt.Errorf("sign the watchdog certificate request: %w", err)
+		return nil, fmt.Errorf("sign the watchdog certificate request: %w", err)
 	}
 	if !m.a.enqueue(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_WatchdogCertificate{
 		WatchdogCertificate: &agentv1.WatchdogCertificateRequest{CsrDer: csr, AgentSignature: vouch},
 	}}) {
-		return update.Transient(errors.New("the request for a watchdog certificate could not be queued"))
+		return nil, update.Transient(errors.New("the request for a watchdog certificate could not be queued"))
 	}
 	var response *agentv1.WatchdogCertificateResponse
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return nil, ctx.Err()
 	case response = <-m.certificates:
 	case <-time.After(watchdogCertificateWait):
-		return update.Transient(errors.New("no answer to the watchdog certificate request"))
+		return nil, update.Transient(errors.New("no answer to the watchdog certificate request"))
 	}
 	if response.GetError() != "" && response.GetTemporary() {
-		return update.Transient(fmt.Errorf("the watchdog certificate could not be issued right now: %s", response.GetError()))
+		return nil, update.Transient(fmt.Errorf("the watchdog certificate could not be issued right now: %s", response.GetError()))
 	}
 	if response.GetError() != "" {
-		return fmt.Errorf("the gateway refused the watchdog certificate: %s", response.GetError())
+		return nil, fmt.Errorf("the gateway refused the watchdog certificate: %s", response.GetError())
 	}
 	ca, err := agentState.CACertificate()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cert, err := enroll.ValidateAgentCertificate(response.GetCertificateDer(), ca, key, agentState.EndpointID, m.a.opts.Now())
 	if err != nil {
-		return fmt.Errorf("the watchdog certificate is invalid: %w", err)
+		return nil, fmt.Errorf("the watchdog certificate is invalid: %w", err)
 	}
 	watchdogState := &state.State{
 		Server: agentState.Server, EndpointID: agentState.EndpointID, InstanceID: agentState.InstanceID,
@@ -330,10 +389,10 @@ func (m *watchdogManager) ensureIdentity(ctx context.Context, force bool) error 
 		CertificatePEM: state.EncodeCertificatePEM(cert.Raw), Key: ref, EnrolledAt: m.a.opts.Now().UTC(),
 	}
 	if err := state.NewStore(m.opts.StateDir, access).Save(watchdogState); err != nil {
-		return fmt.Errorf("save the watchdog state: %w", err)
+		return nil, fmt.Errorf("save the watchdog state: %w", err)
 	}
 	m.a.logger.Info("the watchdog has a new certificate", "expires", cert.NotAfter.UTC().Format(time.RFC3339), "keyStore", key.Description())
-	return nil
+	return watchdogState, nil
 }
 
 // offer hands a release offer to the watchdog updater.

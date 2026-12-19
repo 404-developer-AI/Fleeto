@@ -1865,7 +1865,10 @@ each is now closed:
   the connection authenticated with, and the signer issues only when that key belongs to a current agent certificate of the endpoint and
   the signature verifies. Without it the gateway could have obtained a watchdog identity of its own and, with it, played the endpoint in a
   remote session (the browser trusts the fingerprints the instance knows). Agents older than 0.3.0-alpha.17 get no new watchdog
-  certificate; their existing one keeps working and renews.
+  certificate; their existing one keeps working and renews. The agent checks the watchdog identity every 10 minutes and replaces one that
+  is missing, revoked, within a week of its end or does not match its key; one that cannot be read only after three checks in a row
+  (0.9.0). Issuing revokes the certificate before it while the watchdog may still be connected with that one, so the watchdog marks a
+  revocation only on its own certificate, and the agent checks the stored identity again once the previous process has ended.
 - **The gateway cannot change what an endpoint is.** A trigger refuses a change of tier, client, site or class by the gateway role, so the
   tier the signer and web check cannot be raised from the connection side. Since 0.9.0 (security review, migration `EndpointColumnsPerRole`)
   the trigger is an allow list: the gateway may change only the online state and what the agent reports (`IsOnline`, `LastSeenAt`, the

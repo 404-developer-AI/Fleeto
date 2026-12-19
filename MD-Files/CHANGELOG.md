@@ -271,6 +271,11 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Fixed
 
+- The watchdog of an endpoint was sometimes away for about 10 minutes without a cause on the endpoint, and opened an alert. The agent gave
+  it a new certificate, which revokes the one before, and the watchdog could take that revocation for one of the new certificate and wait
+  for yet another. A revocation now counts only for the certificate it is about. The agent also replaced the certificate when it could not
+  read the identity of the watchdog for a moment; it now does so only after three checks in a row, 10 minutes apart, and writes the reason
+  into its log. Needs agent 0.9.0-alpha.31.
 - A Windows endpoint keeps the result of an installation of updates when the agent used to end right after it ("The agent stopped while it
   installed", result unknown). The Windows Update Agent now installs in a process of its own: when that process ends unexpectedly the agent
   keeps running, and writes what the process said last into its log. Needs agent 0.9.0-alpha.29.
