@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     Agent simulator for load-testing fleeto-gateway (CLAUDE.md, Performance requirements). Not run in CI.
-    References only the protocol, like a real agent.
+    References only the protocol, like a real agent, and the format of the status pages for the status host scenario.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -13,5 +13,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Fleeto.Protocol\Fleeto.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\Fleeto.StatusPages\Fleeto.StatusPages.csproj" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,83 @@
+@* Write an incident or plan maintenance on a status page (0.9.0). Everything typed here is public. *@
+@inject TimeDisplay Time
+@inject TimeProvider Clock
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(Maintenance ? "Plan maintenance" : "Write incident")</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-4">
+            @(Maintenance
+                ? "Visitors see this at once. While it lasts, the component shows maintenance and its time counts neither as up nor as down. Alerts in Fleeto stay as they are."
+                : "Visitors see this at once. It explains, and never changes the status of a component: that follows the measurements. Do not write names of people or endpoints.")
+        </MudText>
+        <MudTextField @bind-Value="_title" Label="Public title" Variant="Variant.Outlined" MaxLength="StatusEvent.MaxTitleLength" Immediate="true" AutoFocus="true" Class="mb-4" />
+        <MudSelect T="Guid?" @bind-Value="_component" Label="Component" Variant="Variant.Outlined" Class="mb-4">
+            <MudSelectItem T="Guid?" Value="@((Guid?)null)">The whole page</MudSelectItem>
+            @foreach (var component in Components)
+            {
+                <MudSelectItem T="Guid?" Value="@((Guid?)component.Id)">@component.Name</MudSelectItem>
+            }
+        </MudSelect>
+        @if (Maintenance)
+        {
+            <div class="d-flex gap-3 flex-wrap">
+                <DateTimeField @bind-Value="_from" Label="From" Min="@LocalNow" />
+                <DateTimeField @bind-Value="_to" Label="Until" Min="@(_from ?? LocalNow)" />
+            </div>
+            <MudText Typo="Typo.caption" Class="muted d-block mt-1 mb-3">In your time zone. The page shows it in its own.</MudText>
+        }
+        <MudTextField @bind-Value="_text" Label="@(Maintenance ? "Public text (optional)" : "Public text")" Variant="Variant.Outlined" Lines="4" Immediate="true"
+                      MaxLength="StatusEventText.MaxTextLength" Counter="StatusEventText.MaxTextLength" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync" Disabled="@(_busy || !Complete)">@(Maintenance ? "Plan" : "Publish")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public bool Maintenance { get; set; }
+    [Parameter] public IReadOnlyList<StatusComponentView> Components { get; set; } = [];
+
+    /// <summary>The start and end are in UTC, and mean nothing for an incident.</summary>
+    [Parameter] public Func<StatusMaintenanceInput, Task<bool>> OnSubmit { get; set; } = _ => Task.FromResult(true);
+
+    private string _title = string.Empty;
+    private string _text = string.Empty;
+    private Guid? _component;
+    private DateTime? _from;
+    private DateTime? _to;
+    private bool _busy;
+
+    private DateTime LocalNow => TimeZoneInfo.ConvertTimeFromUtc(Clock.GetUtcNow().UtcDateTime, Time.Zone);
+
+    private bool Complete => !string.IsNullOrWhiteSpace(_title) && (Maintenance ? _from is not null && _to is not null : !string.IsNullOrWhiteSpace(_text));
+
+    protected override void OnInitialized()
+    {
+        var next = LocalNow.AddHours(1);
+        _from = next.Date.AddHours(next.Hour);
+        _to = _from.Value.AddHours(1);
+    }
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(new StatusMaintenanceInput(_title, _text, _component, StatusTexts.ToUtc(_from!.Value, Time.Zone), StatusTexts.ToUtc(_to!.Value, Time.Zone))))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

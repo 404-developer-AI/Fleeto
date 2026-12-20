@@ -129,6 +129,19 @@ public static class DatabaseGrants
             // A restart planned by a user (0.9.0): web plans and cancels, the workers start it at its time, the signer checks the user.
             // Who may change what is also enforced by TR_EndpointRestarts_Origin.
             ["EndpointRestarts"] = Grants(web: "SELECT, INSERT, UPDATE", signer: Read, workers: "SELECT, UPDATE, DELETE"),
+            // Public status pages (0.9.0): web manages pages, components and texts and never deletes a page or component, whose history
+            // stays; the workers measure, keep the history, open and close incidents and send the pages to the status host.
+            ["StatusPages"] = Grants(web: "SELECT, INSERT, UPDATE", workers: Read),
+            ["StatusComponents"] = Grants(web: "SELECT, INSERT, UPDATE", workers: Read),
+            ["StatusComponentEndpoints"] = Grants(web: ReadWrite, workers: "SELECT, DELETE"),
+            ["StatusTargets"] = Grants(web: ReadWrite, workers: Read),
+            ["StatusTargetPeriods"] = Grants(web: Read, workers: ReadWrite),
+            ["StatusPeriods"] = Grants(web: Read, workers: ReadWrite),
+            ["StatusComponentDays"] = Grants(web: Read, workers: ReadWrite),
+            ["StatusEvents"] = Grants(web: ReadWrite, workers: ReadWrite),
+            ["StatusEventTexts"] = Grants(web: ReadWrite, workers: Read),
+            // The private key is for the workers only; web holds the root key too, so it must not be able to read the encrypted one.
+            ["StatusSigningKeys"] = Grants(workers: "SELECT, INSERT, UPDATE"),
             ["JobOutputChunks"] = Grants(web: Read, gateway: "SELECT, INSERT", workers: "SELECT, DELETE"),
             // Tasks (0.6.0): web writes them and their links; the workers only read them to start runs, and the signer reads them
             // again before it signs a job of a run Fleeto started. Runs are written by the workers, and by web for Run now.
@@ -303,6 +316,7 @@ public static class DatabaseGrants
         ("InstanceSigningKeys", DatabaseRoles.Web, PublicSigningKeyColumns),
         ("InstanceSigningKeys", DatabaseRoles.Gateway, PublicSigningKeyColumns),
         ("InstanceSigningKeys", DatabaseRoles.Workers, PublicSigningKeyColumns),
+        ("StatusSigningKeys", DatabaseRoles.Web, PublicSigningKeyColumns),
         ("CertificateAuthorities", DatabaseRoles.Web, PublicCaColumns),
         ("CertificateAuthorities", DatabaseRoles.Gateway, PublicCaColumns),
         ("CertificateAuthorities", DatabaseRoles.Workers, PublicCaColumns),

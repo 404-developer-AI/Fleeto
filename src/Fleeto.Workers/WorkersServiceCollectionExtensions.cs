@@ -78,6 +78,14 @@ public static class WorkersServiceCollectionExtensions
         services.AddHostedService<Dashboards.DashboardCountService>();
         services.AddHostedService<EndpointHealthService>();
         services.AddHostedService<EndpointEventService>();
+        // The status of the components of the public status pages (0.9.0), from the alerts and the offline state.
+        services.AddHostedService<StatusPages.StatusPageService>();
+        // Measuring web sites and lines from the instance, and sending the pages to the status host.
+        services.AddHostedService(sp => ActivatorUtilities.CreateInstance<StatusPages.StatusTargetService>(sp));
+        services.AddSingleton<StatusPages.StatusKeyStore>();
+        services.AddSingleton(_ => new StatusPages.StatusHostClient());
+        services.AddHostedService<StatusPages.StatusPublishService>();
+        services.AddSingleton<StatusPages.UpdateAnnouncer>();
         services.AddHostedService<MaintenanceExpiryService>();
         services.AddHostedService<EndpointMoveService>();
         // Endpoints that wait for approval (0.9.0): rejected after 14 days, announced to the channels that chose it.

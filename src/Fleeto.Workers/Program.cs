@@ -1,6 +1,7 @@
 using Fleeto.Infrastructure;
 using Fleeto.Infrastructure.Hosting;
 using Fleeto.Workers;
+using Fleeto.Workers.StatusPages;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -32,5 +33,23 @@ builder.Services.AddFleetoInfrastructure(builder.Configuration, FleetoComponent.
 builder.Services.AddFleetoWorkers(builder.Configuration);
 
 using var host = builder.Build();
+
+// install.sh announces an update on the status pages with this; the host never starts, so no loop runs twice.
+if (args is ["announce-update", var step])
+{
+    try
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var (exitCode, text) = await host.Services.GetRequiredService<UpdateAnnouncer>().RunAsync(step, limit.Token);
+        Console.WriteLine(text);
+        return exitCode;
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"The update could not be announced: {ex.Message}");
+        return UpdateAnnouncer.Failed;
+    }
+}
+
 await host.RunAsync();
 return Environment.ExitCode;

@@ -180,6 +180,9 @@ instance database only when the restore is complete. If a restore still fails, t
 `rollback-failed` (`--list`), the dump moves to `backups/kept/`, and running the same install.sh command again, after
 solving the cause, updates from the previous configuration.
 
+When the instance has published status pages, the update asks whether to announce it on them (0.9.0); `--announce` and `--no-announce`
+answer that for an update without a terminal. The end is announced by itself, also after a rollback.
+
 ### Moving from the Fleetify layout (0.2.1)
 
 A VPS installed before 0.2.1 uses the old internal name: `/opt/fleetify`, projects `fleetify-*`, database `fleetify`. The
@@ -211,6 +214,20 @@ audit log. A blocklist (Spamhaus DROP, FireHOL and the others) is not a block an
 in the last 30 days is never refused by a blocklist, so a blocklist only locks out an address nobody signed in from
 recently; then add `--allow <address>`: it also adds that one address to the allowed addresses, which no block and no
 blocklist overrides, with an audit entry. Remove it in Settings, Security once it is no longer needed.
+
+## Status host (0.9.0)
+
+The public status pages are on a small VPS of their own, at another provider (`MD-Files/STATUS-PAGES.md` §5): Ubuntu 22.04 or 24.04,
+amd64, ports 80 and 443 open, and a DNS record for its name and for the domain of every instance. Install it with the line in Fleeto,
+Settings, Status host, then run the link line shown there. Afterwards:
+
+```
+sudo status-host update     # to the latest release; the linked instances stay
+sudo status-host check      # installed versus latest, no changes
+sudo status-host list       # linked instances and their domains
+```
+
+It needs no backup: the instances send everything again.
 
 ## Backups
 
@@ -253,7 +270,7 @@ backup destination.
 ## Development and CI
 
 - Validate locally without Docker: `bash deploy/ci/test-deploy.sh`, `bash deploy/ci/branding-check.sh`,
-  `shellcheck deploy/install.sh deploy/ci/*.sh` and `shellcheck --shell=sh deploy/postgres/*.sh deploy/postgres/init/*.sh`.
+  `shellcheck deploy/install.sh deploy/status-host/status-host.sh deploy/ci/*.sh`, `bash deploy/ci/test-status-host.sh` and `shellcheck --shell=sh deploy/postgres/*.sh deploy/postgres/init/*.sh`.
 - `deploy/install.sh` in a checkout contains a placeholder instead of the release public keys and refuses to install
   anything. Test on a scratch VPS with a pre-release built and signed with test keys (`RELEASING.md`);
   `FLEETO_RELEASE_REPOSITORY=<owner>/<repo>` points install.sh at the releases of another repository, such as a fork.

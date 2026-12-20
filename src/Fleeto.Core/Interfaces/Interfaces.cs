@@ -257,6 +257,32 @@ public static class AuditActions
     public const string RoleUpdated = "role.updated";
     public const string RoleDeleted = "role.deleted";
 
+    /// <summary>The key that signs the messages to the status host was created (0.9.0).</summary>
+    public const string StatusKeyCreated = "status_key.created";
+    public const string StatusKeyRenewalAsked = "status_key.renewal_asked";
+    public const string StatusKeyRetired = "status_key.retired";
+
+    // Public status pages (0.9.0). An address renewal never says the address: it is the only secret of the page of a client.
+    public const string StatusPageCreated = "status_page.created";
+    public const string StatusPageUpdated = "status_page.updated";
+    public const string StatusPagePublished = "status_page.published";
+    public const string StatusPageUnpublished = "status_page.unpublished";
+    public const string StatusPageAddressRenewed = "status_page.address_renewed";
+    public const string StatusPageDeleted = "status_page.deleted";
+    public const string StatusComponentAdded = "status_component.added";
+    public const string StatusComponentUpdated = "status_component.updated";
+    public const string StatusComponentRemoved = "status_component.removed";
+    public const string StatusMaintenancePlanned = "status_maintenance.planned";
+    public const string StatusMaintenanceChanged = "status_maintenance.changed";
+    public const string StatusMaintenanceCancelled = "status_maintenance.cancelled";
+    public const string StatusIncidentWritten = "status_incident.written";
+    public const string StatusIncidentEnded = "status_incident.ended";
+    public const string StatusTextAdded = "status_incident.text_added";
+    public const string StatusIncidentCorrected = "status_incident.corrected";
+    public const string StatusCorrectionUndone = "status_incident.correction_undone";
+    public const string StatusHostChanged = "status_host.changed";
+    public const string StatusLookChanged = "status_pages.look_changed";
+
     /// <summary>The groups of one user were set from Settings, Users (0.6.0).</summary>
     public const string UserGroupsChanged = "user.groups_changed";
 

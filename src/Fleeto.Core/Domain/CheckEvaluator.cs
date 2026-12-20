@@ -137,6 +137,9 @@ public static class CheckEvaluator
             CheckType.DiskHealth => value >= 2
                 ? $"Disk {target} on {hostname} is failing according to SMART. Back up its data and replace the disk."
                 : $"Disk {target} on {hostname} shows signs of wear in SMART. Plan to replace it; see the detail on the endpoint page.",
+            CheckType.VirtualMachine => value >= 2
+                ? $"Virtual machine {target} on {hostname} is not running. Start it, or find out on the host why it stopped."
+                : $"Virtual machine {target} on {hostname} is paused. Resume it on the host.",
             CheckType.DiskTemperature => $"Disk {target} on {hostname} is {v} °C, above the {t} °C threshold. Check the fans and the airflow.",
             CheckType.EndOfLife => value <= 0
                 ? $"The operating system of {hostname} no longer gets security updates. Upgrade it to a supported version."

@@ -18,7 +18,10 @@ public static class SecretPurposes
     /// <summary>The data protection key ring of web (0.6.0): the keys behind authentication cookies and antiforgery tokens.</summary>
     public const string KeyRing = "keyring";
 
-    public static readonly IReadOnlyList<string> All = [Settings, License, Identity, KeyRing];
+    /// <summary>The private key that signs the messages to the status host (0.9.0), used by the workers only.</summary>
+    public const string StatusKey = "status-key";
+
+    public static readonly IReadOnlyList<string> All = [Settings, License, Identity, KeyRing, StatusKey];
 }
 
 /// <summary>The root key (KEK) of the instance, loaded from its secret file.</summary>

@@ -1,0 +1,60 @@
+@* One text on a status page (0.9.0): an update on an incident, or the new end of maintenance. *@
+@inject TimeDisplay Time
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@Title</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (EndsAt is null)
+        {
+            <MudText Typo="Typo.body2" Class="mb-3">Visitors see this at once, below what was written before. Do not write names of people or endpoints.</MudText>
+            <MudTextField @bind-Value="_text" Label="Public text" Variant="Variant.Outlined" Lines="4" Immediate="true" AutoFocus="true"
+                          MaxLength="StatusEventText.MaxTextLength" Counter="StatusEventText.MaxTextLength" />
+        }
+        else
+        {
+            <DateTimeField @bind-Value="_end" Label="Until" Class="mt-2" />
+            <MudText Typo="Typo.caption" Class="muted d-block mt-1">In your time zone.</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync"
+                   Disabled="@(_busy || (EndsAt is null ? string.IsNullOrWhiteSpace(_text) : _end is null))">@(EndsAt is null ? "Publish" : "Save")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public string Title { get; set; } = string.Empty;
+
+    /// <summary>Set to ask for another end, in UTC, instead of a text.</summary>
+    [Parameter] public DateTime? EndsAt { get; set; }
+
+    [Parameter] public Func<string, DateTime, Task<bool>> OnSubmit { get; set; } = (_, _) => Task.FromResult(true);
+
+    private string _text = string.Empty;
+    private DateTime? _end;
+    private bool _busy;
+
+    protected override void OnInitialized() => _end = EndsAt is { } end ? TimeZoneInfo.ConvertTimeFromUtc(end, Time.Zone) : null;
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(_text, _end is { } end ? StatusTexts.ToUtc(end, Time.Zone) : default))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

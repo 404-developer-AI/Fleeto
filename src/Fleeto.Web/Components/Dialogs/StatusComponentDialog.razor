@@ -1,0 +1,157 @@
+@* A component of a status page (0.9.0): its public name and what it rests on. Nothing but the name is public. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(Initial is null ? "Add component" : $"Edit {Initial.Name}")</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="_name" Label="Public name" Variant="Variant.Outlined" MaxLength="StatusComponent.MaxNameLength" Immediate="true" AutoFocus="true"
+                      Class="mb-4" HelperText="The only thing visitors see of this component, for example Email or Web shop." />
+
+        <MudText Typo="Typo.subtitle2">Endpoints</MudText>
+        <MudText Typo="Typo.caption" Class="muted d-block mb-2">Managed endpoints: the whole endpoint, or one check of it. Their names are never public.</MudText>
+        @foreach (var source in _sources)
+        {
+            <div class="d-flex align-center gap-2 mb-1">
+                <MudText Typo="Typo.body2" Class="flex-grow-1">@source.Hostname · @(source.CheckName ?? (source.CheckDefinitionId is null ? "the whole endpoint" : "a check"))</MudText>
+                <MudIconButton Icon="@Icons.Material.Outlined.Close" Size="Size.Small" aria-label="@($"Remove {source.Hostname}")" OnClick="@(() => _sources.Remove(source))" />
+            </div>
+        }
+        <div class="d-flex gap-2 align-center mb-4 flex-wrap">
+            <MudAutocomplete T="StatusSourceOption" Value="_option" ValueChanged="@(value => { _option = value; _check = null; })" SearchFunc="SearchAsync"
+                             ToStringFunc="@(o => o is null ? string.Empty : o.ClientCode is null ? $"{o.Hostname} · {o.SiteName}" : $"{o.Hostname} · {o.ClientCode} · {o.SiteName}")"
+                             Label="Endpoint" Variant="Variant.Outlined" Margin="Margin.Dense" MaxItems="50" Strict="true" ResetValueOnEmptyText="true" Style="min-width:260px" />
+            <MudSelect T="Guid?" @bind-Value="_check" Label="Measure" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(_option is null)" Style="min-width:200px">
+                <MudSelectItem T="Guid?" Value="@((Guid?)null)">The whole endpoint</MudSelectItem>
+                @foreach (var check in _option?.Checks ?? [])
+                {
+                    <MudSelectItem T="Guid?" Value="@((Guid?)check.CheckDefinitionId)">@check.Name</MudSelectItem>
+                }
+            </MudSelect>
+            <MudButton Variant="Variant.Outlined" Disabled="@(_option is null)" OnClick="AddSource">Add</MudButton>
+        </div>
+
+        <MudText Typo="Typo.subtitle2">Addresses</MudText>
+        <MudText Typo="Typo.caption" Class="muted d-block mb-2">
+            Measured every minute by this instance and by the status host, so only addresses reachable from the internet. Down when both see it down.
+        </MudText>
+        @foreach (var target in _targets)
+        {
+            <div class="d-flex align-center gap-2 mb-1">
+                <MudText Typo="Typo.body2" Class="flex-grow-1" Style="overflow-wrap:anywhere">@StatusTexts.Target(target)</MudText>
+                <MudIconButton Icon="@Icons.Material.Outlined.Close" Size="Size.Small" aria-label="@($"Remove {target.Address}")" OnClick="@(() => _targets.Remove(target))" />
+            </div>
+        }
+        <div class="d-flex gap-2 align-center mb-4 flex-wrap">
+            <div style="flex:0 0 170px">
+                <MudSelect T="StatusTargetKind" @bind-Value="_kind" Label="Measure" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem T="StatusTargetKind" Value="StatusTargetKind.Http">Web site</MudSelectItem>
+                    <MudSelectItem T="StatusTargetKind" Value="StatusTargetKind.Tcp">TCP port</MudSelectItem>
+                    <MudSelectItem T="StatusTargetKind" Value="StatusTargetKind.Ping">Ping</MudSelectItem>
+                </MudSelect>
+            </div>
+            <MudTextField @bind-Value="_address" Label="@(_kind == StatusTargetKind.Http ? "Full address" : "Host name or address")" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          MaxLength="StatusTarget.MaxAddressLength" Immediate="true" Style="min-width:220px" />
+            @if (_kind == StatusTargetKind.Tcp)
+            {
+                <MudNumericField @bind-Value="_port" Label="Port" Min="1" Max="65535" Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width:110px" HideSpinButtons="true" />
+            }
+            <MudButton Variant="Variant.Outlined" Disabled="@(string.IsNullOrWhiteSpace(_address))" OnClick="AddTarget">Add</MudButton>
+        </div>
+
+        @if (_sources.Count + _targets.Count > 1)
+        {
+            <MudText Typo="Typo.subtitle2" Class="mb-1">When one of them is down</MudText>
+            <MudRadioGroup T="ComponentDownRule" @bind-Value="_rule">
+                <MudRadio T="ComponentDownRule" Value="ComponentDownRule.AnySource" Color="Color.Primary" Dense="true">The component is down: it needs all of them</MudRadio>
+                <MudRadio T="ComponentDownRule" Value="ComponentDownRule.AllSources" Color="Color.Primary" Dense="true">The component is degraded: they stand in for each other</MudRadio>
+            </MudRadioGroup>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync"
+                   Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || _sources.Count + _targets.Count == 0)">@(Initial is null ? "Add" : "Save")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public StatusComponentView? Initial { get; set; }
+    [Parameter, EditorRequired] public Func<string?, CancellationToken, Task<IReadOnlyList<StatusSourceOption>>> Search { get; set; } = default!;
+    [Parameter] public Func<StatusComponentInput, Task<bool>> OnSubmit { get; set; } = _ => Task.FromResult(true);
+
+    private readonly List<StatusSourceView> _sources = [];
+    private readonly List<StatusTargetView> _targets = [];
+    private string _name = string.Empty;
+    private ComponentDownRule _rule = ComponentDownRule.AnySource;
+    private StatusSourceOption? _option;
+    private Guid? _check;
+    private StatusTargetKind _kind = StatusTargetKind.Http;
+    private string _address = string.Empty;
+    private int _port = 443;
+    private bool _busy;
+
+    protected override void OnInitialized()
+    {
+        if (Initial is { } initial)
+        {
+            (_name, _rule) = (initial.Name, initial.DownRule);
+            _sources.AddRange(initial.Endpoints);
+            _targets.AddRange(initial.Targets);
+        }
+    }
+
+    private async Task<IEnumerable<StatusSourceOption>> SearchAsync(string? text, CancellationToken cancellationToken) =>
+        // The text of a choice that was made finds nothing as a host name: show the whole list again.
+        await Search(_option is not null && text?.StartsWith(_option.Hostname, StringComparison.Ordinal) == true ? null : text, cancellationToken);
+
+    private void AddSource()
+    {
+        if (_option is { } option && !_sources.Any(s => s.EndpointId == option.EndpointId && s.CheckDefinitionId == _check))
+        {
+            _sources.Add(new StatusSourceView(option.EndpointId, option.Hostname, _check, option.Checks.FirstOrDefault(c => c.CheckDefinitionId == _check)?.Name));
+        }
+
+        (_option, _check) = (null, null);
+    }
+
+    private void AddTarget()
+    {
+        var target = new StatusTargetView(_kind, _address.Trim(), _kind == StatusTargetKind.Tcp ? _port : null);
+        if (!_targets.Contains(target))
+        {
+            _targets.Add(target);
+        }
+
+        _address = string.Empty;
+    }
+
+    private async Task SubmitAsync()
+    {
+        // An address that was typed but not added counts too: leaving it out without a word would be a surprise.
+        if (!string.IsNullOrWhiteSpace(_address))
+        {
+            AddTarget();
+        }
+
+        if (_option is not null)
+        {
+            AddSource();
+        }
+
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(new StatusComponentInput(_name, _rule, [.. _sources.Select(s => new StatusSourceInput(s.EndpointId, s.CheckDefinitionId))], [.. _targets])))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

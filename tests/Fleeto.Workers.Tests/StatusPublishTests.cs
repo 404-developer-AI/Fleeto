@@ -1,0 +1,437 @@
+using System.Net;
+using Fleeto.Core.Domain;
+using Fleeto.Core.Entities;
+using Fleeto.Infrastructure.Settings;
+using Fleeto.StatusPages;
+using Fleeto.Workers.StatusPages;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Fleeto.Workers.Tests;
+
+/// <summary>
+/// Sending the pages to the status host and measuring targets (0.9.0): only published pages leave the instance, without anything internal, the
+/// answer is untrusted, and a target is down only when both places agree.
+/// </summary>
+[Collection(WorkersCollection.Name)]
+public sealed class StatusPublishTests : IAsyncLifetime
+{
+    private const string Domain = "uptime.example.be";
+    private readonly WorkersFixture _fixture;
+    private readonly FakeStatusHost _host = new();
+    private readonly StatusPublishService _service;
+
+    public StatusPublishTests(WorkersFixture fixture)
+    {
+        _fixture = fixture;
+        _service = _fixture.StatusPublish(_host);
+    }
+
+    public async Task InitializeAsync()
+    {
+        await ClearAsync();
+        await _fixture.Db.LoadTestLicenseAsync(1000);
+        await _fixture.Settings().SetAsync(SettingKeys.StatusHost, new StatusHostSettings { Fqdn = "status.example.net", Domain = Domain }, false, null);
+        await _fixture.Settings().SetAsync(SettingKeys.StatusPageLook, new StatusPageLook { Name = "Example" }, false, null);
+    }
+
+    public Task DisposeAsync() => ClearAsync();
+
+    private async Task ClearAsync()
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        await db.StatusPages.ExecuteDeleteAsync();
+        await db.StatusSigningKeys.ExecuteDeleteAsync();
+        await db.Settings.Where(s => s.Key.StartsWith("status-pages.")).ExecuteDeleteAsync();
+        await db.WorkerWatermarks.Where(w => w.Name == StatusPageService.WatermarkName).ExecuteDeleteAsync();
+    }
+
+    /// <summary>Plays the status host with the rules of the real one, and answers what the test wants.</summary>
+    private sealed class FakeStatusHost : HttpMessageHandler
+    {
+        public List<StatusMessage> Messages { get; } = [];
+        public List<byte[]> Signatures { get; } = [];
+        public List<byte[]> Bodies { get; } = [];
+        public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
+
+        /// <summary>The key it knows; a message signed with another one is refused, as the real one does.</summary>
+        public byte[]? Key { get; set; }
+        public string Name { get; set; } = "status.example.net";
+        public List<Guid> Missing { get; set; } = [];
+        public List<Measurement> Measurements { get; set; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal($"https://{Name}/v1/messages", request.RequestUri!.ToString());
+            var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            if (Key is not null && !StatusProtocol.Verify(Key, body, Convert.FromBase64String(request.Headers.GetValues(StatusProtocol.SignatureHeader).Single())))
+            {
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            }
+
+            var message = StatusProtocol.Deserialize<StatusMessage>(body)!;
+            Assert.Null(StatusMessageRules.Refuse(message, message.InstanceId, new HashSet<string> { Domain }, Messages.LastOrDefault()?.SentAt, message.SentAt));
+            Messages.Add(message);
+            Bodies.Add(body);
+            Signatures.Add(Convert.FromBase64String(request.Headers.GetValues(StatusProtocol.SignatureHeader).Single()));
+            return new HttpResponseMessage(Status)
+            {
+                Content = new ByteArrayContent(StatusProtocol.Serialize(new StatusAnswer
+                {
+                    Version = "0.1.0<script>", Formats = [1], MissingPages = Missing, Measurements = Measurements
+                }))
+            };
+        }
+    }
+
+    private sealed record Setup(Endpoint Endpoint, StatusPage Page, StatusComponent Component, StatusTarget Target);
+
+    private async Task<Setup> PageAsync(bool published = true, bool withEndpoint = false)
+    {
+        var (_, site) = await _fixture.CreateClientAndSiteAsync();
+        var endpoint = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "SRV-INTERNAL-NAME", EndpointClass.Server);
+        var page = new StatusPage
+        {
+            Id = Guid.NewGuid(), ClientId = site.ClientId, Title = "Services", Path = StatusPageRules.NewPath("test"), CreatedAt = _fixture.Now,
+            PublishedAt = published ? _fixture.Now : null
+        };
+        var component = new StatusComponent
+        {
+            Id = Guid.NewGuid(), StatusPageId = page.Id, ClientId = site.ClientId, Name = "Web site", AddedAt = _fixture.Now.AddDays(-1)
+        };
+        var target = new StatusTarget
+        {
+            Id = Guid.NewGuid(), StatusComponentId = component.Id, ClientId = site.ClientId, Kind = StatusTargetKind.Http, Address = "https://www.example.be/"
+        };
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        db.StatusPages.Add(page);
+        await db.SaveChangesAsync();
+        db.StatusComponents.Add(component);
+        await db.SaveChangesAsync();
+        db.StatusTargets.Add(target);
+        if (withEndpoint)
+        {
+            db.StatusComponentEndpoints.Add(new StatusComponentEndpoint
+            {
+                Id = Guid.NewGuid(), StatusComponentId = component.Id, ClientId = site.ClientId, EndpointId = endpoint.Id
+            });
+        }
+
+        await db.SaveChangesAsync();
+        return new Setup(endpoint, page, component, target);
+    }
+
+    private void Pass(double minutes) => _fixture.Db.Time.Advance(TimeSpan.FromMinutes(minutes));
+
+    private Task MeasureAsync(ProbeOutcome outcome) => _fixture.StatusTargets(outcome).MeasureAsync(CancellationToken.None);
+
+    private Task<bool> PublishAsync() => _service.PublishAsync(CancellationToken.None);
+
+    private Task UpdateAsync() => _fixture.StatusPages().UpdateAsync(CancellationToken.None);
+
+    private Measurement Seen(Setup setup, long id, bool up, DateTime? at = null) =>
+        new() { Id = id, TargetId = setup.Target.Id, MeasuredAt = at ?? _fixture.Now, Up = up, StatusCode = up ? 200 : null };
+
+    private async Task<StatusPeriod?> CurrentAsync(Setup setup)
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        return await db.StatusPeriods.AsNoTracking().SingleOrDefaultAsync(p => p.StatusComponentId == setup.Component.Id && p.EndedAt == null);
+    }
+
+    private static PageContent Content(PageEntry entry) => StatusProtocol.Deserialize<PageContent>(System.Text.Encoding.UTF8.GetBytes(entry.Content!))!;
+
+    [Fact]
+    public async Task Only_published_pages_leave_the_instance_signed_and_without_internal_names()
+    {
+        var setup = await PageAsync(withEndpoint: true);
+        var draft = await PageAsync(published: false);
+        await MeasureAsync(ProbeOutcome.Up);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == setup.Endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.IsOnline, true));
+        }
+
+        await UpdateAsync();
+        Assert.True(await PublishAsync());
+
+        var message = Assert.Single(_host.Messages);
+        var entry = Assert.Single(message.Pages);
+        Assert.Equal((setup.Page.Id, Domain, setup.Page.Path), (entry.Id, entry.Host, entry.Path));
+        Assert.Equal(setup.Target.Id, Assert.Single(message.Targets).Id);
+        Assert.Equal(ComponentStatus.Working, Assert.Single(Content(entry).Components).Status);
+        var body = System.Text.Encoding.UTF8.GetString(_host.Bodies[0]);
+        Assert.DoesNotContain("SRV-INTERNAL-NAME", body);
+        Assert.DoesNotContain(draft.Page.Path, body);
+
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        var key = await read.StatusSigningKeys.AsNoTracking().SingleAsync();
+        Assert.True(StatusProtocol.Verify(key.PublicKey, _host.Bodies[0], _host.Signatures[0]));
+        var state = await _fixture.Settings().GetAsync<StatusHostState>(SettingKeys.StatusHostState);
+        Assert.Equal("0.1.0script", state!.Version);
+    }
+
+    [Fact]
+    public async Task Content_goes_along_when_it_changed_or_is_missed_and_the_key_stays_the_same()
+    {
+        var setup = await PageAsync();
+        await PublishAsync();
+        Pass(1);
+        await PublishAsync();
+        Assert.NotNull(_host.Messages[0].Pages[0].Content);
+        Assert.Null(_host.Messages[1].Pages[0].Content);
+
+        _host.Missing = [setup.Page.Id];
+        await PublishAsync();
+        _host.Missing = [];
+        await PublishAsync();
+        Assert.NotNull(_host.Messages[3].Pages[0].Content);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.StatusPages.Where(p => p.Id == setup.Page.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.Title, "New title"));
+        }
+
+        await PublishAsync();
+        Assert.Equal("New title", Content(_host.Messages[4].Pages[0]).Title);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(1, await read.StatusSigningKeys.CountAsync());
+    }
+
+    [Fact]
+    public async Task Nothing_is_sent_without_a_license_or_during_an_announced_update_and_a_refusal_is_remembered()
+    {
+        await PageAsync();
+        await _fixture.Settings().SetStringAsync(SettingKeys.StatusUpdateAnnouncedAt, _fixture.Now.ToString("O"), false, null);
+        Assert.False(await PublishAsync());
+        Pass(121);
+        Assert.True(await PublishAsync());
+
+        _host.Status = HttpStatusCode.NotFound;
+        Assert.False(await PublishAsync());
+        var state = await _fixture.Settings().GetAsync<StatusHostState>(SettingKeys.StatusHostState);
+        Assert.Contains("does not know this instance", state!.Problem);
+        Assert.NotNull(state.FailingSince);
+        Assert.NotNull(state.LastSuccessAt);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Licenses.ExecuteUpdateAsync(s => s.SetProperty(l => l.IsActive, false));
+        }
+
+        var sent = _host.Messages.Count;
+        Assert.False(await PublishAsync());
+        Assert.Equal(sent, _host.Messages.Count);
+    }
+
+    [Fact]
+    public async Task A_target_is_down_only_when_both_places_agree_and_from_the_first_failure_on()
+    {
+        var setup = await PageAsync();
+        await MeasureAsync(ProbeOutcome.Up);
+        _host.Measurements = [Seen(setup, 1, true)];
+        await PublishAsync();
+        await UpdateAsync();
+        Assert.Equal(ServiceStatus.Working, (await CurrentAsync(setup))!.Status);
+
+        Pass(1);
+        await MeasureAsync(ProbeOutcome.Down);
+        Pass(1);
+        await MeasureAsync(ProbeOutcome.Down);
+        _host.Measurements = [Seen(setup, 2, true)];
+        await PublishAsync();
+        await UpdateAsync();
+        Assert.Equal(ServiceStatus.Working, (await CurrentAsync(setup))!.Status);
+
+        Pass(1);
+        var failed = _fixture.Now;
+        await MeasureAsync(ProbeOutcome.Down);
+        _host.Measurements = [Seen(setup, 3, false)];
+        await PublishAsync();
+        await UpdateAsync();
+        Assert.Equal(ServiceStatus.Working, (await CurrentAsync(setup))!.Status);
+
+        Pass(1);
+        await MeasureAsync(ProbeOutcome.Down);
+        _host.Measurements = [Seen(setup, 4, false)];
+        await PublishAsync();
+        await UpdateAsync();
+        Assert.Equal(ServiceStatus.Down, (await CurrentAsync(setup))!.Status);
+        Assert.Equal(3, _host.Messages[^1].StoredMeasurement);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(1, await db.StatusEvents.CountAsync(e => e.StatusComponentId == setup.Component.Id));
+            Assert.Equal(failed, (await db.StatusTargetPeriods.SingleAsync(p => p.StatusTargetId == setup.Target.Id && !p.Up
+                && p.Place == StatusTargetPlace.StatusHost)).StartedAt, TimeSpan.FromMilliseconds(1));
+        }
+
+        Pass(1);
+        await MeasureAsync(ProbeOutcome.Up);
+        await UpdateAsync();
+        Assert.Equal(ServiceStatus.Working, (await CurrentAsync(setup))!.Status);
+    }
+
+    [Fact]
+    public async Task What_the_status_host_measured_while_the_instance_was_away_fills_the_history()
+    {
+        var setup = await PageAsync();
+        await MeasureAsync(ProbeOutcome.Up);
+        await UpdateAsync();
+        var away = _fixture.Now;
+        Pass(60);
+        // Down from minute 20 to 40, as the status host saw it: one measurement in 5 minutes and every change.
+        _host.Measurements = [.. Enumerable.Range(1, 12).Select(i => Seen(setup, i, i is < 4 or >= 8, away.AddMinutes(i * 5)))];
+        await PublishAsync();
+        await UpdateAsync();
+
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        var down = await db.StatusPeriods.AsNoTracking().SingleAsync(p => p.StatusComponentId == setup.Component.Id && p.Status == ServiceStatus.Down);
+        Assert.Equal(away.AddMinutes(20), down.StartedAt, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(away.AddMinutes(40), down.EndedAt!.Value, TimeSpan.FromMilliseconds(1));
+        var incident = await db.StatusEvents.AsNoTracking().SingleAsync(e => e.StatusComponentId == setup.Component.Id);
+        Assert.Equal((down.StartedAt, down.EndedAt), (incident.StartsAt, incident.EndsAt));
+        Assert.Equal(1200, await db.StatusComponentDays.Where(d => d.StatusComponentId == setup.Component.Id).SumAsync(d => d.Down));
+
+        // Once is enough: the next pass finds nothing left to fill.
+        var count = await db.StatusPeriods.CountAsync(p => p.StatusComponentId == setup.Component.Id);
+        Pass(6);
+        await UpdateAsync();
+        Assert.Equal(1, await db.StatusEvents.CountAsync(e => e.StatusComponentId == setup.Component.Id));
+        Assert.True(await db.StatusPeriods.CountAsync(p => p.StatusComponentId == setup.Component.Id) <= count + 1);
+    }
+
+    [Fact]
+    public async Task A_measurement_error_counts_neither_as_up_nor_as_down_and_leaves_the_page()
+    {
+        var setup = await PageAsync();
+        var day = DateOnly.FromDateTime(_fixture.Now).AddDays(-3);
+        var start = day.ToDateTime(new TimeOnly(10, 0), DateTimeKind.Utc);
+        var incident = new StatusEvent
+        {
+            Id = Guid.NewGuid(), StatusPageId = setup.Page.Id, ClientId = setup.Page.ClientId, StatusComponentId = setup.Component.Id,
+            Kind = StatusEventKind.Incident, Title = "Web site is not reachable", StartsAt = start, EndsAt = start.AddHours(1), CreatedAt = start,
+            CorrectedAt = _fixture.Now, CorrectedByUserId = Guid.NewGuid(), CorrectionComment = "Wrong address"
+        };
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.StatusEvents.Add(incident);
+            db.StatusComponentDays.Add(new StatusComponentDay { StatusComponentId = setup.Component.Id, ClientId = setup.Page.ClientId, Day = day, Working = 82_800, Down = 3600 });
+            await db.SaveChangesAsync();
+        }
+
+        await MeasureAsync(ProbeOutcome.Up);
+        await UpdateAsync();
+        await PublishAsync();
+        var content = Content(_host.Messages[0].Pages[0]);
+        Assert.Empty(content.Events);
+        Assert.Equal((82_800, 0), (content.Components[0].Days[0].Working, content.Components[0].Days[0].Down));
+        Assert.Equal(100m, content.Components[0].UptimePercent);
+    }
+
+    [Fact]
+    public async Task A_renewed_key_is_announced_with_the_one_before_it()
+    {
+        await PageAsync();
+        Assert.True(await PublishAsync());
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        var first = (await db.StatusSigningKeys.AsNoTracking().SingleAsync()).PublicKey;
+        _host.Key = first;
+        await _fixture.Settings().SetStringAsync(SettingKeys.StatusKeyRenewalAskedAt, "now", false, null);
+
+        // The status host is out of reach at first; the new key is made once and announced when it can be.
+        _host.Status = HttpStatusCode.BadGateway;
+        Pass(1);
+        Assert.False(await PublishAsync());
+        _host.Status = HttpStatusCode.OK;
+        Pass(1);
+        Assert.False(await PublishAsync());
+        var announced = _host.Messages[^1];
+        var active = (await db.StatusSigningKeys.AsNoTracking().SingleAsync(k => k.RetiredAt == null)).PublicKey;
+        Assert.Equal(2, await db.StatusSigningKeys.CountAsync());
+        Assert.Equal((StatusMessageKind.KeyChanged, Convert.ToBase64String(active)), (announced.Kind, announced.NextPublicKey));
+        Assert.NotEqual(first, active);
+
+        _host.Key = active;
+        Pass(1);
+        Assert.True(await PublishAsync());
+        Assert.Equal(StatusMessageKind.Snapshot, _host.Messages[^1].Kind);
+    }
+
+    [Fact]
+    public async Task A_status_host_that_is_left_is_asked_to_remove_the_pages()
+    {
+        await PageAsync();
+        Assert.True(await PublishAsync());
+        await _fixture.Settings().SetAsync(SettingKeys.StatusHost, new StatusHostSettings(), false, null);
+        await _fixture.Settings().SetStringAsync(SettingKeys.StatusHostLeft, "status.example.net", false, null);
+        _host.Status = HttpStatusCode.BadGateway;
+        Pass(1);
+        Assert.False(await PublishAsync());
+        Assert.Equal("status.example.net", await _fixture.Settings().GetStringAsync(SettingKeys.StatusHostLeft));
+        _host.Status = HttpStatusCode.OK;
+        Pass(1);
+        Assert.False(await PublishAsync());
+        Assert.Equal(StatusMessageKind.Removed, _host.Messages[^1].Kind);
+        var sent = _host.Messages.Count;
+        Pass(1);
+        Assert.False(await PublishAsync());
+        Assert.Equal(sent, _host.Messages.Count);
+    }
+
+    [Fact]
+    public async Task An_update_is_announced_and_no_snapshot_ends_it_early()
+    {
+        var announcer = _fixture.UpdateAnnouncer(_host);
+        Assert.Equal(Fleeto.Workers.StatusPages.UpdateAnnouncer.NothingToAnnounce, (await announcer.RunAsync("check", CancellationToken.None)).ExitCode);
+        await PageAsync();
+        Assert.Equal(0, (await announcer.RunAsync("start", CancellationToken.None)).ExitCode);
+        Pass(1);
+        Assert.False(await PublishAsync());
+        Assert.Equal(0, (await announcer.RunAsync("end", CancellationToken.None)).ExitCode);
+        Pass(1);
+        Assert.True(await PublishAsync());
+        Assert.Equal([StatusMessageKind.UpdateStarted, StatusMessageKind.UpdateEnded, StatusMessageKind.Snapshot], _host.Messages.Select(m => m.Kind));
+
+        Pass(1);
+        _host.Status = HttpStatusCode.BadGateway;
+        Assert.Equal(1, (await announcer.RunAsync("start", CancellationToken.None)).ExitCode);
+        _host.Status = HttpStatusCode.OK;
+        Pass(1);
+        Assert.True(await PublishAsync());
+    }
+
+    [Fact]
+    public async Task The_answer_of_the_status_host_is_not_trusted()
+    {
+        var setup = await PageAsync();
+        _host.Measurements =
+        [
+            Seen(setup, 1, true) with { TargetId = Guid.NewGuid() },
+            Seen(setup, 2, true, _fixture.Now.AddDays(-30)),
+            Seen(setup, 3, true, _fixture.Now.AddDays(1)),
+            Seen(setup, 4, true) with { StatusCode = 999_999, ResponseMilliseconds = -5 }
+        ];
+        Assert.True(await PublishAsync());
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        var period = Assert.Single(await db.StatusTargetPeriods.AsNoTracking().ToListAsync());
+        Assert.Equal((setup.Target.Id, null, null), (period.StatusTargetId, period.StatusCode, period.ResponseMilliseconds));
+    }
+
+    [Fact]
+    public async Task When_the_line_of_the_instance_itself_is_gone_no_target_goes_down()
+    {
+        var setup = await PageAsync();
+        await MeasureAsync(ProbeOutcome.Up);
+        await PublishAsync();
+        await UpdateAsync();
+        for (var i = 0; i < 8; i++)
+        {
+            Pass(1);
+            await MeasureAsync(i < 3 ? ProbeOutcome.Up : ProbeOutcome.Down);
+            await UpdateAsync();
+        }
+
+        Assert.Null(await CurrentAsync(setup));
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.False(await db.StatusPeriods.AnyAsync(p => p.Status == ServiceStatus.Down));
+    }
+}

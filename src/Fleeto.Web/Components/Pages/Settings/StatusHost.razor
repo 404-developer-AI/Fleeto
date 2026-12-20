@@ -1,0 +1,214 @@
+@page "/settings/status-host"
+@attribute [RequirePermission(Permissions.StatusHostManage)]
+@inherits FleetoPageBase
+@inject StatusHostService HostSvc
+@inject IDialogService DialogService
+@inject IJSRuntime JS
+
+<PageTitle>Status host - Fleeto</PageTitle>
+
+<div class="page-header">
+    <div>
+        <MudText Typo="Typo.h4" Class="page-title">Status host</MudText>
+        <MudText Typo="Typo.body2" Class="muted">
+            The separate server the public status pages are on, so they stay readable while this instance is down, and the look of those pages.
+        </MudText>
+    </div>
+</div>
+
+<LoadState Loading="Loading" Failed="LoadFailed">
+    @if (_view is { } view)
+    {
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="6">
+                <div class="fl-panel pa-4">
+                    <div class="d-flex justify-space-between align-center mb-3">
+                        <MudText Typo="Typo.h6" Class="section-title">Connection</MudText>
+                        <StatusChip Text="@ConnectionText(view)" Kind="@ConnectionKind(view)" />
+                    </div>
+                    <MudTextField @bind-Value="_fqdn" Label="Name of the status host" Variant="Variant.Outlined" MaxLength="253" Class="mb-3"
+                                  HelperText="Where this instance sends the pages, for example status.example.net." />
+                    <MudTextField @bind-Value="_domain" Label="Domain of the pages" Variant="Variant.Outlined" MaxLength="253" Class="mb-3"
+                                  HelperText="What visitors open, for example uptime.example.be. Its DNS record points to the status host." />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveHostAsync" Disabled="_busy">Save</MudButton>
+                    @if (view.State is { } state && view.Settings.IsComplete)
+                    {
+                        <MudText Typo="Typo.body2" Class="mt-4">
+                            Last accepted: <TimeText Value="state.LastSuccessAt" />@(state.Version is null ? "" : $" · version {state.Version}")
+                        </MudText>
+                        @if (state.Problem is { } problem)
+                        {
+                            <MudText Typo="Typo.body2" Class="mt-1">@problem</MudText>
+                        }
+                    }
+                </div>
+                @if (view.State?.LastSuccessAt is null && view.InstallCommand is { } install)
+                {
+                    <div class="fl-panel pa-4 mt-4">
+                        <MudText Typo="Typo.h6" Class="section-title mb-2">Install the status host</MudText>
+                        <MudText Typo="Typo.body2" Class="mb-2">
+                            Skip this when the status host runs already. Run the line once on a clean Ubuntu server outside the one this instance runs on. It
+                            checks the signature of what it downloads before it runs anything.
+                        </MudText>
+                        <div class="d-flex align-center gap-2">
+                            <code style="overflow-wrap:anywhere">@install</code>
+                            <MudTooltip Text="Copy"><MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" Size="Size.Small" aria-label="Copy install command" OnClick="@(() => CopyAsync(install))" /></MudTooltip>
+                        </div>
+                    </div>
+                }
+                <div class="fl-panel pa-4 mt-4">
+                    <MudText Typo="Typo.h6" Class="section-title mb-2">Link this instance</MudText>
+                    @if (view.LinkCommand is { } command)
+                    {
+                        <MudText Typo="Typo.body2" Class="mb-2">Run this once on the status host. It holds no secret: the key in it only proves that a page comes from this instance.</MudText>
+                        <div class="d-flex align-center gap-2">
+                            <code style="overflow-wrap:anywhere">@command</code>
+                            <MudTooltip Text="Copy"><MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" Size="Size.Small" aria-label="Copy command" OnClick="@(() => CopyAsync(command))" /></MudTooltip>
+                        </div>
+                        <MudButton Variant="Variant.Text" Class="mt-2" OnClick="RenewKeyAsync" Disabled="_busy">Renew the key</MudButton>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.body2">
+                            @(view.Settings.IsComplete ? "Fleeto is making the key for this. Reload the page in a minute." : "Save both names first. The command to run on the status host appears here.")
+                        </MudText>
+                    }
+                </div>
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <div class="fl-panel pa-4">
+                    <MudText Typo="Typo.h6" Class="section-title mb-3">Look of the pages</MudText>
+                    <MudTextField @bind-Value="_name" Label="Name" Variant="Variant.Outlined" MaxLength="80" Class="mb-3" HelperText="Public: at the top of every page." />
+                    <MudTextField @bind-Value="_accent" Label="Accent color" Variant="Variant.Outlined" MaxLength="7" Class="mb-3"
+                                  HelperText="As # and six digits. The colors of a status never change." />
+                    <MudText Typo="Typo.body2" Class="mb-1">Logo</MudText>
+                    @if (Shown is { } shown)
+                    {
+                        <div class="mb-2"><img src="data:image/png;base64,@shown" alt="Logo of the status pages" style="max-height:80px;max-width:100%" /></div>
+                    }
+                    <div class="d-flex gap-2 align-center mb-1 flex-wrap">
+                        <input type="file" id="status-logo" accept="image/png,image/jpeg" aria-label="Choose a logo" @onchange="ReadLogoAsync" />
+                        @if (Shown is not null)
+                        {
+                            <MudButton Variant="Variant.Text" OnClick="RemoveLogo">Remove logo</MudButton>
+                        }
+                    </div>
+                    <MudText Typo="Typo.caption" Class="muted d-block mb-3">PNG or JPEG. Only its pixels are kept, at most 400 by 160.</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveLookAsync" Disabled="_busy">Save</MudButton>
+                </div>
+            </MudItem>
+        </MudGrid>
+    }
+</LoadState>
+
+@code {
+    private StatusHostView? _view;
+    private string _fqdn = string.Empty;
+    private string _domain = string.Empty;
+    private string _name = string.Empty;
+    private string _accent = string.Empty;
+    private string? _logo;
+    private bool _removeLogo;
+    private bool _busy;
+
+    private string? Shown => _logo ?? (_removeLogo ? null : _view?.Look.Logo);
+
+    protected override Task OnInitializedAsync() => ReloadAsync(true, true);
+
+    private Task ReloadAsync(bool host, bool look) => LoadAsync(async caller =>
+    {
+        _view = await HostSvc.GetAsync(caller);
+        // The other half of the page may hold something that is typed and not saved yet.
+        if (host)
+        {
+            (_fqdn, _domain) = (_view.Settings.Fqdn, _view.Settings.Domain);
+        }
+
+        if (look)
+        {
+            (_name, _accent, _logo, _removeLogo) = (_view.Look.Name, _view.Look.Accent, null, false);
+        }
+    });
+
+    private static string ConnectionText(StatusHostView view) => !view.Settings.IsComplete ? "Not set"
+        : view.State is not { } state || (state.LastSuccessAt is null && state.FailingSince is null) ? "Not sent yet" : state.FailingSince is null ? "Connected" : "Not reached";
+
+    private static StatusKind ConnectionKind(StatusHostView view) => !view.Settings.IsComplete || view.State is not { } state ? StatusKind.Neutral
+        : state.FailingSince is not null ? StatusKind.Error : state.LastSuccessAt is null ? StatusKind.Neutral : StatusKind.Ok;
+
+    private void RemoveLogo() => (_logo, _removeLogo) = (null, true);
+
+    private async Task CopyAsync(string text)
+    {
+        await JS.InvokeVoidAsync("fleeto.copyText", text);
+        Snackbar.Add("The command was copied.", Severity.Success);
+    }
+
+    private async Task SaveHostAsync()
+    {
+        var changed = _view!.Settings.IsComplete && (!string.Equals(_fqdn.Trim(), _view.Settings.Fqdn, StringComparison.OrdinalIgnoreCase) ||
+                                                     !string.Equals(_domain.Trim(), _view.Settings.Domain, StringComparison.OrdinalIgnoreCase));
+        if (changed && _view.PublishedPages > 0)
+        {
+            var parameters = new DialogParameters<ConfirmDialog>
+            {
+                { d => d.Title, "Change the status host" },
+                { d => d.Message, $"Published now: {Ui.Count(_view.PublishedPages, "page")}. On the old names they are no longer updated, and visitors need the new address." },
+                { d => d.ConfirmText, "Change" }, { d => d.ConfirmColor, Color.Primary }
+            };
+            var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+            if ((await dialog.Result)!.Canceled)
+            {
+                return;
+            }
+        }
+
+        await SaveAsync(caller => HostSvc.SaveHostAsync(caller, _fqdn, _domain), "The status host was saved.", true);
+    }
+
+    private Task SaveLookAsync() =>
+        SaveAsync(caller => HostSvc.SaveLookAsync(caller, _name, _accent, _logo is null ? null : Convert.FromBase64String(_logo), _removeLogo), "The look of the pages was saved.", false);
+
+    private async Task SaveAsync(Func<Caller, Task<ServiceResult>> save, string message, bool host)
+    {
+        _busy = true;
+        try
+        {
+            if (await RunAsync(save, message))
+            {
+                await ReloadAsync(host, !host);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RenewKeyAsync()
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, "Renew the key" },
+            { d => d.Message, "Fleeto makes a new key within a minute and tells the status host with the old one. If somebody else may have the old key, also run the new link line on the status host." },
+            { d => d.ConfirmText, "Renew" }, { d => d.ConfirmColor, Color.Primary }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (!(await dialog.Result)!.Canceled)
+        {
+            await SaveAsync(caller => HostSvc.RenewKeyAsync(caller), "The key is being renewed. The new link line appears here within a minute.", true);
+        }
+    }
+
+    private async Task ReadLogoAsync()
+    {
+        var logo = await JS.InvokeAsync<string?>("fleeto.readLogo", "status-logo");
+        if (logo is null)
+        {
+            Snackbar.Add("This image cannot be used as a logo. Choose a PNG or JPEG file.", Severity.Warning);
+            return;
+        }
+
+        (_logo, _removeLogo) = (logo, false);
+    }
+}

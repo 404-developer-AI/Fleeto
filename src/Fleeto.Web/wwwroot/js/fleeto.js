@@ -51,6 +51,32 @@ window.fleeto = {
     link.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   },
+  // The chosen logo of the status pages as a plain PNG in base64: drawn again at most 400 by 160, smaller until it fits, so nothing of the
+  // original file but its pixels is sent. Null when the browser cannot read it.
+  readLogo: async function (inputId) {
+    var input = document.getElementById(inputId);
+    var file = input && input.files && input.files[0];
+    if (!file || file.size > 10 * 1024 * 1024) {
+      return null;
+    }
+    try {
+      var image = await createImageBitmap(file);
+      var scale = Math.min(1, 400 / image.width, 160 / image.height);
+      for (var attempt = 0; attempt < 12; attempt++, scale *= 0.8) {
+        var canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+        var base64 = canvas.toDataURL("image/png").split(",")[1];
+        if (base64.length * 3 / 4 <= 44 * 1024) {
+          return base64;
+        }
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  },
   // Per-browser UI preferences (collapsed navigation, list height). Never account data or secrets.
   getPreference: function (key) {
     try {

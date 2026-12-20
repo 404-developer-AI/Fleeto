@@ -39,6 +39,7 @@ clients. This file is the starting point for all development work: the rules, an
 | `MD-Files/PROXMOX-WEB.md` | The Proxmox (and Synology, §8) web interface (0.8.0): tunnel through a remote session, Fleeto Connect, security. |
 | `MD-Files/DASHBOARDS.md` | The dashboard designer (0.8.0): dashboards linked to roles, tile catalog, grid, designer. |
 | `MD-Files/PATCHING.md` | Patch management by the Fleeto agent (0.9.0): scanning, installing, rounds, signer rules, decisions, build plan. |
+| `MD-Files/STATUS-PAGES.md` | Public status pages and the separate status host (0.9.0): decisions, build plan. |
 | `MD-Files/fleeto-deployment-tokens.md` | Deployment tokens with endpoint approval (0.9.0): rolling out with Intune and Autopilot. |
 
 ## Priorities (in this order)
@@ -144,6 +145,7 @@ When working on:
   template"): read that flow in `MD-Files/ARCHITECTURE.md` §4 first (search its name in bold).
 - end of life: read `MD-Files/VULNERABILITIES.md` §12 and `MD-Files/ARCHITECTURE.md` §5 (End of life) first.
 - dashboards: read `MD-Files/DASHBOARDS.md` first; column layouts: `MD-Files/ARCHITECTURE.md` §5 (Column layouts of the endpoint list).
+- status pages or the status host: read `MD-Files/STATUS-PAGES.md` first.
 - pages, tabs, navigation or Settings: read `MD-Files/ARCHITECTURE.md` §10 (UI structure) first.
 
 ## Licensing: per endpoint, two tiers

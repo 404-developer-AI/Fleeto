@@ -24,6 +24,7 @@ public static class SettingsPages
         new("/settings/dashboards", Icons.Material.Outlined.Dashboard, "Dashboards", Permissions.DashboardsManage, true),
         new("/settings/column-layouts", Icons.Material.Outlined.ViewColumn, "Column layouts", Permissions.ColumnLayoutsManage, true),
         new("/settings/sign-in", Icons.Material.Outlined.Login, "Sign-in", Permissions.SignInManage, true),
+        new("/settings/status-host", Icons.Material.Outlined.Public, "Status host", Permissions.StatusHostManage, true),
         new("/settings/tags", Icons.Material.Outlined.Sell, "Tags", Permissions.TagsManage, true),
         new("/settings/licensing", Icons.Material.Outlined.WorkspacePremium, "Licensing", Permissions.LicensingManage, true),
         new("/settings/email", Icons.Material.Outlined.Email, "Email", Permissions.EmailManage, true),

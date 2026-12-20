@@ -166,6 +166,7 @@ ARG_YES=false
 ARG_GITHUB_TOKENS=false
 ARG_UNBLOCK=false
 ARG_ALLOW=""
+ARG_ANNOUNCE=""
 ORIGINAL_ARGS=("$@")
 
 usage() {
@@ -187,6 +188,8 @@ Usage:
 
 Options:
   --yes     Do not ask for confirmation (needed for releases that can only roll back by restoring a backup)
+  --announce, --no-announce
+            Announce the update on the status pages, or not, without asking; without a terminal nothing is announced by itself
 
 Without --fqdn and without a command, install.sh asks for the FQDN.
 
@@ -211,6 +214,8 @@ parse_args() {
             --all) ARG_ALL=true; shift ;;
             --yes | -y) ARG_YES=true; shift ;;
             --github-tokens) ARG_GITHUB_TOKENS=true; shift ;;
+            --announce) ARG_ANNOUNCE=true; shift ;;
+            --no-announce) ARG_ANNOUNCE=false; shift ;;
             --unblock) ARG_UNBLOCK=true; shift ;;
             --allow) [[ $# -ge 2 ]] || die "--allow needs an address." "Example: --unblock --allow 203.0.113.7"; ARG_ALLOW="$2"; shift 2 ;;
             --allow=*) ARG_ALLOW="${1#*=}"; shift ;;
@@ -2139,6 +2144,8 @@ update_instance() {
         warn "If the update fails, install.sh restores the pre-update backup: changes made during the update are lost."
         confirm "Update $fqdn to $version?" || die "Update of $fqdn cancelled; nothing was changed." ""
     fi
+    # Asked before the backup, so an answer that takes long never makes it old.
+    ask_to_announce "$instance" "$fqdn" "$installed_version"
 
     wait_for_postgres "$instance"
     require_space_for_update "$instance"
@@ -2157,6 +2164,9 @@ update_instance() {
     cp -a "$dir/compose.yml" "$dir/instance.conf" "$dir/postgres" "$dir/state/previous/"
     [[ -d "$dir/release" ]] && cp -a "$dir/release" "$dir/state/previous/"
     rollback_mode="$MANIFEST_ROLLBACK"
+
+    # Before anything changes: the workers that run now send it.
+    announce_update_start "$instance"
 
     local web_port agent_port relay_port
     web_port="$(conf_get "$dir/instance.conf" WEB_PORT)"
@@ -2193,11 +2203,69 @@ update_instance() {
 
     set_instance_version "$instance" "$version"
     set_instance_state "$instance" ok
+    announce_update_end "$instance"
     remove_wal_archiving "$dir"
     update_caddy_routes
     append_history "$instance" "updated $installed_version -> $version"
     remove_unused_release_images
     ok "$fqdn runs Fleeto $version"
+}
+
+# Announcing an update on the status pages (0.9.0, MD-Files/STATUS-PAGES.md). It never fails an update: whatever goes wrong here is a
+# warning. The command runs in the workers container that is there, which can reach the status host and holds the key.
+ANNOUNCE_THIS_UPDATE=false
+UPDATE_ANNOUNCED=false
+announce_update() {
+    timeout 60 docker exec "$(dc_instance "$1" ps -q workers)" dotnet /app/fleeto-workers.dll announce-update "$2" 2>/dev/null </dev/null
+}
+
+# ask_to_announce <instance> <fqdn> <installed version>: asks whether to announce the update, when there is a page to announce it on.
+ask_to_announce() {
+    local instance="$1" fqdn="$2" installed_version="$3" answer
+    ANNOUNCE_THIS_UPDATE=false
+    # An older fleeto-workers does not know the command and would start a second set of loops.
+    if [[ "$ARG_ANNOUNCE" == false ]] || version_lt "$installed_version" "0.9.0-alpha.32"; then return 0; fi
+    announce_update "$instance" check >/dev/null || return 0
+    if [[ -z "$ARG_ANNOUNCE" ]]; then
+        if ! is_interactive; then
+            info "the update is not announced on the status pages (use --announce to do that without a terminal)"
+            return 0
+        fi
+        read -r -p "    Announce this update on the status pages of $fqdn? [y/N] " answer
+        [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]] || return 0
+    fi
+    ANNOUNCE_THIS_UPDATE=true
+}
+
+# announce_update_start <instance>: announces the update when that was asked for.
+announce_update_start() {
+    local instance="$1" text
+    UPDATE_ANNOUNCED=false
+    $ANNOUNCE_THIS_UPDATE || return 0
+    if text="$(announce_update "$instance" start)"; then
+        UPDATE_ANNOUNCED=true
+        ok "announced on the status pages"
+    else
+        warn "The update is not announced on the status pages: ${text:-the workers do not answer}. The update goes on."
+    fi
+}
+
+# announce_update_end <instance>: after a successful update and after a rollback, so nobody has to remember it. Also says when the
+# status host itself needs an update.
+announce_update_end() {
+    local instance="$1" text
+    if $UPDATE_ANNOUNCED; then
+        UPDATE_ANNOUNCED=false
+        if text="$(announce_update "$instance" end)"; then
+            ok "the end of the update is announced on the status pages"
+        else
+            warn "The end of the update is not announced: ${text:-the workers do not answer}. Fleeto ends it by itself, after 2 hours at the latest."
+        fi
+    fi
+    if ! version_lt "$(conf_get "$(instance_dir "$instance")/instance.conf" FLEETO_VERSION)" "0.9.0-alpha.32" && text="$(announce_update "$instance" check)"; then
+        text="$(sed -n 2p <<<"$text")"
+        if [[ -n "$text" ]]; then warn "$text"; fi
+    fi
 }
 
 # restore_previous_release_manifest <instance dir>: the release manifest of the previous version, so its gateway offers its own release.
@@ -2248,6 +2316,7 @@ rollback_instance() {
 
     if dc_instance "$instance" up -d --remove-orphans >/dev/null 2>&1 && wait_for_instance_health "$instance"; then
         append_history "$instance" "rolled back to $previous_version"
+        announce_update_end "$instance"
         die "The update to $failed_version failed ($reason); $instance was rolled back to $previous_version and is running." \
             "Send the log lines above to Steaan support before trying again."
     fi

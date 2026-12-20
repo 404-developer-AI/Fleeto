@@ -239,6 +239,11 @@ public static class Ui
             return v switch { <= 0 => "Healthy", < 2 => "Rebuilding", _ => "Degraded" };
         }
 
+        if (type == CheckType.VirtualMachine)
+        {
+            return v switch { <= 0 => "Running", < 2 => "Paused", _ => "Not running" };
+        }
+
         if (type == CheckType.DiskHealth)
         {
             return v switch { <= 0 => "Healthy", < 2 => "Warning signs", _ => "Failing" };

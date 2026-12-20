@@ -1,0 +1,80 @@
+@* Create a status page or change its title, language and time zone (0.9.0). *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(Initial is null ? "New status page" : "Edit status page")</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (Initial is null)
+        {
+            <MudSelect T="int" @bind-Value="_client" Label="Client" Variant="Variant.Outlined" Class="mb-4">
+                @for (var i = 0; i < Clients.Count; i++)
+                {
+                    // The content is rendered after the loop, when i is past the end.
+                    var index = i;
+                    <MudSelectItem T="int" Value="index">@Clients[index].Name</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        <MudTextField @bind-Value="_title" Label="Title" Variant="Variant.Outlined" MaxLength="StatusPage.MaxTitleLength" Immediate="true" Class="mb-4"
+                      HelperText="Public: the heading of the page, for example Status of our services." />
+        <MudSelect T="StatusPageLanguage" @bind-Value="_language" Label="Language" Variant="Variant.Outlined" Class="mb-4"
+                   HelperText="Of the fixed texts of the page. What you write yourself is never translated.">
+            <MudSelectItem T="StatusPageLanguage" Value="StatusPageLanguage.English">English</MudSelectItem>
+            <MudSelectItem T="StatusPageLanguage" Value="StatusPageLanguage.Dutch">Dutch</MudSelectItem>
+            <MudSelectItem T="StatusPageLanguage" Value="StatusPageLanguage.French">French</MudSelectItem>
+        </MudSelect>
+        <MudAutocomplete T="string" @bind-Value="_timeZone" SearchFunc="SearchAsync" Label="Time zone" Variant="Variant.Outlined" MaxItems="50" Strict="true"
+                         HelperText="Of the times and the days on the page, the same for every visitor." />
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync" Disabled="@(_busy || string.IsNullOrWhiteSpace(_title) || _timeZone is null)">
+            @(Initial is null ? "Create draft" : "Save")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public IReadOnlyList<(Guid? ClientId, string Name)> Clients { get; set; } = [];
+
+    /// <summary>The page as it is, or null for a new one.</summary>
+    [Parameter] public StatusPageInput? Initial { get; set; }
+
+    [Parameter] public Func<Guid?, StatusPageInput, Task<bool>> OnSubmit { get; set; } = (_, _) => Task.FromResult(true);
+
+    private int _client;
+    private string _title = string.Empty;
+    private StatusPageLanguage _language = StatusPageLanguage.Dutch;
+    private string? _timeZone = "Europe/Brussels";
+    private bool _busy;
+
+    protected override void OnInitialized()
+    {
+        if (Initial is { } initial)
+        {
+            (_title, _language, _timeZone) = (initial.Title, initial.Language, initial.TimeZone);
+        }
+    }
+
+    private static Task<IEnumerable<string>> SearchAsync(string? text, CancellationToken cancellationToken) =>
+        Task.FromResult(StatusPageService.TimeZones.Where(z => string.IsNullOrWhiteSpace(text) || z.Contains(text.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await OnSubmit(Initial is null ? Clients[_client].ClientId : null, new StatusPageInput(_title, _language, _timeZone!)))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

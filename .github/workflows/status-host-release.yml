@@ -1,0 +1,74 @@
+# Release of the status host (MD-Files/STATUS-PAGES.md) for tags status-host-vX.Y.Z. It has its own version and its own tag, so an update
+# of Fleeto never asks for one of the status host, and the workflow of Fleeto (tags v*) never starts on it. Builds the image, saves it as
+# a file and creates a DRAFT release with the UNSIGNED manifest. Signing happens outside CI: deploy/sign-release.ps1 -Product status-host.
+#
+# Third-party actions are pinned by full commit SHA (the comment names the version).
+name: Status host release
+
+on:
+  push:
+    tags: ["status-host-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: status-host-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      # contents: write only to create the draft release; nothing is pushed to the repository.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tag, version and key
+        id: meta
+        env:
+          RELEASE_KEYS: ${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+        run: |
+          version="${GITHUB_REF_NAME#status-host-v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]{1,10}(\.[0-9A-Za-z]{1,10}){0,4})?$ ]] || { echo "::error::Tag $GITHUB_REF_NAME is not status-host-vMAJOR.MINOR.PATCH"; exit 1; }
+          project="$(grep -oP '<Version>\K[^<]+' src/Fleeto.StatusHost/Fleeto.StatusHost.csproj)"
+          [[ "$project" == "$version" ]] || { echo "::error::Tag $version does not match version $project of Fleeto.StatusHost.csproj"; exit 1; }
+          [[ -n "$RELEASE_KEYS" ]] || { echo "::error::Repository variable FLEETO_RELEASE_PUBLIC_KEYS must be set"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Image as a file
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          docker build --pull --file src/Fleeto.StatusHost/Dockerfile --tag "status-host:$VERSION" .
+          docker save "status-host:$VERSION" | gzip -9n > dist/status-host-image.tar.gz
+
+      - name: Bundle the script and write the unsigned manifest
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_KEYS: ${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+        run: |
+          bash deploy/ci/bundle-install.sh --product status-host --version "$VERSION" --release-public-keys "$RELEASE_KEYS" --out dist/status-host.sh
+          # The product keeps a signed file of the status host from ever passing for one of Fleeto, and the other way round.
+          jq -n --arg version "$VERSION" \
+            --arg script "$(sha256sum dist/status-host.sh | cut -c1-64)" --arg image "$(sha256sum dist/status-host-image.tar.gz | cut -c1-64)" \
+            '{formatVersion: 1, product: "status-host", version: $version, scriptSha256: $script, imageSha256: $image}' > dist/manifest.json
+          (cd dist && sha256sum status-host.sh status-host-image.tar.gz manifest.json > SHA256SUMS)
+          cat dist/manifest.json dist/SHA256SUMS
+
+      - name: Draft GitHub release with the unsigned files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          prerelease=()
+          [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
+          # Never the latest release of the repository: that is one of Fleeto.
+          gh release create "$GITHUB_REF_NAME" --draft --latest=false "${prerelease[@]}" --verify-tag --title "Status host $VERSION" \
+            --notes "Draft with unsigned files. Sign and publish with deploy/sign-release.ps1 -Product status-host (deploy/RELEASING.md)." \
+            dist/status-host.sh dist/status-host-image.tar.gz dist/manifest.json dist/SHA256SUMS

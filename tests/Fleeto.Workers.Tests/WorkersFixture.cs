@@ -109,6 +109,20 @@ public sealed class WorkersFixture : IAsyncLifetime
         new(Db.DbFactory, Db.Bus, Db.Licenses, new AlertNotificationService(Db.Time), Heartbeat(), Db.Time,
             NullLogger<EndpointHealthService>.Instance);
 
+    public StatusPages.StatusPageService StatusPages() =>
+        new(Db.DbFactory, Db.Licenses, Heartbeat(), Db.Time, NullLogger<StatusPages.StatusPageService>.Instance);
+
+    public StatusPages.StatusTargetService StatusTargets(Fleeto.StatusPages.ProbeOutcome outcome) =>
+        new(Db.DbFactory, Db.Licenses, Settings(), Heartbeat(), Db.Time, NullLogger<StatusPages.StatusTargetService>.Instance,
+            (_, _) => Task.FromResult(new Fleeto.StatusPages.ProbeResult(outcome)));
+
+    public StatusPages.UpdateAnnouncer UpdateAnnouncer(HttpMessageHandler handler) =>
+        new(Db.DbFactory, Settings(), new StatusPages.StatusKeyStore(Db.DbFactory, Db.SecretProtector, Db.Time), new StatusPages.StatusHostClient(handler), Db.Time);
+
+    public StatusPages.StatusPublishService StatusPublish(HttpMessageHandler handler) =>
+        new(Db.DbFactory, Db.Licenses, Settings(), new StatusPages.StatusKeyStore(Db.DbFactory, Db.SecretProtector, Db.Time),
+            new StatusPages.StatusHostClient(handler), Heartbeat(), Db.Time, NullLogger<StatusPages.StatusPublishService>.Instance);
+
     public MaintenanceExpiryService MaintenanceExpiry() =>
         new(Db.DbFactory, Db.Bus, Heartbeat(), Db.Time, NullLogger<MaintenanceExpiryService>.Instance);
 

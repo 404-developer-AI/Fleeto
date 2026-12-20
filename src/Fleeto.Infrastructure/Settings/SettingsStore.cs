@@ -70,6 +70,65 @@ public static class SettingKeys
     /// <see cref="Services.PatchManagers"/>.
     /// </summary>
     public const string PatchManager = Core.Domain.PatchManagement.SettingKey;
+
+    /// <summary><see cref="StatusHostSettings"/>, plain (0.9.0). Missing means no status host.</summary>
+    public const string StatusHost = "status-pages.host";
+
+    /// <summary><see cref="StatusPageLook"/>, plain (0.9.0).</summary>
+    public const string StatusPageLook = "status-pages.look";
+
+    /// <summary><see cref="StatusHostState"/>, plain (0.9.0), written by the workers.</summary>
+    public const string StatusHostState = "status-pages.state";
+
+    /// <summary>ISO 8601 UTC time an update of Fleeto was announced on the status pages (0.9.0); empty once its end was announced.</summary>
+    public const string StatusUpdateAnnouncedAt = "status-pages.update-announced-at";
+
+    /// <summary>When an admin asked for a new status key (0.9.0), plain. The workers make it and empty this.</summary>
+    public const string StatusKeyRenewalAskedAt = "status-pages.key-renewal-asked-at";
+
+    /// <summary>The name of a status host this instance no longer uses (0.9.0), plain. The workers take the pages off it and empty this.</summary>
+    public const string StatusHostLeft = "status-pages.host-left";
+}
+
+/// <summary>The status host and the domain of the pages (0.9.0, STATUS-PAGES.md).</summary>
+public sealed record StatusHostSettings
+{
+    /// <summary>The name of the status host itself; messages go there.</summary>
+    public string Fqdn { get; init; } = string.Empty;
+
+    /// <summary>The domain of the customer the pages are under.</summary>
+    public string Domain { get; init; } = string.Empty;
+
+    [JsonIgnore]
+    public bool IsComplete => Fqdn.Length > 0 && Domain.Length > 0;
+}
+
+/// <summary>The name, logo and accent color of the customer on every status page.</summary>
+public sealed record StatusPageLook
+{
+    public const string DefaultAccent = "#0f766e";
+
+    public string Name { get; init; } = string.Empty;
+    public string Accent { get; init; } = DefaultAccent;
+
+    /// <summary>PNG in base64, encoded again by web.</summary>
+    public string? Logo { get; init; }
+}
+
+/// <summary>What the workers know of the status host. Its version and formats are its own word.</summary>
+public sealed record StatusHostState
+{
+    /// <summary>The status host all of this is about; with another one it starts again.</summary>
+    public string Fqdn { get; init; } = string.Empty;
+
+    public DateTime? LastSuccessAt { get; init; }
+    public DateTime? FailingSince { get; init; }
+    public string? Problem { get; init; }
+    public string? Version { get; init; }
+    public IReadOnlyList<int> Formats { get; init; } = [];
+
+    /// <summary>The last measurement of the status host that is stored here; it drops everything up to it.</summary>
+    public long StoredMeasurement { get; init; }
 }
 
 public enum SmtpSecurity
@@ -259,5 +318,21 @@ public sealed class SettingsStore
         }
 
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>Writes a plain setting in a context of the caller, who saves it together with what belongs to it.</summary>
+    public static async Task WriteAsync<T>(FleetoDbContext db, string key, T value, DateTime now, CancellationToken cancellationToken) where T : class
+    {
+        var setting = await db.Settings.SingleOrDefaultAsync(s => s.Key == key, cancellationToken);
+        if (setting is null)
+        {
+            setting = new Setting { Key = key };
+            db.Settings.Add(setting);
+        }
+
+        setting.Value = JsonSerializer.Serialize(value, JsonOptions);
+        setting.IsEncrypted = false;
+        setting.UpdatedAt = now;
+        setting.UpdatedByUserId = null;
     }
 }

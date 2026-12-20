@@ -1,0 +1,91 @@
+@page "/status-pages"
+@attribute [RequirePermission(Permissions.StatusPagesView)]
+@inherits FleetoPageBase
+@inject StatusPageService PageSvc
+@inject IDialogService DialogService
+
+<PageTitle>Status pages - Fleeto</PageTitle>
+
+@* The public status pages (0.9.0, STATUS-PAGES.md): one per client and one general page. *@
+<div class="page-header">
+    <div>
+        <MudText Typo="Typo.h4" Class="page-title">Status pages</MudText>
+        <MudText Typo="Typo.body2" Class="muted">
+            Public pages that show whether services work. They stay readable on the status host while this instance is down.
+        </MudText>
+    </div>
+    @if (Can(Permissions.StatusPagesManage))
+    {
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Add" OnClick="CreateAsync">New status page</MudButton>
+    }
+</div>
+
+<LoadState Loading="Loading" Failed="LoadFailed">
+    @if (_pages.Count == 0)
+    {
+        <EmptyState Icon="@Icons.Material.Outlined.Public" Title="No status pages yet"
+                    Text="@(Can(Permissions.StatusPagesManage) ? "Create a page for a client, or one general page. It stays a draft until you publish it." : "A page appears here once somebody who manages status pages creates one for a client you have whole access to.")" />
+    }
+    else
+    {
+        <MudTable Items="_pages" Hover="true" Elevation="0" OnRowClick="@((TableRowClickEventArgs<StatusPageListItem> e) => Navigation.NavigateTo($"/status-pages/{e.Item!.Id}"))"
+                  RowClass="cursor-pointer">
+            <HeaderContent>
+                <MudTh>Client</MudTh>
+                <MudTh>Title</MudTh>
+                <MudTh>State</MudTh>
+                <MudTh>Components</MudTh>
+                <MudTh>Open incidents</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd><MudLink Href="@($"/status-pages/{context.Id}")">@(context.ClientId is null ? "General page" : $"{context.ClientCode} · {context.ClientName}")</MudLink></MudTd>
+                <MudTd>@context.Title</MudTd>
+                <MudTd><StatusChip Fixed="true" Text="@(context.PublishedAt is null ? "Draft" : "Published")" Kind="@(context.PublishedAt is null ? StatusKind.Neutral : StatusKind.Ok)" /></MudTd>
+                <MudTd>
+                    @context.Components
+                    @if (context.WithoutSource > 0)
+                    {
+                        <StatusChip Plain="true" Kind="StatusKind.Warning" Text="@($"{context.WithoutSource} without a source")" />
+                    }
+                </MudTd>
+                <MudTd>@context.OpenIncidents</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+</LoadState>
+
+@code {
+    private IReadOnlyList<StatusPageListItem> _pages = [];
+
+    protected override Task OnInitializedAsync() => LoadAsync(async caller => _pages = await PageSvc.ListAsync(caller));
+
+    private async Task CreateAsync()
+    {
+        IReadOnlyList<(Guid? ClientId, string Name)> clients = [];
+        if (!await RunAsync(async caller =>
+            {
+                clients = await PageSvc.ListWithoutPageAsync(caller);
+                return clients.Count > 0 ? ServiceResult.Ok() : ServiceResult.Fail("Every client you have whole access to has a status page already.");
+            }, null))
+        {
+            return;
+        }
+
+        Guid? created = null;
+        var parameters = new DialogParameters<StatusPageDialog>
+        {
+            { d => d.Clients, clients },
+            { d => d.OnSubmit, async (clientId, input) =>
+                {
+                    var result = await RunForValueAsync(caller => PageSvc.CreateAsync(caller, clientId, input), "The page was created as a draft.");
+                    created = result?.Value;
+                    return result is not null;
+                } }
+        };
+        var dialog = await DialogService.ShowAsync<StatusPageDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if (!(await dialog.Result)!.Canceled && created is { } id)
+        {
+            Navigation.NavigateTo($"/status-pages/{id}");
+        }
+    }
+}

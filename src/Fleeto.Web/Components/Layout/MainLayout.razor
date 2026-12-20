@@ -41,6 +41,10 @@
             {
                 <MudNavLink Href="/vulnerabilities" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.GppMaybe" title="Vulnerabilities">Vulnerabilities</MudNavLink>
             }
+            @if (_caller?.Has(Permissions.StatusPagesView) == true)
+            {
+                <MudNavLink Href="/status-pages" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Public" title="Status pages">Status pages</MudNavLink>
+            }
         </MudNavMenu>
 
         <MudSpacer />

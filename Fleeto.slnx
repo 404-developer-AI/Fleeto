@@ -8,6 +8,8 @@
     <Project Path="src/Fleeto.Signer/Fleeto.Signer.csproj" />
     <Project Path="src/Fleeto.Workers/Fleeto.Workers.csproj" />
     <Project Path="src/Fleeto.Tools/Fleeto.Tools.csproj" />
+    <Project Path="src/Fleeto.StatusPages/Fleeto.StatusPages.csproj" />
+    <Project Path="src/Fleeto.StatusHost/Fleeto.StatusHost.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Fleeto.Testing/Fleeto.Testing.csproj" />
@@ -16,6 +18,8 @@
     <Project Path="tests/Fleeto.Signer.Tests/Fleeto.Signer.Tests.csproj" />
     <Project Path="tests/Fleeto.Workers.Tests/Fleeto.Workers.Tests.csproj" />
     <Project Path="tests/Fleeto.Web.Tests/Fleeto.Web.Tests.csproj" />
+    <Project Path="tests/Fleeto.StatusPages.Tests/Fleeto.StatusPages.Tests.csproj" />
+    <Project Path="tests/Fleeto.StatusHost.Tests/Fleeto.StatusHost.Tests.csproj" />
     <Project Path="tests/Fleeto.LoadTest/Fleeto.LoadTest.csproj" />
   </Folder>
 </Solution>

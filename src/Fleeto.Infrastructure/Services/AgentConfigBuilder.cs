@@ -190,6 +190,7 @@ public sealed class AgentConfigBuilder
         Core.Entities.CheckType.RaidState => ProtoCheckType.RaidState,
         Core.Entities.CheckType.DiskHealth => ProtoCheckType.DiskHealth,
         Core.Entities.CheckType.DiskTemperature => ProtoCheckType.DiskTemperature,
+        Core.Entities.CheckType.VirtualMachine => ProtoCheckType.VirtualMachine,
         _ => ProtoCheckType.Unspecified
     };
 

@@ -113,6 +113,13 @@ public sealed class EndpointTierService
                     new { endpoint.Hostname, From = previous.ToString(), To = tier.ToString() }, actor.IpAddress), now));
             }
 
+            if (tier == EndpointTier.AgentOnly)
+            {
+                // Only managed endpoints are behind a component of a status page (0.9.0).
+                var left = toChange.Select(e => e.Id).ToList();
+                await db.StatusComponentEndpoints.IgnoreQueryFilters().Where(s => left.Contains(s.EndpointId)).ExecuteDeleteAsync(cancellationToken);
+            }
+
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return new TierChangeResult(true, null, toChange.Count);

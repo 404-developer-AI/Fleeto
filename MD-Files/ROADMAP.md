@@ -14,10 +14,12 @@ Synology web interfaces, the dashboard designer, column layouts and the end-of-l
 
 **0.9.0** — in test: patch management by the Fleeto agent itself on Windows, Windows Server, Ubuntu, Debian, AlmaLinux and Proxmox
 VE, next to Action1 (designed in `PATCHING.md`), with deployment tokens for Intune and Autopilot, moving an endpoint to another
-client, recovering an agent and feature updates of Windows. Everything is built and runs on the test VPS, the latest build being
-`v0.9.0-alpha.31` (2026-12-19); `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
+client, recovering an agent and feature updates of Windows. Everything but the public status pages runs on the test VPS, the latest build there being
+`v0.9.0-alpha.31` (2026-12-19); the status pages are built for `v0.9.0-alpha.32`; `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
 (decided 2026-11-05). To do before the release:
 
+- [open] **Public status pages** and the status host that shows them, taken into 0.9.0 by the developer on 2026-12-19 (first build:
+  `v0.9.0-alpha.32`). Built, not released or tested on a VPS yet. What is open: `STATUS-PAGES.md` §2.
 - [open] **Release `v0.9.0`** after the approval of the developer on the test VPS.
 
 The separate test rounds, the load test of patch scans at 10,000 agents and the captures of Debian and of a Proxmox VE host without a
@@ -68,90 +70,6 @@ What is explicitly out of scope for v1 is in `CLAUDE.md` (Product scope).
 
 Wanted, but not in a version yet: the version is chosen once the open questions are answered. These subjects stay part of
 the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0.
-
-- **Public status pages** for the clients of a customer (asked 2026-12-16, taken up once `v0.9.0` is released): a page without
-  sign-in, like the status page of Microsoft or Telavox, where a client follows the uptime of its servers, the virtual machines on
-  them, its web sites and its internet line, with a history of 90 days, incidents and planned maintenance. Starting point:
-  - **Fleeto measures, a separate status host shows.** Per client, a user names the components that are published ("Mail
-    server", "Web site", "Internet line Ghent office"), each linked to endpoints or checks; host names, addresses and sites never
-    reach the page. The workers push a snapshot once a minute to a status host outside the instance (another provider or a CDN),
-    one way only: the status host holds no key to Fleeto. So no route without sign-in is added to fleeto-web, the page keeps
-    working when the VPS is down, and a rush of visitors during an outage never reaches the instance.
-  - **Never lie**: without a recent snapshot the page says that the monitoring is interrupted (wording below), never
-    green. A running virtual machine is not a working service; a component should rest on a check of the service (HTTP(S) URL, TCP
-    port) where there is one.
-  - **Hosts and virtual machines**: the agent on a Hyper-V or Proxmox VE host reads the state of its virtual machines locally.
-  - **Internet line**: every endpoint of a site going offline at once points to the line or the power of that site; a ping or TCP
-    check from outside to the public address of the firewall confirms it. One VPS is one place to measure from, so a line
-    counts as down only when a second place (the status host) agrees.
-  - **Maintenance is managed in Fleeto only** (decided 2026-12-19) and appears as planned maintenance; a restart inside it is not
-    downtime, one outside it is. Maintenance mode and the maintenance windows of a policy exist already. New: a single period
-    planned ahead ("Saturday 22:00 to 02:00") and announced on the page, and a public text of its own, because the reason in
-    Fleeto is internal and never published by itself.
-  - **The status host** (decided 2026-12-19): one small VPS for all instances, at another provider than the instances, in the EU, run
-    by Steaan. It serves the pages and measures web sites and internet lines itself. Each instance pushes signed snapshots; the
-    data is kept strictly apart per instance. It holds only what is meant to be published and the addresses it measures, an
-    accepted exception to "instances never share data". Fleeto watches it and reports it when it is gone. The developer chooses
-    the provider, probably a small Azure VPS (2026-12-19); nothing in it depends on one provider.
-  - **What is published** (decided 2026-12-19): a user chooses the endpoints and checks of a page in Fleeto, managed endpoints only;
-    nothing is published by itself. Everybody with the address can open a page: no sign-in and no limit to some visitors.
-  - **Incidents** (decided 2026-12-19) come both ways: opened and closed by Fleeto from the measurements, and written or added to by a
-    technician.
-  - **The status host is dumb** (decided 2026-12-19): no admin portal, no sign-in and no settings of its own. Pages, components,
-    texts and maintenance are managed in Fleeto and pushed, never fetched: fetching would need a key and a route to Fleeto on the
-    status host. Its only local configuration is, per instance, the public key that signs the snapshots and the domains that
-    instance may use, set at installation. A hacked status host can show a false status, and nothing more towards Fleeto.
-  - **One general page and one page per client** (decided 2026-12-19), under a domain of the customer, for example
-    `uptime.example.be` and `uptime.example.be/<client>-<random>`. The general page shows only the shared services of the
-    customer and never lists its clients, and the address of a client page ends in a random part that can be renewed, because
-    `/client1` can be guessed. In Fleeto these are "status pages": "dashboard" already means something else.
-  - **Its own version and updates** (decided 2026-12-19): an update of Fleeto does not update the status host. It never reads the
-    database of Fleeto, only snapshots in a format with a version number, so a change of that database does not touch it. New
-    fields are ignored by an older status host; only a new format version needs an update. Either side can go first: the status
-    host keeps accepting the previous format, and Fleeto keeps sending it until the status host says it knows the new one. A test
-    in CI proves both directions. Releases are signed like those of Fleeto.
-  - **Installed and updated with one line** (decided 2026-12-19), on a clean Ubuntu VPS:
-    - One script does both, like `install.sh`: it installs the packages it needs (Docker and the rest), asks for the FQDN, checks
-      the DNS record and ports 80 and 443, arranges the TLS certificate and starts the status host. Safe to run again; a failed
-      update rolls back; `--check` changes nothing.
-    - The line downloads the script with its signature, verifies it against the Steaan release public key and only then runs it:
-      one line to paste, but never `curl | sudo bash`.
-    - No GitHub token on the status host: what it needs is downloadable without one, and verified by signature and digest.
-    - Fleeto shows the line that links an instance, with its public key and domains.
-  - **Fleeto says when the status host needs an update** (decided 2026-12-19): the status host answers each snapshot with its
-    version and the formats it knows, which Fleeto treats as untrusted input. An update that is needed or available is an
-    instance health notice with the line to run, and `install.sh` says it at the end of an update of Fleeto. Until then the
-    pages keep working; only what is new is missing.
-  - **Only an outage at the client counts** (decided 2026-12-19). The uptime percentage is about the servers and services of the
-    client, as its own people experience them:
-    - *At the client* (a server, virtual machine or service is down): counts.
-    - *At Fleeto* (an update, a failed update, the VPS or its internet line): never counts.
-    - *At the status host*: never counts. The instance keeps the measurements and sends what was missed afterwards.
-    - *The internet line of the client*: counts for the component "Internet line" only, not for the servers behind it: the people
-      in the office can still work on them.
-    - Offline in Fleeto is therefore never downtime by itself. The agent keeps measuring without a connection and delivers its
-      buffered check results later, so a gap is filled in afterwards: a server that really was down during an outage of Fleeto
-      still counts. Agent time is only informational today, so using it for this needs its own rule.
-  - **An update of Fleeto is never downtime of a client** (asked 2026-12-19): while Fleeto updates or restarts, it measures nothing,
-    and not measured is not down.
-    - That time counts neither as up nor as down in the uptime percentage, and the history of a day shows no mark for
-      it. It builds on the central outages (`GatewayOutages`, `MD-Files/ARCHITECTURE.md` §4), which hold the offline alerts
-      already; an update of the agent or watchdog on an endpoint is treated the same way.
-    - **`install.sh` asks "Announce this update on the status pages?"** (decided 2026-12-19). With yes the status host gets a start
-      before the containers stop and an end once the new version is healthy, so the period is as long as the update. In between
-      the pages keep the last known status with the time it was checked, and the start and end are kept.
-    - Also decided: the end is sent by itself, also after a failed update that was rolled back, so nobody can forget it; an option
-      answers the question for an update without a terminal; and without an end after 2 hours the notice changes to "temporarily
-      interrupted" (below), because an update that never ends is an outage of Fleeto.
-    - **A visitor never reads "unknown" or "not measured"** (2026-12-19): a client takes that for downtime. During an
-      announced update the page shows one neutral notice (blue or grey, never red) above the last known status; when the snapshots
-      stop without one, or the 2 hours are over, the notice takes the place of the status per
-      component: "Our monitoring is being updated. This does not affect your services. Last checked at 14:02: all services
-      working." Without an announced update the first two sentences become "Our monitoring is temporarily interrupted. This says
-      nothing about your services."
-    - A component that was down before the update stays down, and one that does not come back after it counts as down from the
-      first failed measurement. What the status host measures itself (web sites, internet line) goes on during the update.
-  - No open questions left. When built: into the public API or onto `API-WAITLIST.md` in the same commit.
 
 - **Microsoft Defender next to another antivirus** (asked 2026-12-18, not in a version yet): on Windows Server, Defender does
   not step back by itself when another antivirus (such as Sophos) is installed, so both scan in real time. Found on a server

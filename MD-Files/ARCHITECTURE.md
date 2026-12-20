@@ -2431,6 +2431,14 @@ security updates, or soon will not.
   (`EndOfLifeReportPdf`, written by Fleeto like the storage report) and the schedule and period in Settings, Vulnerabilities
   (`vulnerabilities.manage`). The refresh, the mark, the settings and every PDF are audited (`end_of_life.*`); viewing is not.
 
+### Status pages (0.9.0)
+
+The public status pages are on a separate status host, outside every instance (`STATUS-PAGES.md`). No route without sign-in was added to
+fleeto-web. The workers push one signed snapshot a minute and read the measurements in the answer, which are untrusted input. The **status
+key** (ed25519, its own table and data key) signs only these messages; web reads its public columns and never the private one, and it signs
+nothing an endpoint runs. The status host holds no key to Fleeto, no database and no token. Accepted risks: a compromised workers
+container can publish a false status, and a public page shows an attacker what a client runs and when it is down.
+
 ### Other controls
 
 - Containers non-root, read-only filesystems where possible, no Docker socket in app
@@ -2669,6 +2677,8 @@ run under the new names.
 /src/Fleeto.Web/wwwroot/lib/ vendored browser libraries with their source and hash (xterm.js, 0.3.0)
 /src/Fleeto.Signer/          signing service: instance signing key, internal CA, signing rules
 /src/Fleeto.Workers/         background jobs: config fan-out, check evaluation, alerts, email, license, backups, retention
+/src/Fleeto.StatusPages/     the message to the status host, its rules, and the code that makes a status page (0.9.0); no dependency on the rest
+/src/Fleeto.StatusHost/      the status host (0.9.0), with its own version and release
 /src/Fleeto.Tools/           fleeto-tool: migrate, license, release and backup key utilities
 /agent/                        Go agent (one module, per-platform builds); cmd/fleeto-connect is Fleeto Connect (0.8.0), packaging/ its .deb
 /tests/Fleeto.Testing/       shared test fixture: a real PostgreSQL database per test project
@@ -2990,11 +3000,12 @@ that is not built has no button, tab or menu item (`CLAUDE.md`, Conventions).
   (resizable split); the same detail opens as a full page with its own URL. The tier switch lives in the right-click menu of the list.
 - **Endpoint detail**: tabs that grow with the features that exist: Summary, Checks, Software, Notes, Jobs, Tasks (0.6.0), Patches,
   Vulnerabilities (0.8.0, Linux only), Storage (0.6.0) and History.
-- **Navigation**: a persistent sidebar that collapses to icons; the choice is remembered per browser. It lists Dashboard, Clients, Alerts and
-  Vulnerabilities (0.8.0); its footer holds the settings, profile and create buttons.
+- **Status pages** (0.9.0): the list of pages, and per page its components, incidents, planned maintenance, preview and publishing.
+- **Navigation**: a persistent sidebar that collapses to icons; the choice is remembered per browser. It lists Dashboard, Clients, Alerts,
+  Vulnerabilities (0.8.0) and Status pages (0.9.0); its footer holds the settings, profile and create buttons.
 - **Settings**: opened from the settings button in the sidebar footer. One workspace like Clients: left, a settings panel; right, the
   selected page. The group **Templates** (client templates, monitoring templates, policies, patch policies, scripts, tasks) is for every user
   with the permission to view them; the administration pages are users, roles, groups, dashboards (0.8.0), column layouts (0.8.0), sign-in,
   tags, licensing, email, notification channels, integrations, API keys, agent updates, agent uninstalls, backups, audit log, instance,
-  instance health, performance (0.7.0), security (0.7.0) and vulnerabilities (0.8.0), each behind its own permission. The list is in code:
+  instance health, performance (0.7.0), security (0.7.0), vulnerabilities (0.8.0) and status host (0.9.0), each behind its own permission. The list is in code:
   `SettingsPages`.

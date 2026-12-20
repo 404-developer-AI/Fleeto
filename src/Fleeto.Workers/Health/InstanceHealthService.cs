@@ -6,6 +6,7 @@ using Fleeto.Infrastructure.Email;
 using Fleeto.Infrastructure.Notifications;
 using Fleeto.Infrastructure.Performance;
 using Fleeto.Infrastructure.Settings;
+using Fleeto.Infrastructure.StatusPages;
 using Fleeto.Workers.Email;
 using Fleeto.Core.Performance;
 using Fleeto.Workers.Hosting;
@@ -170,6 +171,8 @@ public sealed class InstanceHealthService : WorkerLoop
                 .Select(s => new EndOfLifeSourceState(s.Product.ToString(), s.LastSuccessAt, s.FailingSince, s.Problem)).ToListAsync(cancellationToken), now))
             .Concat(GatewayOutageRules.Finding(await Endpoints.EndpointHealthService.RecentOutagesAsync(db, now, cancellationToken),
                 detail.Fleeto.EndpointsOnline, now) is { } outage ? [outage] : [])
+            .Concat(StatusHostHealth.Finding(await _settings.GetAsync<StatusHostSettings>(SettingKeys.StatusHost, cancellationToken),
+                await _settings.GetAsync<StatusHostState>(SettingKeys.StatusHostState, cancellationToken), now) is { } statusHost ? [statusHost] : [])
             .ToList();
         await ApplyAsync(db, findings, now, cancellationToken);
         return findings;

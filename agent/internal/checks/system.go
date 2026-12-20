@@ -74,6 +74,8 @@ func (c SystemCollector) Collect(ctx context.Context, spec *agentv1.CheckSpec) [
 		return diskHealth(ctx, spec.GetParameters()["disk"])
 	case agentv1.CheckType_CHECK_TYPE_DISK_TEMPERATURE:
 		return diskTemperature(ctx, spec.GetParameters()["disk"])
+	case agentv1.CheckType_CHECK_TYPE_VIRTUAL_MACHINE:
+		return virtualMachineState(ctx, spec.GetParameters()["vm"])
 	default:
 		return []Measurement{{Error: fmt.Sprintf("check type %s is not supported by this agent version; update the agent", spec.GetType())}}
 	}

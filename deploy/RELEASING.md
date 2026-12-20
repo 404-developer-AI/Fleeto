@@ -66,6 +66,18 @@ with `gh release edit vX.Y.Z --draft=false`.
 
 Then run `install.sh --check` on a test VPS, update a test instance, and only then update the customer instances.
 
+## Status host (0.9.0)
+
+The status host (`MD-Files/STATUS-PAGES.md` §5) has its own version and release. Make one only when `src/Fleeto.StatusHost` or
+`src/Fleeto.StatusPages` changed in a way the status host needs, or for an update of its base images:
+
+1. Raise `<Version>` in `src/Fleeto.StatusHost/Fleeto.StatusHost.csproj` and `StatusProtocol.HostVersion` together.
+2. After CI is green: `git tag -a status-host-vX.Y.Z -m "Status host X.Y.Z" && git push origin status-host-vX.Y.Z`. The workflow
+   `status-host-release.yml` creates a draft with `status-host.sh`, `status-host-image.tar.gz`, `manifest.json` and `SHA256SUMS`.
+3. `pwsh deploy/sign-release.ps1 -Product status-host -Version X.Y.Z -Key <path>/release-signing.key`.
+
+Publish it before the release of Fleeto that names it: Settings shows an install line for exactly that version.
+
 ## Fleeto Connect (0.8.0)
 
 Fleeto Connect, the program that opens the Proxmox web interface on a technician's PC (`MD-Files/PROXMOX-WEB.md`), is built in the `connect`

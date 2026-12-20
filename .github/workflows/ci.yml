@@ -266,6 +266,9 @@ jobs:
       - name: install.sh self-test (no Docker parts)
         run: bash deploy/ci/test-deploy.sh
 
+      - name: status host installer self-test (no Docker parts)
+        run: bash deploy/ci/test-status-host.sh
+
   docker:
     name: Docker image ${{ matrix.image }}
     runs-on: ubuntu-latest
@@ -292,6 +295,9 @@ jobs:
           - image: caddy
             dockerfile: deploy/caddy/Dockerfile
             context: deploy/caddy
+          - image: status-host
+            dockerfile: src/Fleeto.StatusHost/Dockerfile
+            context: .
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -328,3 +334,7 @@ jobs:
       - name: Caddyfile and Compose validation with the built proxy image
         if: matrix.image == 'caddy'
         run: bash deploy/ci/test-deploy.sh --caddy-image fleeto-caddy:ci
+
+      - name: The status host runs without privileges
+        if: matrix.image == 'status-host'
+        run: bash deploy/ci/test-status-host.sh --image fleeto-status-host:ci

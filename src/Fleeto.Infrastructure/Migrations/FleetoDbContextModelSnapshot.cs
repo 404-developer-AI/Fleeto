@@ -7438,6 +7438,410 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("SitePolicies");
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusComponent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DownRule")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("StatusPageId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StatusPageId", "Position");
+
+                    b.ToTable("StatusComponents");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusComponentDay", b =>
+                {
+                    b.Property<Guid>("StatusComponentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("Day")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Degraded")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Down")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Maintenance")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Working")
+                        .HasColumnType("integer");
+
+                    b.HasKey("StatusComponentId", "Day");
+
+                    b.ToTable("StatusComponentDays");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusComponentEndpoint", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CheckDefinitionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EndpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("StatusComponentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CheckDefinitionId");
+
+                    b.HasIndex("EndpointId", "ClientId");
+
+                    b.HasIndex("StatusComponentId", "EndpointId", "CheckDefinitionId")
+                        .IsUnique();
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("StatusComponentId", "EndpointId", "CheckDefinitionId"), false);
+
+                    b.ToTable("StatusComponentEndpoints");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CorrectedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CorrectedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CorrectionComment")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("EndsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime>("StartsAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("StatusComponentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("StatusPageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StatusComponentId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StatusEvents_OpenIncident")
+                        .HasFilter("\"Kind\" = 'Incident' AND \"EndsAt\" IS NULL AND \"CreatedByUserId\" IS NULL");
+
+                    b.HasIndex("StatusPageId", "StartsAt");
+
+                    b.ToTable("StatusEvents", t =>
+                        {
+                            t.HasCheckConstraint("CK_StatusEvents_Correction", "\"CorrectedAt\" IS NULL OR (\"Kind\" = 'Incident' AND \"EndsAt\" IS NOT NULL AND (\"CorrectedByUserId\" IS NOT NULL OR \"CreatedByUserId\" IS NULL) AND \"CorrectionComment\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_StatusEvents_Maintenance", "\"Kind\" <> 'Maintenance' OR \"EndsAt\" IS NOT NULL");
+
+                            t.HasCheckConstraint("CK_StatusEvents_Order", "\"EndsAt\" IS NULL OR \"EndsAt\" >= \"StartsAt\"");
+                        });
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusEventText", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("StatusEventId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime>("WrittenAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("WrittenByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StatusEventId", "WrittenAt");
+
+                    b.ToTable("StatusEventTexts");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusPage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Language")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Path")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTime?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TimeZone")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ClientId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StatusPages_Open")
+                        .HasFilter("\"DeletedAt\" IS NULL");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ClientId"), false);
+
+                    b.HasIndex("Path")
+                        .IsUnique()
+                        .HasFilter("\"Path\" <> ''");
+
+                    b.ToTable("StatusPages", t =>
+                        {
+                            t.HasCheckConstraint("CK_StatusPages_Deleted", "\"DeletedAt\" IS NULL OR \"PublishedAt\" IS NULL");
+
+                            t.HasCheckConstraint("CK_StatusPages_Path", "(\"ClientId\" IS NULL) = (\"Path\" = '')");
+                        });
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusPeriod", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("StatusComponentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StatusComponentId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StatusPeriods_Open")
+                        .HasFilter("\"EndedAt\" IS NULL");
+
+                    b.HasIndex("StatusComponentId", "StartedAt");
+
+                    b.ToTable("StatusPeriods", t =>
+                        {
+                            t.HasCheckConstraint("CK_StatusPeriods_Order", "\"EndedAt\" IS NULL OR \"EndedAt\" >= \"StartedAt\"");
+                        });
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusSigningKey", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("EncryptedPrivateKey")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<byte[]>("PublicKey")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<DateTime?>("RetiredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("StatusSigningKeys");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusTarget", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int?>("Port")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("StatusComponentId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StatusComponentId");
+
+                    b.ToTable("StatusTargets", t =>
+                        {
+                            t.HasCheckConstraint("CK_StatusTargets_Port", "CASE WHEN \"Kind\" = 'Tcp' THEN \"Port\" IS NOT NULL AND \"Port\" BETWEEN 1 AND 65535 ELSE \"Port\" IS NULL END");
+                        });
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusTargetPeriod", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime?>("CertificateExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("FailedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("LastMeasuredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Place")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int?>("ResponseMilliseconds")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("StatusCode")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("StatusTargetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Up")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StatusTargetId", "Place", "StartedAt")
+                        .IsUnique();
+
+                    b.ToTable("StatusTargetPeriods", t =>
+                        {
+                            t.HasCheckConstraint("CK_StatusTargetPeriods_Order", "\"LastMeasuredAt\" >= \"StartedAt\"");
+                        });
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.StorageScan", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9463,6 +9867,103 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("Policy");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusComponent", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.StatusPage", null)
+                        .WithMany()
+                        .HasForeignKey("StatusPageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusComponentDay", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.StatusComponent", null)
+                        .WithMany()
+                        .HasForeignKey("StatusComponentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusComponentEndpoint", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.CheckDefinition", null)
+                        .WithMany()
+                        .HasForeignKey("CheckDefinitionId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("Fleeto.Core.Entities.StatusComponent", null)
+                        .WithMany()
+                        .HasForeignKey("StatusComponentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Fleeto.Core.Entities.Endpoint", null)
+                        .WithMany()
+                        .HasForeignKey("EndpointId", "ClientId")
+                        .HasPrincipalKey("Id", "ClientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusEvent", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.StatusComponent", null)
+                        .WithMany()
+                        .HasForeignKey("StatusComponentId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("Fleeto.Core.Entities.StatusPage", null)
+                        .WithMany()
+                        .HasForeignKey("StatusPageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusEventText", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.StatusEvent", null)
+                        .WithMany()
+                        .HasForeignKey("StatusEventId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusPage", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Client", null)
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Cascade);
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusPeriod", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.StatusComponent", null)
+                        .WithMany()
+                        .HasForeignKey("StatusComponentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusTarget", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.StatusComponent", null)
+                        .WithMany()
+                        .HasForeignKey("StatusComponentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.StatusTargetPeriod", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.StatusTarget", null)
+                        .WithMany()
+                        .HasForeignKey("StatusTargetId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Fleeto.Core.Entities.StorageScan", b =>

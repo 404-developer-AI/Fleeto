@@ -114,7 +114,9 @@ public enum CheckType
     /// Days until the version of the operating system no longer gets security updates, negative after it (0.9.0). Evaluated by the workers
     /// from the dates of the end-of-life report, never sent to the agent.
     /// </summary>
-    EndOfLife
+    EndOfLife,
+    /// <summary>Hyper-V and Proxmox VE hosts: 0 running, 1 paused, 2 not running, for one virtual machine by name (0.9.0).</summary>
+    VirtualMachine
 }
 
 /// <summary>Which endpoint class a check definition applies to.</summary>
@@ -393,7 +395,10 @@ public enum HealthComponent
     Vulnerabilities,
 
     /// <summary>The gateway stopped or restarted, or many endpoints disconnected at once (0.9.0, a central outage).</summary>
-    Gateway
+    Gateway,
+
+    /// <summary>The status host of the public status pages cannot be reached, refuses the pages or needs an update (0.9.0).</summary>
+    StatusHost
 }
 
 /// <summary>Why many endpoints lost their connection at once (0.9.0, ARCHITECTURE.md §4, Online state and last seen). Stored by name.</summary>

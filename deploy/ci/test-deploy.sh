@@ -457,6 +457,51 @@ for case in restored failed unreadable unhealthy space rollback; do
 done
 pass "install.sh checks disk space before an update and replaces the database only after a complete restore"
 
+# --- 3e2. Announcing an update on the status pages -------------------------------------------------------------------
+cat >"$work/announce.sh" <<'EOF'
+source "$REPO/deploy/install.sh"
+set +e
+trap - ERR
+dc_instance() { printf 'workers-container\n'; }
+timeout() { shift; "$@"; }
+docker() {
+    printf '%s\n' "${*: -1}" >>"$CALLS"
+    case "${*: -1}" in
+        check) printf 'Status pages are published.\nThe status host needs an update.\n'; return "${CHECK_STATUS:-0}" ;;
+        start) return "${START_STATUS:-0}" ;;
+    esac
+}
+announce() { ask_to_announce a a.example "$1" && announce_update_start a; }
+calls() { tr '\n' ' ' <"$CALLS"; : >"$CALLS"; }
+mkdir -p "$FLEETO_ROOT/a"
+printf 'FLEETO_VERSION=0.9.0\n' >"$FLEETO_ROOT/a/instance.conf"
+: >"$CALLS"
+# An older fleeto-workers would start its loops on a command it does not know: it is never called.
+ARG_ANNOUNCE=true announce 0.9.0-alpha.31 >/dev/null 2>&1
+[[ -z "$(calls)" ]] || exit 1
+ARG_ANNOUNCE=false announce 0.9.0 >/dev/null 2>&1
+[[ -z "$(calls)" ]] || exit 2
+# Without a terminal and without an option nothing is announced.
+announce 0.9.0 >/dev/null 2>&1
+[[ "$(calls)" == "check " && "$UPDATE_ANNOUNCED" == false ]] || exit 3
+CHECK_STATUS=3; ARG_ANNOUNCE=true
+announce 0.9.0 >/dev/null 2>&1
+[[ "$(calls)" == "check " ]] || exit 4
+CHECK_STATUS=0; START_STATUS=1
+announce 0.9.0 >/dev/null 2>&1 || exit 5
+[[ "$(calls)" == "check start " && "$UPDATE_ANNOUNCED" == false ]] || exit 6
+START_STATUS=0
+announce 0.9.0 >/dev/null 2>&1
+[[ "$UPDATE_ANNOUNCED" == true ]] || exit 7
+calls >/dev/null
+text="$(announce_update_end a 2>&1)"
+[[ "$(calls)" == "end check " && "$text" == *"The status host needs an update."* ]] || exit 8
+exit 0
+EOF
+mkdir -p "$work/announce-root"
+FLEETO_ROOT="$work/announce-root" CALLS="$work/announce-calls" REPO="$repo_root" bash "$work/announce.sh" </dev/null || fail "announcing an update (exit $?)"
+pass "an update is announced only when asked for, never fails on it, and always ends the announcement"
+
 # --- 3f. Images of earlier releases ---------------------------------------------------------------------------------
 # Docker is a script on PATH (xargs calls the binary, not a function); every removal goes to $CALLS. Only a Fleeto image that no
 # instance, previous configuration, host proxy or container refers to is removed, once.

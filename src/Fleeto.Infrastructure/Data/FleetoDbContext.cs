@@ -78,6 +78,16 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<AutomationTaskRun> AutomationTaskRuns => Set<AutomationTaskRun>();
     public DbSet<AutomationTaskRunTarget> AutomationTaskRunTargets => Set<AutomationTaskRunTarget>();
     public DbSet<EndpointRestart> EndpointRestarts => Set<EndpointRestart>();
+    public DbSet<StatusPage> StatusPages => Set<StatusPage>();
+    public DbSet<StatusComponent> StatusComponents => Set<StatusComponent>();
+    public DbSet<StatusComponentEndpoint> StatusComponentEndpoints => Set<StatusComponentEndpoint>();
+    public DbSet<StatusTarget> StatusTargets => Set<StatusTarget>();
+    public DbSet<StatusTargetPeriod> StatusTargetPeriods => Set<StatusTargetPeriod>();
+    public DbSet<StatusPeriod> StatusPeriods => Set<StatusPeriod>();
+    public DbSet<StatusComponentDay> StatusComponentDays => Set<StatusComponentDay>();
+    public DbSet<StatusEvent> StatusEvents => Set<StatusEvent>();
+    public DbSet<StatusEventText> StatusEventTexts => Set<StatusEventText>();
+    public DbSet<StatusSigningKey> StatusSigningKeys => Set<StatusSigningKey>();
     public DbSet<AutomationTaskStepRetry> AutomationTaskStepRetries => Set<AutomationTaskStepRetry>();
     public DbSet<RemoteSession> RemoteSessions => Set<RemoteSession>();
     public DbSet<RemoteSessionParticipant> RemoteSessionParticipants => Set<RemoteSessionParticipant>();
@@ -1239,6 +1249,116 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             EndpointOwned(entity);
         });
 
+        // Public status pages (0.9.0, STATUS-PAGES.md). The client of a child row is kept equal to its parent by StatusPageSql.
+        builder.Entity<StatusPage>(entity =>
+        {
+            entity.Property(p => p.Title).HasMaxLength(StatusPage.MaxTitleLength);
+            entity.Property(p => p.Language).HasConversion<string>().HasMaxLength(20);
+            entity.Property(p => p.TimeZone).HasMaxLength(100);
+            entity.Property(p => p.Path).HasMaxLength(80);
+            entity.HasOne<Client>().WithMany().HasForeignKey(p => p.ClientId).OnDelete(DeleteBehavior.Cascade);
+            // One page per client and one general page; a deleted one makes room for another.
+            entity.HasIndex(p => p.ClientId).IsUnique().AreNullsDistinct(false).HasFilter("\"DeletedAt\" IS NULL")
+                .HasDatabaseName("IX_StatusPages_Open");
+            entity.HasIndex(p => p.Path).IsUnique().HasFilter("\"Path\" <> ''");
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_StatusPages_Path", "(\"ClientId\" IS NULL) = (\"Path\" = '')");
+                t.HasCheckConstraint("CK_StatusPages_Deleted", "\"DeletedAt\" IS NULL OR \"PublishedAt\" IS NULL");
+            });
+            WholeClientOwned(entity);
+        });
+
+        builder.Entity<StatusComponent>(entity =>
+        {
+            entity.Property(c => c.Name).HasMaxLength(StatusComponent.MaxNameLength);
+            entity.Property(c => c.DownRule).HasConversion<string>().HasMaxLength(20);
+            entity.HasOne<StatusPage>().WithMany().HasForeignKey(c => c.StatusPageId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(c => new { c.StatusPageId, c.Position });
+            WholeClientOwned(entity);
+        });
+
+        builder.Entity<StatusComponentEndpoint>(entity =>
+        {
+            entity.HasOne<StatusComponent>().WithMany().HasForeignKey(s => s.StatusComponentId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<CheckDefinition>().WithMany().HasForeignKey(s => s.CheckDefinitionId).OnDelete(DeleteBehavior.Cascade);
+            EndpointChild(entity, s => new { s.EndpointId, s.ClientId });
+            entity.HasIndex(s => new { s.StatusComponentId, s.EndpointId, s.CheckDefinitionId }).IsUnique().AreNullsDistinct(false);
+            EndpointOwned(entity);
+        });
+
+        builder.Entity<StatusTarget>(entity =>
+        {
+            entity.Property(t => t.Kind).HasConversion<string>().HasMaxLength(20);
+            entity.Property(t => t.Address).HasMaxLength(StatusTarget.MaxAddressLength);
+            entity.HasOne<StatusComponent>().WithMany().HasForeignKey(t => t.StatusComponentId).OnDelete(DeleteBehavior.Cascade);
+            entity.ToTable(t => t.HasCheckConstraint("CK_StatusTargets_Port",
+                "CASE WHEN \"Kind\" = 'Tcp' THEN \"Port\" IS NOT NULL AND \"Port\" BETWEEN 1 AND 65535 ELSE \"Port\" IS NULL END"));
+            WholeClientOwned(entity);
+        });
+
+        builder.Entity<StatusTargetPeriod>(entity =>
+        {
+            entity.Property(p => p.Id).UseIdentityAlwaysColumn();
+            entity.Property(p => p.Place).HasConversion<string>().HasMaxLength(20);
+            entity.HasOne<StatusTarget>().WithMany().HasForeignKey(p => p.StatusTargetId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(p => new { p.StatusTargetId, p.Place, p.StartedAt }).IsUnique();
+            entity.ToTable(t => t.HasCheckConstraint("CK_StatusTargetPeriods_Order", "\"LastMeasuredAt\" >= \"StartedAt\""));
+            WholeClientOwned(entity);
+        });
+
+        builder.Entity<StatusPeriod>(entity =>
+        {
+            entity.Property(p => p.Id).UseIdentityAlwaysColumn();
+            entity.Property(p => p.Status).HasConversion<string>().HasMaxLength(20);
+            entity.HasOne<StatusComponent>().WithMany().HasForeignKey(p => p.StatusComponentId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(p => new { p.StatusComponentId, p.StartedAt });
+            entity.HasIndex(p => p.StatusComponentId).IsUnique().HasFilter("\"EndedAt\" IS NULL").HasDatabaseName("IX_StatusPeriods_Open");
+            entity.ToTable(t => t.HasCheckConstraint("CK_StatusPeriods_Order", "\"EndedAt\" IS NULL OR \"EndedAt\" >= \"StartedAt\""));
+            WholeClientOwned(entity);
+        });
+
+        builder.Entity<StatusComponentDay>(entity =>
+        {
+            entity.HasKey(d => new { d.StatusComponentId, d.Day });
+            entity.HasOne<StatusComponent>().WithMany().HasForeignKey(d => d.StatusComponentId).OnDelete(DeleteBehavior.Cascade);
+            WholeClientOwned(entity);
+        });
+
+        builder.Entity<StatusEvent>(entity =>
+        {
+            entity.Property(e => e.Kind).HasConversion<string>().HasMaxLength(20);
+            entity.Property(e => e.Title).HasMaxLength(StatusEvent.MaxTitleLength);
+            entity.Property(e => e.CorrectionComment).HasMaxLength(StatusEvent.MaxCommentLength);
+            entity.HasOne<StatusPage>().WithMany().HasForeignKey(e => e.StatusPageId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<StatusComponent>().WithMany().HasForeignKey(e => e.StatusComponentId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(e => new { e.StatusPageId, e.StartsAt });
+            // One open incident of Fleeto per component, whatever the workers retry.
+            entity.HasIndex(e => e.StatusComponentId).IsUnique()
+                .HasFilter("\"Kind\" = 'Incident' AND \"EndsAt\" IS NULL AND \"CreatedByUserId\" IS NULL").HasDatabaseName("IX_StatusEvents_OpenIncident");
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_StatusEvents_Order", "\"EndsAt\" IS NULL OR \"EndsAt\" >= \"StartsAt\"");
+                t.HasCheckConstraint("CK_StatusEvents_Maintenance", "\"Kind\" <> 'Maintenance' OR \"EndsAt\" IS NOT NULL");
+                t.HasCheckConstraint("CK_StatusEvents_Correction",
+                    "\"CorrectedAt\" IS NULL OR (\"Kind\" = 'Incident' AND \"EndsAt\" IS NOT NULL AND (\"CorrectedByUserId\" IS NOT NULL OR \"CreatedByUserId\" IS NULL) AND \"CorrectionComment\" IS NOT NULL)");
+            });
+            WholeClientOwned(entity);
+        });
+
+        builder.Entity<StatusEventText>(entity =>
+        {
+            entity.Property(t => t.Text).HasMaxLength(StatusEventText.MaxTextLength);
+            entity.HasOne<StatusEvent>().WithMany().HasForeignKey(t => t.StatusEventId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(t => new { t.StatusEventId, t.WrittenAt });
+            WholeClientOwned(entity);
+        });
+
+        builder.Entity<StatusSigningKey>(entity =>
+        {
+            entity.Property(k => k.Id).HasMaxLength(16);
+        });
+
         builder.Entity<JobOutputChunk>(entity =>
         {
             entity.HasKey(c => new { c.JobId, c.Stream, c.Sequence });
@@ -2313,6 +2433,16 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     private void ClientOwned<T>(EntityTypeBuilder<T> entity) where T : class
     {
         entity.HasQueryFilter(e => ScopeAllClients || ScopeClientIds.Contains(EF.Property<Guid>(e, "ClientId")));
+    }
+
+    /// <summary>
+    /// A row of a client as a whole (0.9.0): visible only with every endpoint of the client. A row without a client belongs to the instance
+    /// and is visible only with every client.
+    /// </summary>
+    private void WholeClientOwned<T>(EntityTypeBuilder<T> entity) where T : class
+    {
+        entity.HasQueryFilter(e => ScopeAllClients || (EF.Property<Guid?>(e, "ClientId") != null &&
+                                   ScopeFullClientIds.Contains(EF.Property<Guid?>(e, "ClientId")!.Value)));
     }
 
     private void GlobalOrClientOwned<T>(EntityTypeBuilder<T> entity) where T : class

@@ -30,6 +30,7 @@ public static class Permissions
     public const string ScriptsGroup = "Scripts";
     public const string TemplatesGroup = "Templates";
     public const string AdvisoriesGroup = "Security advisories";
+    public const string StatusPagesGroup = "Status pages";
     public const string AdministrationGroup = "Administration";
 
     public const string AlertsView = "alerts.view";
@@ -124,6 +125,10 @@ public static class Permissions
     public const string SecurityView = "security.view";
     public const string SecurityManage = "security.manage";
     public const string InstanceView = "instance.view";
+    public const string StatusPagesView = "statuspages.view";
+    public const string StatusPagesManage = "statuspages.manage";
+    public const string StatusPagesCorrect = "statuspages.correct";
+    public const string StatusHostManage = "statushost.manage";
     public const string DashboardsManage = "dashboards.manage";
     public const string ColumnLayoutsManage = "columnlayouts.manage";
 
@@ -224,6 +229,14 @@ public static class Permissions
         new(AdvisoriesHandle, AdvisoriesGroup, "Handle security advisories", "Mark a security advisory as handled, with a comment.",
             [AdvisoriesView]),
 
+        // Not administration: a page belongs to a client. The general page has none, so its service asks for groups that give every client.
+        new(StatusPagesView, StatusPagesGroup, "View status pages", "The public status pages, their components and their history.", [ClientsView]),
+        new(StatusPagesManage, StatusPagesGroup, "Manage status pages",
+            "Create and publish status pages, their components, incidents, planned maintenance and public texts, and renew an address.",
+            [StatusPagesView]),
+        new(StatusPagesCorrect, StatusPagesGroup, "Correct status history",
+            "Mark a closed incident as a measurement error, so it leaves the public history and the uptime percentage.", [StatusPagesView]),
+
         new(UsersManage, AdministrationGroup, "Users", "Add, link, change and delete users, set passwords and reset two-factor authentication.", []),
         new(RolesManage, AdministrationGroup, "Roles", "Create, edit and delete roles.", []),
         new(GroupsManage, AdministrationGroup, "Groups", "Create, edit and delete groups of users.", []),
@@ -248,6 +261,8 @@ public static class Permissions
         new(SecurityManage, AdministrationGroup, "Manage security",
             "Acknowledge and resolve security incidents, block and allow addresses, and switch automatic blocking and blocklists.", [SecurityView]),
         new(InstanceView, AdministrationGroup, "Instance", "The instance identity: FQDN, CA and signing key.", []),
+        new(StatusHostManage, AdministrationGroup, "Status host",
+            "The status host the public status pages are on, and the name, color and logo of those pages.", []),
         new(DashboardsManage, AdministrationGroup, "Dashboards",
             "Design dashboards, publish them and choose the roles that see them.", []),
         new(ColumnLayoutsManage, AdministrationGroup, "Column layouts",
@@ -297,7 +312,7 @@ public static class BuiltInRoles
         Permissions.AlertsView, Permissions.ClientsView, Permissions.ChecksView, Permissions.SoftwareView, Permissions.NotesView,
         Permissions.JobsView, Permissions.PatchesView, Permissions.StorageView, Permissions.HistoryView, Permissions.ScriptsView,
         Permissions.ClientTemplatesView, Permissions.MonitoringTemplatesView, Permissions.PoliciesView, Permissions.PatchPoliciesView,
-        Permissions.TasksView, Permissions.AdvisoriesView, Permissions.VulnerabilitiesView,
+        Permissions.TasksView, Permissions.AdvisoriesView, Permissions.VulnerabilitiesView, Permissions.StatusPagesView,
     ];
 
     public static readonly IReadOnlyList<string> TechnicianPermissions =
@@ -314,7 +329,7 @@ public static class BuiltInRoles
         Permissions.RemoteSynology,
         Permissions.ScriptsEdit, Permissions.ScriptsRun, Permissions.TasksEdit, Permissions.TasksRun,
         Permissions.ClientTemplatesEdit, Permissions.MonitoringTemplatesEdit, Permissions.PoliciesEdit, Permissions.PatchPoliciesEdit,
-        Permissions.AdvisoriesHandle,
+        Permissions.AdvisoriesHandle, Permissions.StatusPagesManage,
     ];
 
     public static readonly IReadOnlyList<string> AdminPermissions = [.. Permissions.All.Select(p => p.Key)];

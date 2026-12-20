@@ -109,6 +109,8 @@ public static class WebServiceRegistration
         services.AddSingleton<AgentUpdateService>();
         services.AddSingleton<AgentRecoveryService>();
         services.AddSingleton<EndpointRestartService>();
+        services.AddSingleton<StatusPageService>();
+        services.AddSingleton<StatusHostService>();
         services.AddSingleton<EndpointClientMoveService>();
         services.AddSingleton<AgentUninstallService>();
         services.AddSingleton<RemoteSessionService>();

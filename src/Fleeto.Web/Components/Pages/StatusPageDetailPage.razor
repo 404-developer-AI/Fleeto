@@ -1,0 +1,374 @@
+@page "/status-pages/{Id:guid}"
+@attribute [RequirePermission(Permissions.StatusPagesView)]
+@inherits FleetoPageBase
+@inject StatusPageService PageSvc
+@inject IDialogService DialogService
+@inject IJSRuntime JS
+@inject TimeProvider Clock
+
+<PageTitle>@(_page?.Title ?? "Status page") - Fleeto</PageTitle>
+
+<LoadState Loading="Loading" Failed="LoadFailed" NotFound="@(_page is null)" What="status page">
+    @if (_page is { } page)
+    {
+        <MudLink Href="/status-pages" Typo="Typo.body2" Class="d-inline-flex align-center mb-2"><MudIcon Icon="@Icons.Material.Outlined.ChevronLeft" Size="Size.Small" />Status pages</MudLink>
+        <div class="page-header">
+            <div>
+                <div class="d-flex align-center gap-3">
+                    <MudText Typo="Typo.h4" Class="page-title">@(page.Title)</MudText>
+                    <StatusChip Text="@(page.PublishedAt is null ? "Draft" : "Published")" Kind="@(page.PublishedAt is null ? StatusKind.Neutral : StatusKind.Ok)" />
+                </div>
+                <MudText Typo="Typo.body2" Class="muted">
+                    @(page.ClientId is null ? "General page" : $"{page.ClientCode} · {page.ClientName}") · @(page.Language) · @(page.TimeZone)
+                </MudText>
+            </div>
+            <div class="d-flex gap-2 flex-wrap">
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Visibility" Href="@($"/status-pages/{page.Id}/preview")" Target="_blank">Preview</MudButton>
+                @if (CanManage)
+                {
+                    <MudMenu Label="Page settings" StartIcon="@Icons.Material.Outlined.Settings" Variant="Variant.Outlined" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+                        <MudMenuItem Icon="@Icons.Material.Outlined.Edit" OnClick="EditAsync">Edit page</MudMenuItem>
+                        @if (page.ClientId is not null)
+                        {
+                            <MudMenuItem Icon="@Icons.Material.Outlined.Autorenew" OnClick="RenewAsync">Renew address</MudMenuItem>
+                        }
+                        @if (page.PublishedAt is not null)
+                        {
+                            <MudMenuItem Icon="@Icons.Material.Outlined.VisibilityOff" OnClick="UnpublishAsync">Take offline</MudMenuItem>
+                        }
+                        <MudDivider />
+                        <MudMenuItem Icon="@Icons.Material.Outlined.Delete" IconColor="Color.Error" OnClick="DeleteAsync">Delete page</MudMenuItem>
+                    </MudMenu>
+                    @if (page.PublishedAt is null)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Public" OnClick="PublishAsync">Publish</MudButton>
+                    }
+                }
+            </div>
+        </div>
+
+        <div class="fl-panel pa-4 mb-4">
+            @if (page.Address is { } address)
+            {
+                <div class="d-flex align-center gap-2 flex-wrap">
+                    <code style="overflow-wrap:anywhere">@address</code>
+                    <MudTooltip Text="Copy"><MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" Size="Size.Small" aria-label="Copy address" OnClick="@(() => CopyAsync(address))" /></MudTooltip>
+                </div>
+                <MudText Typo="Typo.caption" Class="muted d-block mt-1">
+                    @(page.PublishedAt is null ? "The page is there once it is published." :
+                        page.ClientId is null ? "Everybody who opens the domain sees this page." : "Everybody with this address can read the page. Renew it when it reached somebody it was not meant for.")
+                </MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2">No status host is set, so this page cannot be published yet. An admin sets it in Settings, Status host.</MudText>
+            }
+        </div>
+
+        <div class="d-flex justify-space-between align-center mb-2">
+            <MudText Typo="Typo.h6" Class="section-title">Components</MudText>
+            @if (CanManage)
+            {
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Add" OnClick="@(() => ComponentAsync(null))">Add component</MudButton>
+            }
+        </div>
+        @if (page.Components.Count == 0)
+        {
+            <EmptyState Icon="@Icons.Material.Outlined.Widgets" Title="No components yet"
+                        Text="A component is a service visitors know, such as email. It rests on managed endpoints, their checks, or public addresses." />
+        }
+        else
+        {
+            <MudTable Items="page.Components" Elevation="0" Hover="true">
+                <HeaderContent>
+                    <MudTh>Public name</MudTh>
+                    <MudTh>Status</MudTh>
+                    <MudTh>Up in 90 days</MudTh>
+                    <MudTh>Rests on</MudTh>
+                    <MudTh>History since</MudTh>
+                    <MudTh></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd>@context.Name</MudTd>
+                    <MudTd><StatusChip Fixed="true" Text="@StatusTexts.Label(context.Status)" Kind="@StatusTexts.Kind(context.Status)" /></MudTd>
+                    <MudTd>@(context.UptimePercent is { } percent ? percent.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + "%" : "-")</MudTd>
+                    <MudTd Style="overflow-wrap:anywhere">
+                        @if (context.WithoutSource)
+                        {
+                            <StatusChip Plain="true" Kind="StatusKind.Warning" Text="Nothing: not on the public page" />
+                        }
+                        @foreach (var source in context.Endpoints)
+                        {
+                            <div>@source.Hostname@(source.CheckDefinitionId is null ? "" : $" · {source.CheckName}")</div>
+                        }
+                        @foreach (var target in context.Targets)
+                        {
+                            <div>@StatusTexts.Target(target)</div>
+                        }
+                    </MudTd>
+                    <MudTd><TimeText Value="context.AddedAt" Absolute="true" /></MudTd>
+                    <MudTd Style="white-space:nowrap;text-align:right">
+                        @if (CanManage)
+                        {
+                            <MudTooltip Text="Move up"><MudIconButton Icon="@Icons.Material.Outlined.ArrowUpward" Size="Size.Small" Disabled="@(page.Components[0].Id == context.Id)" aria-label="@($"Move {context.Name} up")" OnClick="@(() => MoveAsync(context, -1))" /></MudTooltip>
+                            <MudTooltip Text="Move down"><MudIconButton Icon="@Icons.Material.Outlined.ArrowDownward" Size="Size.Small" Disabled="@(page.Components[^1].Id == context.Id)" aria-label="@($"Move {context.Name} down")" OnClick="@(() => MoveAsync(context, 1))" /></MudTooltip>
+                            <MudTooltip Text="Edit"><MudIconButton Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" aria-label="@($"Edit {context.Name}")" OnClick="@(() => ComponentAsync(context))" /></MudTooltip>
+                            <MudTooltip Text="Remove"><MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Color="Color.Error" aria-label="@($"Remove {context.Name}")" OnClick="@(() => RemoveAsync(context))" /></MudTooltip>
+                        }
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+
+        <div class="d-flex justify-space-between align-center mt-6 mb-2 flex-wrap gap-2">
+            <MudText Typo="Typo.h6" Class="section-title">Incidents and maintenance</MudText>
+            @if (CanManage)
+            {
+                <div class="d-flex gap-2">
+                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Build" OnClick="@(() => EventAsync(true))">Plan maintenance</MudButton>
+                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Campaign" OnClick="@(() => EventAsync(false))">Write incident</MudButton>
+                </div>
+            }
+        </div>
+        @if (page.Events.Count == 0)
+        {
+            <EmptyState Icon="@Icons.Material.Outlined.EventAvailable" Title="Nothing in the last 90 days"
+                        Text="Fleeto opens an incident by itself when a component is down, and ends it when the component works again." />
+        }
+        @foreach (var item in page.Events)
+        {
+            <div class="fl-panel pa-4 mb-3" @key="item.Id">
+                <div class="d-flex justify-space-between gap-3 flex-wrap">
+                    <div>
+                        <div class="d-flex align-center gap-2 flex-wrap">
+                            <MudText Typo="Typo.subtitle1">@item.Title</MudText>
+                            <StatusChip Text="@StateOf(item)" Kind="@KindOf(item)" />
+                        </div>
+                        <MudText Typo="Typo.body2" Class="muted">
+                            @(item.Kind == StatusEventKind.Maintenance ? "Maintenance" : item.Automatic ? "Opened by Fleeto" : "Written") · @(item.ComponentName ?? "The whole page") ·
+                            @Time.Absolute(item.StartsAt)@(item.EndsAt is { } end ? $" to {Time.Absolute(end)}" : "")
+                        </MudText>
+                    </div>
+                    <div class="d-flex gap-1 flex-wrap">
+                        @if (CanManage && item.CorrectedAt is null)
+                        {
+                            <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => TextAsync(item))">Add text</MudButton>
+                            @if (item.Kind == StatusEventKind.Maintenance && !Over(item))
+                            {
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => ChangeEndAsync(item))">Change end</MudButton>
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => EndMaintenanceAsync(item))">@(Started(item) ? "End now" : "Cancel maintenance")</MudButton>
+                            }
+                            else if (item is { Kind: StatusEventKind.Incident, Automatic: false, EndsAt: null })
+                            {
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => EndIncidentAsync(item))">End incident</MudButton>
+                            }
+                        }
+                        @if (Can(Permissions.StatusPagesCorrect) && item is { Kind: StatusEventKind.Incident, EndsAt: not null })
+                        {
+                            @if (item.CorrectedAt is null)
+                            {
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => CorrectAsync(item))">Measurement error</MudButton>
+                            }
+                            else if (item.CorrectedByUser)
+                            {
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => UndoCorrectionAsync(item))">Undo correction</MudButton>
+                            }
+                        }
+                    </div>
+                </div>
+                @if (item.CorrectedAt is { } corrected)
+                {
+                    <MudText Typo="Typo.body2" Class="mt-2">
+                        @(item.CorrectedByUser ? "Marked as a measurement error" : "Corrected by Fleeto") on @Time.Absolute(corrected), so it is not public and does not count: @item.CorrectionComment
+                    </MudText>
+                }
+                @foreach (var text in item.Texts)
+                {
+                    <MudText Typo="Typo.body2" Class="mt-2" Style="white-space:pre-line;overflow-wrap:anywhere"><span class="muted">@Time.Absolute(text.WrittenAt)</span> @text.Text</MudText>
+                }
+            </div>
+        }
+    }
+</LoadState>
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private StatusPageDetail? _page;
+
+    private bool CanManage => Can(Permissions.StatusPagesManage);
+    private DateTime Now => Clock.GetUtcNow().UtcDateTime;
+
+    protected override Task OnParametersSetAsync() => ReloadAsync();
+
+    private Task ReloadAsync() => LoadAsync(async caller => _page = await PageSvc.GetAsync(caller, Id));
+
+    private bool Started(StatusEventView item) => item.StartsAt <= Now;
+    private bool Over(StatusEventView item) => item.EndsAt <= Now;
+
+    private string StateOf(StatusEventView item) => item.CorrectedAt is not null ? "Corrected"
+        : item.Kind == StatusEventKind.Maintenance ? Over(item) ? "Done" : Started(item) ? "Now" : "Planned"
+        : item.EndsAt is null ? "Open" : "Ended";
+
+    private StatusKind KindOf(StatusEventView item) => item is { Kind: StatusEventKind.Incident, EndsAt: null } ? StatusKind.Error
+        : item.Kind == StatusEventKind.Maintenance && Started(item) && !Over(item) ? StatusKind.Active : StatusKind.Neutral;
+
+    private async Task DoAsync(Func<Caller, Task<ServiceResult>> action, string message)
+    {
+        if (await RunAsync(action, message))
+        {
+            await ReloadAsync();
+        }
+    }
+
+    private async Task<(bool Yes, string? Text)> AskAsync(string title, string message, string confirm, Color color = Color.Primary, string? reason = null)
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, title }, { d => d.Message, message }, { d => d.ConfirmText, confirm }, { d => d.ConfirmColor, color }, { d => d.ReasonLabel, reason }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        return (!result!.Canceled, result.Data as string);
+    }
+
+    private async Task ShowAsync<T>(DialogParameters<T> parameters, MaxWidth width = MaxWidth.Small) where T : ComponentBase
+    {
+        var dialog = await DialogService.ShowAsync<T>(null, parameters, new DialogOptions { MaxWidth = width, FullWidth = true });
+        if (!(await dialog.Result)!.Canceled)
+        {
+            await ReloadAsync();
+        }
+    }
+
+    private async Task CopyAsync(string address)
+    {
+        await JS.InvokeVoidAsync("fleeto.copyText", address);
+        Snackbar.Add("The address was copied.", Severity.Success);
+    }
+
+    private Task EditAsync() => ShowAsync(new DialogParameters<StatusPageDialog>
+    {
+        { d => d.Initial, new StatusPageInput(_page!.Title, _page.Language, _page.TimeZone) },
+        { d => d.OnSubmit, (_, input) => RunAsync(caller => PageSvc.UpdateAsync(caller, Id, input), "The page was saved.") }
+    });
+
+    private async Task PublishAsync()
+    {
+        var names = _page!.Components.Where(c => !c.WithoutSource).Select(c => c.Name).ToList();
+        if (names.Count == 0)
+        {
+            Snackbar.Add("No component of this page has something behind it yet. Add one before publishing the page.", Severity.Warning);
+            return;
+        }
+
+        var (yes, _) = await AskAsync("Publish page",
+            $"Everybody with the address can read it. It shows these components with their history: {string.Join(", ", names)}.\n\nCheck the preview first: names of endpoints and people do not belong on it.", "Publish");
+        if (yes)
+        {
+            await DoAsync(caller => PageSvc.PublishAsync(caller, Id), "The page is published. It appears on the status host within a few minutes.");
+        }
+    }
+
+    private async Task UnpublishAsync()
+    {
+        if ((await AskAsync("Take page offline", "Its address answers \"not found\" within a few minutes. The measurements go on, so publishing it again shows the whole history.", "Take offline")).Yes)
+        {
+            await DoAsync(caller => PageSvc.UnpublishAsync(caller, Id), "The page goes offline within a few minutes.");
+        }
+    }
+
+    private async Task RenewAsync()
+    {
+        if ((await AskAsync("Renew address", "The page gets a new address and the old one stops working within a few minutes. Everybody who uses it needs the new one.", "Renew address")).Yes)
+        {
+            await DoAsync(caller => PageSvc.RenewAddressAsync(caller, Id), "The page has a new address.");
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if ((await AskAsync("Delete page", "The page disappears from the status host and its components are no longer measured. This cannot be undone.", "Delete page", Color.Error)).Yes
+            && await RunAsync(caller => PageSvc.DeleteAsync(caller, Id), "The page was deleted."))
+        {
+            Navigation.NavigateTo("/status-pages");
+        }
+    }
+
+    private Task ComponentAsync(StatusComponentView? component) => ShowAsync(new DialogParameters<StatusComponentDialog>
+    {
+        { d => d.Initial, component },
+        { d => d.Search, (text, cancellationToken) => PageSvc.ListSourcesAsync(Caller!, Id, text, cancellationToken) },
+        { d => d.OnSubmit, input => RunAsync(caller => PageSvc.SaveComponentAsync(caller, Id, component == null ? null : component.Id, input),
+            component == null ? "The component was added. Its history starts now." : "The component was saved.") }
+    }, MaxWidth.Medium);
+
+    private async Task RemoveAsync(StatusComponentView component)
+    {
+        if ((await AskAsync($"Remove {component.Name}", "It leaves the page with its history. Adding it again later starts a new history.", "Remove", Color.Error)).Yes)
+        {
+            await DoAsync(caller => PageSvc.RemoveComponentAsync(caller, Id, component.Id), "The component was removed.");
+        }
+    }
+
+    private Task MoveAsync(StatusComponentView component, int by)
+    {
+        var order = _page!.Components.Select(c => c.Id).ToList();
+        var index = order.IndexOf(component.Id);
+        (order[index], order[index + by]) = (order[index + by], order[index]);
+        return DoAsync(caller => PageSvc.OrderComponentsAsync(caller, Id, order), "The order was saved.");
+    }
+
+    private Task EventAsync(bool maintenance) => ShowAsync(new DialogParameters<StatusEventDialog>
+    {
+        { d => d.Maintenance, maintenance },
+        { d => d.Components, _page!.Components },
+        { d => d.OnSubmit, input => maintenance
+            ? RunAsync(caller => PageSvc.PlanMaintenanceAsync(caller, Id, input), "The maintenance was planned.")
+            : RunAsync(caller => PageSvc.WriteIncidentAsync(caller, Id, input.Title, input.Text, input.ComponentId), "The incident was written.") }
+    });
+
+    private Task TextAsync(StatusEventView item) => ShowAsync(new DialogParameters<StatusTextDialog>
+    {
+        { d => d.Title, $"Add text to {item.Title}" },
+        { d => d.OnSubmit, (text, _) => RunAsync(caller => PageSvc.AddTextAsync(caller, Id, item.Id, text), "The text was added.") }
+    });
+
+    private Task ChangeEndAsync(StatusEventView item) => ShowAsync(new DialogParameters<StatusTextDialog>
+    {
+        { d => d.Title, $"Change the end of {item.Title}" },
+        { d => d.EndsAt, item.EndsAt },
+        { d => d.OnSubmit, (_, end) => RunAsync(caller => PageSvc.ChangeMaintenanceEndAsync(caller, Id, item.Id, end), "The maintenance was saved.") }
+    });
+
+    private async Task EndMaintenanceAsync(StatusEventView item)
+    {
+        var started = Started(item);
+        if ((await AskAsync(started ? "End maintenance now" : "Cancel maintenance",
+                started ? "The components count again from now on." : "It disappears from the page.", started ? "End now" : "Cancel maintenance")).Yes)
+        {
+            await DoAsync(caller => PageSvc.EndMaintenanceAsync(caller, Id, item.Id), started ? "The maintenance has ended." : "The maintenance was cancelled.");
+        }
+    }
+
+    private Task EndIncidentAsync(StatusEventView item) => DoAsync(caller => PageSvc.EndIncidentAsync(caller, Id, item.Id), "The incident has ended.");
+
+    private async Task CorrectAsync(StatusEventView item)
+    {
+        var (yes, reason) = await AskAsync("Mark as measurement error",
+            "The incident leaves the public page and its time no longer counts as down. Use this only when the service worked. It is recorded in the audit log with your reason.",
+            "Mark as error", Color.Primary, "Why this was a measurement error");
+        if (yes)
+        {
+            await DoAsync(caller => PageSvc.CorrectAsync(caller, Id, item.Id, reason ?? string.Empty), "The incident was corrected.");
+        }
+    }
+
+    private async Task UndoCorrectionAsync(StatusEventView item)
+    {
+        if ((await AskAsync("Undo correction", "The incident is public again and its time counts as down again.", "Undo correction")).Yes)
+        {
+            await DoAsync(caller => PageSvc.CorrectAsync(caller, Id, item.Id, null), "The correction was undone.");
+        }
+    }
+}

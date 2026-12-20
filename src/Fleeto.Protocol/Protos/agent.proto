@@ -773,6 +773,7 @@ message CheckSpec {
   //     Without `script` the check cannot run and "unavailable" says why (deleted, not approved, another client).
   //   CHECK_TYPE_RAID_STATE: "array" ("*" or an md array such as md2).
   //   CHECK_TYPE_DISK_HEALTH and CHECK_TYPE_DISK_TEMPERATURE: "disk" ("*" or a disk such as sda, sata1 or nvme0n1).
+  //   CHECK_TYPE_VIRTUAL_MACHINE: "vm" (the name of a virtual machine, or its id on Proxmox VE).
   map<string, string> parameters = 4;
   // CHECK_TYPE_SCRIPT only: the library script version to run, covered by the configuration signature (0.2.0).
   ScriptJob script = 5;
@@ -826,6 +827,9 @@ enum CheckType {
   CHECK_TYPE_DISK_HEALTH = 17;
   // Linux only (0.8.0). value: the temperature of the disk in °C from SMART. One result per disk, as CHECK_TYPE_DISK_HEALTH.
   CHECK_TYPE_DISK_TEMPERATURE = 18;
+  // Hyper-V and Proxmox VE hosts (0.9.0). value: 0 running, 1 paused or between two states, 2 not running. target = the parameter. A virtual
+  // machine the host does not have, or whose state it does not know, is an error: it says nothing about the virtual machine.
+  CHECK_TYPE_VIRTUAL_MACHINE = 19;
 }
 
 message ConfigApplied {

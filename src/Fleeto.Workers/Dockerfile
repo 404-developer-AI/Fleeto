@@ -16,12 +16,14 @@ COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
 COPY src/Fleeto.Core/Fleeto.Core.csproj src/Fleeto.Core/
 COPY src/Fleeto.Protocol/Fleeto.Protocol.csproj src/Fleeto.Protocol/
 COPY src/Fleeto.Infrastructure/Fleeto.Infrastructure.csproj src/Fleeto.Infrastructure/
+COPY src/Fleeto.StatusPages/Fleeto.StatusPages.csproj src/Fleeto.StatusPages/
 COPY src/Fleeto.Workers/Fleeto.Workers.csproj src/Fleeto.Workers/
 RUN dotnet restore src/Fleeto.Workers/Fleeto.Workers.csproj
 
 COPY src/Fleeto.Core/ src/Fleeto.Core/
 COPY src/Fleeto.Protocol/ src/Fleeto.Protocol/
 COPY src/Fleeto.Infrastructure/ src/Fleeto.Infrastructure/
+COPY src/Fleeto.StatusPages/ src/Fleeto.StatusPages/
 COPY src/Fleeto.Workers/ src/Fleeto.Workers/
 
 # Semicolon-separated base64 ed25519 keys; ';' is escaped as %3B for the MSBuild command line.

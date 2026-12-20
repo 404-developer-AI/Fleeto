@@ -5,8 +5,11 @@
 #   - embeds the templates install.sh needs on a VPS (Compose files, PostgreSQL scripts) as quoted heredocs, so one
 #     file, covered by one hash in the signed release manifest, carries everything.
 #
+# The status host (--product status-host) is bundled the same way from deploy/status-host/status-host.sh. Its script also gets the
+# functions it names in SHARED_FUNCTIONS and SHARED_CONSTANTS, copied from deploy/install.sh.
+#
 # Usage:
-#   deploy/ci/bundle-install.sh --version 0.1.0 --release-public-keys "<base64>;<base64>" --out dist/install.sh
+#   deploy/ci/bundle-install.sh [--product status-host] --version 0.1.0 --release-public-keys "<base64>;<base64>" --out dist/install.sh
 #
 # --release-public-keys takes the same value as the FLEETO_RELEASE_PUBLIC_KEYS build property: semicolon-separated
 # base64 raw ed25519 public keys, current key first. Public keys only; no private key is ever an input.
@@ -14,6 +17,7 @@ set -Eeuo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source_script="$repo_root/deploy/install.sh"
+product="fleeto"
 version=""
 keys=""
 output=""
@@ -22,6 +26,7 @@ fail() { echo "bundle-install: $*" >&2; exit 1; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --product) product="${2:-}"; shift 2 ;;
         --version) version="${2:-}"; shift 2 ;;
         --release-public-keys) keys="${2:-}"; shift 2 ;;
         --out) output="${2:-}"; shift 2 ;;
@@ -29,6 +34,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+case "$product" in
+    fleeto) ;;
+    status-host) source_script="$repo_root/deploy/status-host/status-host.sh" ;;
+    *) fail "--product must be fleeto or status-host" ;;
+esac
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]{1,10}(\.[0-9A-Za-z]{1,10}){0,4})?$ ]] ||
     fail "--version must be MAJOR.MINOR.PATCH with an optional pre-release such as -alpha.1"
 [[ -n "$keys" ]] || fail "--release-public-keys is required (an install.sh without keys cannot verify releases)"
@@ -63,9 +73,24 @@ done
 
 # --- Embedded templates ----------------------------------------------------------------------------------------------
 templates_file="$work/templates.sh"
-mapfile -t template_names < <(awk '/^readonly TEMPLATE_FILES=\(/ { inside = 1; next } inside && /^\)/ { exit } inside { gsub(/[" ]/, ""); if ($0 != "") print }' "$source_script")
-[[ ${#template_names[@]} -gt 0 ]] || fail "TEMPLATE_FILES not found in install.sh"
+# names_in <array>: the entries of an array of the source script, one per line between its parentheses.
+names_in() {
+    awk -v start="readonly $1=(" '$0 == start { inside = 1; next } inside && /^\)/ { exit } inside { gsub(/[" ]/, ""); if ($0 != "") print }' "$source_script"
+}
+mapfile -t template_names < <(names_in TEMPLATE_FILES)
+mapfile -t shared_constants < <(names_in SHARED_CONSTANTS)
+mapfile -t shared_functions < <(names_in SHARED_FUNCTIONS)
+[[ ${#template_names[@]} -gt 0 ]] || fail "TEMPLATE_FILES not found in $source_script"
 {
+    if [[ ${#shared_functions[@]} -gt 0 ]]; then
+        # bash itself prints the functions, so nothing depends on how they are laid out. Their messages name the other script.
+        echo "# Copied from deploy/install.sh by deploy/ci/bundle-install.sh."
+        bash -c 'set -e; script="$1"; shift; source "$script"; trap - ERR EXIT
+            count="$1"; shift
+            for name in "${@:1:count}"; do declare -p "$name"; done
+            for name in "${@:count+1}"; do declare -f "$name"; done' _ \
+            "$repo_root/deploy/install.sh" "${#shared_constants[@]}" "${shared_constants[@]}" "${shared_functions[@]}" | sed 's/install\.sh/status-host/g'
+    fi
     for name in "${template_names[@]}"; do
         file="$repo_root/deploy/$name"
         [[ -f "$file" ]] || fail "template deploy/$name does not exist"

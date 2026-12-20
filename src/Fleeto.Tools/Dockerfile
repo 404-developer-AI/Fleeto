@@ -16,12 +16,14 @@ ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
 COPY src/Fleeto.Core/Fleeto.Core.csproj src/Fleeto.Core/
 COPY src/Fleeto.Protocol/Fleeto.Protocol.csproj src/Fleeto.Protocol/
+COPY src/Fleeto.StatusPages/Fleeto.StatusPages.csproj src/Fleeto.StatusPages/
 COPY src/Fleeto.Infrastructure/Fleeto.Infrastructure.csproj src/Fleeto.Infrastructure/
 COPY src/Fleeto.Tools/Fleeto.Tools.csproj src/Fleeto.Tools/
 RUN dotnet restore src/Fleeto.Tools/Fleeto.Tools.csproj
 
 COPY src/Fleeto.Core/ src/Fleeto.Core/
 COPY src/Fleeto.Protocol/ src/Fleeto.Protocol/
+COPY src/Fleeto.StatusPages/ src/Fleeto.StatusPages/
 COPY src/Fleeto.Infrastructure/ src/Fleeto.Infrastructure/
 COPY src/Fleeto.Tools/ src/Fleeto.Tools/
 

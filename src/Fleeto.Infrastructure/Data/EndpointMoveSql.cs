@@ -41,7 +41,7 @@ public static class EndpointMoveSql
     [
         "AutomationTaskStepRetries", "AutomationTaskRunTargets", "PatchDeploymentTargets", "EndpointRestarts", "Jobs",
         "RemoteSessionClaims", "RemoteSessionActions", "RemoteSessionParticipants", "RemoteSessions", "AlertActivities", "Alerts",
-        "CheckRunRequests", "PatchRequests", "PatchScanRequests", "StorageScanRequests", "EnrollmentTokens"
+        "CheckRunRequests", "PatchRequests", "PatchScanRequests", "StorageScanRequests", "EnrollmentTokens", "StatusComponentEndpoints"
     ];
 
     private static string Array(IEnumerable<string> tables) => "ARRAY[" + string.Join(", ", tables.Select(t => $"'{t}'")) + "]";

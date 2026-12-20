@@ -66,6 +66,11 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["status-host", ..])
+        {
+            return await StatusHostScenario.RunAsync(args);
+        }
+
         LoadTestOptions options;
         try
         {

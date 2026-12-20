@@ -40,7 +40,7 @@ public class PermissionCatalogTests
         Assert.DoesNotContain(Permissions.AccessView, BuiltInRoles.ReadOnlyPermissions);
 
         // A technician did everything outside Settings except what was for admins only.
-        string[] adminOnly = [Permissions.AccessView, Permissions.NotesDelete, Permissions.ScriptsApprove];
+        string[] adminOnly = [Permissions.AccessView, Permissions.NotesDelete, Permissions.ScriptsApprove, Permissions.StatusPagesCorrect];
         Assert.All(adminOnly, p => Assert.DoesNotContain(p, BuiltInRoles.TechnicianPermissions));
         Assert.All(Permissions.All.Where(p => p.InstanceWide), p => Assert.DoesNotContain(p.Key, BuiltInRoles.TechnicianPermissions));
         Assert.All(Permissions.All.Where(p => !p.InstanceWide && !adminOnly.Contains(p.Key)),

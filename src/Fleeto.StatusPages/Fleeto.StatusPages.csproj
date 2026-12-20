@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The message between Fleeto and the status host, and the code that makes a public page (MD-Files/STATUS-PAGES.md §3).
+    Used by the workers, web (preview) and the status host. No reference to any other project of Fleeto.
+  -->
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+</Project>

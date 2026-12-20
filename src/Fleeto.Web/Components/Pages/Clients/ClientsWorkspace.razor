@@ -17,6 +17,7 @@
 @inject MaintenanceService MaintenanceSvc
 @inject AgentRecoveryService RecoverySvc
 @inject EndpointRestartService RestartSvc
+@inject StatusPageService StatusPageSvc
 @inject EndpointClientMoveService ClientMoves
 @inject AgentUpdateService AgentUpdates
 @inject IDialogService DialogService
@@ -1321,6 +1322,7 @@
         var parameters = new DialogParameters<MoveToClientDialog>
         {
             { d => d.Options, options },
+            { d => d.StatusPages, await StatusPageUseAsync(row.Id) },
             { d => d.OnSubmit, choice => RunAsync(caller => ClientMoves.MoveAsync(caller, row.Id, choice), $"{row.Hostname} was moved. Its agent reconnects under the new client shortly.") }
         };
         var dialog = await DialogService.ShowAsync<MoveToClientDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
@@ -1330,17 +1332,27 @@
         }
     }
 
+    /// <summary>The components of status pages this endpoint is behind (0.9.0), as a sentence, or null.</summary>
+    private async Task<string?> StatusPageUseAsync(Guid endpointId) => await StatusPageSvc.DescribeUseAsync(await CurrentUser.GetAsync(), [endpointId]);
+
     private async Task SetTierAsync(EndpointRow row, EndpointTier tier)
     {
         // An endpoint that leaves managed keeps its Action1 agent unless it goes too (0.6.0): offered, checked by default.
         var removeAction1Agent = false;
-        if (tier == EndpointTier.AgentOnly && Can(Permissions.Action1AgentRemove) && await HasAction1AgentAsync(row.Id))
+        var hasAction1Agent = tier == EndpointTier.AgentOnly && Can(Permissions.Action1AgentRemove) && await HasAction1AgentAsync(row.Id);
+        var statusPages = tier == EndpointTier.AgentOnly ? await StatusPageUseAsync(row.Id) : null;
+        if (hasAction1Agent || statusPages is not null)
         {
+            string?[] messages =
+            [
+                hasAction1Agent ? "Patch management no longer covers this endpoint, but its Action1 agent stays installed and keeps a place in the Action1 subscription." : null,
+                statusPages
+            ];
             var parameters = new DialogParameters<ConfirmDialog>
             {
                 { d => d.Title, $"Switch {row.Hostname} to agent-only" },
-                { d => d.Message, "Patch management no longer covers this endpoint, but its Action1 agent stays installed and keeps a place in the Action1 subscription." },
-                { d => d.Options, (IReadOnlyList<ConfirmDialog.Option>)[RemoveAction1Option] },
+                { d => d.Message, string.Join("\n\n", messages.OfType<string>()) },
+                { d => d.Options, hasAction1Agent ? (IReadOnlyList<ConfirmDialog.Option>)[RemoveAction1Option] : null },
                 { d => d.ConfirmText, "Switch to agent-only" },
                 { d => d.ConfirmColor, Color.Primary }
             };
@@ -1599,7 +1611,7 @@
         var parameters = new DialogParameters<ConfirmDialog>
         {
             { d => d.Title, $"Delete {row.Hostname}" },
-            { d => d.Message, "The endpoint and all of its data (inventory, checks, alerts, certificates) are removed and the agent is disconnected. To bring the endpoint back later, uninstall the agent on it and run the install command of a site again." },
+            { d => d.Message, "The endpoint and all of its data (inventory, checks, alerts, certificates) are removed and the agent is disconnected. To bring the endpoint back later, uninstall the agent on it and run the install command of a site again." + (await StatusPageUseAsync(row.Id) is { } use ? $"\n\n{use}" : "") },
             { d => d.TypeToConfirm, row.Hostname },
             { d => d.ConfirmText, "Delete endpoint" }
         };

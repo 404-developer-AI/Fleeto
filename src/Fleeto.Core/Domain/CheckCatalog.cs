@@ -361,7 +361,15 @@ public static partial class CheckCatalog
             CheckPlatforms.Windows | CheckPlatforms.Linux, [],
             FleetoEvaluatedIntervalSeconds, 90, 30, _ => ThresholdKind.LowerIsWorse, _ => "days",
             "Alert when security updates end within this many days. After the end the check stays critical until the endpoint is upgraded.",
-            EvaluatedWhen: "every 4 hours")
+            EvaluatedWhen: "every 4 hours"),
+        new CheckTypeInfo(CheckType.VirtualMachine, "Virtual machine",
+            "Whether a virtual machine runs, read on its host: Hyper-V or Proxmox VE (there also a container, in the whole cluster). A virtual " +
+            "machine that runs is not yet a service that works: use a check of the service where there is one.",
+            CheckPlatforms.Windows | CheckPlatforms.Linux,
+            [new("vm", "Virtual machine", ParameterKind.Text, Required: true, MaxLength: 100,
+                Help: "The name as the host shows it, for example Mail server. On Proxmox VE the number works too.", Validate: VirtualMachineName)],
+            60, 1, 2, _ => ThresholdKind.HigherIsWorse, _ => string.Empty,
+            "0 is running, 1 paused and 2 not running. By default a paused one is a warning and one that does not run critical.")
     }.ToDictionary(t => t.Type);
 
     /// <summary>Parameter of a script check holding the script id.</summary>
@@ -519,6 +527,9 @@ public static partial class CheckCatalog
 
     private static string? DiskName(string value) =>
         value == "*" || DiskNamePattern().IsMatch(value) ? null : "Enter * or a disk name such as sda, sata1 or nvme0n1, without /dev/.";
+
+    private static string? VirtualMachineName(string value) =>
+        value.Any(char.IsControl) ? "Enter the name of the virtual machine on one line." : null;
 
     private static string? HostName(string value) =>
         HostPattern().IsMatch(value) && !value.StartsWith('-') ? null : "Enter a host name or IP address, without a scheme, path or port.";

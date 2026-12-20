@@ -59,7 +59,7 @@ public sealed class CheckCatalogTests
         var required = new Dictionary<string, string>
         {
             ["service"] = "Spooler", ["host"] = "10.0.0.1", ["port"] = "443", ["url"] = "https://intranet.example/health",
-            ["process"] = "sqlservr.exe", ["path"] = @"D:\Backups", ["script"] = Guid.NewGuid().ToString("D")
+            ["process"] = "sqlservr.exe", ["path"] = @"D:\Backups", ["script"] = Guid.NewGuid().ToString("D"), ["vm"] = "Mail server"
         };
 
         foreach (var info in CheckCatalog.All)
@@ -98,6 +98,7 @@ public sealed class CheckCatalogTests
     [InlineData(CheckType.CertificateExpiry, "store", @"CurrentUser\My", "LocalMachine")]
     [InlineData(CheckType.RaidState, "array", "../../etc/passwd", "md array")]
     [InlineData(CheckType.RaidState, "array", "md2; reboot", "md array")]
+    [InlineData(CheckType.VirtualMachine, "vm", "Mail\nserver", "one line")]
     [InlineData(CheckType.DiskHealth, "disk", "/dev/sda", "without /dev/")]
     [InlineData(CheckType.DiskTemperature, "disk", "sda -d sat", "disk name")]
     public void Unsafe_or_invalid_parameters_are_refused(CheckType type, string name, string value, string expected)
@@ -145,6 +146,8 @@ public sealed class CheckCatalogTests
     [InlineData(CheckType.RaidState, "md2", 0, 1d, 2d, CheckStatus.Ok)]
     [InlineData(CheckType.RaidState, "md2", 1, 1d, 2d, CheckStatus.Warning)]
     [InlineData(CheckType.RaidState, "md2", 2, 1d, 2d, CheckStatus.Critical)]
+    [InlineData(CheckType.VirtualMachine, "Mail server", 0, 1d, 2d, CheckStatus.Ok)]
+    [InlineData(CheckType.VirtualMachine, "Mail server", 2, 1d, 2d, CheckStatus.Critical)]
     [InlineData(CheckType.DiskHealth, "sda", 1, 1d, 2d, CheckStatus.Warning)]
     [InlineData(CheckType.DiskHealth, "sda", 2, 1d, 2d, CheckStatus.Critical)]
     [InlineData(CheckType.DiskTemperature, "sda", 19, 50d, 60d, CheckStatus.Ok)]

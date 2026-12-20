@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!--
+    The status host (MD-Files/STATUS-PAGES.md): shows the public status pages of every instance and measures web sites and lines from outside.
+    It runs on a VPS of its own, knows nothing of Fleeto but the signed messages, and has its own version.
+  -->
+  <PropertyGroup>
+    <AssemblyName>status-host</AssemblyName>
+    <RootNamespace>Fleeto.StatusHost</RootNamespace>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Fleeto.StatusPages\Fleeto.StatusPages.csproj" />
+    <!-- The one rule for addresses that may be reached, without the rest of the infrastructure of Fleeto. -->
+    <Compile Include="..\Fleeto.Infrastructure\Security\NetworkAddressPolicy.cs" Link="NetworkAddressPolicy.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Fleeto.StatusHost.Tests" />
+  </ItemGroup>
+</Project>

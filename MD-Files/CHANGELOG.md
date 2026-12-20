@@ -11,6 +11,16 @@ When a third released version is added, the oldest entry moves to the top of
 
 ### Added
 
+- Public status pages: a page without sign-in where a client follows its servers, web sites and internet line, with the uptime of 90 days,
+  incidents and planned maintenance, in Dutch, French or English. A user names the components and chooses the managed endpoints, checks, web
+  sites, ports and addresses behind them; host names and alert texts never reach the page. Time in which Fleeto itself could not measure
+  never counts as downtime. New permissions: View and Manage status pages, Correct status history, and Status host.
+- The status host, a separate small server that shows the pages, so they stay readable while the instance is down. It measures web sites and
+  lines from a second place, and only when both agree does one count as down. Installed, updated and linked with one line from Settings,
+  Status host, where an admin also sets the name, logo and color of the pages. Instance health says when it is not reached or outdated.
+- `install.sh` asks whether to announce an update on the status pages, and announces its end by itself, also after a rollback.
+- A check "Virtual machine" for Hyper-V and Proxmox VE hosts: whether a virtual machine, or on Proxmox VE a container, runs. It needs an agent
+  of this version.
 - "Restart now" and "Restart later" in the right-click menu of a managed endpoint. Restart now asks for a confirmation that names the
   signed-in user and a running installation of updates, and then restarts the endpoint at once; an agent older than 0.9.0-alpha.28 still
   gives its one minute of notice. Restart later plans a restart at a date and time, at most 90 days ahead and one per endpoint. An orange

@@ -198,6 +198,7 @@ app.MapAccountEndpoints();
 app.MapEntraSignInEndpoints();
 app.MapOperationalEndpoints();
 app.MapConnectEndpoints();
+app.MapStatusPreviewEndpoints();
 app.MapFleetoPublicApi();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();

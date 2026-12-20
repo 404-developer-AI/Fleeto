@@ -125,6 +125,20 @@ Use these terms consistently in UI, docs and email; do not introduce synonyms.
 | **column layout** | Which columns the endpoint list shows and in which order, made by an admin and linked to roles (0.8.0). "Column layouts", "Default columns". Never "view", "template" or "column set" in UI text: a template is linked to clients, sites and endpoints. |
 | **tile** | One block of a dashboard, such as Open alerts or a Text tile (0.8.0). "Add a tile", "Remove". Never "widget", "card" or "panel" in UI text. |
 | **vulnerability** | A known weakness (a CVE) in software. Used from 0.8.0; the findings on endpoints follow in a later step. Never "exploit" or "threat" for it in UI text. |
+| **status page** | A public page on which a client follows its services (0.9.0). "Status pages", "Publish", "Take offline". Never "dashboard" or "portal" in UI text. |
+| **component** | One line of a status page, such as Mail server, with what is measured behind it (0.9.0). Never "service" or "item" in UI text of Fleeto. |
+| **incident** | A period a component was disrupted or not available, on a status page (0.9.0). Not an alert, which belongs to an endpoint, and not a security incident. |
+| **status host** | The separate server the status pages are on (0.9.0). Never "status server" in UI text. |
+
+**On a status page** the words are for people who are not in IT, in the language of the page, and the name Fleeto is not on it
+(`STATUS-PAGES.md` §1). The fixed texts are in `src/Fleeto.StatusPages`; the statuses are:
+
+| English | Dutch | French |
+|---|---|---|
+| Working | Werkt | Fonctionne |
+| Disrupted | Verstoord | Perturbé |
+| Not available | Niet beschikbaar | Indisponible |
+| Maintenance | Onderhoud | Maintenance |
 
 Intervals are written in plain language: "every 30 seconds", "every 5 minutes", "once a month".
 

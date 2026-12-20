@@ -2,6 +2,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Fleeto.Core\Fleeto.Core.csproj" />
     <ProjectReference Include="..\Fleeto.Protocol\Fleeto.Protocol.csproj" />
+    <ProjectReference Include="..\Fleeto.StatusPages\Fleeto.StatusPages.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Npgsql" />

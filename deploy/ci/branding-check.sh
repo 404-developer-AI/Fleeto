@@ -28,6 +28,7 @@ LEGACY_FILES=(
     "agent/internal/service/legacy_test.go"
     "deploy/install.sh"
     "deploy/ci/test-deploy.sh"
+    "deploy/status-host/status-host.sh"
     "tools/dev/setup-dev.ps1"
     # Documents that describe the rename or record history.
     "CLAUDE.md"
