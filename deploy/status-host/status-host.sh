@@ -513,8 +513,9 @@ command_install() {
     ensure_docker
     load_image "$ARG_VERSION"
     step "Starting the status host"
-    write_configuration "$ARG_FQDN" "$ARG_VERSION"
+    # The configuration marks it as installed, so it comes after the last check that can still refuse.
     write_caddyfile "$ARG_FQDN"
+    write_configuration "$ARG_FQDN" "$ARG_VERSION"
     if ! start_and_check; then
         show_logs
         dc down >/dev/null 2>&1 || true
@@ -575,8 +576,8 @@ command_update() {
     install -d -m 0700 "$previous"
     cp -a "$CONF" "$HOST_ROOT/app.env" "$HOST_ROOT/compose.yml" "$CADDY_CONFIG_DIR" "$previous/"
     : >"$HOST_ROOT/.updating"
-    write_configuration "$fqdn" "$ARG_VERSION"
     write_caddyfile "$fqdn"
+    write_configuration "$fqdn" "$ARG_VERSION"
     if ! start_and_check; then
         show_logs
         error "Version $ARG_VERSION did not start. Going back to $current."

@@ -1372,10 +1372,11 @@ validate_generated_values() {
 # caddy_adapt <image> <directory with a Caddyfile>: validates the Caddyfile with the proxy image, isolated (no network,
 # read-only) but with the same capabilities as the running proxy. The Caddy binary carries the file capability to bind
 # ports below 1024, and the kernel refuses to start it when that capability is not in the container's bounding set.
+# The entry point is named here: the image of Fleeto has caddy as its entry point, the official one of the status host has none.
 caddy_adapt() {
     local image="$1" directory="$2"
     docker run --rm --network none --read-only --user 0:0 --cap-drop ALL --cap-add NET_BIND_SERVICE \
-        --security-opt no-new-privileges:true -v "$directory:/candidate:ro" "$image" \
+        --security-opt no-new-privileges:true --entrypoint caddy -v "$directory:/candidate:ro" "$image" \
         adapt --config /candidate/Caddyfile --adapter caddyfile >/dev/null
 }
 

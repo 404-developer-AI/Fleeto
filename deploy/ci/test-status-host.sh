@@ -3,7 +3,8 @@
 #   1. bundles status-host.sh with a throwaway key and the functions it shares with install.sh,
 #   2. verifies a signed release, and refuses tampering and a release of Fleeto itself signed with the same key,
 #   3. installs, links, updates and rolls back with Docker, DNS and GitHub replaced by stand-ins,
-#   4. with --image: runs the container the way compose.yml does and asks it for a page.
+#   4. with --image: runs the container the way compose.yml does and asks it for a page,
+#   5. with --image, in CI only: installs, links and updates it for real on this machine, with only GitHub and DNS replaced.
 #
 # Usage: deploy/ci/test-status-host.sh [--image <status-host image>]
 set -Eeuo pipefail
@@ -34,7 +35,12 @@ make_release() {
     local dir="$work/releases/$1"
     mkdir -p "$dir"
     bash "$repo_root/deploy/ci/bundle-install.sh" --product status-host --version "$1" --release-public-keys "$public_key" --out "$dir/status-host.sh" >/dev/null
-    printf 'image %s' "$1" >"$dir/status-host-image.tar.gz"
+    if [[ -n "${release_image:-}" ]]; then
+        docker tag "$release_image" "status-host:$1"
+        docker save "status-host:$1" | gzip -1 >"$dir/status-host-image.tar.gz"
+    else
+        printf 'image %s' "$1" >"$dir/status-host-image.tar.gz"
+    fi
     jq -n --arg version "$1" --arg script "$(sha256sum "$dir/status-host.sh" | cut -c1-64)" --arg image "$(sha256sum "$dir/status-host-image.tar.gz" | cut -c1-64)" \
         '{formatVersion: 1, product: "status-host", version: $version, scriptSha256: $script, imageSha256: $image}' | jq "${2:-.}" >"$dir/manifest.json"
     sign "$dir/manifest.json"
@@ -74,6 +80,7 @@ install() {
 }
 docker() {
     printf '%s\n' "$*" >>"$CALLS"
+    [[ -n "${BAD_PROXY:-}" && "$1" == run ]] && return 1
     # A version that does not start.
     [[ -n "${BROKEN:-}" && "$*" == *" up -d"* ]] && grep -qx "VERSION=$BROKEN" "$CONF" && return 1
     return 0
@@ -109,6 +116,8 @@ if run 'load_manifest 1.0.1 && load_image 1.0.1' >/dev/null 2>&1; then fail "an 
 pass "only a signed release of the status host itself is accepted"
 
 # --- 3. Commands -----------------------------------------------------------------------------------------------------
+if BAD_PROXY=1 run 'ARG_VERSION=1.0.0; ARG_FQDN=status.example.net; command_install' >/dev/null 2>&1; then fail "a refused proxy configuration was installed"; fi
+[[ ! -e "$work/opt/status-host.conf" ]] || fail "an installation that stopped halfway counts as installed"
 run 'ARG_VERSION=1.0.0; ARG_FQDN=Status.Example.net; command_install' >/dev/null || fail "the installation failed"
 grep -qx 'FQDN=status.example.net' "$work/opt/status-host.conf" || fail "the name was not stored"
 grep -qx 'StatusHost__OwnAddresses__0=203.0.113.5' "$work/opt/app.env" || fail "the status host does not know its own address"
@@ -232,3 +241,45 @@ answers="$(through 127.0.0.1 203.0.113.2 'x?[1-400]')"
 grep -qx 429 <<<"$answers" || fail "a visitor behind the proxy has no limit"
 [[ "$(through 127.0.0.1 203.0.113.3)" == 404 ]] || fail "visitors behind the proxy share one limit"
 pass "behind a proxy the service sees the visitor, and nobody else gets in"
+
+# --- 5. The whole installation ---------------------------------------------------------------------------------------
+if [[ "${CI:-}" != true || -e /opt/status-host ]]; then
+    echo "SKIP: a real installation (CI only, on a machine without a status host)"
+    exit 0
+fi
+docker rm --force "$container" "$caddy" >/dev/null
+# The script runs unchanged as root with the real Docker, Caddy and Compose; only GitHub and DNS are replaced.
+release_image="$image"
+make_release 3.0.0
+make_release 3.1.0
+mkdir -p "$work/bin"
+cat >"$work/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+url="${*: -1}" output=""
+[[ "$url" =~ ^https://github\.com/404-developer-AI/Fleeto/releases/download/status-host-v([^/]+)/([^/]+)$ ]] || exec /usr/bin/curl "$@"
+file="$RELEASES/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --output ]]; then output="$2"; fi
+    shift
+done
+cp "$file" "$output"
+CURL
+printf '#!/bin/sh\necho 203.0.113.7\n' >"$work/bin/dig"
+chmod 0755 "$work/bin/curl" "$work/bin/dig"
+trap 'sudo docker rm --force status-host status-host-caddy >/dev/null 2>&1; sudo rm -rf "$work"' EXIT
+as_root() { sudo env PATH="$work/bin:$PATH" RELEASES="$work/releases" bash "$@"; }
+as_root "$work/releases/3.0.0/status-host.sh" install --version 3.0.0 --fqdn status.example.net --proxy 127.0.0.1 </dev/null || fail "the real installation failed"
+as_root /usr/local/sbin/status-host link --instance "$a" --key "$key" --domain uptime.a.example </dev/null || fail "the real link failed"
+as_root /usr/local/sbin/status-host update --version 3.1.0 </dev/null || fail "the real update failed"
+[[ "$(docker inspect -f '{{.Config.Image}}' status-host)" == "status-host:3.1.0" ]] || fail "the update left the old version running"
+for name in status.example.net uptime.a.example; do
+    answer="$(curl --silent --insecure --resolve "$name:443:127.0.0.1" --write-out '%{http_code}' --output /dev/null "https://$name/")"
+    [[ "$answer" == 404 ]] || { docker logs status-host-caddy >&2; fail "$name answered '$answer' to the proxy"; }
+    answer="$(curl --silent --insecure --resolve "$name:443:$other" --write-out '%{http_code}' --output /dev/null "https://$name/")"
+    [[ "$answer" == 403 ]] || fail "$name answered '$answer' to somebody who is not the proxy"
+done
+# The configuration with certificates of its own is only checked: a running Caddy would ask for them.
+run 'PROXY=""; generate_caddyfile status.example.net' >"$work/caddy/Caddyfile"
+# shellcheck disable=SC2016
+as_root -c 'source "$1"; caddy_adapt "$CADDY_IMAGE" "$2"' _ "$work/releases/3.0.0/status-host.sh" "$work/caddy" || fail "Caddy refuses the configuration without a proxy"
+pass "the script installs, links and updates a status host for real"
