@@ -78,6 +78,7 @@ readonly TEMPLATE_FILES=(
 )
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+# shellcheck disable=SC2034 # used by template, which comes from install.sh
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 readonly SCRIPT_PATH SCRIPT_DIR
 
@@ -158,7 +159,11 @@ parse_args() {
                 esac
                 shift 2
                 ;;
-            --yes | -y) ARG_YES=true; shift ;;
+            --yes | -y)
+                # shellcheck disable=SC2034 # used by confirm, which comes from install.sh
+                ARG_YES=true
+                shift
+                ;;
             --help | -h) COMMAND="help"; shift ;;
             *) die "Unknown argument '$1'." "Run status-host help to see the commands." ;;
         esac
@@ -235,8 +240,9 @@ load_manifest() {
     local version="$1"
     step "Verifying release $version"
     MANIFEST="$WORK_DIR/manifest.json"
-    download "$(asset_url "$version" manifest.json)" "$MANIFEST" && download "$(asset_url "$version" manifest.json.sig)" "$MANIFEST.sig" \
-        || die "Release $version could not be downloaded." "Check the version and the outbound HTTPS connection of this VPS."
+    if ! download "$(asset_url "$version" manifest.json)" "$MANIFEST" || ! download "$(asset_url "$version" manifest.json.sig)" "$MANIFEST.sig"; then
+        die "Release $version could not be downloaded." "Check the version and the outbound HTTPS connection of this VPS."
+    fi
     verify_signature "$MANIFEST" "$MANIFEST.sig" \
         || die "The signature of release $version does not verify against the Steaan release public keys. It was not used." "Do not continue: the release may have been tampered with. Check it with the Steaan release manager."
     # The product: the same key signs Fleeto itself, and neither release may ever pass for the other.
