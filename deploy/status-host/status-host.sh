@@ -78,8 +78,8 @@ readonly TEMPLATE_FILES=(
 )
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-# shellcheck disable=SC2034 # used by template, which comes from install.sh
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
+# shellcheck disable=SC2034 # SCRIPT_DIR is used by template, which comes from install.sh
 readonly SCRIPT_PATH SCRIPT_DIR
 
 release_public_keys_pem() {
