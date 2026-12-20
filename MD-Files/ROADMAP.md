@@ -15,7 +15,7 @@ Synology web interfaces, the dashboard designer, column layouts and the end-of-l
 **0.9.0** — in test: patch management by the Fleeto agent itself on Windows, Windows Server, Ubuntu, Debian, AlmaLinux and Proxmox
 VE, next to Action1 (designed in `PATCHING.md`), with deployment tokens for Intune and Autopilot, moving an endpoint to another
 client, recovering an agent and feature updates of Windows. Everything but the public status pages runs on the test VPS, the latest build there being
-`v0.9.0-alpha.31` (2026-12-19); the status pages are built for `v0.9.0-alpha.32`; `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
+`v0.9.0-alpha.31` (2026-12-19); the status pages are in `v0.9.0-alpha.32`, and the status host behind a proxy of the owner in `v0.9.0-alpha.33`; `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
 (decided 2026-11-05). To do before the release:
 
 - [open] **Public status pages** and the status host that shows them, taken into 0.9.0 by the developer on 2026-12-19 (first build:

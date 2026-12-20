@@ -76,6 +76,15 @@ public sealed class HostedInstance
         }
     }
 
+    /// <summary>Whether a valid message of the instance arrived since then, so this server was reachable.</summary>
+    public bool HeardSince(DateTime moment)
+    {
+        lock (_lock)
+        {
+            return _data.LastAccepted is { } last && last >= moment;
+        }
+    }
+
     /// <summary>Judges and applies one message. The signature is verified before anything in the body is read.</summary>
     public Accepted Accept(byte[] body, byte[] signature, string version)
     {

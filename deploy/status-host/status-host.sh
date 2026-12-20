@@ -113,12 +113,15 @@ on_unexpected_error() {
 trap 'on_unexpected_error $? $LINENO "$BASH_COMMAND"' ERR
 trap cleanup EXIT
 
+# The addresses of a proxy in front, with a comma between them; empty when this VPS faces the internet itself.
+PROXY=""
 COMMAND=""
 ARG_FQDN=""
 ARG_VERSION=""
 ARG_INSTANCE=""
 ARG_KEY=""
 ARG_DOMAIN=""
+ARG_PROXY=""
 ORIGINAL_ARGS=("$@")
 
 usage() {
@@ -135,9 +138,14 @@ Usage:
   status-host list                        List the linked instances
 
 Options:
-  --yes     Do not ask for confirmation
+  --proxy <address>  With install or update: visitors arrive through a proxy, web server or WAF of your own, which holds the
+                     certificates. <address> is where its requests come from, as this VPS sees it; several with a comma, a
+                     network as 192.0.2.0/29. The proxy sends every name here over HTTPS on port 443. "none" goes back to
+                     certificates on this VPS
+  --yes              Do not ask for confirmation
 
-DNS records needed before: an A or AAAA record for the name of the status host, and one for every domain of an instance.
+DNS records needed before: an A or AAAA record for the name of the status host, and one for every domain of an instance. With a
+proxy of your own they point to that proxy.
 USAGE
 }
 
@@ -148,7 +156,7 @@ parse_args() {
     fi
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --fqdn | --version | --instance | --key | --domain)
+            --fqdn | --version | --instance | --key | --domain | --proxy)
                 [[ $# -ge 2 ]] || die "$1 needs a value." "Run status-host help to see the commands."
                 case "$1" in
                     --fqdn) ARG_FQDN="$2" ;;
@@ -156,6 +164,7 @@ parse_args() {
                     --instance) ARG_INSTANCE="$2" ;;
                     --key) ARG_KEY="$2" ;;
                     --domain) ARG_DOMAIN="$2" ;;
+                    --proxy) ARG_PROXY="$2" ;;
                 esac
                 shift 2
                 ;;
@@ -171,13 +180,17 @@ parse_args() {
     if [[ -n "$ARG_VERSION" ]] && ! is_version "$ARG_VERSION"; then
         die "'$ARG_VERSION' is not a valid version." "Use the form MAJOR.MINOR.PATCH, for example 0.1.0."
     fi
+    if [[ -n "$ARG_PROXY" && "$ARG_PROXY" != "none" ]]; then validate_proxy "$ARG_PROXY"; fi
     if [[ -z "$COMMAND" ]]; then
         if installed; then COMMAND="update"; else COMMAND="install"; fi
     fi
 }
 
 installed() { [[ -f "$CONF" ]]; }
-require_installed() { installed || die "The status host is not installed on this VPS." "Run status-host install --fqdn <name> first."; }
+require_installed() {
+    installed || die "The status host is not installed on this VPS." "Run status-host install --fqdn <name> first."
+    PROXY="$(conf_get "$CONF" PROXY)"
+}
 
 require_host() {
     [[ "$(id -u)" -eq 0 ]] || die "status-host must run as root." "Run it again with sudo."
@@ -289,11 +302,57 @@ load_image() {
 # ---------------------------------------------------------------------------------------------------------------------
 dc() { docker compose --project-name status-host --project-directory "$HOST_ROOT" --env-file "$CONF" -f "$HOST_ROOT/compose.yml" "$@"; }
 
+# validate_proxy <addresses>: the addresses end up in the proxy configuration and decide who may reach the pages and name the
+# visitor, so only plain addresses and small networks pass.
+validate_proxy() {
+    local address part
+    local -a addresses parts
+    local hint="Give the address the requests of the proxy come from, for example 192.0.2.1, or a network such as 192.0.2.0/29."
+    [[ "$1" != *, ]] || die "'$1' is not a list of addresses." "$hint"
+    IFS=, read -r -a addresses <<<"$1"
+    [[ ${#addresses[@]} -ge 1 && ${#addresses[@]} -le 8 ]] || die "Give 1 to 8 addresses of the proxy." "$hint"
+    for address in "${addresses[@]}"; do
+        if [[ "$address" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3})(/(1[6-9]|2[0-9]|3[0-2]))?$ ]]; then
+            IFS=. read -r -a parts <<<"${BASH_REMATCH[1]}"
+            for part in "${parts[@]}"; do
+                [[ "$part" =~ ^(0|[1-9][0-9]*)$ && "$part" -le 255 ]] || die "'$address' is not an address." "$hint"
+            done
+        elif [[ ! "$address" =~ ^[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}(/(4[89]|[5-9][0-9]|1[01][0-9]|12[0-8]))?$ ]]; then
+            die "'$address' is not an address, or a network that is too large." "$hint"
+        fi
+    done
+}
+
+# choose_proxy: asks at the first installation who holds the certificates. Without a terminal it is this VPS, unless --proxy says so.
+choose_proxy() {
+    [[ -z "$ARG_PROXY" && -t 0 ]] || return 0
+    local answer gateway
+    info "How do visitors reach this status host?"
+    info "  1) Directly: it gets its own certificates (TCP 80 and 443 open to the internet)"
+    info "  2) Through a proxy, web server or WAF of your own, which holds the certificates"
+    read -r -p "    Choice [1]: " answer
+    case "${answer:-1}" in
+        1) return 0 ;;
+        2) ;;
+        *) die "'$answer' is not one of the choices." "Run the same command again and answer 1 or 2." ;;
+    esac
+    gateway="$(ip -4 route show default 2>/dev/null | awk 'NR == 1 { print $3 }' || true)"
+    read -r -p "    Address the requests of the proxy come from, as this VPS sees it${gateway:+ [$gateway]}: " ARG_PROXY
+    ARG_PROXY="${ARG_PROXY:-$gateway}"
+    [[ -n "$ARG_PROXY" ]] || die "No address given." "Run the same command again."
+    validate_proxy "$ARG_PROXY"
+}
+
 check_dns() {
     local name="$1" resolved own address answer
     local -a addresses
     resolved="$(resolve_addresses "$name")"
-    [[ -n "$resolved" ]] || die "$name has no A or AAAA record." "Create the DNS record to this VPS, wait until it resolves and run the same command again."
+    [[ -n "$resolved" ]] || die "$name has no A or AAAA record." "Create the DNS record, wait until it resolves and run the same command again."
+    if [[ -n "${PROXY:-}" ]]; then
+        # Only the proxy knows its public address. It is not stored as an address of this VPS: others may be behind it too.
+        info "$name resolves to ${resolved//$'\n'/, }; that has to be your proxy."
+        return
+    fi
     own="$(host_addresses)"
     mapfile -t addresses <<<"$resolved"
     for address in "${addresses[@]}"; do
@@ -311,7 +370,9 @@ check_dns() {
 
 check_ports() {
     local port
-    for port in 80 443; do
+    local -a ports=(80 443)
+    if [[ -n "$PROXY" ]]; then ports=(443); fi
+    for port in "${ports[@]}"; do
         [[ -z "$(ss -Htln "sport = :$port" 2>/dev/null)" ]] || die "Port $port is in use on this VPS." "Stop the program that uses it (ss -ltnp shows it); the status host needs a VPS of its own."
     done
 }
@@ -324,12 +385,32 @@ linked_domains() {
 }
 
 generate_caddyfile() {
-    local fqdn="$1" name
+    local fqdn="$1" name proxies=""
     validate_fqdn "$fqdn"
+    if [[ -n "$PROXY" ]]; then
+        validate_proxy "$PROXY"
+        proxies="${PROXY//,/ }"
+    fi
     cat <<'CADDY'
 # Generated by status-host. Do not edit: it is overwritten.
 {
 	admin unix//run/caddy/admin.sock
+CADDY
+    if [[ -n "$proxies" ]]; then
+        # The proxy in front holds the real certificates and redirects HTTP. A proxy may connect without naming the site (SNI), so
+        # there is always a certificate to answer with.
+        cat <<CADDY
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni $fqdn
+	fallback_sni $fqdn
+	servers {
+		trusted_proxies static $proxies
+		trusted_proxies_strict
+	}
+CADDY
+    fi
+    cat <<'CADDY'
 }
 
 http://127.0.0.1:2020 {
@@ -340,6 +421,23 @@ CADDY
     while IFS= read -r name; do
         # Values from files end up in the proxy configuration; a damaged file never adds a directive.
         validate_fqdn "$name"
+        if [[ -n "$proxies" ]]; then
+            # A certificate of its own, so the messages of Fleeto and the addresses of pages are not readable on the way from the proxy.
+            # Nobody passes by the proxy, and the service sees the visitor instead of the proxy, for its limit per address.
+            cat <<CADDY
+
+$name {
+	tls internal
+	@other not remote_ip $proxies
+	respond @other 403
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:$APP_PORT {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+CADDY
+            continue
+        fi
         printf '\n%s {\n\theader Strict-Transport-Security "max-age=31536000"\n\treverse_proxy 127.0.0.1:%s\n}\n' "$name" "$APP_PORT"
     done < <({ printf '%s\n' "$fqdn"; linked_domains; } | sort -u)
 }
@@ -361,6 +459,7 @@ write_configuration() {
 FQDN=$fqdn
 VERSION=$version
 CADDY_IMAGE=$CADDY_IMAGE
+PROXY=$PROXY
 SETTINGS
     # Its own addresses, which it never measures for anybody.
     {
@@ -407,6 +506,8 @@ command_install() {
     ARG_FQDN="$(tr '[:upper:]' '[:lower:]' <<<"${ARG_FQDN%.}")"
     validate_fqdn "$ARG_FQDN"
     prepare_release
+    choose_proxy
+    if [[ "$ARG_PROXY" != "none" ]]; then PROXY="$ARG_PROXY"; fi
     check_ports
     check_dns "$ARG_FQDN"
     ensure_docker
@@ -422,7 +523,14 @@ command_install() {
         die "The status host did not start." "Solve the cause above and run the same command again."
     fi
     ok "The status host runs on $ARG_FQDN"
+    show_proxy_settings
     info "Next: save $ARG_FQDN in Fleeto under Settings, Status host, and run the link line it shows here."
+}
+
+show_proxy_settings() {
+    [[ -n "$PROXY" ]] || return 0
+    info "Set your proxy to send $(conf_get "$CONF" FQDN), and every domain you link, to this VPS over HTTPS on port 443, with the original"
+    info "host name and X-Forwarded-For. The certificate here is self-signed. Only $PROXY may connect."
 }
 
 # prepare_release: the version to use, its verified manifest, and this script handed over to the one of that version.
@@ -449,12 +557,23 @@ command_update() {
     if version_lt "$ARG_VERSION" "$current"; then
         die "The status host runs $current; it is not downgraded to $ARG_VERSION." ""
     fi
+    if [[ -n "$ARG_PROXY" ]]; then
+        PROXY="$ARG_PROXY"
+        if [[ "$PROXY" == "none" ]]; then
+            PROXY=""
+            # An array: check_dns may ask a question, and reads the answer from stdin.
+            local name
+            local -a names
+            mapfile -t names < <({ printf '%s\n' "$fqdn"; linked_domains; } | sort -u)
+            for name in "${names[@]}"; do check_dns "$name"; done
+        fi
+    fi
     ensure_docker
     load_image "$ARG_VERSION"
     step "Updating from $current to $ARG_VERSION"
     rm -rf -- "$previous"
     install -d -m 0700 "$previous"
-    cp -a "$CONF" "$HOST_ROOT/app.env" "$HOST_ROOT/compose.yml" "$previous/"
+    cp -a "$CONF" "$HOST_ROOT/app.env" "$HOST_ROOT/compose.yml" "$CADDY_CONFIG_DIR" "$previous/"
     : >"$HOST_ROOT/.updating"
     write_configuration "$fqdn" "$ARG_VERSION"
     write_caddyfile "$fqdn"
@@ -469,6 +588,7 @@ command_update() {
     rm -f -- "$HOST_ROOT/.updating"
     remove_old_images "$ARG_VERSION" "$current"
     ok "The status host runs $ARG_VERSION"
+    if [[ -n "$ARG_PROXY" ]]; then show_proxy_settings; fi
 }
 
 command_check() {
@@ -476,8 +596,10 @@ command_check() {
     local latest
     latest="$(latest_version)"
     if installed; then
+        require_installed
         info "Name:      $(conf_get "$CONF" FQDN)"
         info "Installed: $(conf_get "$CONF" VERSION)"
+        info "Proxy:     ${PROXY:-none, certificates on this VPS}"
     else
         info "Installed: no"
     fi

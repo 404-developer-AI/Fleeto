@@ -18,6 +18,9 @@ When a third released version is added, the oldest entry moves to the top of
 - The status host, a separate small server that shows the pages, so they stay readable while the instance is down. It measures web sites and
   lines from a second place, and only when both agree does one count as down. Installed, updated and linked with one line from Settings,
   Status host, where an admin also sets the name, logo and color of the pages. Instance health says when it is not reached or outdated.
+- The status host can be installed behind a proxy, web server or WAF of your own that holds the certificates. The installation asks for it,
+  and `status-host update --proxy` changes it later. A status host that lost its own internet line no longer reports web sites and lines
+  as down.
 - `install.sh` asks whether to announce an update on the status pages, and announces its end by itself, also after a rollback.
 - A check "Virtual machine" for Hyper-V and Proxmox VE hosts: whether a virtual machine, or on Proxmox VE a container, runs. It needs an agent
   of this version.

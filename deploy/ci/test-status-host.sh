@@ -147,6 +147,31 @@ run "ARG_YES=true; ARG_INSTANCE=$a; command_unlink" >/dev/null || fail "unlinkin
 if grep -q 'uptime.a.example' "$work/opt/caddy/Caddyfile"; then fail "the proxy still serves an unlinked domain"; fi
 pass "an update keeps the instances, a failed one goes back, and unlinking leaves nothing"
 
+# Behind a proxy of the owner: the name points to that proxy, which is the only one that may connect.
+rm -rf "$work/opt" "$work/etc" "$work/var"
+for wrong in '0.0.0.0/0' '10.0.0.0/8' '192.0.2.256' '192.0.2.1 }' '192.0.2.1,' 'proxy.example.net' '::/0'; do
+    if run "validate_proxy '$wrong'" >/dev/null 2>&1; then fail "'$wrong' was accepted as the address of a proxy"; fi
+done
+run 'validate_proxy 192.0.2.1,198.51.100.0/29,2001:db8::1' >/dev/null || fail "addresses of a proxy were refused"
+if run 'ARG_VERSION=1.0.0; ARG_FQDN=elsewhere.example.net; command_install' >/dev/null 2>&1; then fail "a name that points elsewhere was installed without a proxy"; fi
+run 'ARG_VERSION=1.0.0; ARG_FQDN=elsewhere.example.net; ARG_PROXY=192.0.2.1; command_install' >/dev/null || fail "the installation behind a proxy failed"
+grep -qx 'PROXY=192.0.2.1' "$work/opt/status-host.conf" || fail "the proxy was not stored"
+link "$a" "$key" "elsewhere.a.example" || fail "linking behind a proxy failed"
+caddyfile="$work/opt/caddy/Caddyfile"
+[[ "$(grep -c 'tls internal' "$caddyfile")" == 2 && "$(grep -c '@other not remote_ip 192.0.2.1$' "$caddyfile")" == 2 ]] \
+    || fail "a name is open to others than the proxy"
+grep -q 'trusted_proxies static 192.0.2.1$' "$caddyfile" || fail "the address of the visitor is not taken from the proxy"
+SCRIPT_VERSION=1.1.0 run 'command_update' >/dev/null || fail "the update behind a proxy failed"
+grep -qx 'PROXY=192.0.2.1' "$work/opt/status-host.conf" || fail "the update lost the proxy"
+if SCRIPT_VERSION=1.1.0 run 'ARG_PROXY=none; command_update' >/dev/null 2>&1; then fail "the proxy was taken out while the names point to it"; fi
+make_release 1.1.1
+if SCRIPT_VERSION=1.1.1 BROKEN=1.1.1 run 'ARG_VERSION=1.1.1; ARG_PROXY=192.0.2.9; command_update' >/dev/null 2>&1; then fail "a failed change of the proxy reported success"; fi
+grep -qx 'PROXY=192.0.2.1' "$work/opt/status-host.conf" || fail "a failed change of the proxy did not go back"
+if grep -q '192.0.2.9' "$caddyfile"; then fail "a failed change of the proxy stayed in the configuration"; fi
+SCRIPT_VERSION=1.1.0 run 'resolve_addresses() { printf "203.0.113.5\n"; }; ARG_VERSION=1.1.0; ARG_PROXY=none; command_update' >/dev/null || fail "going back to certificates on the VPS failed"
+if grep -qE 'tls internal|trusted_proxies|remote_ip' "$caddyfile"; then fail "the configuration of the proxy is still there"; fi
+pass "behind a proxy of the owner only that proxy may connect, and an update or a failure keeps it"
+
 # --- 4. The container ------------------------------------------------------------------------------------------------
 if [[ -z "$image" ]]; then
     echo "SKIP: container checks (no --image)"
@@ -162,7 +187,7 @@ jq -n --arg id "$a" --arg key "$key" '{instanceId: $id, publicKey: $key, domains
 chmod 0644 "$work/ci-instances/$a.json"
 container="$(docker run --detach --read-only --cap-drop ALL --security-opt no-new-privileges:true --sysctl "net.ipv4.ping_group_range=10001 10001" \
     --tmpfs /tmp --tmpfs /var/lib/status-host:uid=10001,gid=10001,mode=0700 --volume "$work/ci-instances:/etc/status-host/instances:ro" \
-    --env StatusHost__Fqdn=status.example.net --publish 127.0.0.1:18080:8080 "$image")"
+    --env StatusHost__Fqdn=status.example.net --env "StatusHost__TrustedProxy=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')" --publish 127.0.0.1:18080:8080 "$image")"
 trap 'docker rm --force "$container" >/dev/null 2>&1; rm -rf "$work"' EXIT
 state=""
 for _ in $(seq 60); do
@@ -178,3 +203,32 @@ done
 [[ "$(curl --silent --request POST --header 'Host: status.example.net' --data '{}' --write-out '%{http_code}' --output /dev/null http://127.0.0.1:18080/v1/messages)" == 4* ]] \
     || fail "a message without a signature was accepted"
 pass "the container runs without privileges and answers nothing but pages and signed messages"
+
+# The real Caddy with the configuration for a proxy of the owner; this test is the proxy, on 127.0.0.1.
+mkdir -p "$work/caddy"
+run 'PROXY=127.0.0.1; linked_domains() { echo uptime.a.example; }; generate_caddyfile status.example.net' \
+    | sed -E 's/^([a-z.]+\.example(\.net)?) \{$/\1:18443 {/; s/127\.0\.0\.1:8080/127.0.0.1:18080/' >"$work/caddy/Caddyfile"
+chmod 0755 "$work/caddy" && chmod 0644 "$work/caddy/Caddyfile"
+caddy_image="$(sed -n 's/^readonly CADDY_IMAGE="\(.*\)"$/\1/p' "$repo_root/deploy/status-host/status-host.sh")"
+caddy="$(docker run --detach --network host --cap-drop ALL --cap-add NET_BIND_SERVICE --read-only --user 0:0 --env XDG_DATA_HOME=/data --env XDG_CONFIG_HOME=/config \
+    --tmpfs /data --tmpfs /config --tmpfs /run/caddy --volume "$work/caddy:/etc/caddy:ro" "$caddy_image" \
+    caddy run --config /etc/caddy/Caddyfile --adapter caddyfile)"
+trap 'docker rm --force "$container" "$caddy" >/dev/null 2>&1; rm -rf "$work"' EXIT
+# through <address> <visitor> [url suffix]: a request the way a proxy sends it, without naming the site in the TLS handshake.
+through() {
+    curl --silent --insecure --header 'Host: uptime.a.example' --header "X-Forwarded-For: $2" --write-out '%{http_code}\n' --output /dev/null "https://$1:18443/${3:-}"
+}
+answer=""
+for _ in $(seq 30); do
+    answer="$(through 127.0.0.1 203.0.113.1 || true)"
+    [[ "$answer" == 404 ]] && break
+    sleep 1
+done
+[[ "$answer" == 404 ]] || { docker logs "$caddy" >&2; fail "the proxy got '$answer' instead of the answer of the service"; }
+other="$(hostname -I | awk '{ print $1 }')"
+[[ "$(through "$other" 203.0.113.1)" == 403 ]] || fail "somebody who is not the proxy got an answer"
+# The limit is per visitor: one that asks too much does not stop the others behind the same proxy.
+answers="$(through 127.0.0.1 203.0.113.2 'x?[1-400]')"
+grep -qx 429 <<<"$answers" || fail "a visitor behind the proxy has no limit"
+[[ "$(through 127.0.0.1 203.0.113.3)" == 404 ]] || fail "visitors behind the proxy share one limit"
+pass "behind a proxy the service sees the visitor, and nobody else gets in"

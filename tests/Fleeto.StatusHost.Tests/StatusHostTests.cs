@@ -305,6 +305,37 @@ public sealed class StatusHostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_status_host_without_an_internet_line_does_not_report_everything_down()
+    {
+        var loop = new MeasureLoop(_host.Services.GetRequiredService<InstanceRegistry>(), new TargetProbe(_ => false, "test"), _time,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<MeasureLoop>.Instance);
+        var one = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.one.example" };
+        var two = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.two.example" };
+        Task RoundAsync(params Guid[] up) => loop.RoundAsync(
+            (target, _) => Task.FromResult(new ProbeResult(up.Contains(target.Id) ? ProbeOutcome.Up : ProbeOutcome.Down)), CancellationToken.None);
+        await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = [one] });
+        await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot) with { Targets = [two] });
+
+        // Heard a moment ago, so the line works: down is down.
+        await RoundAsync();
+        // Nothing answers and nobody was heard: dropped.
+        Pass(5);
+        await RoundAsync();
+        // The instances are away, but a target of one of them answers: the line works, also for the other.
+        Pass(5);
+        await RoundAsync(two.Id);
+        // One instance is heard again: the line works.
+        Pass(5);
+        var answer = (await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot) with { Targets = [two] })).Answer!;
+        Assert.Equal([false, true], answer.Measurements.Select(m => m.Up));
+        await RoundAsync();
+
+        var kept = (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = [one] })).Answer!.Measurements;
+        Assert.Equal([0, 10, 15], kept.Select(m => (int)(m.MeasuredAt - kept[0].MeasuredAt).TotalMinutes));
+        Assert.All(kept, m => Assert.False(m.Up));
+    }
+
+    [Fact]
     public void The_status_host_never_measures_itself_or_a_private_address()
     {
         var allowed = MeasureLoop.Allowed(["20.1.2.3"]);

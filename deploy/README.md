@@ -229,6 +229,35 @@ sudo status-host list       # linked instances and their domains
 
 It needs no backup: the instances send everything again.
 
+### Behind a proxy or WAF of your own
+
+The installation asks how visitors reach the status host. With "through a proxy, web server or WAF of your own" that proxy holds the
+certificates, and the DNS records of every name point to it. The same choice without a question, or later:
+
+```
+sudo status-host update --proxy 192.0.2.1   # the address the requests of the proxy come from, as the status host sees it
+sudo status-host update --proxy none        # back to certificates on the status host itself
+```
+
+The proxy has to:
+
+- send the name of the status host **and** the domain of every instance to this VPS, over HTTPS on port 443. The certificate there is
+  self-signed (Caddy makes and renews it), so the proxy must not verify it. Port 80 is not used;
+- keep the original host name, and add the address of the visitor to `X-Forwarded-For`: the limit per visitor depends on it;
+- let `POST /v1/messages` under the name of the status host through unchanged, with a body of up to 16 MB, also from the country the instance
+  runs in. Every other request is a `GET` or `HEAD` of a page.
+
+Everybody but the proxy gets a 403 from the status host.
+
+Sophos Firewall (SFOS 22):
+
+1. Certificates: request a Let's Encrypt certificate for the name of the status host and one for the domain of the pages.
+2. Web server, Web servers: add the VPS, type Encrypted (HTTPS), port 443.
+3. Rules and policies: one WAF rule per name, listening on 443 with HTTPS, its certificate and Redirect HTTP, with **Pass host header** on.
+   WebSocket passthrough is not needed. Rewrite HTML stays off.
+4. Blocked countries: the rule for the pages decides who can read them; the rule for the status host must allow the instance.
+5. A protection policy can be used on the rule for the pages. On the rule for the status host leave it off: it would judge signed messages.
+
 ## Backups
 
 - The nightly `pg_dump` is done by fleeto-workers, encrypted with the instance's backup public key before upload to

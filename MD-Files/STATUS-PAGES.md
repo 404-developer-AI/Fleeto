@@ -95,6 +95,9 @@ history of 90 days, incidents and planned maintenance.
   - They land in the same check and alert model as agent data (one alert pipeline), so a web site that is down opens an alert
     in Fleeto too.
   - The status host keeps unanswered results for 7 days, so an outage of the instance loses none.
+  - A status host without an internet line finds everything down. When no target of any instance answers and no instance was heard for 3
+    minutes, it drops the round (2026-12-20), as the workers do with theirs. A firewall of a client must let both places through: a target
+    only one of them can reach has nobody to contradict it when that one is cut off.
   - A web site and an internet line are measured from both places, the workers and the status host, and count as down only
     when both agree. While one of the two does not measure, the page shows what the other one sees, and the instance settles
     the uptime percentage afterwards.
@@ -345,6 +348,13 @@ Choices made while mapping the design onto the code:
 - **Commands**: `install`, `update`, `check`, `link`, `unlink`, `list`. An update that does not start goes back to the version before it.
 - **Two containers**: the service, without privileges, reachable from the VPS only; and the official Caddy image, pinned by digest, on the
   network of the host, so the address of a visitor survives and the limit per address works.
+- **A proxy of the owner in front** (asked 2026-12-20): at the installation, or later with `update --proxy <address>`, the status host can be
+  placed behind a proxy, web server or WAF that holds the certificates (`deploy/README.md`). Caddy stays, with another configuration: HTTPS
+  with a certificate of its own, so messages and the addresses of pages are never readable on the way; only the given addresses may connect;
+  and the visitor is taken from their `X-Forwarded-For`, so the limit per address keeps working. A DNS record then only has to exist: where
+  the proxy is, only the owner knows.
+  - A proxy that shares its line or power with the instances takes the pages down together with them, which is what the status host
+    exists to prevent.
 - **Layout**: `/opt/status-host` (configuration), `/etc/status-host/instances/<id>.json` (per instance its public key and domains) and
   `/var/lib/status-host` (what instances sent; may be lost, they send it again).
 - **Link** refuses a domain of another instance, the name of the status host itself and a domain whose DNS record points elsewhere, and

@@ -42,7 +42,7 @@ public sealed class MeasureLoop(InstanceRegistry instances, TargetProbe probe, T
         {
             try
             {
-                await Task.WhenAll(instances.All.Select(instance => MeasureAsync(instance, stoppingToken)));
+                await RoundAsync((target, token) => probe.MeasureAsync(target, token), stoppingToken);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
@@ -52,14 +52,31 @@ public sealed class MeasureLoop(InstanceRegistry instances, TargetProbe probe, T
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    internal async Task MeasureAsync(HostedInstance instance, CancellationToken cancellationToken)
+    internal async Task RoundAsync(Func<MeasuringTarget, CancellationToken, Task<ProbeResult>> measure, CancellationToken cancellationToken)
+    {
+        var rounds = await Task.WhenAll(instances.All.Select(async instance => (Instance: instance, Results: await MeasureAsync(instance, measure, cancellationToken))));
+        // Nothing answers and no instance was heard either: it is the line of this server that is gone, which says nothing about the targets.
+        var now = time.GetUtcNow().UtcDateTime;
+        if (rounds.All(r => r.Results.All(m => m.Result.Outcome != ProbeOutcome.Up) && !r.Instance.HeardSince(now - HostedInstance.SnapshotStale)))
+        {
+            return;
+        }
+
+        foreach (var (instance, results) in rounds)
+        {
+            instance.Add(results);
+        }
+    }
+
+    private async Task<IReadOnlyList<(Guid TargetId, DateTime At, ProbeResult Result)>> MeasureAsync(HostedInstance instance,
+        Func<MeasuringTarget, CancellationToken, Task<ProbeResult>> measure, CancellationToken cancellationToken)
     {
         var targets = instance.Targets;
-        var results = new System.Collections.Concurrent.ConcurrentBag<(Guid, DateTime, ProbeResult)>();
+        var results = new System.Collections.Concurrent.ConcurrentBag<(Guid TargetId, DateTime At, ProbeResult Result)>();
         var parallel = Math.Max(1, MaxParallel / Math.Max(1, instances.All.Count));
         await Parallel.ForEachAsync(targets, new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = cancellationToken },
-            async (target, token) => results.Add((target.Id, time.GetUtcNow().UtcDateTime, await probe.MeasureAsync(target, token))));
-        instance.Add(results.OrderBy(r => r.Item2));
+            async (target, token) => results.Add((target.Id, time.GetUtcNow().UtcDateTime, await measure(target, token))));
+        return [.. results.OrderBy(r => r.At)];
     }
 
     /// <summary>Public addresses only, and never the status host itself.</summary>
