@@ -272,6 +272,7 @@ public static class AuditActions
     public const string StatusComponentAdded = "status_component.added";
     public const string StatusComponentUpdated = "status_component.updated";
     public const string StatusComponentRemoved = "status_component.removed";
+    public const string StatusPageLayoutChanged = "status_page.layout_changed";
     public const string StatusMaintenancePlanned = "status_maintenance.planned";
     public const string StatusMaintenanceChanged = "status_maintenance.changed";
     public const string StatusMaintenanceCancelled = "status_maintenance.cancelled";

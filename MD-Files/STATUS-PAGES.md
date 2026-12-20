@@ -241,7 +241,7 @@ history of 90 days, incidents and planned maintenance.
 - **A page without JavaScript** (decided 2026-12-19): HTML and CSS only, refreshed by itself every minute, so the CSP forbids
   every script.
   - A status is never shown by color alone: always an icon and the word, with contrast to WCAG AA.
-  - One column on a phone. The bar of 90 days shows the last 30 days on a narrow screen; the percentage stays over 90.
+  - One column on a phone; on a wider screen the columns of the layout (§6). The bar of 90 days shows the last 30 days on a narrow screen; the percentage stays over 90.
   - Under the components a list of incidents and maintenance per day, with start, end and duration. The bar is the overview:
     a day in it links to that day in the list. No tooltip.
   - Dark mode follows the device.
@@ -362,3 +362,27 @@ Choices made while mapping the design onto the code:
 - **Releases** have their own version (`src/Fleeto.StatusHost/Fleeto.StatusHost.csproj`, the same as `StatusProtocol.HostVersion`; a test
   compares them) and tag `status-host-vX.Y.Z` (`deploy/RELEASING.md`). The manifest names its product, so a signed file of Fleeto never
   passes for one of the status host.
+
+## 6. The layout of a page (asked and approved 2026-12-20)
+
+A user with Manage status pages arranges a page in Fleeto, on `/status-pages/<id>/layout`. A page without a layout is one list, as before,
+and stays so until somebody arranges it.
+
+- **Section**: an optional public title and explanation, 1 to 4 columns, the size of its tiles (small, normal, large), and whether the bar
+  and the percentage are shown. At most 20 per page. An empty section is not shown. No free grid: it would not fit a phone.
+- **Bundle**: one tile with several components, such as the nodes of a cluster. Every member keeps its own status, bar and percentage; the
+  bundle has a status and no percentage, because that would be a number nobody measured.
+  - The user chooses what one member that is down means: the bundle is disrupted (default), or not available because it needs all of them.
+    All members down is always not available.
+  - The page never says that another member takes over: Fleeto does not measure that.
+  - Inside a bundle a member is shown without the name of the bundle ("NODE A"); everywhere else it keeps its full name.
+- **Counting**: the sentence on top counts a bundle as one service, and so does the count of a section ("2 of 3 working"). What does not work
+  is listed on top by its own full name.
+- **Editor**: drag and drop, with buttons for the same moves; undo and redo; a preview for computer and phone made by the code of the
+  public page. Visitors see a change only after Save, which refuses when somebody else changed the layout in the meantime. Saving and
+  going back to one list are audited (`status_page.layout_changed`). The history of a component is never touched.
+- **Adding several endpoints** at once: one component per managed endpoint, named by a pattern in which `{number}` is the last number in the
+  host name. All of them or none, with every name shown before it becomes public.
+- **Storage and message**: one nullable `jsonb` column `StatusPages.Layout`, so the previous release still runs on the schema. The message
+  has it as an optional field of format 1 (`PageLayout`, limits in `PageLayoutRules`); a status host older than 0.1.3 ignores it and shows
+  one list. A component the layout does not name is shown last in the last section, so nothing published disappears silently.

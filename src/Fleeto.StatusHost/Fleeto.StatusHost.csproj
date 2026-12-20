@@ -6,7 +6,7 @@
   <PropertyGroup>
     <AssemblyName>status-host</AssemblyName>
     <RootNamespace>Fleeto.StatusHost</RootNamespace>
-    <Version>0.1.2</Version>
+    <Version>0.1.3</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Fleeto.StatusPages\Fleeto.StatusPages.csproj" />

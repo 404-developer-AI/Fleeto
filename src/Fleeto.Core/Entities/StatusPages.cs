@@ -31,6 +31,12 @@ public class StatusPage
     /// <summary>The secret last part of the address, empty for the general page. Never in a log or the audit log.</summary>
     public string Path { get; set; } = string.Empty;
 
+    /// <summary>
+    /// How the components are arranged, as the JSON of <c>PageLayout</c> in Fleeto.StatusPages; null for one list. It can name a component
+    /// that is gone, and a new one can be missing: whoever reads it fits it to the components there are.
+    /// </summary>
+    public string? Layout { get; set; }
+
     /// <summary>Null while the page is a draft.</summary>
     public DateTime? PublishedAt { get; set; }
 

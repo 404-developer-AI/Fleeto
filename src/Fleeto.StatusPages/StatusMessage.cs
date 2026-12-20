@@ -93,6 +93,9 @@ public sealed record PageContent
     public required PageLook Look { get; init; }
     public required IReadOnlyList<PageComponent> Components { get; init; }
     public IReadOnlyList<PageEvent> Events { get; init; } = [];
+
+    /// <summary>Null for one list of components. Ignored by a status host older than 0.1.3.</summary>
+    public PageLayout? Layout { get; init; }
 }
 
 /// <summary>The name, logo and accent color of the customer.</summary>

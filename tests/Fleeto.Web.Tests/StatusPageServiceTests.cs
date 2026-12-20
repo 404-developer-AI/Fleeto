@@ -7,6 +7,7 @@ using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Identity;
 using Fleeto.Infrastructure.Settings;
+using Fleeto.StatusPages;
 using Fleeto.Web.Security;
 using Fleeto.Web.Services;
 using Microsoft.EntityFrameworkCore;
@@ -137,6 +138,64 @@ public class StatusPageServiceTests
         Assert.True((await _fixture.Services.GetRequiredService<EndpointService>().SetTierAsync(WebFixtureBase.Technician(), [managed.Id], EndpointTier.AgentOnly)).Success);
         Assert.Empty((await Pages.GetAsync(WebFixtureBase.Technician(), pageId))!.Components.Single().Endpoints);
         Assert.Null(await Pages.DescribeUseAsync(WebFixtureBase.Technician(), [managed.Id]));
+    }
+
+    [Fact]
+    public async Task A_layout_is_saved_shown_and_never_overwrites_the_work_of_somebody_else()
+    {
+        var (client, _, pageId) = await PageAsync();
+        var mail = await ComponentAsync(pageId, Component("Mail", Web));
+        var shop = await ComponentAsync(pageId, Component("Shop", Web));
+        var layout = new PageLayout { Sections = [new PageSection { Title = "Important", Columns = 2, Tiles = [new PageTile { Name = "Sales", Components = [shop.Id, mail.Id] }] }] };
+
+        Assert.False((await Pages.SaveLayoutAsync(WithClient(client.Id, FleetoRoles.ReadOnly), pageId, layout, null)).Success);
+        Assert.False((await Pages.SaveLayoutAsync(WithClient(Guid.NewGuid(), FleetoRoles.Technician), pageId, layout, null)).Success);
+        Assert.Null(await Pages.GetLayoutAsync(WithClient(Guid.NewGuid(), FleetoRoles.Technician), pageId));
+        Assert.False((await Pages.SaveLayoutAsync(WebFixtureBase.Technician(), pageId, new PageLayout { Sections = [new PageSection { Columns = 9 }] }, null)).Success);
+        var saved = await Pages.SaveLayoutAsync(WebFixtureBase.Technician(), pageId, layout, null);
+        Assert.True(saved.Success, saved.Problem);
+
+        var edit = (await Pages.GetLayoutAsync(WebFixtureBase.Technician(), pageId))!;
+        Assert.Equal("Sales", Assert.Single(edit.Stored!.Sections[0].Tiles).Name);
+        // A status host that does not know layouts shows the same order.
+        Assert.Equal(["Shop", "Mail"], edit.Components.Select(c => c.Name));
+        Assert.False((await Pages.OrderComponentsAsync(WebFixtureBase.Technician(), pageId, [mail.Id, shop.Id])).Success);
+
+        // Somebody who started from the page without a layout.
+        Assert.False((await Pages.SaveLayoutAsync(WebFixtureBase.Technician(), pageId, null, null)).Success);
+        Assert.True((await Pages.SaveLayoutAsync(WebFixtureBase.Technician(), pageId, null, edit.Stored)).Success);
+        Assert.Null((await Pages.GetAsync(WebFixtureBase.Technician(), pageId))!.Layout);
+    }
+
+    [Fact]
+    public async Task Several_endpoints_are_added_at_once_or_not_at_all()
+    {
+        var (_, site, pageId) = await PageAsync();
+        var (_, elsewhere, _) = await PageAsync();
+        var first = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.Managed, "VM-01");
+        var second = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.Managed, "VM-02");
+        var agentOnly = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.AgentOnly, "VM-03");
+        var foreign = await _fixture.Database.CreateEndpointAsync(elsewhere, EndpointTier.Managed, "VM-04");
+        var web = await ComponentAsync(pageId, Component("Web", Web));
+        var layout = new PageLayout { Sections = [new PageSection { Title = "Servers" }, new PageSection { Title = "Web", Tiles = [new PageTile { Components = [web.Id] }] }] };
+        Assert.True((await Pages.SaveLayoutAsync(WebFixtureBase.Technician(), pageId, layout, null)).Success);
+
+        foreach (var wrong in new StatusEndpointInput[][]
+        {
+            [], [new(first.Id, "VM 1"), new(agentOnly.Id, "VM 3")], [new(first.Id, "VM 1"), new(foreign.Id, "VM 4")], [new(first.Id, "VM"), new(second.Id, "vm")],
+            [new(first.Id, "Web")], [new(first.Id, " ")], [new(first.Id, "VM 1"), new(first.Id, "VM 2")]
+        })
+        {
+            Assert.False((await Pages.AddEndpointsAsync(WebFixtureBase.Technician(), pageId, wrong, 0)).Success);
+        }
+
+        Assert.Single((await Pages.GetAsync(WebFixtureBase.Technician(), pageId))!.Components);
+        var added = await Pages.AddEndpointsAsync(WebFixtureBase.Technician(), pageId, [new(first.Id, "VM 1"), new(second.Id, "VM 2")], 0);
+        Assert.True(added.Success, added.Problem);
+        var page = (await Pages.GetAsync(WebFixtureBase.Technician(), pageId))!;
+        Assert.Equal(["VM 1", "VM 2", "Web"], page.Components.Select(c => c.Name));
+        Assert.Equal("VM-01", Assert.Single(page.Components[0].Endpoints).Hostname);
+        Assert.Equal(2, page.Layout!.Sections[0].Tiles.Count);
     }
 
     [Theory]

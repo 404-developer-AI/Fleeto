@@ -127,6 +127,7 @@ Use these terms consistently in UI, docs and email; do not introduce synonyms.
 | **vulnerability** | A known weakness (a CVE) in software. Used from 0.8.0; the findings on endpoints follow in a later step. Never "exploit" or "threat" for it in UI text. |
 | **status page** | A public page on which a client follows its services (0.9.0). "Status pages", "Publish", "Take offline". Never "dashboard" or "portal" in UI text. |
 | **component** | One line of a status page, such as Mail server, with what is measured behind it (0.9.0). Never "service" or "item" in UI text of Fleeto. |
+| **section**, **bundle** | Parts of the layout of a status page (0.9.0): a section is a group of tiles under one title, a bundle one tile with several components, such as the nodes of a cluster. Never "group", which gives users access. |
 | **incident** | A period a component was disrupted or not available, on a status page (0.9.0). Not an alert, which belongs to an endpoint, and not a security incident. |
 | **status host** | The separate server the status pages are on (0.9.0). Never "status server" in UI text. |
 

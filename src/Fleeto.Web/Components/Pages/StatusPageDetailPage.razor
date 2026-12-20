@@ -69,7 +69,14 @@
             <MudText Typo="Typo.h6" Class="section-title">Components</MudText>
             @if (CanManage)
             {
-                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Add" OnClick="@(() => ComponentAsync(null))">Add component</MudButton>
+                <div class="d-flex gap-2 flex-wrap">
+                    @if (page.Components.Count > 0)
+                    {
+                        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.DashboardCustomize" Href="@($"/status-pages/{page.Id}/layout")">Edit layout</MudButton>
+                    }
+                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.PlaylistAdd" OnClick="AddEndpointsAsync">Add several endpoints</MudButton>
+                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Add" OnClick="@(() => ComponentAsync(null))">Add component</MudButton>
+                </div>
             }
         </div>
         @if (page.Components.Count == 0)
@@ -110,8 +117,12 @@
                     <MudTd Style="white-space:nowrap;text-align:right">
                         @if (CanManage)
                         {
+                            @* With a layout the order is part of it. *@
+                            if (page.Layout is null)
+                            {
                             <MudTooltip Text="Move up"><MudIconButton Icon="@Icons.Material.Outlined.ArrowUpward" Size="Size.Small" Disabled="@(page.Components[0].Id == context.Id)" aria-label="@($"Move {context.Name} up")" OnClick="@(() => MoveAsync(context, -1))" /></MudTooltip>
                             <MudTooltip Text="Move down"><MudIconButton Icon="@Icons.Material.Outlined.ArrowDownward" Size="Size.Small" Disabled="@(page.Components[^1].Id == context.Id)" aria-label="@($"Move {context.Name} down")" OnClick="@(() => MoveAsync(context, 1))" /></MudTooltip>
+                            }
                             <MudTooltip Text="Edit"><MudIconButton Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" aria-label="@($"Edit {context.Name}")" OnClick="@(() => ComponentAsync(context))" /></MudTooltip>
                             <MudTooltip Text="Remove"><MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Color="Color.Error" aria-label="@($"Remove {context.Name}")" OnClick="@(() => RemoveAsync(context))" /></MudTooltip>
                         }
@@ -301,6 +312,16 @@
         { d => d.Search, (text, cancellationToken) => PageSvc.ListSourcesAsync(Caller!, Id, text, cancellationToken) },
         { d => d.OnSubmit, input => RunAsync(caller => PageSvc.SaveComponentAsync(caller, Id, component == null ? null : component.Id, input),
             component == null ? "The component was added. Its history starts now." : "The component was saved.") }
+    }, MaxWidth.Medium);
+
+    private Task AddEndpointsAsync() => ShowAsync(new DialogParameters<StatusEndpointsDialog>
+    {
+        { d => d.Published, _page!.PublishedAt is not null },
+        { d => d.Sections, [.. _page.Layout?.Sections.Select((s, i) => s.Title ?? $"Section {i + 1}, no title") ?? []] },
+        { d => d.Taken, _page.Components.SelectMany(c => c.Endpoints).Where(e => e.CheckDefinitionId is null).Select(e => e.EndpointId).ToHashSet() },
+        { d => d.Search, (text, cancellationToken) => PageSvc.ListSourcesAsync(Caller!, Id, text, cancellationToken) },
+        { d => d.OnSubmit, (input, section) => RunAsync(caller => PageSvc.AddEndpointsAsync(caller, Id, input, section),
+            input.Count == 1 ? "1 component was added. Its history starts now." : $"{input.Count} components were added. Their history starts now.") }
     }, MaxWidth.Medium);
 
     private async Task RemoveAsync(StatusComponentView component)

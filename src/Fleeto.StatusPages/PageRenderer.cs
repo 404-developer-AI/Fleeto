@@ -45,9 +45,18 @@ public static class PageRenderer
             html.Append("<img src=\"").Append(Encode(logoSource)).Append("\" alt=\"\">");
         }
 
-        html.Append("<span>").Append(Encode(content.Look.Name)).Append("</span></header>\n<main>\n<h1>").Append(Encode(content.Title))
+        var layout = content.Layout is { Sections.Count: > 0 } arranged
+            ? PageLayoutRules.Fit(arranged, [.. content.Components.Select(c => c.Id)]) : null;
+        var sections = layout is null ? [] : Sections(layout, content.Components);
+        var wide = sections.Any(s => s.Section.Columns > 1) ? " class=\"wide-page\"" : "";
+        html.Append("<span>").Append(Encode(content.Look.Name)).Append("</span></header>\n<main").Append(wide).Append(">\n<h1>").Append(Encode(content.Title))
             .Append("</h1>\n");
-        Summary(html, content.Components, lastChecked, notice, view);
+        // A bundle counts as one service: that is what its visitors know.
+        Summary(html, layout is null ? content.Components : [.. sections.SelectMany(s => s.Tiles).Select(t => t.Whole)], lastChecked, notice, view);
+        if (layout is not null && notice != PageNotice.Interrupted)
+        {
+            Affected(html, content.Components, texts);
+        }
 
         var planned = content.Events.Where(e => e.Kind == PageEventKind.Maintenance && e.StartsAt > now).OrderBy(e => e.StartsAt).ToList();
         if (planned.Count > 0)
@@ -60,29 +69,27 @@ public static class PageRenderer
         var past = content.Events.Where(e => e.StartsAt <= now).OrderByDescending(e => e.StartsAt).ToList();
         var anchors = past.Select(e => view.Day(e.StartsAt)).ToHashSet();
 
-        html.Append("<section>\n");
-        foreach (var component in content.Components)
+        if (layout is null)
         {
-            html.Append("<article><div class=\"row\"><h2>").Append(Encode(component.Name)).Append("</h2>");
-            // While the monitoring is interrupted nobody knows the status, so none is shown.
-            if (notice != PageNotice.Interrupted && component.LastMeasuredAt is { } measured)
+            html.Append("<section>\n");
+            foreach (var component in content.Components)
             {
-                html.Append("<span class=\"status maint\">")
-                    .Append(Encode(string.Format(texts.Culture, texts.LastChecked, view.When(measured, view.Today)))).Append(": ")
-                    .Append(Encode(texts.Of(component.Status).ToLower(texts.Culture))).Append("</span>");
-            }
-            else if (notice != PageNotice.Interrupted)
-            {
-                html.Append("<span class=\"status ").Append(Class(component.Status)).Append("\">").Append(Icon(component.Status)).Append(' ')
-                    .Append(Encode(texts.Of(component.Status))).Append("</span>");
+                html.Append("<article><div class=\"row\"><h2>").Append(Encode(component.Name)).Append("</h2>");
+                Status(html, component, notice, view);
+                html.Append("</div>");
+                Bar(html, component, anchors, view);
+                html.Append("</article>\n");
             }
 
-            html.Append("</div>");
-            Bar(html, component, anchors, view);
-            html.Append("</article>\n");
+            html.Append("</section>\n");
         }
 
-        html.Append("</section>\n<section>\n<h2>").Append(Encode(texts.History)).Append("</h2>\n");
+        foreach (var section in sections.Where(s => s.Tiles.Count > 0))
+        {
+            Section(html, section, anchors, notice, view);
+        }
+
+        html.Append("<section>\n<h2>").Append(Encode(texts.History)).Append("</h2>\n");
         if (past.Count == 0)
         {
             html.Append("<p class=\"muted\">").Append(Encode(texts.NoEvents)).Append("</p>\n");
@@ -98,9 +105,165 @@ public static class PageRenderer
             }
         }
 
-        html.Append("</section>\n</main>\n<footer>").Append(Encode(string.Format(texts.Culture, texts.TimesIn, content.TimeZone)))
+        html.Append("</section>\n</main>\n<footer").Append(wide).Append('>').Append(Encode(string.Format(texts.Culture, texts.TimesIn, content.TimeZone)))
             .Append("</footer>\n</body>\n</html>\n");
         return new RenderedPage(html.ToString(), "sha256-" + Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(style))));
+    }
+
+    /// <param name="Whole">The component itself, or the bundle as one service: without days, because those of its members do not add up.</param>
+    private sealed record Tile(PageTile Place, PageComponent Whole, IReadOnlyList<PageComponent> Members);
+
+    private sealed record ShownSection(PageSection Section, IReadOnlyList<Tile> Tiles);
+
+    private static List<ShownSection> Sections(PageLayout layout, IReadOnlyList<PageComponent> components)
+    {
+        var known = components.ToDictionary(c => c.Id);
+        return [.. layout.Sections.Select(section => new ShownSection(section, [.. section.Tiles.Select(tile =>
+        {
+            List<PageComponent> members = [.. tile.Components.Select(id => known[id])];
+            return new Tile(tile, tile.Name is null ? members[0] : Bundle(tile, members), members);
+        })]))];
+    }
+
+    private static PageComponent Bundle(PageTile tile, List<PageComponent> members)
+    {
+        var status = PageLayoutRules.Combine(tile.Rule, [.. members.Select(m => m.LastMeasuredAt is null ? m.Status : (ComponentStatus?)null)]);
+        return new PageComponent
+        {
+            Id = members[0].Id,
+            Name = tile.Name!,
+            Status = status ?? Worst(members),
+            // Only null when a member is not measured, so there is a time.
+            LastMeasuredAt = status is null ? members.Min(m => m.LastMeasuredAt) : null,
+            Days = [],
+        };
+    }
+
+    /// <summary>What does not work, by its full name, so nobody has to look for it between the tiles.</summary>
+    private static void Affected(StringBuilder html, IReadOnlyList<PageComponent> components, PageTexts texts)
+    {
+        var affected = components.Where(c => c is { LastMeasuredAt: null, Status: ComponentStatus.Down or ComponentStatus.Degraded })
+            .OrderByDescending(c => c.Status == ComponentStatus.Down).ToList();
+        if (affected.Count == 0)
+        {
+            return;
+        }
+
+        html.Append("<section class=\"affected\">\n<h2>").Append(Encode(texts.Affected)).Append("</h2>\n<ul>");
+        foreach (var component in affected)
+        {
+            html.Append("<li class=\"row\"><span>").Append(Encode(component.Name)).Append("</span><span class=\"status ").Append(Class(component.Status))
+                .Append("\">").Append(Icon(component.Status)).Append(' ').Append(Encode(texts.Of(component.Status))).Append("</span></li>");
+        }
+
+        html.Append("</ul>\n</section>\n");
+    }
+
+    private static void Section(StringBuilder html, ShownSection shown, HashSet<DateOnly> anchors, PageNotice notice, View view)
+    {
+        var section = shown.Section;
+        html.Append("<section>\n<div class=\"row head\">").Append(section.Title is null ? "<span></span>" : $"<h2>{Encode(section.Title)}</h2>");
+        // One tile says it itself.
+        if (shown.Tiles.Count > 1)
+        {
+            Count(html.Append("<span class=\"muted\">"), [.. shown.Tiles.Select(t => t.Whole)], notice, view.Texts).Append("</span>");
+        }
+
+        html.Append("</div>\n");
+        if (section.Description is { } description)
+        {
+            html.Append("<p class=\"muted\">").Append(Encode(description)).Append("</p>\n");
+        }
+
+        html.Append("<div class=\"grid c").Append(section.Columns).Append("\">\n");
+        foreach (var tile in shown.Tiles)
+        {
+            var size = tile.Place.Size ?? section.Size;
+            var bundle = tile.Place.Name is not null;
+            html.Append("<article class=\"").Append(size switch { TileSize.Small => "small", TileSize.Large => "large", _ => "normal" })
+                .Append(tile.Place.Wide && section.Columns > 1 ? " span" : "").Append("\"><div class=\"row\"><h3>").Append(Encode(tile.Whole.Name)).Append("</h3>");
+            Status(html, tile.Whole, notice, view, !bundle);
+            html.Append("</div>");
+            if (!bundle)
+            {
+                Measured(html, tile.Whole, section, size == TileSize.Large || (size == TileSize.Normal && section.Columns <= 2), anchors, view);
+                html.Append("</article>\n");
+                continue;
+            }
+
+            if (tile.Place.Description is { } explanation)
+            {
+                html.Append("<p class=\"muted\">").Append(Encode(explanation)).Append("</p>");
+            }
+
+            Count(html.Append("<p class=\"muted\">"), tile.Members, notice, view.Texts).Append("</p>");
+            foreach (var member in tile.Members)
+            {
+                html.Append("<div class=\"member\"><div class=\"row\"><h4>").Append(Encode(PageLayoutRules.MemberName(tile.Whole.Name, member.Name))).Append("</h4>");
+                Status(html, member, notice, view);
+                html.Append("</div>");
+                Measured(html, member, section, false, anchors, view);
+                html.Append("</div>");
+            }
+
+            html.Append("</article>\n");
+        }
+
+        html.Append("</div>\n</section>\n");
+    }
+
+    private static StringBuilder Count(StringBuilder html, IReadOnlyList<PageComponent> components, PageNotice notice, PageTexts texts) =>
+        // Nothing is counted while something is not measured: "1 of 2 working" would say that the other one does not.
+        notice == PageNotice.Interrupted || components.Any(c => c.LastMeasuredAt is not null) ? html
+            : html.Append(Encode(string.Format(texts.Culture, texts.CountWorking, components.Count(c => c.Status == ComponentStatus.Working), components.Count)));
+
+    /// <summary>The bar and the percentage, as far as the section shows them.</summary>
+    private static void Measured(StringBuilder html, PageComponent component, PageSection section, bool roomy, HashSet<DateOnly> anchors, View view)
+    {
+        if (roomy && !section.HideBar)
+        {
+            Bar(html, section.HideUptime ? component with { UptimePercent = null } : component, anchors, view);
+            return;
+        }
+
+        if (!section.HideBar)
+        {
+            Days(html, component, anchors, view);
+        }
+
+        if (!section.HideUptime && Percent(component, view.Texts, view.Texts.ShortUptime, view.Texts.ShortUptimeOneDay) is { } percent)
+        {
+            html.Append("<div class=\"muted\">").Append(Encode(percent)).Append("</div>");
+        }
+    }
+
+    /// <param name="html">Where it is written.</param>
+    /// <param name="component">The component or the bundle.</param>
+    /// <param name="notice">While the monitoring is interrupted nobody knows the status, so none is shown.</param>
+    /// <param name="view">The language and the clock.</param>
+    /// <param name="lastKnown">Whether a component that is not measured has one last known status; a bundle has several.</param>
+    private static void Status(StringBuilder html, PageComponent component, PageNotice notice, View view, bool lastKnown = true)
+    {
+        var texts = view.Texts;
+        if (notice == PageNotice.Interrupted)
+        {
+            return;
+        }
+
+        if (component.LastMeasuredAt is { } measured)
+        {
+            html.Append("<span class=\"status maint\">").Append(Encode(string.Format(texts.Culture, texts.LastChecked, view.When(measured, view.Today))));
+            if (lastKnown)
+            {
+                html.Append(": ").Append(Encode(texts.Of(component.Status).ToLower(texts.Culture)));
+            }
+
+            html.Append("</span>");
+            return;
+        }
+
+        html.Append("<span class=\"status ").Append(Class(component.Status)).Append("\">").Append(Icon(component.Status)).Append(' ')
+            .Append(Encode(texts.Of(component.Status))).Append("</span>");
     }
 
     /// <summary>The worst thing that happened on a day; null when nothing was measured, which is not shown as a problem.</summary>
@@ -179,6 +342,33 @@ public static class PageRenderer
     private static void Bar(StringBuilder html, PageComponent component, HashSet<DateOnly> anchors, View view)
     {
         var texts = view.Texts;
+        Days(html, component, anchors, view);
+        html.Append("<div class=\"row muted\"><span class=\"wide\">")
+            .Append(Encode(string.Format(texts.Culture, texts.DaysAgo, 90))).Append("</span><span class=\"narrow\">")
+            .Append(Encode(string.Format(texts.Culture, texts.DaysAgo, 30))).Append("</span>");
+        if (Percent(component, texts, texts.Uptime, texts.UptimeOneDay) is { } percent)
+        {
+            html.Append("<span>").Append(Encode(percent)).Append("</span>");
+        }
+
+        html.Append("<span>").Append(Encode(texts.Today)).Append("</span></div>");
+    }
+
+    /// <summary>The percentage with the days it is about. Rounded down, so 100.00% is never shown for a period with downtime in it.</summary>
+    private static string? Percent(PageComponent component, PageTexts texts, string many, string one)
+    {
+        if (component.UptimePercent is not { } percent || component.Days.Count == 0)
+        {
+            return null;
+        }
+
+        var shown = (Math.Floor(percent * 100) / 100).ToString("0.00", texts.Culture);
+        return component.Days.Count == 1 ? string.Format(texts.Culture, one, shown) : string.Format(texts.Culture, many, shown, component.Days.Count);
+    }
+
+    private static void Days(StringBuilder html, PageComponent component, HashSet<DateOnly> anchors, View view)
+    {
+        var texts = view.Texts;
         var days = component.Days.ToDictionary(day => day.Day);
         html.Append("<div class=\"bar\">");
         for (var i = StatusProtocol.MaxDays - 1; i >= 0; i--)
@@ -198,19 +388,7 @@ public static class PageRenderer
             }
         }
 
-        html.Append("</div><div class=\"row muted\"><span class=\"wide\">")
-            .Append(Encode(string.Format(texts.Culture, texts.DaysAgo, 90))).Append("</span><span class=\"narrow\">")
-            .Append(Encode(string.Format(texts.Culture, texts.DaysAgo, 30))).Append("</span>");
-        if (component.UptimePercent is { } percent && component.Days.Count > 0)
-        {
-            // Rounded down, so 100.00% is never shown for a period with downtime in it.
-            var shown = (Math.Floor(percent * 100) / 100).ToString("0.00", texts.Culture);
-            html.Append("<span>").Append(Encode(component.Days.Count == 1
-                ? string.Format(texts.Culture, texts.UptimeOneDay, shown)
-                : string.Format(texts.Culture, texts.Uptime, shown, component.Days.Count))).Append("</span>");
-        }
-
-        html.Append("<span>").Append(Encode(texts.Today)).Append("</span></div>");
+        html.Append("</div>");
     }
 
     private static ComponentStatus Worst(IReadOnlyList<PageComponent> components) =>
@@ -283,5 +461,11 @@ public static class PageRenderer
         .bar{display:flex;gap:2px;height:32px;margin:12px 0 4px}.bar>*{flex:1;border-radius:2px;background:var(--empty)}
         .bar>.ok{background:var(--ok)}.bar>.warn{background:var(--warn)}.bar>.down{background:var(--down)}.bar>.maint{background:var(--maint)}
         .narrow{display:none}@media(max-width:600px){.bar>:nth-child(-n+60),.wide{display:none}.narrow{display:inline}}
+        .wide-page{max-width:1200px}.head{align-items:baseline;margin:0 0 8px}.head h2{font-size:19px}section>p.muted{margin:0 0 8px}
+        .grid{display:grid;gap:12px;align-items:start}.grid>article{margin:0;min-width:0}.c2{grid-template-columns:repeat(2,1fr)}.c3{grid-template-columns:repeat(3,1fr)}.c4{grid-template-columns:repeat(4,1fr)}.span{grid-column:span 2}
+        .grid h3{margin:0;font-size:17px}.grid h4{margin:0;font-size:15px}.grid p{margin:4px 0 0}.small{padding:12px}.small h3{font-size:15px}.small .bar{height:12px}.small .bar,.member .bar{gap:1px;margin:8px 0 4px}.large .bar{height:44px}.member .bar{height:18px}
+        .member{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.affected ul{list-style:none;margin:8px 0 0;padding:8px 16px;background:var(--card);border:1px solid var(--line);border-radius:8px}.affected li{padding:6px 0}
+        .grid .status.maint{white-space:normal;text-align:right}
+        @media(max-width:900px){.c3,.c4{grid-template-columns:repeat(2,1fr)}}@media(max-width:600px){.c2,.c3,.c4{grid-template-columns:1fr}.span{grid-column:auto}}
         """;
 }

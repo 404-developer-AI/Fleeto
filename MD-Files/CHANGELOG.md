@@ -18,6 +18,11 @@ When a third released version is added, the oldest entry moves to the top of
 - The status host, a separate small server that shows the pages, so they stay readable while the instance is down. It measures web sites and
   lines from a second place, and only when both agree does one count as down. Installed, updated and linked with one line from Settings,
   Status host, where an admin also sets the name, logo and color of the pages. Instance health says when it is not reached or outdated.
+- The layout of a status page: sections with a title and 1 to 4 columns, tiles in three sizes, and bundles that show components that belong
+  together, such as the nodes of a cluster, in one tile with a status of their own each. Arranged with drag and drop and a live preview for
+  computer and phone; visitors see it after Save. What does not work is listed on top. Existing pages stay one list until they are arranged.
+  It needs status host 0.1.3; an older one keeps showing one list.
+- Several endpoints can be put on a status page at once, with a pattern for their public names.
 - The status host can be installed behind a proxy, web server or WAF of your own that holds the certificates. The installation asks for it,
   and `status-host update --proxy` changes it later. A status host that lost its own internet line no longer reports web sites and lines
   as down.

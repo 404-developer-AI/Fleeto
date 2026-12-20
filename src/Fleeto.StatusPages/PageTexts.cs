@@ -28,6 +28,12 @@ public sealed class PageTexts
     public required string LastChecked { get; init; }
     public required string Uptime { get; init; }
     public required string UptimeOneDay { get; init; }
+    /// <summary>For a small tile, under its bar.</summary>
+    public required string ShortUptime { get; init; }
+    public required string ShortUptimeOneDay { get; init; }
+    /// <summary>How many tiles of a section, or members of a bundle, work.</summary>
+    public required string CountWorking { get; init; }
+    public required string Affected { get; init; }
     public required string History { get; init; }
     public required string Planned { get; init; }
     public required string NoEvents { get; init; }
@@ -110,6 +116,10 @@ public sealed class PageTexts
         LastChecked = "Last checked at {0}",
         Uptime = "{0}% available over {1} days",
         UptimeOneDay = "{0}% available over 1 day",
+        ShortUptime = "{0}% over {1} days",
+        ShortUptimeOneDay = "{0}% over 1 day",
+        CountWorking = "{0} of {1} working",
+        Affected = "Affected now",
         History = "Incidents and maintenance",
         Planned = "Planned maintenance",
         NoEvents = "No incidents in this period",
@@ -149,6 +159,10 @@ public sealed class PageTexts
         LastChecked = "Laatst gecontroleerd om {0}",
         Uptime = "{0}% beschikbaar over {1} dagen",
         UptimeOneDay = "{0}% beschikbaar over 1 dag",
+        ShortUptime = "{0}% over {1} dagen",
+        ShortUptimeOneDay = "{0}% over 1 dag",
+        CountWorking = "{0} van {1} werken",
+        Affected = "Nu verstoord of niet beschikbaar",
         History = "Incidenten en onderhoud",
         Planned = "Gepland onderhoud",
         NoEvents = "Geen incidenten in deze periode",
@@ -188,6 +202,10 @@ public sealed class PageTexts
         LastChecked = "Dernière vérification à {0}",
         Uptime = "Disponible à {0} % sur {1} jours",
         UptimeOneDay = "Disponible à {0} % sur 1 jour",
+        ShortUptime = "{0} % sur {1} jours",
+        ShortUptimeOneDay = "{0} % sur 1 jour",
+        CountWorking = "{0} sur {1} en service",
+        Affected = "Perturbé ou indisponible actuellement",
         History = "Incidents et maintenance",
         Planned = "Maintenance planifiée",
         NoEvents = "Aucun incident durant cette période",

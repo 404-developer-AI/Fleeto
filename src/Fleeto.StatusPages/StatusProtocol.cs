@@ -16,7 +16,7 @@ public static class StatusProtocol
     /// The version of the status host that belongs to this build: that of Fleeto.StatusHost.csproj (a test keeps them equal). Fleeto says
     /// when a status host is older.
     /// </summary>
-    public const string HostVersion = "0.1.2";
+    public const string HostVersion = "0.1.3";
     public const string MessagePath = "/v1/messages";
     public const string InstanceHeader = "X-Status-Instance";
     public const string SignatureHeader = "X-Status-Signature";

@@ -3000,7 +3000,8 @@ that is not built has no button, tab or menu item (`CLAUDE.md`, Conventions).
   (resizable split); the same detail opens as a full page with its own URL. The tier switch lives in the right-click menu of the list.
 - **Endpoint detail**: tabs that grow with the features that exist: Summary, Checks, Software, Notes, Jobs, Tasks (0.6.0), Patches,
   Vulnerabilities (0.8.0, Linux only), Storage (0.6.0) and History.
-- **Status pages** (0.9.0): the list of pages, and per page its components, incidents, planned maintenance, preview and publishing.
+- **Status pages** (0.9.0): the list of pages, and per page its components, layout editor, incidents, planned
+  maintenance, preview and publishing.
 - **Navigation**: a persistent sidebar that collapses to icons; the choice is remembered per browser. It lists Dashboard, Clients, Alerts,
   Vulnerabilities (0.8.0) and Status pages (0.9.0); its footer holds the settings, profile and create buttons.
 - **Settings**: opened from the settings button in the sidebar footer. One workspace like Clients: left, a settings panel; right, the

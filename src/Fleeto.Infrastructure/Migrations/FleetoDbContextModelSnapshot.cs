@@ -7652,6 +7652,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("Layout")
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("Path")
                         .IsRequired()
                         .HasMaxLength(80)

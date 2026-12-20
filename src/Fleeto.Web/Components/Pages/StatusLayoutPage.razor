@@ -1,0 +1,463 @@
+@page "/status-pages/{Id:guid}/layout"
+@attribute [RequirePermission(Permissions.StatusPagesManage)]
+@using Fleeto.StatusPages
+@using TileSize = Fleeto.StatusPages.TileSize
+@inherits FleetoPageBase
+@implements IAsyncDisposable
+@inject StatusPageService PageSvc
+@inject IDialogService DialogService
+@inject IJSRuntime JS
+@inject TimeProvider Clock
+
+@* The layout editor of a status page (0.9.0, STATUS-PAGES.md §6): the sections with their tiles, the settings of what is selected, and the
+   page itself as a visitor sees it. Nothing is saved or public until somebody chooses Save. *@
+
+<PageTitle>@(_edit?.Title ?? "Status page") - Layout - Fleeto</PageTitle>
+<NavigationLock ConfirmExternalNavigation="Changed" OnBeforeInternalNavigation="LeaveAsync" />
+
+<LoadState Loading="Loading" Failed="LoadFailed" NotFound="@(_edit is null)" What="status page">
+    @if (_edit is { } edit)
+    {
+        <MudLink Href="@PageUrl" Typo="Typo.body2" Class="d-inline-flex align-center mb-2"><MudIcon Icon="@Icons.Material.Outlined.ChevronLeft" Size="Size.Small" />@edit.Title</MudLink>
+        <div class="page-header">
+            <div>
+                <MudText Typo="Typo.h4" Class="page-title">Layout</MudText>
+                <MudText Typo="Typo.body2" Class="muted">
+                    @(Changed ? "Changes that are not saved yet. Visitors still see the page as it was."
+                        : _layout is null ? "One list of components. Add sections to arrange it." : "Saved.")
+                </MudText>
+            </div>
+            <div class="designer-toolbar">
+                <MudTooltip Text="Undo"><MudIconButton Icon="@Icons.Material.Outlined.Undo" aria-label="Undo" Disabled="@(_undo.Count == 0)" OnClick="Undo" /></MudTooltip>
+                <MudTooltip Text="Redo"><MudIconButton Icon="@Icons.Material.Outlined.Redo" aria-label="Redo" Disabled="@(_redo.Count == 0)" OnClick="Redo" /></MudTooltip>
+                <MudButton Variant="Variant.Outlined" Disabled="@(_layout is null)" OnClick="@(() => Change(null))">Back to one list</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!Changed || _saving || _problem is not null)" OnClick="SaveAsync">Save</MudButton>
+            </div>
+        </div>
+
+        @if (_problem is { } problem)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-3">@problem</MudAlert>
+        }
+
+        <div class="status-layout">
+            <section aria-label="Sections">
+                @if (_chosen.Count > 0)
+                {
+                    <div class="fl-panel pa-3 mb-3 d-flex align-center gap-2 flex-wrap">
+                        <MudText Typo="Typo.body2">@_chosen.Count selected</MudText>
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(_chosen.Count < 2)" OnClick="BundleChosen">Bundle</MudButton>
+                        <MudMenu Label="Move to" Variant="Variant.Outlined" Size="Size.Small" Dense="true">
+                            @for (var i = 0; i < Shown.Sections.Count; i++)
+                            {
+                                var to = i;
+                                <MudMenuItem OnClick="@(() => MoveChosen(to))">@NameOf(to)</MudMenuItem>
+                            }
+                        </MudMenu>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => _chosen.Clear())">Clear</MudButton>
+                    </div>
+                }
+                <div @ref="_root">
+                    @for (var i = 0; i < Shown.Sections.Count; i++)
+                    {
+                        var index = i;
+                        var section = Shown.Sections[index];
+                        <div class="fl-panel status-layout-section @(_section == index ? "selected" : "")" data-section="@index" @key="@($"section-{index}")">
+                            <div class="d-flex align-center gap-1 mb-1">
+                                <button type="button" class="status-layout-title" @onclick="@(() => SelectSection(index))">@NameOf(index)</button>
+                                <MudText Typo="Typo.caption" Class="muted">@Columns(section.Columns)</MudText>
+                                <MudSpacer />
+                                <MudTooltip Text="Select all"><MudIconButton Icon="@Icons.Material.Outlined.Checklist" Size="Size.Small" aria-label="@($"Select all in {NameOf(index)}")" Disabled="@(section.Tiles.Count == 0)" OnClick="@(() => ChooseAll(section))" /></MudTooltip>
+                                <MudTooltip Text="Move up"><MudIconButton Icon="@Icons.Material.Outlined.ArrowUpward" Size="Size.Small" aria-label="@($"Move {NameOf(index)} up")" Disabled="@(index == 0)" OnClick="@(() => ShiftSection(index, -1))" /></MudTooltip>
+                                <MudTooltip Text="Move down"><MudIconButton Icon="@Icons.Material.Outlined.ArrowDownward" Size="Size.Small" aria-label="@($"Move {NameOf(index)} down")" Disabled="@(index == Shown.Sections.Count - 1)" OnClick="@(() => ShiftSection(index, 1))" /></MudTooltip>
+                            </div>
+                            @foreach (var tile in section.Tiles)
+                            {
+                                var id = tile.Components[0];
+                                <div class="status-layout-tile @(_tile == id && _member is null ? "selected" : "")" data-tile="@id" @key="id">
+                                    <div class="status-layout-row" draggable="true" data-drag="@id" data-tile-row>
+                                        <MudIcon Icon="@Icons.Material.Outlined.DragIndicator" Size="Size.Small" Class="muted" />
+                                        <input type="checkbox" checked="@_chosen.Contains(id)" @onchange="@(() => Choose(id))" aria-label="@($"Select {TileName(tile)}")" />
+                                        <button type="button" class="status-layout-name" @onclick="@(() => SelectTile(id, null))">
+                                            @TileName(tile)@(tile.Name is null ? "" : $" ({tile.Components.Count})")
+                                        </button>
+                                        @if (tile.Name is null && !_visible.Contains(id))
+                                        {
+                                            <MudText Typo="Typo.caption" Class="muted">Not measured yet</MudText>
+                                        }
+                                    </div>
+                                    @if (tile.Name is { } bundle)
+                                    {
+                                        @foreach (var member in tile.Components)
+                                        {
+                                            <div class="status-layout-row member @(_member == member ? "selected" : "")" draggable="true" data-drag="@member" data-member @key="member">
+                                                <MudIcon Icon="@Icons.Material.Outlined.DragIndicator" Size="Size.Small" Class="muted" />
+                                                <button type="button" class="status-layout-name" @onclick="@(() => SelectTile(id, member))">@PageLayoutRules.MemberName(bundle, _names[member])</button>
+                                                @if (!_visible.Contains(member))
+                                                {
+                                                    <MudText Typo="Typo.caption" Class="muted">Not measured yet</MudText>
+                                                }
+                                            </div>
+                                        }
+                                    }
+                                </div>
+                            }
+                            @if (section.Tiles.Count == 0)
+                            {
+                                <MudText Typo="Typo.body2" Class="muted pa-2">Empty, so visitors do not see it. Drag components here.</MudText>
+                            }
+                        </div>
+                    }
+                </div>
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Outlined.Add" Disabled="@(Shown.Sections.Count >= PageLayout.MaxSections)" OnClick="AddSection">Add section</MudButton>
+            </section>
+
+            <aside class="designer-side fl-panel" aria-label="Settings">
+                @if (_tile is { } selected && StatusLayoutChanges.Find(Shown, selected) is var (tileSection, tileIndex))
+                {
+                    var tile = Shown.Sections[tileSection].Tiles[tileIndex];
+                    if (_member is { } member)
+                    {
+                        <MudText Typo="Typo.subtitle2" Class="mb-2" Style="overflow-wrap:anywhere">@_names[member]</MudText>
+                        <div class="d-flex flex-column gap-2 align-start">
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => Change(StatusLayoutChanges.Shift(Shown, member, true, -1)))">Move up</MudButton>
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => Change(StatusLayoutChanges.Shift(Shown, member, true, 1)))">Move down</MudButton>
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => TakeOut(member, tileSection))">Take out of the bundle</MudButton>
+                        </div>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.subtitle2" Class="mb-2">@(tile.Name is null ? "Tile" : "Bundle")</MudText>
+                        @if (tile.Name is { } name)
+                        {
+                            <MudTextField T="string" Value="name" ValueChanged="@(v => ChangeTile(selected, t => t with { Name = v ?? "" }))" Label="Public name" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                          MaxLength="StatusProtocol.MaxName" Immediate="true" DebounceInterval="400" Class="mb-3" />
+                            <MudTextField T="string" Value="tile.Description" ValueChanged="@(v => ChangeTile(selected, t => t with { Description = Optional(v) }))" Label="Public explanation (optional)" Variant="Variant.Outlined"
+                                          Margin="Margin.Dense" MaxLength="PageLayout.MaxDescription" Immediate="true" DebounceInterval="400" Class="mb-3" />
+                            <MudText Typo="Typo.caption" Class="muted d-block">When one of them is down</MudText>
+                            <MudRadioGroup T="BundleRule" Value="tile.Rule" ValueChanged="@(v => ChangeTile(selected, t => t with { Rule = v }))" Class="mb-3">
+                                <MudRadio T="BundleRule" Value="BundleRule.AnyWorks" Color="Color.Primary" Dense="true">Disrupted: the others stand in for it</MudRadio>
+                                <MudRadio T="BundleRule" Value="BundleRule.AllNeeded" Color="Color.Primary" Dense="true">Not available: it needs all of them</MudRadio>
+                            </MudRadioGroup>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2" Class="mb-3" Style="overflow-wrap:anywhere">@TileName(tile)</MudText>
+                        }
+                        <MudSelect T="TileSize?" Value="tile.Size" ValueChanged="@(v => ChangeTile(selected, t => t with { Size = v }))" Label="Size" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-2">
+                            <MudSelectItem T="TileSize?" Value="@((TileSize?)null)">As the section</MudSelectItem>
+                            <MudSelectItem T="TileSize?" Value="@((TileSize?)TileSize.Small)">Small</MudSelectItem>
+                            <MudSelectItem T="TileSize?" Value="@((TileSize?)TileSize.Normal)">Normal</MudSelectItem>
+                            <MudSelectItem T="TileSize?" Value="@((TileSize?)TileSize.Large)">Large</MudSelectItem>
+                        </MudSelect>
+                        <MudSwitch T="bool" Value="tile.Wide" ValueChanged="@(v => ChangeTile(selected, t => t with { Wide = v }))" Color="Color.Primary" Label="Two columns wide" Class="mb-2"
+                                   Disabled="@(Shown.Sections[tileSection].Columns == 1)" />
+                        <div class="d-flex flex-column gap-2 align-start">
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(tileIndex == 0)" OnClick="@(() => Change(StatusLayoutChanges.Shift(Shown, selected, false, -1)))">Move up</MudButton>
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" Disabled="@(tileIndex == Shown.Sections[tileSection].Tiles.Count - 1)" OnClick="@(() => Change(StatusLayoutChanges.Shift(Shown, selected, false, 1)))">Move down</MudButton>
+                            @if (tile.Name is not null)
+                            {
+                                <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="@(() => Change(StatusLayoutChanges.Unbundle(Shown, selected)))">Undo the bundle</MudButton>
+                            }
+                        </div>
+                    }
+                }
+                else if (_section is { } chosen && chosen < Shown.Sections.Count)
+                {
+                    var section = Shown.Sections[chosen];
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">Section</MudText>
+                    <MudTextField T="string" Value="section.Title" ValueChanged="@(v => ChangeSection(chosen, s => s with { Title = Optional(v) }))" Label="Public title (optional)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  MaxLength="StatusProtocol.MaxName" Immediate="true" DebounceInterval="400" Class="mb-3" />
+                    <MudTextField T="string" Value="section.Description" ValueChanged="@(v => ChangeSection(chosen, s => s with { Description = Optional(v) }))" Label="Public explanation (optional)" Variant="Variant.Outlined"
+                                  Margin="Margin.Dense" MaxLength="PageLayout.MaxDescription" Immediate="true" DebounceInterval="400" Class="mb-3" />
+                    <MudSelect T="int" Value="section.Columns" ValueChanged="@(v => ChangeSection(chosen, s => s with { Columns = v }))" Label="Columns" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3"
+                               HelperText="On a smaller screen there are fewer, on a phone one.">
+                        @foreach (var c in Enumerable.Range(1, PageLayout.MaxColumns))
+                        {
+                            <MudSelectItem T="int" Value="c">@c</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudSelect T="TileSize" Value="section.Size" ValueChanged="@(v => ChangeSection(chosen, s => s with { Size = v }))" Label="Size of the tiles" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-2">
+                        <MudSelectItem T="TileSize" Value="TileSize.Small">Small</MudSelectItem>
+                        <MudSelectItem T="TileSize" Value="TileSize.Normal">Normal</MudSelectItem>
+                        <MudSelectItem T="TileSize" Value="TileSize.Large">Large</MudSelectItem>
+                    </MudSelect>
+                    <MudSwitch T="bool" Value="@(!section.HideBar)" ValueChanged="@(v => ChangeSection(chosen, s => s with { HideBar = !v }))" Color="Color.Primary" Label="History of 90 days" />
+                    <MudSwitch T="bool" Value="@(!section.HideUptime)" ValueChanged="@(v => ChangeSection(chosen, s => s with { HideUptime = !v }))" Color="Color.Primary" Label="Uptime percentage" Class="mb-2" />
+                    <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Error" Disabled="@(Shown.Sections.Count < 2)" OnClick="@(() => RemoveSection(chosen))">Remove section</MudButton>
+                    <MudText Typo="Typo.caption" Class="muted d-block mt-1">Its components stay on the page, in the section next to it.</MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">How it works</MudText>
+                    <MudText Typo="Typo.body2" Class="muted">
+                        Drag a component to another place. Drop it in the middle of another one to bundle them, like the nodes of a cluster. Click a section or a component to change it.
+                    </MudText>
+                }
+            </aside>
+
+            <section aria-label="Preview">
+                <div class="d-flex align-center justify-space-between mb-2">
+                    <MudText Typo="Typo.subtitle2">Preview</MudText>
+                    <MudToggleGroup T="bool" Value="_phone" ValueChanged="@(v => _phone = v)" Size="Size.Small" Color="Color.Primary" Outlined="true">
+                        <MudToggleItem T="bool" Value="false">Computer</MudToggleItem>
+                        <MudToggleItem T="bool" Value="true">Phone</MudToggleItem>
+                    </MudToggleGroup>
+                </div>
+                @* No scripts and no way out of the frame: the page needs neither. *@
+                <div class="status-layout-preview" @ref="_holder"><iframe title="Preview of the page" sandbox="allow-same-origin" @ref="_frame"></iframe></div>
+            </section>
+        </div>
+    }
+</LoadState>
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private const int MaxUndo = 50;
+
+    private StatusLayoutEdit? _edit;
+    private PageLayout? _layout;
+    private readonly List<PageLayout?> _undo = [];
+    private readonly List<PageLayout?> _redo = [];
+    private IReadOnlyDictionary<Guid, string> _names = new Dictionary<Guid, string>();
+    private HashSet<Guid> _visible = [];
+    private readonly HashSet<Guid> _chosen = [];
+    private int? _section;
+    private Guid? _tile;
+    private Guid? _member;
+    private bool _phone;
+    private bool _saving;
+    private string? _problem;
+    private ElementReference _root;
+    private ElementReference _holder;
+    private ElementReference _frame;
+    private IJSObjectReference? _module;
+    private IJSObjectReference? _drag;
+    private IJSObjectReference? _preview;
+    private DotNetObjectReference<StatusLayoutPage>? _self;
+    private (PageLayout? Layout, bool Phone)? _shownPreview;
+
+    private string PageUrl => $"/status-pages/{Id}";
+
+    /// <summary>The layout on the screen; one list is shown as one section without a title.</summary>
+    private PageLayout Shown { get; set; } = new();
+
+    private bool Changed => _edit is { } edit && Json(_layout) != Json(edit.Stored);
+
+    private static string Json(PageLayout? layout) => layout is null ? string.Empty : System.Text.Encoding.UTF8.GetString(StatusProtocol.Serialize(layout));
+
+    protected override Task OnParametersSetAsync() => ReloadAsync();
+
+    private Task ReloadAsync() => LoadAsync(async caller =>
+    {
+        _edit = await PageSvc.GetLayoutAsync(caller, Id);
+        _undo.Clear();
+        _redo.Clear();
+        _chosen.Clear();
+        (_section, _tile, _member) = (null, null, null);
+        _names = _edit?.Components.ToDictionary(c => c.Id, c => c.Name) ?? [];
+        _visible = _edit?.Components.Where(c => c.OnPage).Select(c => c.Id).ToHashSet() ?? [];
+        Use(_edit?.Stored);
+    });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await base.OnAfterRenderAsync(firstRender);
+        if (_edit is not { } edit || _root.Context is null)
+        {
+            return;
+        }
+
+        if (_drag is null)
+        {
+            _self ??= DotNetObjectReference.Create(this);
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/status-layout.mjs");
+            _drag = await _module.InvokeAsync<IJSObjectReference>("attach", _root, _self);
+            _preview = await _module.InvokeAsync<IJSObjectReference>("preview", _holder, _frame);
+        }
+
+        if (_preview is not null && _problem is null && (_shownPreview is not { } last || !ReferenceEquals(last.Layout, _layout) || last.Phone != _phone))
+        {
+            _shownPreview = (_layout, _phone);
+            var now = Clock.GetUtcNow().UtcDateTime;
+            var logo = edit.Content.Look.Logo is { } image ? $"data:{StatusMessageRules.LogoType(image)};base64,{image}" : null;
+            await _preview.InvokeVoidAsync("show", PageRenderer.Render(edit.Content with { Layout = _layout }, now, PageNotice.None, logo, now).Html, _phone ? 390 : 1280);
+        }
+    }
+
+    private void Use(PageLayout? layout)
+    {
+        _layout = layout;
+        Shown = PageLayoutRules.Fit(layout ?? new PageLayout { Sections = [new PageSection()] }, [.. _edit?.Components.Select(c => c.Id) ?? []]);
+        _problem = layout is null ? null : PageLayoutRules.Refuse(layout);
+    }
+
+    private void Change(PageLayout? next)
+    {
+        if (Json(next) == Json(_layout))
+        {
+            return;
+        }
+
+        _undo.Add(_layout);
+        if (_undo.Count > MaxUndo)
+        {
+            _undo.RemoveAt(0);
+        }
+
+        _redo.Clear();
+        Use(next);
+    }
+
+    private void Undo() => Step(_undo, _redo);
+
+    private void Redo() => Step(_redo, _undo);
+
+    private void Step(List<PageLayout?> from, List<PageLayout?> to)
+    {
+        if (from.Count == 0)
+        {
+            return;
+        }
+
+        to.Add(_layout);
+        var layout = from[^1];
+        from.RemoveAt(from.Count - 1);
+        _chosen.Clear();
+        (_section, _tile, _member) = (null, null, null);
+        Use(layout);
+    }
+
+    [JSInvokable]
+    public void Dropped(Guid id, bool member, int section, Guid? before, Guid? onto)
+    {
+        Change(onto is { } target ? StatusLayoutChanges.Bundle(Shown, id, member, target, _names) : StatusLayoutChanges.Move(Shown, id, member, section, before));
+        _chosen.Clear();
+        SelectTile(StatusLayoutChanges.TileOf(Shown, id)?.Components[0] ?? id, null);
+        StateHasChanged();
+    }
+
+    private void SelectSection(int index) => (_section, _tile, _member) = (index, null, null);
+
+    private void SelectTile(Guid id, Guid? member) => (_section, _tile, _member) = (null, id, member);
+
+    private void Choose(Guid id)
+    {
+        if (!_chosen.Remove(id))
+        {
+            _chosen.Add(id);
+        }
+    }
+
+    private void ChooseAll(PageSection section) => _chosen.UnionWith(section.Tiles.Select(t => t.Components[0]));
+
+    private void BundleChosen()
+    {
+        Change(StatusLayoutChanges.BundleAll(Shown, _chosen, _names));
+        var first = PageLayoutRules.Order(Shown).FirstOrDefault(_chosen.Contains);
+        _chosen.Clear();
+        SelectTile(StatusLayoutChanges.TileOf(Shown, first)?.Components[0] ?? first, null);
+    }
+
+    private void MoveChosen(int section)
+    {
+        Change(StatusLayoutChanges.MoveAll(Shown, _chosen, section));
+        _chosen.Clear();
+    }
+
+    private void TakeOut(Guid member, int section)
+    {
+        Change(StatusLayoutChanges.Move(Shown, member, true, section, null));
+        SelectTile(member, null);
+    }
+
+    private void AddSection()
+    {
+        Change(StatusLayoutChanges.AddSection(Shown, "New section"));
+        SelectSection(Shown.Sections.Count - 1);
+    }
+
+    private void ShiftSection(int index, int by)
+    {
+        Change(StatusLayoutChanges.ShiftSection(Shown, index, by));
+        SelectSection(index + by);
+    }
+
+    private void RemoveSection(int index)
+    {
+        Change(StatusLayoutChanges.RemoveSection(Shown, index));
+        (_section, _tile, _member) = (null, null, null);
+    }
+
+    private void ChangeSection(int index, Func<PageSection, PageSection> change) => Change(StatusLayoutChanges.ChangeSection(Shown, index, change));
+
+    private void ChangeTile(Guid id, Func<PageTile, PageTile> change) => Change(StatusLayoutChanges.ChangeTile(Shown, id, change));
+
+    private static string? Optional(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
+
+    private string TileName(PageTile tile) => tile.Name is null ? _names[tile.Components[0]] : tile.Name.Length == 0 ? "Bundle without a name" : tile.Name;
+
+    private string NameOf(int section) => Shown.Sections[section].Title ?? $"Section {section + 1}, no title";
+
+    private static string Columns(int columns) => columns == 1 ? "1 column" : $"{columns} columns";
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        var published = _edit!.Published;
+        var saved = await RunAsync(caller => PageSvc.SaveLayoutAsync(caller, Id, _layout, _edit.Stored),
+            published ? "The layout was saved. Visitors see it within a few minutes." : "The layout was saved.");
+        _saving = false;
+        if (saved)
+        {
+            await ReloadAsync();
+        }
+    }
+
+    private async Task LeaveAsync(LocationChangingContext context)
+    {
+        if (!Changed)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, "Leave without saving" }, { d => d.Message, "The changes to the layout are lost. Visitors keep seeing the page as it was." }, { d => d.ConfirmText, "Leave" }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        if ((await dialog.Result)!.Canceled)
+        {
+            context.PreventNavigation();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            foreach (var part in new[] { _drag, _preview })
+            {
+                if (part is not null)
+                {
+                    await part.InvokeVoidAsync("dispose");
+                    await part.DisposeAsync();
+                }
+            }
+
+            if (_module is not null)
+            {
+                await _module.DisposeAsync();
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        finally
+        {
+            _self?.Dispose();
+            Dispose();
+        }
+    }
+}

@@ -1,0 +1,156 @@
+@* Several endpoints at once as components of a status page (0.9.0): each one a component on the whole endpoint, named by a pattern. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">Add several endpoints</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="muted mb-3">
+            Every endpoint becomes a component of its own that rests on the whole endpoint.@(Published ? " The page is published, so the names are public within a few minutes." : "")
+        </MudText>
+        <div class="d-flex gap-2 mb-2 flex-wrap">
+            <MudTextField T="string" Value="_search" ValueChanged="SearchAsync" Label="Search host names" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" DebounceInterval="300"
+                          AutoFocus="true" Style="min-width:220px" />
+            <MudTextField T="string" Value="_pattern" ValueChanged="UsePattern" Label="Public name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" MaxLength="StatusComponent.MaxNameLength"
+                          HelperText="{number} is the last number in the host name." Style="min-width:220px" />
+            @if (Sections.Count > 1)
+            {
+                <MudSelect T="int" @bind-Value="_section" Label="Section" Variant="Variant.Outlined" Margin="Margin.Dense" Style="min-width:180px">
+                    @foreach (var i in Enumerable.Range(0, Sections.Count))
+                    {
+                        <MudSelectItem T="int" Value="i">@Sections[i]</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+        </div>
+        @if (_options.Any(o => !Taken.Contains(o.EndpointId)))
+        {
+            <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="ChooseAll">Select all shown</MudButton>
+        }
+        <div style="max-height:45vh;overflow:auto">
+            @* What was chosen stays in the list when the search changes. *@
+            @foreach (var option in _chosen.Values.Select(c => c.Option).Where(c => _options.All(o => o.EndpointId != c.EndpointId)).Concat(_options))
+            {
+                var taken = Taken.Contains(option.EndpointId);
+                <div class="d-flex align-center gap-2" @key="option.EndpointId">
+                    <MudCheckBox T="bool" Value="@_chosen.ContainsKey(option.EndpointId)" ValueChanged="@(on => Choose(option, on))" Disabled="taken" Dense="true" Color="Color.Primary"
+                                 Label="@($"{option.Hostname} · {(option.ClientCode is null ? "" : option.ClientCode + " · ")}{option.SiteName}")" Class="flex-grow-1" />
+                    @if (taken)
+                    {
+                        <MudText Typo="Typo.caption" Class="muted">On the page already</MudText>
+                    }
+                    else if (_chosen.TryGetValue(option.EndpointId, out var choice))
+                    {
+                        <MudTextField @bind-Value="choice.Name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" MaxLength="StatusComponent.MaxNameLength"
+                                      Style="max-width:280px" aria-label="@($"Public name of {option.Hostname}")" />
+                    }
+                </div>
+            }
+            @if (_loaded && _options.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="muted">No managed endpoint has this in its host name.</MudText>
+            }
+        </div>
+        @if (_options.Count >= StatusPageService.MaxSourceOptions)
+        {
+            <MudText Typo="Typo.caption" Class="muted d-block mt-2">The first @StatusPageService.MaxSourceOptions are shown. Search to find others.</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync"
+                   Disabled="@(_busy || _chosen.Count == 0 || _chosen.Values.Any(c => string.IsNullOrWhiteSpace(c.Name)))">@(_chosen.Count == 0 ? "Add" : $"Add {_chosen.Count}")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public bool Published { get; set; }
+
+    /// <summary>The sections of the layout, empty for one list.</summary>
+    [Parameter] public IReadOnlyList<string> Sections { get; set; } = [];
+
+    /// <summary>The endpoints that are a component as a whole already.</summary>
+    [Parameter] public IReadOnlySet<Guid> Taken { get; set; } = new HashSet<Guid>();
+
+    [Parameter, EditorRequired] public Func<string?, CancellationToken, Task<IReadOnlyList<StatusSourceOption>>> Search { get; set; } = default!;
+    [Parameter] public Func<IReadOnlyList<StatusEndpointInput>, int?, Task<bool>> OnSubmit { get; set; } = (_, _) => Task.FromResult(true);
+
+    private sealed class Choice(StatusSourceOption option, string name)
+    {
+        public StatusSourceOption Option { get; } = option;
+        public string Name { get; set; } = name;
+    }
+
+    private readonly Dictionary<Guid, Choice> _chosen = [];
+    private IReadOnlyList<StatusSourceOption> _options = [];
+    private string? _search;
+    private string _pattern = $"Server {StatusPageService.NumberToken}";
+    private int _section;
+    private bool _loaded;
+    private bool _busy;
+
+    protected override Task OnInitializedAsync()
+    {
+        _section = Math.Max(0, Sections.Count - 1);
+        return SearchAsync(null);
+    }
+
+    private async Task SearchAsync(string? text)
+    {
+        _search = text;
+        var found = await Search(text, CancellationToken.None);
+        // The answer to an earlier search can arrive last.
+        if (_search == text)
+        {
+            (_options, _loaded) = (found, true);
+        }
+    }
+
+    private void UsePattern(string? pattern)
+    {
+        _pattern = pattern ?? string.Empty;
+        foreach (var choice in _chosen.Values)
+        {
+            choice.Name = StatusPageService.NameFor(_pattern, choice.Option.Hostname);
+        }
+    }
+
+    private void Choose(StatusSourceOption option, bool on)
+    {
+        if (on)
+        {
+            _chosen.TryAdd(option.EndpointId, new Choice(option, StatusPageService.NameFor(_pattern, option.Hostname)));
+        }
+        else
+        {
+            _chosen.Remove(option.EndpointId);
+        }
+    }
+
+    private void ChooseAll()
+    {
+        foreach (var option in _options.Where(o => !Taken.Contains(o.EndpointId)))
+        {
+            Choose(option, true);
+        }
+    }
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        try
+        {
+            var input = _chosen.Values.OrderBy(c => c.Option.Hostname, StringComparer.OrdinalIgnoreCase).Select(c => new StatusEndpointInput(c.Option.EndpointId, c.Name)).ToList();
+            if (await OnSubmit(input, Sections.Count > 0 ? _section : null))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

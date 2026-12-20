@@ -1256,6 +1256,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(p => p.Language).HasConversion<string>().HasMaxLength(20);
             entity.Property(p => p.TimeZone).HasMaxLength(100);
             entity.Property(p => p.Path).HasMaxLength(80);
+            entity.Property(p => p.Layout).HasColumnType("jsonb");
             entity.HasOne<Client>().WithMany().HasForeignKey(p => p.ClientId).OnDelete(DeleteBehavior.Cascade);
             // One page per client and one general page; a deleted one makes room for another.
             entity.HasIndex(p => p.ClientId).IsUnique().AreNullsDistinct(false).HasFilter("\"DeletedAt\" IS NULL")

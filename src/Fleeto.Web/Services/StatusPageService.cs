@@ -1,4 +1,7 @@
+using System.Globalization;
 using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
@@ -41,7 +44,18 @@ public sealed record StatusEventView(Guid Id, StatusEventKind Kind, string Title
 
 /// <param name="Address">The public address, or null without a domain in the settings of the status host.</param>
 public sealed record StatusPageDetail(Guid Id, Guid? ClientId, string? ClientCode, string? ClientName, string Title, StatusPageLanguage Language, string TimeZone,
-    DateTime? PublishedAt, string? Address, IReadOnlyList<StatusComponentView> Components, IReadOnlyList<StatusEventView> Events);
+    DateTime? PublishedAt, string? Address, IReadOnlyList<StatusComponentView> Components, IReadOnlyList<StatusEventView> Events, PageLayout? Layout);
+
+/// <summary>What the layout editor works on: the page with its layout as it is now, and the components that can be placed.</summary>
+/// <param name="Stored">The layout in the database, to notice that somebody else changed it; null for one list.</param>
+/// <param name="Content">The whole page with its status now, for the live preview.</param>
+public sealed record StatusLayoutEdit(string Title, bool Published, PageLayout? Stored, IReadOnlyList<StatusLayoutComponent> Components, PageContent Content);
+
+/// <param name="OnPage">False while it was never measured or nothing is behind it: it has a place, and visitors do not see it yet.</param>
+public sealed record StatusLayoutComponent(Guid Id, string Name, bool OnPage);
+
+/// <summary>One of several components added at once, each resting on a whole endpoint.</summary>
+public sealed record StatusEndpointInput(Guid EndpointId, string Name);
 
 /// <summary>An endpoint a component can rest on, with the checks that reported a result on it.</summary>
 public sealed record StatusSourceOption(Guid EndpointId, string Hostname, string SiteName, string? ClientCode, IReadOnlyList<StatusCheckOption> Checks);
@@ -58,9 +72,12 @@ public sealed record StatusMaintenanceInput(string Title, string Text, Guid? Com
 /// The public status pages (0.9.0, STATUS-PAGES.md): pages, components, incidents, planned maintenance and public texts. The page of a client
 /// needs the whole client, the general page groups that give every client. Only names and texts written here ever leave the instance.
 /// </summary>
-public sealed class StatusPageService
+public sealed partial class StatusPageService
 {
     public const int MaxSources = 20;
+
+    /// <summary>How many endpoints a search shows.</summary>
+    public const int MaxSourceOptions = 50;
     public static readonly TimeSpan MaxPlanAhead = TimeSpan.FromDays(365);
 
     private readonly IFleetoDbContextFactory _dbFactory;
@@ -155,8 +172,159 @@ public sealed class StatusPageService
             [.. components.Where(c => c.RemovedAt is null).Select(c => new StatusComponentView(c.Id, c.Name, c.DownRule,
                 status.TryGetValue(c.Id, out var current) ? current : null, c.AddedAt, uptime.GetValueOrDefault(c.Id), [.. endpoints[c.Id]], [.. targets[c.Id]]))],
             [.. events.Select(e => new StatusEventView(e.Id, e.Kind, e.Title, e.StatusComponentId is { } id ? names.GetValueOrDefault(id) : null, e.StartsAt, e.EndsAt,
-                e.Kind == StatusEventKind.Incident && e.CreatedByUserId is null, e.CorrectedAt, e.CorrectedByUserId is not null, e.CorrectionComment, [.. texts[e.Id]]))]);
+                e.Kind == StatusEventKind.Incident && e.CreatedByUserId is null, e.CorrectedAt, e.CorrectedByUserId is not null, e.CorrectionComment, [.. texts[e.Id]]))],
+            StatusPageContents.LayoutOf(page));
     }
+
+    /// <summary>For the layout editor. Null when the page is not there for the caller.</summary>
+    public async Task<StatusLayoutEdit?> GetLayoutAsync(Caller caller, Guid pageId, CancellationToken cancellationToken = default)
+    {
+        caller.Ensure(Permissions.StatusPagesManage);
+        await using var db = _dbFactory.Create(caller.Scope);
+        if (await LoadAsync(db, caller, pageId, cancellationToken) is not { } page)
+        {
+            return null;
+        }
+
+        var look = await _settings.GetAsync<StatusPageLook>(SettingKeys.StatusPageLook, cancellationToken) ?? new StatusPageLook();
+        var content = (await StatusPageContents.BuildAsync(db, [page], look, Now, cancellationToken))[pageId];
+        var shown = content.Components.Select(c => c.Id).ToHashSet();
+        var components = await OnPage(db, pageId).AsNoTracking().OrderBy(c => c.Position).ThenBy(c => c.AddedAt).Select(c => new { c.Id, c.Name }).ToListAsync(cancellationToken);
+        return new StatusLayoutEdit(page.Title, page.PublishedAt is not null, StatusPageContents.LayoutOf(page),
+            [.. components.Select(c => new StatusLayoutComponent(c.Id, c.Name, shown.Contains(c.Id)))], content);
+    }
+
+    /// <summary>
+    /// Arranges the page; null puts it back to one list. Refused when the stored layout is not <paramref name="before"/> any more, so two people
+    /// never undo each other's work without knowing. The order of the components follows, for a status host that does not know layouts.
+    /// </summary>
+    public Task<ServiceResult> SaveLayoutAsync(Caller caller, Guid pageId, PageLayout? layout, PageLayout? before, CancellationToken cancellationToken = default) =>
+        ChangeAsync(caller, pageId, async (db, page) =>
+        {
+            if (Json(StatusPageContents.LayoutOf(page)) != Json(before))
+            {
+                return ServiceResult.Fail("Somebody else changed the layout of this page in the meantime. Refresh the page and make your changes again.");
+            }
+
+            if (layout is not null && PageLayoutRules.Refuse(layout) is { } problem)
+            {
+                return ServiceResult.Fail(problem);
+            }
+
+            var components = await OnPage(db, pageId).OrderBy(c => c.Position).ThenBy(c => c.AddedAt).ToListAsync(cancellationToken);
+            var fitted = layout is null ? null : PageLayoutRules.Fit(layout, [.. components.Select(c => c.Id)]);
+            page.Layout = Json(fitted);
+            if (fitted is not null)
+            {
+                Place(components, fitted);
+            }
+
+            Audit(db, caller, AuditActions.StatusPageLayoutChanged, page, new { page.Title, Layout = fitted });
+            return ServiceResult.Ok();
+        }, cancellationToken);
+
+    private static IQueryable<StatusComponent> OnPage(FleetoDbContext db, Guid pageId) => db.StatusComponents.Where(c => c.StatusPageId == pageId && c.RemovedAt == null);
+
+    private static string? Json(PageLayout? layout) => layout is null ? null : Encoding.UTF8.GetString(StatusProtocol.Serialize(layout));
+
+    private static void Place(List<StatusComponent> components, PageLayout layout)
+    {
+        var byId = components.ToDictionary(c => c.Id);
+        foreach (var (id, index) in PageLayoutRules.Order(layout).Select((id, index) => (id, index)))
+        {
+            byId[id].Position = index;
+        }
+    }
+
+    /// <summary>
+    /// The public name of an endpoint by a pattern: <c>{number}</c> is the last number in the first part of the host name, so LS-ALM-17.example.be
+    /// with "Virtual Machine {number}" is "Virtual Machine 17". Empty when the pattern asks for a number the host name does not have.
+    /// </summary>
+    public static string NameFor(string pattern, string hostname)
+    {
+        var number = LastNumber().Match(hostname.Split('.')[0]);
+        return !pattern.Contains(NumberToken, StringComparison.OrdinalIgnoreCase) ? pattern.Trim()
+            : number.Success ? pattern.Replace(NumberToken, number.Value, StringComparison.OrdinalIgnoreCase).Trim() : string.Empty;
+    }
+
+    public const string NumberToken = "{number}";
+
+    [GeneratedRegex(@"[0-9]+(?=[^0-9]*$)", RegexOptions.CultureInvariant)]
+    private static partial Regex LastNumber();
+
+    /// <summary>Adds a component per endpoint, all or none, in one section of the layout when there is one.</summary>
+    public Task<ServiceResult> AddEndpointsAsync(Caller caller, Guid pageId, IReadOnlyList<StatusEndpointInput> input, int? section = null,
+        CancellationToken cancellationToken = default) =>
+        ChangeAsync(caller, pageId, async (db, page) =>
+        {
+            var added = input.Select(i => i with { Name = i.Name.Trim() }).ToList();
+            if (added.Count == 0 || added.DistinctBy(i => i.EndpointId).Count() != added.Count)
+            {
+                return ServiceResult.Fail("Choose at least one endpoint, and each one once.");
+            }
+
+            if (added.Any(i => !StatusMessageRules.IsLine(i.Name, StatusComponent.MaxNameLength)))
+            {
+                return ServiceResult.Fail($"Give every component a name of at most {StatusComponent.MaxNameLength} characters on one line.");
+            }
+
+            var components = await OnPage(db, pageId).OrderBy(c => c.Position).ThenBy(c => c.AddedAt).ToListAsync(cancellationToken);
+            if (added.Select(i => i.Name).Concat(components.Select(c => c.Name)).GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault(g => g.Count() > 1 && added.Any(i => i.Name.Equals(g.Key, StringComparison.OrdinalIgnoreCase))) is { } twice)
+            {
+                return ServiceResult.Fail(string.Create(CultureInfo.InvariantCulture, $"{twice.Key} would be on the page {twice.Count()} times. Give every component a name of its own."));
+            }
+
+            if (components.Count + added.Count > StatusProtocol.MaxComponents)
+            {
+                return ServiceResult.Fail($"A page holds at most {StatusProtocol.MaxComponents} components, and {components.Count} are on it. Choose fewer.");
+            }
+
+            var sources = added.Select(i => new StatusSourceInput(i.EndpointId, null)).ToList();
+            if (await SourceProblemAsync(db, page, sources, cancellationToken) is { } refused)
+            {
+                return ServiceResult.Fail(refused);
+            }
+
+            var clients = await ClientsOfAsync(db, sources, cancellationToken);
+            var position = components.Select(c => c.Position).DefaultIfEmpty(-1).Max();
+            var created = added.Select(i => new StatusComponent
+            {
+                Id = Guid.NewGuid(), StatusPageId = pageId, ClientId = page.ClientId, AddedAt = Now, Name = i.Name, Position = ++position
+            }).ToList();
+            db.StatusComponents.AddRange(created);
+            if (StatusPageContents.LayoutOf(page) is { } layout)
+            {
+                if (section is { } index && index >= 0 && index < layout.Sections.Count)
+                {
+                    layout = layout with
+                    {
+                        Sections = [.. layout.Sections.Select((s, i) => i != index ? s : s with { Tiles = [.. s.Tiles, .. created.Select(c => new PageTile { Components = [c.Id] })] })]
+                    };
+                }
+
+                List<StatusComponent> all = [.. components, .. created];
+                layout = PageLayoutRules.Fit(layout, [.. all.Select(c => c.Id)]);
+                page.Layout = Json(layout);
+                Place(all, layout);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            foreach (var (component, source) in created.Zip(sources))
+            {
+                db.StatusComponentEndpoints.Add(new StatusComponentEndpoint
+                {
+                    Id = Guid.NewGuid(), StatusComponentId = component.Id, ClientId = clients[source.EndpointId], EndpointId = source.EndpointId
+                });
+                Audit(db, caller, AuditActions.StatusComponentAdded, page, new
+                {
+                    ComponentId = component.Id, component.Name, DownRule = component.DownRule.ToString(), Endpoints = new[] { new { source.EndpointId, source.CheckDefinitionId } },
+                    Targets = Array.Empty<object>()
+                });
+            }
+
+            return ServiceResult.Ok();
+        }, cancellationToken);
 
     /// <summary>The page as a visitor sees it, made by the code that makes the public one. Null when the caller cannot see the page.</summary>
     public async Task<(RenderedPage Page, string? Logo)?> PreviewAsync(Caller caller, Guid pageId, CancellationToken cancellationToken = default)
@@ -307,7 +475,7 @@ public sealed class StatusPageService
                                where endpoint.Tier == EndpointTier.Managed && (page.ClientId == null || endpoint.ClientId == page.ClientId)
                                      && (pattern == null || EF.Functions.ILike(endpoint.Hostname, pattern))
                                orderby endpoint.Hostname
-                               select new { endpoint.Id, endpoint.Hostname, Site = site.Name, client.Code }).Take(50).ToListAsync(cancellationToken);
+                               select new { endpoint.Id, endpoint.Hostname, Site = site.Name, client.Code }).Take(MaxSourceOptions).ToListAsync(cancellationToken);
         var ids = endpoints.Select(e => e.Id).ToList();
         var checks = (await (from state in db.CheckStates.AsNoTracking()
                              join check in db.CheckDefinitions on state.CheckDefinitionId equals check.Id
@@ -429,8 +597,13 @@ public sealed class StatusPageService
 
     /// <summary>Puts the components in this order.</summary>
     public Task<ServiceResult> OrderComponentsAsync(Caller caller, Guid pageId, IReadOnlyList<Guid> order, CancellationToken cancellationToken = default) =>
-        ChangeAsync(caller, pageId, async (db, _) =>
+        ChangeAsync(caller, pageId, async (db, page) =>
         {
+            if (page.Layout is not null)
+            {
+                return ServiceResult.Fail("This page has a layout, which decides the order. Change it there.");
+            }
+
             foreach (var component in await db.StatusComponents.Where(c => c.StatusPageId == pageId && c.RemovedAt == null).ToListAsync(cancellationToken))
             {
                 var index = order.ToList().IndexOf(component.Id);

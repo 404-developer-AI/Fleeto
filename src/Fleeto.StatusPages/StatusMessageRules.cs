@@ -179,6 +179,11 @@ public static partial class StatusMessageRules
             }
         }
 
+        if (content.Layout is { } layout && PageLayoutRules.Refuse(layout) is { } problem)
+        {
+            return problem;
+        }
+
         ids.Clear();
         foreach (var item in content.Events)
         {

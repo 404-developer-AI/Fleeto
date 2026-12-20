@@ -1,3 +1,4 @@
+using System.Text;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Data;
@@ -71,6 +72,7 @@ public static class StatusPageContents
                 Language = LanguageOf(page.Language),
                 TimeZone = page.TimeZone,
                 Title = page.Title,
+                Layout = LayoutOf(page) is { } layout ? PageLayoutRules.Fit(layout, [.. shown.Select(c => c.Id)]) : null,
                 Look = new PageLook { Name = look.Name.Length > 0 ? look.Name : page.Title[..Math.Min(page.Title.Length, StatusProtocol.MaxName)], Accent = look.Accent, Logo = look.Logo },
                 Components = [.. shown.Select(c => Component(c, latest[c.Id],
                     Without(corrected[c.Id], days[c.Id].Where(d => d.Day >= first).TakeLast(StatusProtocol.MaxDays), zone, now), now))],
@@ -89,6 +91,10 @@ public static class StatusPageContents
 
         return result;
     }
+
+    /// <summary>The stored layout, or null for one list: also when it cannot be read, because a page without its layout beats no page.</summary>
+    public static PageLayout? LayoutOf(StatusPage page) =>
+        page.Layout is { } json && StatusProtocol.Deserialize<PageLayout>(Encoding.UTF8.GetBytes(json)) is { } layout && PageLayoutRules.Refuse(layout) is null ? layout : null;
 
     private static List<StatusDay> Without(IEnumerable<StatusEvent> corrected, IEnumerable<StatusComponentDay> days, TimeZoneInfo zone, DateTime now)
     {
