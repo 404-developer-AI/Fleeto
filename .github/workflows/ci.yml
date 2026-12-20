@@ -271,7 +271,7 @@ jobs:
 
   docker:
     name: Docker image ${{ matrix.image }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -298,6 +298,8 @@ jobs:
           - image: status-host
             dockerfile: src/Fleeto.StatusHost/Dockerfile
             context: .
+            # The test installs the status host on the runner itself, so it needs an Ubuntu version the status host supports.
+            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
