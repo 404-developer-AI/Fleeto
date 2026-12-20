@@ -148,7 +148,7 @@ if grep -q 'uptime.a.example' "$work/opt/caddy/Caddyfile"; then fail "the proxy 
 pass "an update keeps the instances, a failed one goes back, and unlinking leaves nothing"
 
 # Behind a proxy of the owner: the name points to that proxy, which is the only one that may connect.
-rm -rf "$work/opt" "$work/etc" "$work/var"
+rm -rf "${work:?}/opt" "${work:?}/etc" "${work:?}/var"
 for wrong in '0.0.0.0/0' '10.0.0.0/8' '192.0.2.256' '192.0.2.1 }' '192.0.2.1,' 'proxy.example.net' '::/0'; do
     if run "validate_proxy '$wrong'" >/dev/null 2>&1; then fail "'$wrong' was accepted as the address of a proxy"; fi
 done
