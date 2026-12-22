@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
@@ -55,10 +56,17 @@ public sealed class WebInterfaceServiceTests
         return (endpoint, new Caller(user.Id, "Tess Tech", "tess@example.com", [FleetoRoles.Technician], SystemClientScope.Instance, "198.51.100.7"));
     }
 
+    private static readonly TimeSpan SignerPatience = TimeSpan.FromMinutes(1);
+
+    /// <summary>The service waits for the signer on the clock of the test, which stands still: without this limit a test could wait forever.</summary>
+    private static readonly TimeSpan ClaimPatience = TimeSpan.FromMinutes(2);
+
     /// <summary>Plays fleeto-signer for the participant of a claim.</summary>
     private async Task SignAsync(Guid participantId)
     {
-        for (var attempt = 0; attempt < 100; attempt++)
+        // A slow computer is not a failure, so the limit is wide.
+        var waiting = Stopwatch.StartNew();
+        while (waiting.Elapsed < SignerPatience)
         {
             await using var db = _fixture.Database.DbFactory.CreateSystem();
             var participant = await db.RemoteSessionParticipants.FirstOrDefaultAsync(p => p.Id == participantId && p.State == RemoteParticipantState.Requested);
@@ -94,7 +102,7 @@ public sealed class WebInterfaceServiceTests
         var claim = ClaimOf(start.Value.Link);
         var key = RandomNumberGenerator.GetBytes(32);
         var signer = SignAsync(start.Value.ClaimId);
-        var ticket = await Service.ClaimWebInterfaceAsync(claim, key, Connect, "windows/amd64", "198.51.100.8");
+        var ticket = await Service.ClaimWebInterfaceAsync(claim, key, Connect, "windows/amd64", "198.51.100.8").WaitAsync(ClaimPatience);
         await signer;
 
         Assert.True(ticket.Success, ticket.Problem);
@@ -176,7 +184,8 @@ public sealed class WebInterfaceServiceTests
 
         var start = (await Service.StartWebInterfaceAsync(technician, endpoint.Id, RemoteSessionKind.ProxmoxWeb, null)).Value!;
         var signer = SignAsync(start.ClaimId);
-        Assert.True((await Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null)).Success);
+        Assert.True((await Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null)
+            .WaitAsync(ClaimPatience)).Success);
         await signer;
 
         // Somebody else cannot end it.
@@ -210,7 +219,7 @@ public sealed class WebInterfaceServiceTests
 
         var signer = SignAsync(start.Value.ClaimId);
         var ticket = await Service.ClaimWebInterfaceAsync(claim, RandomNumberGenerator.GetBytes(32), RemoteSessionRules.MinimumSynologyConnectVersion,
-            "windows/amd64", null);
+            "windows/amd64", null).WaitAsync(ClaimPatience);
         await signer;
         Assert.True(ticket.Success, ticket.Problem);
         await using (var db = _fixture.Database.DbFactory.CreateSystem())

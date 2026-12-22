@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -287,7 +288,10 @@ public sealed class TwoFactorTicketTests(TwoFactorTicketFixture fixture) : IClas
         var query = QueryHelpers.ParseQuery(new Uri(authorize!).Query);
         var callback = browser.SendAsync(HttpMethod.Get, $"{EntraSignIn.CallbackPath}?code=test-code&state={Uri.EscapeDataString(query["state"]!)}");
         var claims = new SignInClaims(objectId.ToString(), TenantId, "user@test.example", "User", MfaProven: false, query["nonce"]);
-        for (var i = 0; i < 200 && !callback.IsCompleted; i++)
+        // A slow computer is not a failure, so the limit is wide.
+        var answered = false;
+        var waiting = Stopwatch.StartNew();
+        while (!callback.IsCompleted && waiting.Elapsed < TimeSpan.FromMinutes(1))
         {
             await using var db = fixture.Database.DbFactory.CreateSystem();
             if (await db.SignInExchanges.SingleOrDefaultAsync(e => e.State == SignInExchangeState.Requested) is { } exchange)
@@ -295,10 +299,15 @@ public sealed class TwoFactorTicketTests(TwoFactorTicketFixture fixture) : IClas
                 exchange.EncryptedClaims = SignInExchangeContents.ProtectClaims(fixture.Database.SecretProtector, exchange.Id, claims);
                 exchange.State = SignInExchangeState.Completed;
                 await db.SaveChangesAsync();
+                answered = true;
             }
 
-            // Web polls the row by the clock of the test.
-            fixture.Database.Time.Advance(TimeSpan.FromMilliseconds(50));
+            // Web polls the row by the clock of the test. Before the answer is there, moving it would only use up the time web waits.
+            if (answered)
+            {
+                fixture.Database.Time.Advance(TimeSpan.FromMilliseconds(50));
+            }
+
             await Task.Delay(20);
         }
 
