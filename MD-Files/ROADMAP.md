@@ -7,12 +7,13 @@
 
 ## Current
 
-Released versions, from 0.0.0 to 0.9.0, are described in `CHANGELOG.md` and `CHANGELOG-ARCHIVE.md`; this file keeps only
-what is not released yet. The latest release is **0.9.0** (2026-12-22, `v0.9.0`): patch management by the Fleeto agent itself next to
+Released versions, from 0.0.0 to 0.9.1, are described in `CHANGELOG.md` and `CHANGELOG-ARCHIVE.md`; this file keeps only
+what is not released yet. The latest release is **0.9.1** (`v0.9.1`), the fixes of a security review
+of 0.9.0. Before it came **0.9.0** (2026-12-22, `v0.9.0`): patch management by the Fleeto agent itself next to
 Action1, the public status pages with their status host, deployment tokens for Intune and Autopilot, moving an endpoint to another client
 and recovering an agent, tested through `v0.9.0-alpha.1` to `alpha.34`.
 
-The version after 0.9.0 is not decided yet: it is chosen from "Not yet scheduled" below.
+The version after 0.9.1 is not decided yet: it is chosen from "Not yet scheduled" below.
 
 **Platforms**: Windows and Linux. macOS is not supported for now; it may come later when there is demand (decided
 2026-09-15, see Later).

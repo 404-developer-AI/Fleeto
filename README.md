@@ -2,7 +2,7 @@
 
 Remote monitoring and management (RMM) by Steaan.
 
-Status: 0.9.0 released. Windows and Linux agents, enrollment with mTLS, agent-only and
+Status: 0.9.1 released. Windows and Linux agents, enrollment with mTLS, agent-only and
 managed endpoints with licensing, checks and alerts, dashboard, backups, jobs, scripts and tasks, remote control and remote
 background, patch management through Action1 or by the Fleeto agent itself on Windows and Linux, with patch
 policies, storage analysis, instance health, user groups and roles with permissions, sign-in with Microsoft Entra ID, a
