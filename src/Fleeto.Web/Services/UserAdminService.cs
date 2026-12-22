@@ -558,6 +558,8 @@ public sealed class UserAdminService
         // A lockout by wrong attempts of somebody else ends here: the admin just decided how this user signs in.
         await users.SetLockoutEndDateAsync(user, null);
         await users.ResetAccessFailedCountAsync(user);
+        // Somebody with the previous password may have seen an authenticator key that was not enrolled yet.
+        await AccountService.RemovePendingAuthenticatorKeyAsync(users, user);
         // Every session of this user ends within the security stamp validation interval, and its remote session connections at once.
         await users.UpdateSecurityStampAsync(user);
         var now = _time.GetUtcNow().UtcDateTime;

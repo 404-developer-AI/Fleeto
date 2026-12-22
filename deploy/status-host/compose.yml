@@ -2,6 +2,13 @@
 # which is reachable from this VPS only, and Caddy in front of it for TLS. Neither holds a secret of Fleeto.
 name: status-host
 
+# Set here and not left to the settings of Docker on this VPS, which may have no limit.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   status-host:
     image: status-host:${VERSION:?VERSION must be set in status-host.conf}
@@ -9,6 +16,7 @@ services:
     # The image is loaded from the signed release, never pulled.
     pull_policy: never
     restart: unless-stopped
+    logging: *logging
     read_only: true
     cap_drop: [ALL]
     security_opt:
@@ -40,6 +48,7 @@ services:
     # Host networking, so the address of a visitor survives (also IPv6) and the limit per address works.
     network_mode: host
     restart: unless-stopped
+    logging: *logging
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
     user: "0:0"
     cap_drop: [ALL]

@@ -2125,7 +2125,9 @@ The flow is the authorization code flow with PKCE, split over two containers bec
    (issuer, audience, lifetime, signature) and then apply Fleeto's own rules (`SignInTokenRules`): the `tid` claim must be the
    tenant of the discovered issuer, and a guest of that tenant (`acct=1`, or an `idp` that is not the issuer) is refused.
    They write back only what Fleeto needs — object id, tenant, account name, display name, whether `amr` proves MFA, and the
-   nonce — encrypted and bound to the row. Never a token, never a refresh token, never directory data.
+   nonce — encrypted and bound to the row. Never a token, never a refresh token, never directory data. At most four exchanges run
+   at once and each writes its own result, so a slow answer or a row web gave up on never costs another sign-in its result; a row
+   older than the twenty seconds web waits is not sent to Microsoft any more.
 4. Web compares the nonce with its cookie, finds the user whose `EntraObjectId` matches, and deletes the row: an
    authorization code and the claims never outlive the sign-in. A row nobody finished is deleted by the workers after ten
    minutes.
@@ -2158,8 +2160,8 @@ The flow is the authorization code flow with PKCE, split over two containers bec
   with the stored one (`TwoFactorGate.HasCurrentStamp`, 0.9.0, security review; the user row was read there already), and the
   5-minute cookie validation stays as the second line. The same holds after a two-factor reset, a password an admin sets, an
   Entra ID unlink and a role change. Enrolling an authenticator and showing recovery codes need a session with the current
-  stamp, and the first authenticator key is created without rotating it, so a session from before a two-factor reset can never
-  enrol an authenticator of its own. Every page and service reads the same rule as the gate
+  stamp, and every sign-in that leads to the setup page creates a new authenticator key and a new stamp, so an earlier session, also
+  one from before a two-factor reset, can never enrol an authenticator of its own or see the key of a later one. Every page and service reads the same rule as the gate
   (`TwoFactorGate.HasSecondFactor`); the signer, which sees no session, counts a user linked to Entra ID as having two
   factors. Approving a script keeps asking a fresh code of the Fleeto authenticator, also of a linked admin. The test in Settings reads whether the tenant has Security Defaults or
   Conditional Access policies on (optional `Policy.Read.All`) and fails when the switch is on while the tenant asks for no

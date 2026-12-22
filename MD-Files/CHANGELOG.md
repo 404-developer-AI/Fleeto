@@ -9,6 +9,27 @@ When a third released version is added, the oldest entry moves to the top of
 
 ## [Unreleased]
 
+The status host moves to 0.1.4; update it together with Fleeto.
+
+### Changed
+
+- A status page that a user takes offline, deletes or gives a new address also leaves the status host while the license is not valid. The
+  pages that stay keep saying that the monitoring is interrupted. Needs status host 0.1.4.
+
+### Security
+
+Found by a security review of 0.9.0 and each reproduced with a test before it was fixed.
+
+- The live connection of the web interface opens only from the web address of the instance itself and only for a signed-in user.
+- Every sign-in that leads to the two-factor setup gets an authenticator key of its own, and a new password set by an admin removes a key
+  that was not enrolled yet.
+- A sign-in that waits for its second factor ends when the account changes in between, and always after five minutes.
+- Web accepts at most 64 KB per request; the live connection of a page keeps its own limit per message.
+- One address on a status page that cannot be measured no longer stops the measurements of the others.
+- The status host limits how many messages it holds at the same time and for how long, before their signature is verified.
+- The status host no longer writes the requested address of a page to its log, and the logs of its containers have a maximum size.
+- One slow or abandoned sign-in with Microsoft no longer delays or fails the sign-in of somebody else.
+
 ## [0.9.0] — 2026-12-22
 
 Patch management by the Fleeto agent itself, next to Action1: scanning and installing updates on Windows, Windows Server, Ubuntu, Debian,

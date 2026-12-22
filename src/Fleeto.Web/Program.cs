@@ -36,12 +36,12 @@ if (httpPort > 0)
     builder.WebHost.ConfigureKestrel(options =>
     {
         options.ListenAnyIP(httpPort);
-        options.AddServerHeader = false;
+        WebRequestLimits.Configure(options);
     });
 }
 else
 {
-    builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
+    builder.WebHost.ConfigureKestrel(WebRequestLimits.Configure);
 }
 
 // Antiforgery tokens and authentication cookies are protected with these keys, so they must survive restarts. The directory is
@@ -86,14 +86,8 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.Cookie.SameSite = SameSiteMode.Lax;
 });
 
-builder.Services.Configure<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(IdentityConstants.TwoFactorUserIdScheme, options =>
-{
-    options.Cookie.Name = "__Host-fleeto-2fa";
-    options.Cookie.HttpOnly = true;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-    options.Cookie.SameSite = SameSiteMode.Strict;
-    options.ExpireTimeSpan = TimeSpan.FromMinutes(5);
-});
+builder.Services.Configure<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(IdentityConstants.TwoFactorUserIdScheme,
+    WebServiceRegistration.ConfigureTwoFactorTicketCookie);
 
 builder.Services.AddAntiforgery(options =>
 {
@@ -190,6 +184,9 @@ app.UseMiddleware<PerfHttpMiddleware>();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+// Before the hub: only the instance's own web address may open a Blazor circuit (a SameSite=Lax cookie does not separate
+// hosts of one registrable domain), like the remote relay's Origin check.
+app.UseMiddleware<BlazorHubOriginMiddleware>();
 app.UseMiddleware<TwoFactorEnforcementMiddleware>();
 app.UseAntiforgery();
 
@@ -201,6 +198,7 @@ app.MapConnectEndpoints();
 app.MapStatusPreviewEndpoints();
 app.MapFleetoPublicApi();
 app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+    .AddInteractiveServerRenderMode()
+    .WithCircuitMessageLimit();
 
 app.Run();

@@ -75,7 +75,19 @@ public sealed class MeasureLoop(InstanceRegistry instances, TargetProbe probe, T
         var results = new System.Collections.Concurrent.ConcurrentBag<(Guid TargetId, DateTime At, ProbeResult Result)>();
         var parallel = Math.Max(1, MaxParallel / Math.Max(1, instances.All.Count));
         await Parallel.ForEachAsync(targets, new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = cancellationToken },
-            async (target, token) => results.Add((target.Id, time.GetUtcNow().UtcDateTime, await measure(target, token))));
+            async (target, token) =>
+            {
+                var at = time.GetUtcNow().UtcDateTime;
+                try
+                {
+                    results.Add((target.Id, at, await measure(target, token)));
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    // A fault of this server, not an outage of the target: nothing is said about it, and every other target is still measured.
+                    logger.LogError(ex, "Measuring target {TargetId} of instance {InstanceId} failed", target.Id, instance.Id);
+                }
+            });
         return [.. results.OrderBy(r => r.At)];
     }
 

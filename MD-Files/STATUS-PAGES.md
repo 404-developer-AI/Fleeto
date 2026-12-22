@@ -134,7 +134,8 @@ history of 90 days, incidents and planned maintenance.
   - Pages carry `noindex` (also as `X-Robots-Tag`) and `Referrer-Policy: no-referrer`, set no cookies and load nothing from
     another host: no fonts, no analytics. A strict CSP without inline scripts.
   - The general page never links to a client page. The address appears in no log and not in the audit log (which records that
-    it was renewed); the access log of the status host holds the id of the page, not its path.
+    it was renewed); the access log of the status host holds the id of the page, not its path. The request log of the framework is off
+    there for the same reason, and the log of each container has a maximum size.
 - **Permissions and audit** (decided 2026-12-19): three permissions in the catalog.
   - *View status pages*: admin, technician and read-only.
   - *Manage status pages* (pages, components, targets, planned maintenance, public texts, incidents, renewing an address): admin
@@ -148,7 +149,8 @@ history of 90 days, incidents and planned maintenance.
     names them. The link does not go along with a move (`EndpointMoveSql`).
   - A component without a source left is taken off the public page and marked in Fleeto; its history stays in the instance.
   - An expired license (after the grace period): the pages show the notice "temporarily interrupted"; nothing is removed, and
-    they return with a valid license.
+    they return with a valid license. What a user withdraws is still taken away: a page taken offline or deleted, and the old
+    address of a renewed one (message `withdrawn`, §3).
   - Every snapshot lists the pages of the instance, and the status host removes every page that is not on the list. So a
     deleted client disappears from the status host with the next snapshot, also when the status host was unreachable at that
     moment.
@@ -288,9 +290,15 @@ and both sides judge a message by the same rules.
   - `updateStarted` and `updateEnded`: the announcement of an update of Fleeto.
   - `keyChanged`: the next public key, signed with the current one.
   - `removed`: the instance takes everything off.
+  - `withdrawn`: sent once when a user withdraws a page while the license is not valid: the ids and addresses of the pages that stay
+    and the targets that are still measured. It only takes away, and the notice that the monitoring is interrupted stays. A status
+    host older than 0.1.4 refuses it; instance health then says that it needs an update.
 - **Order of the checks at the status host**: size, known instance, signature, format, time (newer than the last one accepted, at most
   5 minutes off), then the content. The time of a message is stored durably before the message takes effect, so a replay is
   refused after a restart too.
+- **Bodies held at the same time**: the body is read before the signature can be judged, so the status host holds one per instance and
+  sender address and 4 in total, answers 503 above that, and ends a body that did not arrive within a minute with 408. The workers
+  send the next snapshot a minute later.
 - **Refused as a whole**: a message with a wrong value, a limit exceeded or a page under a domain the instance may not use. Unknown
   fields are ignored, so an older status host accepts a newer Fleeto.
 - **Answer**: the version of the status host, the formats it knows, the ids of the pages whose content it misses, and its

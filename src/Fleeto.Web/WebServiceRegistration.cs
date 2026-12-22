@@ -123,4 +123,16 @@ public static class WebServiceRegistration
         services.AddScoped<RemoteWindow>();
         return services;
     }
+
+    /// <summary>The cookie of the ticket between the first and the second factor.</summary>
+    public static void ConfigureTwoFactorTicketCookie(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions options)
+    {
+        options.Cookie.Name = "__Host-fleeto-2fa";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.ExpireTimeSpan = TimeSpan.FromMinutes(5);
+        // Absolute: an answer on the code page never renews the ticket.
+        options.SlidingExpiration = false;
+    }
 }

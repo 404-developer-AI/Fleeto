@@ -177,6 +177,34 @@ public sealed class StatusHostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_withdrawal_only_takes_away_and_the_pages_that_stay_remain_interrupted()
+    {
+        static string PathOf(string letter) => "client-" + string.Concat(Enumerable.Repeat(letter, 26));
+        var gone = Page(_one.Domain);
+        var renewed = Page(_one.Domain, PathOf("b"));
+        var stays = Page(_one.Domain, PathOf("c"));
+        var target = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.example.be" };
+        await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot, gone, renewed, stays) with { Targets = [target] });
+        Pass(10);
+
+        var moved = renewed with { Content = null, Path = PathOf("d") };
+        var added = Page(_one.Domain, PathOf("e"));
+        var other = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "mail.example.be" };
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(_one, Message(_one, StatusMessageKind.Withdrawn, added))).Status);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(_one, Message(_one, StatusMessageKind.Withdrawn, moved, stays with { Content = null },
+            added with { Content = null }) with { Targets = [target, other] })).Status);
+
+        foreach (var path in new[] { gone.Path, renewed.Path, added.Path })
+        {
+            Assert.Equal(HttpStatusCode.NotFound, (await GetAsync(_one.Domain, path)).StatusCode);
+        }
+
+        Assert.Contains("temporarily interrupted", await HtmlAsync(_one.Domain, moved.Path));
+        Assert.Contains("temporarily interrupted", await HtmlAsync(_one.Domain, stays.Path));
+        Assert.Equal([target.Id], Hosted(_one).Targets.Select(t => t.Id));
+    }
+
+    [Fact]
     public async Task Without_snapshots_a_page_never_stays_green()
     {
         await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot, Page(_one.Domain)));
@@ -333,6 +361,136 @@ public sealed class StatusHostTests : IDisposable
         var kept = (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = [one] })).Answer!.Measurements;
         Assert.Equal([0, 10, 15], kept.Select(m => (int)(m.MeasuredAt - kept[0].MeasuredAt).TotalMinutes));
         Assert.All(kept, m => Assert.False(m.Up));
+    }
+
+    /// <summary>A body whose first bytes arrive and whose rest never does.</summary>
+    private sealed class UnfinishedContent : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            await stream.WriteAsync(new byte[1024], cancellationToken);
+            await stream.FlushAsync(cancellationToken);
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    private Task<HttpResponseMessage> SendUnsignedAsync(Linked instance, HttpContent content, CancellationToken cancellationToken)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, $"http://{Fqdn}{StatusProtocol.MessagePath}") { Content = content };
+        request.Headers.Add(StatusProtocol.InstanceHeader, instance.Id.ToString());
+        request.Headers.Add(StatusProtocol.SignatureHeader, Convert.ToBase64String(new byte[64]));
+        // Not CreateClient of the factory: its handler reads the whole body before it sends anything.
+        return _host.Server.CreateClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+    }
+
+    [Fact]
+    public async Task An_unsigned_body_that_never_ends_is_the_only_one_of_its_sender_and_ends_by_itself()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var held = SendUnsignedAsync(_one, new UnfinishedContent(), stop.Token);
+
+        // The held request arrives in its own time; from then on the next one is refused before its body is read.
+        var second = HttpStatusCode.Unauthorized;
+        for (var attempt = 0; attempt < 30 && second == HttpStatusCode.Unauthorized; attempt++)
+        {
+            await Task.Delay(50, stop.Token);
+            using var response = await SendUnsignedAsync(_one, new ByteArrayContent(new byte[16]), stop.Token);
+            second = response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, second);
+        Assert.False(held.IsCompleted);
+        // Another instance does not notice.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot))).Status);
+
+        _time.Advance(TimeSpan.FromSeconds(61));
+        using var ended = await held;
+        Assert.Equal(HttpStatusCode.RequestTimeout, ended.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot))).Status);
+    }
+
+    [Fact]
+    public void Messages_held_at_the_same_time_are_limited_over_all_instances()
+    {
+        var slots = new MessageSlots();
+        var instance = Guid.NewGuid();
+        var held = Enumerable.Range(0, MessageSlots.Total).Select(i => slots.TryTake(instance, $"sender-{i}")).ToList();
+        Assert.All(held, Assert.NotNull);
+        Assert.Null(slots.TryTake(Guid.NewGuid(), "another"));
+
+        held[0]!.Dispose();
+        held[0]!.Dispose();
+        Assert.Null(slots.TryTake(instance, "sender-1"));
+        Assert.NotNull(slots.TryTake(instance, "sender-0"));
+        Assert.Null(slots.TryTake(Guid.NewGuid(), "another"));
+    }
+
+    [Fact]
+    public async Task A_target_whose_measurement_fails_unexpectedly_costs_no_other_target_its_measurement()
+    {
+        var loop = new MeasureLoop(_host.Services.GetRequiredService<InstanceRegistry>(), new TargetProbe(_ => false, "test"), _time,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<MeasureLoop>.Instance);
+        var broken = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.one.example" };
+        var beside = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "mail.one.example" };
+        var other = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.two.example" };
+        await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = [broken, beside] });
+        await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot) with { Targets = [other] });
+
+        await loop.RoundAsync((target, _) => target.Id == broken.Id ? throw new UriFormatException() : Task.FromResult(new ProbeResult(ProbeOutcome.Up)),
+            CancellationToken.None);
+
+        Pass(1);
+        var one = (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = [broken, beside] })).Answer!.Measurements;
+        var two = (await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot) with { Targets = [other] })).Answer!.Measurements;
+        // Nothing is said about the target itself: a fault of the status host is not an outage.
+        Assert.Equal(beside.Id, Assert.Single(one).TargetId);
+        Assert.Equal(other.Id, Assert.Single(two).TargetId);
+    }
+
+    private sealed class LogLines : Microsoft.Extensions.Logging.ILoggerProvider, Microsoft.Extensions.Logging.ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Lines { get; } = [];
+
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Lines.Enqueue(formatter(state, exception));
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [Fact]
+    public async Task The_address_a_visitor_asks_for_reaches_no_log()
+    {
+        var log = new LogLines();
+        await using var host = _host.WithWebHostBuilder(web => web.ConfigureTestServices(services =>
+            services.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(log)));
+        for (var i = 0; i < 305; i++)
+        {
+            // The last ones are above the limit per address, which is judged after the framework logs the start of a request.
+            using var response = await host.CreateClient().GetAsync($"http://{_one.Domain}/{ClientPath}?secret-query");
+            Assert.Equal(i < 300 ? HttpStatusCode.NotFound : HttpStatusCode.TooManyRequests, response.StatusCode);
+        }
+
+        // Control: the log is listened to.
+        host.Services.GetRequiredService<Microsoft.Extensions.Logging.ILoggerFactory>().CreateLogger("Test").Log(
+            Microsoft.Extensions.Logging.LogLevel.Information, 0, "control", null, (state, _) => state);
+        Assert.Contains("control", log.Lines);
+        Assert.Empty(log.Lines.Where(l => l.Contains(ClientPath, StringComparison.Ordinal) || l.Contains("secret-query", StringComparison.Ordinal)).Take(3));
     }
 
     [Fact]

@@ -16,8 +16,8 @@ namespace Fleeto.Workers.StatusPages;
 
 /// <summary>
 /// Sends a signed snapshot of every published page to the status host once a minute (0.9.0, STATUS-PAGES.md) and stores the measurements in its
-/// answer. The content of a page goes along only when it changed or the status host misses it. Without a valid license nothing is sent, and
-/// the pages say by themselves that the monitoring is interrupted.
+/// answer. The content of a page goes along only when it changed or the status host misses it. Without a valid license no snapshot is sent, and
+/// the pages say by themselves that the monitoring is interrupted; only a page that a user withdraws is still taken away.
 /// </summary>
 public sealed class StatusPublishService : WorkerLoop
 {
@@ -53,7 +53,7 @@ public sealed class StatusPublishService : WorkerLoop
         return false;
     }
 
-    /// <summary>Sends one snapshot. Returns whether the status host accepted it.</summary>
+    /// <summary>Sends one snapshot, or without a license what was withdrawn. Returns whether the status host accepted it.</summary>
     public async Task<bool> PublishAsync(CancellationToken cancellationToken)
     {
         if (!string.IsNullOrEmpty(await _settings.GetStringAsync(SettingKeys.StatusKeyRenewalAskedAt, cancellationToken)))
@@ -63,7 +63,7 @@ public sealed class StatusPublishService : WorkerLoop
 
         await LeaveAsync(cancellationToken);
         if (await _settings.GetAsync<StatusHostSettings>(SettingKeys.StatusHost, cancellationToken) is not { IsComplete: true } host || _breaker.IsOpen
-            || !(await _licenses.GetStatusAsync(cancellationToken)).AllowsManaged || await IsUpdatingAsync(cancellationToken))
+            || await IsUpdatingAsync(cancellationToken))
         {
             return false;
         }
@@ -71,7 +71,19 @@ public sealed class StatusPublishService : WorkerLoop
         var state = await _settings.GetAsync<StatusHostState>(SettingKeys.StatusHostState, cancellationToken) is { } known && known.Fqdn == host.Fqdn
             ? known : new StatusHostState { Fqdn = host.Fqdn };
         var now = Time.GetUtcNow().UtcDateTime;
-        var (message, hashes) = await SnapshotAsync(host, state, now, cancellationToken);
+        var licensed = (await _licenses.GetStatusAsync(cancellationToken)).AllowsManaged;
+        if (!licensed && state.LastSuccessAt is null)
+        {
+            // This status host never got a page.
+            return false;
+        }
+
+        var (message, hashes) = licensed ? await SnapshotAsync(host, state, now, cancellationToken) : (await WithdrawalAsync(host, cancellationToken), []);
+        if (!licensed && HashOf(message.Pages) == state.PagesHash)
+        {
+            return false;
+        }
+
         var key = await _keys.OpenAsync(cancellationToken);
         StatusAnswer answer;
         try
@@ -87,12 +99,14 @@ public sealed class StatusPublishService : WorkerLoop
             }
 
             _breaker.RecordFailure();
-            if (state.Problem != ex.Message)
+            var problem = licensed || ex.Answer != HttpStatusCode.BadRequest ? ex.Message
+                : $"A page that was taken offline, deleted or renewed is still shown at its old address: the status host cannot take it away without a valid license. {StatusHostHealth.HowToUpdate}";
+            if (state.Problem != problem)
             {
-                Logger.LogWarning("A snapshot was not delivered: {Message}", ex.Message);
+                Logger.LogWarning("A message was not delivered to the status host: {Message}", problem);
             }
 
-            await _settings.SetAsync(SettingKeys.StatusHostState, state with { FailingSince = state.FailingSince ?? now, Problem = ex.Message }, false, null,
+            await _settings.SetAsync(SettingKeys.StatusHostState, state with { FailingSince = state.FailingSince ?? now, Problem = problem }, false, null,
                 cancellationToken);
             return false;
         }
@@ -102,8 +116,20 @@ public sealed class StatusPublishService : WorkerLoop
         }
 
         _breaker.RecordSuccess();
+        if (!licensed)
+        {
+            // What was delivered before is unknown to a snapshot after this, so that one sends every page again.
+            _delivered.Clear();
+            await _settings.SetAsync(SettingKeys.StatusHostState, state with
+            {
+                LastSuccessAt = now, FailingSince = null, Problem = null, Version = Printable(answer.Version), Formats = [.. answer.Formats.Take(20)],
+                PagesHash = HashOf(message.Pages)
+            }, false, null, cancellationToken);
+            return true;
+        }
+
         Remember(message, hashes, answer, now);
-        await StoreAsync(state, answer, now, cancellationToken);
+        await StoreAsync(state, answer, HashOf(message.Pages), now, cancellationToken);
         return true;
     }
 
@@ -182,6 +208,28 @@ public sealed class StatusPublishService : WorkerLoop
         return _lastSent = now > _lastSent ? now : _lastSent.AddMilliseconds(1);
     }
 
+    /// <summary>The pages and targets that stay. A page the status host does not have is ignored there, so nothing new appears without a license.</summary>
+    private async Task<StatusMessage> WithdrawalAsync(StatusHostSettings host, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        var pages = await db.StatusPages.AsNoTracking().Where(p => p.PublishedAt != null && p.DeletedAt == null).OrderBy(p => p.CreatedAt)
+            .Take(StatusProtocol.MaxPages).ToListAsync(cancellationToken);
+        var targets = await StatusTargetService.Active(db, publishedOnly: true).Take(StatusProtocol.MaxTargets).ToListAsync(cancellationToken);
+        return new StatusMessage
+        {
+            Format = StatusProtocol.Format,
+            InstanceId = await db.InstanceSettings.AsNoTracking().Select(i => i.InstanceId).SingleAsync(cancellationToken),
+            SentAt = NextTime(),
+            Kind = StatusMessageKind.Withdrawn,
+            // The hash is part of the format; without content it says nothing.
+            Pages = [.. pages.Select(p => new PageEntry { Id = p.Id, Host = host.Domain, Path = p.Path, Hash = StatusProtocol.HashOf(string.Empty) })],
+            Targets = [.. targets.Select(StatusTargetService.Measuring).Where(StatusMessageRules.IsTarget)]
+        };
+    }
+
+    private static string HashOf(IEnumerable<PageEntry> pages) =>
+        StatusProtocol.HashOf(string.Join("\n", pages.OrderBy(p => p.Id).Select(p => $"{p.Id:N} {p.Host} {p.Path}")));
+
     private async Task<(StatusMessage Message, Dictionary<Guid, string> Hashes)> SnapshotAsync(StatusHostSettings host, StatusHostState state, DateTime now,
         CancellationToken cancellationToken)
     {
@@ -253,7 +301,7 @@ public sealed class StatusPublishService : WorkerLoop
     }
 
     /// <summary>The measurements and the number of the last one in one transaction, so none is lost and none counts twice.</summary>
-    private async Task StoreAsync(StatusHostState state, StatusAnswer answer, DateTime now, CancellationToken cancellationToken)
+    private async Task StoreAsync(StatusHostState state, StatusAnswer answer, string pagesHash, DateTime now, CancellationToken cancellationToken)
     {
         await using var db = _dbFactory.CreateSystem();
         var measurements = answer.Measurements.Where(m => m is not null).Take(StatusProtocol.MaxMeasurements).ToList();
@@ -264,6 +312,7 @@ public sealed class StatusPublishService : WorkerLoop
             LastSuccessAt = now,
             Version = Printable(answer.Version),
             Formats = [.. answer.Formats.Take(20)],
+            PagesHash = pagesHash,
             // As the status host numbered them; it only uses the number to drop what is stored here.
             StoredMeasurement = measurements.Count == 0 ? state.StoredMeasurement : Math.Max(0, measurements.Max(m => m.Id))
         };

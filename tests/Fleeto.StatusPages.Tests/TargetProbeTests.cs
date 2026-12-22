@@ -103,6 +103,17 @@ public class TargetProbeTests
         Assert.Equal(new ProbeResult(ProbeOutcome.Refused), result);
     }
 
+    [Theory]
+    [InlineData("//a:99999/")]
+    [InlineData("//[/")]
+    [InlineData("//:80/")]
+    public async Task A_redirect_to_an_address_that_cannot_be_read_is_down(string location)
+    {
+        await using var server = new Server(_ => Answer(302, $"Location: {location}\r\n"));
+        var result = await Loopback.MeasureAsync(Http($"http://127.0.0.1:{server.Port}/"), CancellationToken.None);
+        Assert.Equal(ProbeOutcome.Down, result.Outcome);
+    }
+
     [Fact]
     public async Task Nothing_is_sent_to_an_address_that_is_not_allowed()
     {

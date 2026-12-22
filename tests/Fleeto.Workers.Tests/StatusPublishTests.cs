@@ -223,6 +223,52 @@ public sealed class StatusPublishTests : IAsyncLifetime
         Assert.Equal(sent, _host.Messages.Count);
     }
 
+    [Theory]
+    [InlineData("renewed")]
+    [InlineData("unpublished")]
+    [InlineData("deleted")]
+    public async Task A_page_a_user_withdraws_leaves_the_status_host_also_without_a_license(string how)
+    {
+        var withdrawn = await PageAsync();
+        var stays = await PageAsync();
+        Assert.True(await PublishAsync());
+        Assert.Equal(2, Assert.Single(_host.Messages).Pages.Count);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Licenses.ExecuteUpdateAsync(s => s.SetProperty(l => l.IsActive, false));
+        }
+
+        // Control: the end of the license itself sends nothing and removes nothing.
+        Pass(1);
+        Assert.False(await PublishAsync());
+        Assert.Single(_host.Messages);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var page = db.StatusPages.Where(p => p.Id == withdrawn.Page.Id);
+            _ = how switch
+            {
+                "renewed" => await page.ExecuteUpdateAsync(s => s.SetProperty(p => p.Path, StatusPageRules.NewPath("test"))),
+                "unpublished" => await page.ExecuteUpdateAsync(s => s.SetProperty(p => p.PublishedAt, (DateTime?)null)),
+                _ => await page.ExecuteUpdateAsync(s => s.SetProperty(p => p.DeletedAt, _fixture.Now).SetProperty(p => p.PublishedAt, (DateTime?)null))
+            };
+        }
+
+        Pass(1);
+        Assert.True(await PublishAsync());
+        var message = _host.Messages[^1];
+        Assert.NotEqual(StatusMessageKind.Snapshot, message.Kind);
+        Assert.DoesNotContain(message.Pages, p => p.Path == withdrawn.Page.Path);
+        Assert.Contains(message.Pages, p => p.Id == stays.Page.Id && p.Path == stays.Page.Path);
+        Assert.All(message.Pages, p => Assert.Null(p.Content));
+
+        // Once is enough.
+        var sent = _host.Messages.Count;
+        Pass(1);
+        Assert.False(await PublishAsync());
+        Assert.Equal(sent, _host.Messages.Count);
+    }
+
     [Fact]
     public async Task A_target_is_down_only_when_both_places_agree_and_from_the_first_failure_on()
     {
@@ -268,6 +314,20 @@ public sealed class StatusPublishTests : IAsyncLifetime
         await MeasureAsync(ProbeOutcome.Up);
         await UpdateAsync();
         Assert.Equal(ServiceStatus.Working, (await CurrentAsync(setup))!.Status);
+    }
+
+    [Fact]
+    public async Task A_target_whose_measurement_fails_unexpectedly_costs_no_other_target_its_measurement()
+    {
+        var broken = await PageAsync();
+        var other = await PageAsync();
+        await _fixture.StatusTargets(target => target.Id == broken.Target.Id ? throw new UriFormatException() : new ProbeResult(ProbeOutcome.Up))
+            .MeasureAsync(CancellationToken.None);
+
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.True((await db.StatusTargetPeriods.AsNoTracking().SingleAsync(p => p.StatusTargetId == other.Target.Id)).Up);
+        // Nothing is said about the target itself: a fault of the workers is not an outage.
+        Assert.False(await db.StatusTargetPeriods.AnyAsync(p => p.StatusTargetId == broken.Target.Id));
     }
 
     [Fact]

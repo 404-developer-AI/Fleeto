@@ -89,7 +89,16 @@ public static class AccountEndpoints
             if (result.Succeeded)
             {
                 // Succeeded means the account has no two-factor authentication yet: the session is restricted to the setup
-                // page until it is done (TwoFactorEnforcementMiddleware).
+                // page until it is done (TwoFactorEnforcementMiddleware). It gets a key of its own: whoever signed in earlier with
+                // this password may have noted the previous one.
+                if (!await AccountService.StartTwoFactorSetupAsync(users, user))
+                {
+                    await signIn.SignOutAsync();
+                    return Results.Redirect("/account/login?error=expired" + returnQuery);
+                }
+
+                // The new key came with a new security stamp; this cookie carries it and replaces the one of PasswordSignInAsync.
+                await signIn.SignInWithClaimsAsync(user, isPersistent: false, [new Claim("amr", "pwd")]);
                 await RecordLoginAsync(users, user, time);
                 await security.SucceededAsync(user.Id, context);
                 await audit.WriteAsync(UserRecord(AuditActions.LoginSucceeded, user, context,
@@ -99,6 +108,7 @@ public static class AccountEndpoints
 
             if (result.RequiresTwoFactor)
             {
+                await TwoFactorTicket.IssueAsync(context, user);
                 return Results.Redirect("/account/two-factor" + (returnUrl == "/" ? string.Empty : "?returnUrl=" + Uri.EscapeDataString(returnUrl)));
             }
 
@@ -155,8 +165,8 @@ public static class AccountEndpoints
         }
 
         // Which way the first factor came in (0.5.0): the Entra ID sign-in puts it on the two-factor identity.
-        var route = (await context.AuthenticateAsync(IdentityConstants.TwoFactorUserIdScheme)).Principal?
-            .FindFirst(ClaimTypes.AuthenticationMethod)?.Value == EntraSignInEndpoints.EntraRoute
+        var ticket = (await context.AuthenticateAsync(IdentityConstants.TwoFactorUserIdScheme)).Principal;
+        var route = ticket?.FindFirst(ClaimTypes.AuthenticationMethod)?.Value == EntraSignInEndpoints.EntraRoute
             ? EntraSignInEndpoints.EntraRoute
             : "password";
 
@@ -171,6 +181,15 @@ public static class AccountEndpoints
         }
 
         await db.Entry(user).ReloadAsync(context.RequestAborted);
+        if (!TwoFactorTicket.IsCurrent(ticket, user))
+        {
+            // An admin changed the account after the first factor (a new password, a link or an unlink): that factor no longer counts.
+            await context.SignOutAsync(IdentityConstants.TwoFactorUserIdScheme);
+            await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
+                new { Route = route, Reason = "the account changed after the first factor", UserAgent = userAgent }));
+            return Results.Redirect("/account/login?error=twofactorexpired");
+        }
+
         var wasLockedOut = await users.IsLockedOutAsync(user);
         var result = isRecoveryCode
             ? await signIn.TwoFactorRecoveryCodeSignInAsync(code)

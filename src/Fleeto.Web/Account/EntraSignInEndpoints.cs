@@ -7,6 +7,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Identity;
 using Fleeto.Infrastructure.Settings;
 using Fleeto.Web.Security;
+using Fleeto.Web.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -223,6 +224,12 @@ public static class EntraSignInEndpoints
 
         if (secondFactor is not null)
         {
+            // A key left by a setup nobody finished may have been seen by somebody with only the first factor.
+            if (await AccountService.RemovePendingAuthenticatorKeyAsync(users, user))
+            {
+                await users.UpdateSecurityStampAsync(user);
+            }
+
             // Either the token says Microsoft asked for a second factor (amr), or the customer leaves the second factor of
             // linked users to its tenant (Settings, Sign-in). Fleeto does not ask for one on top. The session carries which
             // of the two it was; TwoFactorGate checks the link again on every request, so unlinking the user ends the
@@ -236,7 +243,13 @@ public static class EntraSignInEndpoints
         if (!twoFactorEnabled)
         {
             // The token proves one factor and the user has no authenticator yet: the session is restricted to the setup
-            // page, exactly as after a first password sign-in.
+            // page, exactly as after a first password sign-in, with an authenticator key of its own.
+            if (!await AccountService.StartTwoFactorSetupAsync(users, user))
+            {
+                await FailAsync(audit, context, "The account changed during the sign-in", claims.Account);
+                return Results.Redirect("/account/login?error=entra");
+            }
+
             await signIn.SignInAsync(user, isPersistent: false);
             await audit.WriteAsync(SuccessRecord(user, context, claims, "not set up"));
             return Results.Redirect("/account/setup-2fa");
@@ -244,10 +257,7 @@ public static class EntraSignInEndpoints
 
         // The token does not prove multi-factor authentication, so the local authenticator code is asked on top of it; the
         // entry in the audit log is written when that code is accepted.
-        var identity = new ClaimsIdentity(IdentityConstants.TwoFactorUserIdScheme);
-        identity.AddClaim(new Claim(ClaimTypes.Name, user.Id.ToString()));
-        identity.AddClaim(new Claim(ClaimTypes.AuthenticationMethod, EntraRoute));
-        await context.SignInAsync(IdentityConstants.TwoFactorUserIdScheme, new ClaimsPrincipal(identity));
+        await TwoFactorTicket.IssueAsync(context, user, EntraRoute);
         return Results.Redirect(pending.ReturnUrl == "/"
             ? "/account/two-factor"
             : "/account/two-factor?returnUrl=" + Uri.EscapeDataString(pending.ReturnUrl));

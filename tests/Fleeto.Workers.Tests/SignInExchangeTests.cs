@@ -111,6 +111,82 @@ public sealed class SignInExchangeTests : IDisposable
         Assert.Equal(SignInExchangeState.Completed, (await ReadAsync(fresh))!.State);
     }
 
+    [Fact]
+    public async Task A_sign_in_web_gave_up_on_during_the_pass_costs_no_other_sign_in_its_result()
+    {
+        await ConfigureAsync(enabled: true);
+        var given = await WriteRequestAsync("given-up", "the-verifier", createdAt: _fixture.Now.AddSeconds(-1));
+        var real = await WriteRequestAsync("the-code", "the-verifier");
+        var handler = new TokenHandler(IdToken())
+        {
+            Before = async body =>
+            {
+                if (body.Contains("given-up", StringComparison.Ordinal))
+                {
+                    // Web waited long enough and deletes its row while Microsoft still answers.
+                    await using var db = _fixture.Db.DbFactory.CreateSystem();
+                    await db.SignInExchanges.Where(e => e.Id == given).ExecuteDeleteAsync();
+                }
+            }
+        };
+
+        await Service(handler).ExchangeWaitingAsync(CancellationToken.None);
+
+        Assert.Null(await ReadAsync(given));
+        Assert.Equal(SignInExchangeState.Completed, (await ReadAsync(real))!.State);
+    }
+
+    [Fact]
+    public async Task A_token_request_that_times_out_fails_only_its_own_sign_in()
+    {
+        await ConfigureAsync(enabled: true);
+        var slow = await WriteRequestAsync("slow-code", "the-verifier", createdAt: _fixture.Now.AddSeconds(-1));
+        var real = await WriteRequestAsync("the-code", "the-verifier");
+        // What HttpClient throws when its timeout passes.
+        var handler = new TokenHandler(IdToken())
+        {
+            Before = body => body.Contains("slow-code", StringComparison.Ordinal) ? throw new TaskCanceledException() : Task.CompletedTask
+        };
+
+        await Service(handler).ExchangeWaitingAsync(CancellationToken.None);
+
+        var failed = await ReadAsync(slow);
+        Assert.Equal(SignInExchangeState.Failed, failed!.State);
+        Assert.Contains("local account", failed.FailureReason);
+        Assert.Equal(SignInExchangeState.Completed, (await ReadAsync(real))!.State);
+    }
+
+    [Fact]
+    public async Task A_sign_in_web_no_longer_waits_for_is_not_sent_to_Microsoft()
+    {
+        await ConfigureAsync(enabled: true);
+        await WriteRequestAsync("late-code", "the-verifier", createdAt: _fixture.Now - EntraSignIn.ExchangeWait - TimeSpan.FromSeconds(1));
+        var real = await WriteRequestAsync("the-code", "the-verifier");
+        var handler = new TokenHandler(IdToken());
+
+        await Service(handler).ExchangeWaitingAsync(CancellationToken.None);
+
+        Assert.Equal(1, handler.Requests);
+        Assert.Equal(SignInExchangeState.Completed, (await ReadAsync(real))!.State);
+    }
+
+    [Fact]
+    public async Task More_sign_ins_than_fit_in_a_pass_are_finished_by_the_next_one_at_once()
+    {
+        await ConfigureAsync(enabled: true);
+        for (var i = 0; i <= SignInExchangeService.BatchSize; i++)
+        {
+            await WriteRequestAsync($"code-{i}", "the-verifier");
+        }
+
+        var service = Service(new TokenHandler(IdToken()));
+        Assert.True(await service.ExchangeWaitingAsync(CancellationToken.None));
+        Assert.False(await service.ExchangeWaitingAsync(CancellationToken.None));
+
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(SignInExchangeService.BatchSize + 1, await db.SignInExchanges.CountAsync(e => e.State == SignInExchangeState.Completed));
+    }
+
     private SignInExchangeService Service(TokenHandler handler) =>
         new(_fixture.Db.DbFactory, _fixture.Db.Bus, _fixture.Settings(), _fixture.Db.SecretProtector,
             new EntraSignInClientFactory(NullLoggerFactory.Instance, () => handler, _ => new StaticConfiguration(Configuration())),
@@ -216,19 +292,28 @@ public sealed class SignInExchangeTests : IDisposable
     private sealed class TokenHandler : HttpMessageHandler
     {
         private readonly string _idToken;
+        private int _requests;
 
         public TokenHandler(string idToken) => _idToken = idToken;
 
-        public int Requests { get; private set; }
+        public int Requests => Volatile.Read(ref _requests);
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        /// <summary>Runs before the answer, with the form of the request.</summary>
+        public Func<string, Task>? Before { get; init; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Requests++;
+            Interlocked.Increment(ref _requests);
+            if (Before is not null)
+            {
+                await Before(await request.Content!.ReadAsStringAsync(cancellationToken));
+            }
+
             var body = $$"""{"token_type":"Bearer","expires_in":3600,"id_token":"{{_idToken}}"}""";
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")
-            });
+            };
         }
     }
 }

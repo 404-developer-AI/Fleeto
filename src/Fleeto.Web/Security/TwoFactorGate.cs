@@ -135,7 +135,8 @@ public sealed class TwoFactorGate
 /// <summary>
 /// Server-side enforcement of <see cref="TwoFactorGate"/> for pages and the Blazor circuit. Pages marked
 /// <see cref="AllowWithoutTwoFactorAttribute"/> stay reachable; everything else redirects to the setup page, and the
-/// circuit endpoint refuses outright, so a restricted session cannot open an interactive page at all.
+/// circuit endpoint refuses outright, so a restricted session cannot open an interactive page at all. Somebody who is not signed in
+/// gets no circuit either: every page without a sign-in is static, and a circuit keeps memory for as long as its caller likes.
 /// </summary>
 public sealed class TwoFactorEnforcementMiddleware
 {
@@ -148,13 +149,21 @@ public sealed class TwoFactorEnforcementMiddleware
 
     public async Task InvokeAsync(HttpContext context, TwoFactorGate gate)
     {
+        var isCircuit = context.Request.Path.StartsWithSegments("/_blazor", StringComparison.OrdinalIgnoreCase);
         if (context.User.Identity?.IsAuthenticated != true)
         {
+            if (isCircuit)
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.ContentType = "text/plain; charset=utf-8";
+                await context.Response.WriteAsync("Sign in to use Fleeto.", context.RequestAborted);
+                return;
+            }
+
             await _next(context);
             return;
         }
 
-        var isCircuit = context.Request.Path.StartsWithSegments("/_blazor", StringComparison.OrdinalIgnoreCase);
         var page = context.GetEndpoint()?.Metadata.GetMetadata<ComponentTypeMetadata>();
         var mustCheck = isCircuit ||
                         (page is not null && !page.Type.IsDefined(typeof(AllowWithoutTwoFactorAttribute), inherit: false));

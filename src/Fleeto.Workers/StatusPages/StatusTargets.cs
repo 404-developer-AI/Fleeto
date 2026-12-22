@@ -140,7 +140,18 @@ public sealed class StatusTargetService : WorkerLoop
             async (target, token) =>
             {
                 var at = Time.GetUtcNow().UtcDateTime;
-                var result = await _measure(Measuring(target), token);
+                ProbeResult result;
+                try
+                {
+                    result = await _measure(Measuring(target), token);
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    // A fault of the workers, not an outage of the target: nothing is said about it, and every other target is still measured.
+                    Logger.LogError(ex, "Measuring status page target {TargetId} failed", target.Id);
+                    return;
+                }
+
                 if (result.Outcome != ProbeOutcome.Refused)
                 {
                     results.Add(new Measurement

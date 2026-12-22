@@ -55,6 +55,8 @@ public static partial class StatusMessageRules
         return message.Kind switch
         {
             StatusMessageKind.Snapshot => RefuseSnapshot(message, domains),
+            StatusMessageKind.Withdrawn => RefuseSnapshot(message, domains)
+                ?? (message.Pages.Any(p => p.Content is not null) ? "A withdrawal holds the content of a page." : null),
             StatusMessageKind.KeyChanged => IsPublicKey(message.NextPublicKey) ? null : "The next public key is not valid.",
             _ => null,
         };

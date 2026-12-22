@@ -88,9 +88,18 @@ public sealed class HostedInstance
     /// <summary>Judges and applies one message. The signature is verified before anything in the body is read.</summary>
     public Accepted Accept(byte[] body, byte[] signature, string version)
     {
+        byte[] key;
         lock (_lock)
         {
-            if (!StatusProtocol.Verify(CurrentKey(), body, signature))
+            key = CurrentKey();
+        }
+
+        // Outside the lock: anybody can send a large body, and judging it must not hold up the pages and measurements of the instance.
+        var valid = StatusProtocol.Verify(key, body, signature);
+        lock (_lock)
+        {
+            // Judged with a key that was replaced in the meantime does not count.
+            if (!valid || !key.AsSpan().SequenceEqual(CurrentKey()))
             {
                 return new Accepted(StatusCodes.Status401Unauthorized, Reason: "The signature is not valid.");
             }
@@ -128,6 +137,16 @@ public sealed class HostedInstance
                     break;
                 case StatusMessageKind.KeyChanged:
                     next = next with { NextPublicKey = message.NextPublicKey, ReplacedPublicKey = _linked.PublicKey };
+                    break;
+                case StatusMessageKind.Withdrawn:
+                    // Only takes away: nothing new is shown or measured, and the pages that stay keep saying that the monitoring is interrupted.
+                    var staying = message.Pages.ToDictionary(p => p.Id);
+                    var measured = message.Targets.Select(t => t.Id).ToHashSet();
+                    next = next with
+                    {
+                        Pages = [.. next.Pages.Where(p => staying.ContainsKey(p.Id)).Select(p => p with { Host = staying[p.Id].Host, Path = staying[p.Id].Path })],
+                        Targets = [.. next.Targets.Where(t => measured.Contains(t.Id))]
+                    };
                     break;
                 case StatusMessageKind.Removed:
                     next = new InstanceData

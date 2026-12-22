@@ -116,6 +116,10 @@ public sealed class WorkersFixture : IAsyncLifetime
         new(Db.DbFactory, Db.Licenses, Settings(), Heartbeat(), Db.Time, NullLogger<StatusPages.StatusTargetService>.Instance,
             (_, _) => Task.FromResult(new Fleeto.StatusPages.ProbeResult(outcome)));
 
+    public StatusPages.StatusTargetService StatusTargets(Func<Fleeto.StatusPages.MeasuringTarget, Fleeto.StatusPages.ProbeResult> measure) =>
+        new(Db.DbFactory, Db.Licenses, Settings(), Heartbeat(), Db.Time, NullLogger<StatusPages.StatusTargetService>.Instance,
+            (target, _) => Task.FromResult(measure(target)));
+
     public StatusPages.UpdateAnnouncer UpdateAnnouncer(HttpMessageHandler handler) =>
         new(Db.DbFactory, Settings(), new StatusPages.StatusKeyStore(Db.DbFactory, Db.SecretProtector, Db.Time), new StatusPages.StatusHostClient(handler), Db.Time);
 

@@ -110,8 +110,8 @@ public sealed class TargetProbe
                 return new ProbeResult(status < 400 ? ProbeOutcome.Up : ProbeOutcome.Down, status, (int)watch.ElapsedMilliseconds, expires);
             }
 
-            var next = new Uri(address, location);
-            if (redirects == MaxRedirects)
+            // The site chooses the Location, so it can be one that does not combine into an address.
+            if (redirects == MaxRedirects || !Uri.TryCreate(address, location, out var next))
             {
                 return new ProbeResult(ProbeOutcome.Down, status, (int)watch.ElapsedMilliseconds, expires);
             }

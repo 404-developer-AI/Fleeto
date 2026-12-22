@@ -129,6 +129,12 @@ public sealed record StatusHostState
 
     /// <summary>The last measurement of the status host that is stored here; it drops everything up to it.</summary>
     public long StoredMeasurement { get; init; }
+
+    /// <summary>
+    /// A hash of the pages and addresses the status host has, to see without a license that a user withdrew one. Only a hash: the address of
+    /// a client page is a secret.
+    /// </summary>
+    public string? PagesHash { get; init; }
 }
 
 public enum SmtpSecurity
