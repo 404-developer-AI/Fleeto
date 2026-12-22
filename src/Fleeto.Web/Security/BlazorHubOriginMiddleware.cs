@@ -11,8 +11,8 @@ namespace Fleeto.Web.Security;
 /// customer's domain — could open a circuit in a signed-in user's browser and act as that user, within the roles and
 /// groups of that user. The gateway's remote relay already guards its WebSocket this way
 /// (<c>RemoteRelay.OriginAllowed</c>); this is its equivalent for the hub. It runs before the hub is reached, so a refused
-/// handshake never starts a circuit. A browser always sends Origin on a WebSocket handshake, so a missing Origin is refused
-/// too; the instance's own web UI always sends its own origin and is allowed.
+/// handshake never starts a circuit. A browser always sends Origin on a WebSocket handshake and a POST, so a missing Origin is
+/// refused there too. It sends none on a plain GET to the own address, which a page needs before it opens its connection.
 /// </summary>
 public sealed class BlazorHubOriginMiddleware
 {
@@ -37,7 +37,7 @@ public sealed class BlazorHubOriginMiddleware
             .SingleOrDefaultAsync(context.RequestAborted);
 
         // Fail closed: before an instance is configured, or when the Origin does not match, the hub is not opened.
-        if (webBaseUrl is null || !OriginAllowed(context.Request.Headers.Origin.ToString(), webBaseUrl))
+        if (webBaseUrl is null || !Allowed(context.Request, webBaseUrl))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             context.Response.ContentType = "text/plain; charset=utf-8";
@@ -46,6 +46,19 @@ public sealed class BlazorHubOriginMiddleware
         }
 
         await _next(context);
+    }
+
+    private static bool Allowed(HttpRequest request, string webBaseUrl)
+    {
+        var origin = request.Headers.Origin.ToString();
+        if (origin.Length > 0)
+        {
+            return OriginAllowed(origin, webBaseUrl);
+        }
+
+        // Over HTTP/2 a WebSocket handshake is a CONNECT, over HTTP/1.1 a GET with Upgrade.
+        return HttpMethods.IsGet(request.Method) && !request.Headers.ContainsKey("Upgrade") &&
+               request.Headers["Sec-Fetch-Site"].ToString() is "" or "same-origin";
     }
 
     /// <summary>

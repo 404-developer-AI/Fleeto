@@ -20,7 +20,8 @@ The status host moves to 0.1.4; update it together with Fleeto.
 
 Found by a security review of 0.9.0 and each reproduced with a test before it was fixed.
 
-- The live connection of the web interface opens only from the web address of the instance itself and only for a signed-in user.
+- The live connection of the web interface opens only from the web address of the instance itself and only for a signed-in user. A page whose session ended
+  while it was disconnected goes to the sign-in page.
 - Every sign-in that leads to the two-factor setup gets an authenticator key of its own, and a new password set by an admin removes a key
   that was not enrolled yet.
 - A sign-in that waits for its second factor ends when the account changes in between, and always after five minutes.

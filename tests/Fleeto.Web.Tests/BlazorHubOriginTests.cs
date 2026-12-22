@@ -92,6 +92,10 @@ public sealed class BlazorHubFixture : WebFixtureBase
             context.User.FindFirstValue(ClaimTypes.NameIdentifier),
             context.Request.Headers.Origin.ToString()))).RequireAuthorization();
 
+        // A page reads this before it opens its connection. The browser sends no Origin with a GET to the own address.
+        _app.MapGet("/_blazor/initializers", () => Results.Ok(Array.Empty<string>())).RequireAuthorization();
+        _app.MapPost("/_blazor/negotiate", () => Results.Ok()).RequireAuthorization();
+
         // Test only: the cookie a completed password + TOTP sign-in gets (amr=mfa), as AccountHostFixture does.
         _app.MapPost("/test/signin/{userId:guid}", async (Guid userId, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users) =>
         {
@@ -147,6 +151,24 @@ public sealed class BlazorHubFixture : WebFixtureBase
         return (response.StatusCode, hub);
     }
 
+    /// <summary>A request that is no handshake, with only the headers given.</summary>
+    public async Task<HttpStatusCode> SendAsync(HttpMethod method, string path, string cookie, string? origin = null, string? fetchSite = null)
+    {
+        var request = new HttpRequestMessage(method, path);
+        request.Headers.TryAddWithoutValidation("Cookie", cookie);
+        if (origin is not null)
+        {
+            request.Headers.TryAddWithoutValidation("Origin", origin);
+        }
+
+        if (fetchSite is not null)
+        {
+            request.Headers.TryAddWithoutValidation("Sec-Fetch-Site", fetchSite);
+        }
+
+        return (await Client.SendAsync(request)).StatusCode;
+    }
+
     public override async Task DisposeAsync()
     {
         if (_app is not null)
@@ -195,6 +217,30 @@ public sealed class BlazorHubOriginTests
         var noOrigin = await _fixture.HandshakeAsync(cookie, origin: null);
         Assert.Equal(HttpStatusCode.Forbidden, noOrigin.Status);
         Assert.Null(noOrigin.Hub);
+    }
+
+    [Fact]
+    public async Task A_page_reads_what_it_needs_before_it_opens_its_connection()
+    {
+        var user = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician);
+        var cookie = await _fixture.SignInAsync(user.Id);
+
+        Assert.Equal(HttpStatusCode.OK, await _fixture.SendAsync(HttpMethod.Get, "/_blazor/initializers", cookie, fetchSite: "same-origin"));
+        Assert.Equal(HttpStatusCode.OK, await _fixture.SendAsync(HttpMethod.Get, "/_blazor/initializers", cookie));
+        Assert.Equal(HttpStatusCode.OK, await _fixture.SendAsync(HttpMethod.Post, "/_blazor/negotiate", cookie, BlazorHubFixture.InstanceOrigin));
+    }
+
+    [Fact]
+    public async Task Another_address_and_a_post_without_an_origin_stay_refused()
+    {
+        var user = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician);
+        var cookie = await _fixture.SignInAsync(user.Id);
+
+        Assert.Equal(HttpStatusCode.Forbidden, await _fixture.SendAsync(HttpMethod.Get, "/_blazor/initializers", cookie, fetchSite: "same-site"));
+        Assert.Equal(HttpStatusCode.Forbidden, await _fixture.SendAsync(HttpMethod.Get, "/_blazor/initializers", cookie, fetchSite: "cross-site"));
+        Assert.Equal(HttpStatusCode.Forbidden, await _fixture.SendAsync(HttpMethod.Get, "/_blazor/initializers", cookie, BlazorHubFixture.SiblingOrigin));
+        Assert.Equal(HttpStatusCode.Forbidden, await _fixture.SendAsync(HttpMethod.Post, "/_blazor/negotiate", cookie, BlazorHubFixture.SiblingOrigin));
+        Assert.Equal(HttpStatusCode.Forbidden, await _fixture.SendAsync(HttpMethod.Post, "/_blazor/negotiate", cookie));
     }
 
     [Fact]
