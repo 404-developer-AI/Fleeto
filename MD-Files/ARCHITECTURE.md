@@ -293,7 +293,8 @@ the gateway ends at once and otherwise within a minute. So does moving an endpoi
 rule on either site and the users connected to it (0.9.0). Deleting a user, resetting its two-factor authentication, setting its
 password, unlinking it from Entra ID or linking it so that its password goes, and switching "Microsoft handles the second factor"
 off (for every linked user) end every remote session connection of those users in the same transaction, whatever they still
-reach (0.9.0, security review). API keys keep their own client restriction.
+reach (0.9.0, security review), and every link to a Proxmox or Synology web interface that Fleeto Connect did not finish opening (0.9.1):
+the claim and its connection lock the same row, so none slips in between. API keys keep their own client restriction.
 
 **Roles and permissions** (0.6.0, decided 2026-10-14). What a user may do is a set of permissions: the union over its roles. The catalog is one
 list in code (`Fleeto.Core.Domain.Permissions`): a stable key such as `remote.control` or `patches.deploy`, a group, a label,
@@ -1789,7 +1790,8 @@ Per instance, on the VPS
   (`SignInGate`, in memory, at most 10 waiting), so a burst cannot outrun the count. A lockout stops new sign-ins and fresh TOTP codes and
   nothing else: anybody who knows an email address can cause one, so it never ends a session and fleeto-signer does not look at it. A new
   password or a reset of two-factor authentication by an admin ends it. The sign-in form gives an unknown address, a linked user, a wrong
-  password and a locked account the same answer after the same work (`Argon2idPasswordHasher.NoAccountHash`).
+  password and a locked account the same answer after the same work (`Argon2idPasswordHasher.NoAccountHash`), and attempts that run together
+  wait for each other on every address, whether it has an account or not (0.9.1).
 - Algorithms: AES-256-GCM for data and key wrapping, ed25519 for every signature, X25519
   for key agreement (remote control, backups), mTLS with per-agent certificates.
 - Rotation: DEK rotation re-encrypts the data of that purpose in the background; root key

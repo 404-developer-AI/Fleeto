@@ -32,6 +32,7 @@ public sealed class HostedInstance
 
     private readonly Lock _lock = new();
     private readonly LinkedInstance _linked;
+    private readonly string _fqdn;
     private readonly HashSet<string> _domains;
     private readonly InstanceFiles _files;
     private readonly TimeProvider _time;
@@ -42,9 +43,14 @@ public sealed class HostedInstance
     private volatile IReadOnlyDictionary<(string Host, string Path), ServedPage> _served = new Dictionary<(string, string), ServedPage>();
     private (DateTime? Snapshot, PageNotice Notice, DateTime Minute) _rendered;
 
-    public HostedInstance(LinkedInstance linked, InstanceFiles files, TimeProvider time)
+    /// <param name="linked">What the link line said.</param>
+    /// <param name="fqdn">The name of this status host.</param>
+    /// <param name="files">Where the data of the instance is kept.</param>
+    /// <param name="time">The clock.</param>
+    public HostedInstance(LinkedInstance linked, string fqdn, InstanceFiles files, TimeProvider time)
     {
         _linked = linked;
+        _fqdn = fqdn;
         _domains = new HashSet<string>(linked.Domains, StringComparer.Ordinal);
         _files = files;
         _time = time;
@@ -110,7 +116,7 @@ public sealed class HostedInstance
             }
 
             var now = Now;
-            if (StatusMessageRules.Refuse(message, Id, _domains, _data.LastAccepted, now) is { } reason)
+            if (StatusMessageRules.Refuse(message, Id, _fqdn, _domains, _data.LastAccepted, now) is { } reason)
             {
                 return new Accepted(StatusCodes.Status400BadRequest, Reason: reason);
             }

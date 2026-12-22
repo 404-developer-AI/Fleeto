@@ -32,6 +32,9 @@ public sealed class AuthorizedRouteView : ComponentBase
     /// <summary>The state of the last completed check that refused the current page type.</summary>
     private AuthenticationState? _refused;
 
+    /// <summary>Whether the visitor is signed in. Before that is known, and for anybody else, a page that is not allowed shows no layout.</summary>
+    private bool _signedIn;
+
     private Type? _checkedPage;
     private int _check;
 
@@ -53,6 +56,7 @@ public sealed class AuthorizedRouteView : ComponentBase
 
         var check = ++_check;
         var state = await AuthenticationState;
+        _signedIn = state.User.Identity?.IsAuthenticated == true;
         var allowed = await IsAllowedAsync(page, state);
         if (check != _check)
         {
@@ -95,6 +99,13 @@ public sealed class AuthorizedRouteView : ComponentBase
         }
 
         var content = _refused is { } refused ? NotAuthorized?.Invoke(refused) : Authorizing;
+        if (!_signedIn)
+        {
+            // The layout holds the menu and components of its own, which are for users.
+            builder.AddContent(6, content);
+            return;
+        }
+
         builder.OpenComponent<LayoutView>(3);
         builder.AddComponentParameter(4, nameof(LayoutView.Layout), RouteData.PageType.GetCustomAttribute<LayoutAttribute>()?.LayoutType ?? DefaultLayout);
         builder.AddComponentParameter(5, nameof(LayoutView.ChildContent), content);

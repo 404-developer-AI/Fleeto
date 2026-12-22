@@ -32,7 +32,7 @@ public sealed class StatusHostClient : IDisposable
     /// <exception cref="StatusHostException">With a text for instance health.</exception>
     public async Task<StatusAnswer> SendAsync(string fqdn, StatusMessage message, byte[] privateKey, CancellationToken cancellationToken)
     {
-        var body = StatusProtocol.Serialize(message);
+        var body = StatusProtocol.Serialize(message with { Recipient = fqdn });
         using var request = new HttpRequestMessage(HttpMethod.Post, new UriBuilder(Uri.UriSchemeHttps, fqdn) { Path = StatusProtocol.MessagePath }.Uri)
         {
             Content = new ByteArrayContent(body)

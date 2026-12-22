@@ -146,6 +146,25 @@ public sealed class StatusHostTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await GetAsync(_one.Domain, ClientPath)).StatusCode);
     }
 
+    [Theory]
+    [InlineData(StatusMessageKind.Snapshot)]
+    [InlineData(StatusMessageKind.Withdrawn)]
+    [InlineData(StatusMessageKind.Removed)]
+    [InlineData(StatusMessageKind.KeyChanged)]
+    [InlineData(StatusMessageKind.UpdateStarted)]
+    [InlineData(StatusMessageKind.UpdateEnded)]
+    public async Task A_message_that_was_meant_for_another_status_host_changes_nothing(StatusMessageKind kind)
+    {
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot, Page(_one.Domain)) with { Recipient = Fqdn })).Status);
+        Pass(1);
+        var elsewhere = Message(_one, kind) with { Recipient = "status.other.example", NextPublicKey = NewKey().Public };
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(_one, elsewhere)).Status);
+        Assert.Contains("Mail server", await HtmlAsync(_one.Domain));
+
+        // Refused, so it does not count as the last message, and the key is still the same. An older Fleeto names nobody.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot))).Status);
+    }
+
     [Fact]
     public async Task A_replay_is_refused_also_after_a_restart_and_the_page_is_still_there()
     {

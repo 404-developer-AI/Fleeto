@@ -206,7 +206,8 @@ public sealed class SecurityMonitorService : WorkerLoop
         var since = now - SecurityRules.TrustedNetworkAge;
         var signIns = await db.UserSignInNetworks.AsNoTracking().Where(n => n.LastSeen >= since).Select(n => n.Network).Distinct()
             .ToListAsync(cancellationToken);
-        var agents = await db.Endpoints.AsNoTracking().Where(e => e.PublicIpAddress != null && e.PublicIpSeenAt >= since)
+        // Managed only: anybody with an enrollment token can make an agent-only endpoint appear at an address.
+        var agents = await db.Endpoints.AsNoTracking().Where(e => e.Tier == EndpointTier.Managed && e.PublicIpAddress != null && e.PublicIpSeenAt >= since)
             .Select(e => e.PublicIpAddress!).Distinct().ToListAsync(cancellationToken);
         var allows = await db.IpAllows.AsNoTracking().Select(a => a.Network).ToListAsync(cancellationToken);
         return new Trusted(

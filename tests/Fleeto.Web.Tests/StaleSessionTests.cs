@@ -143,7 +143,37 @@ public sealed class CountingHasher : IPasswordHasher<ApplicationUser>
     public PasswordVerificationResult VerifyHashedPassword(ApplicationUser user, string hashedPassword, string providedPassword)
     {
         Interlocked.Increment(ref _verified);
-        return _inner.VerifyHashedPassword(user, hashedPassword, providedPassword);
+        lock (_lock)
+        {
+            _peak = Math.Max(_peak, ++_running);
+        }
+
+        try
+        {
+            return _inner.VerifyHashedPassword(user, hashedPassword, providedPassword);
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _running--;
+            }
+        }
+    }
+
+    private readonly Lock _lock = new();
+    private int _running;
+    private int _peak;
+
+    /// <summary>The most checks that ran at the same time since the last call.</summary>
+    public int TakePeak()
+    {
+        lock (_lock)
+        {
+            var peak = _peak;
+            _peak = _running;
+            return peak;
+        }
     }
 }
 

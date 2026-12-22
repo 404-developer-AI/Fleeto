@@ -115,6 +115,30 @@ public sealed class SignInLockoutTests
         }
     }
 
+    [Fact]
+    public async Task Attempts_that_arrive_together_wait_for_each_other_on_every_address()
+    {
+        var known = await UserAsync();
+        var linked = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Users.Where(u => u.Id == linked.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.EntraObjectId, Guid.NewGuid()));
+        }
+
+        var unknown = $"nobody-{Guid.NewGuid():N}@test.example";
+        foreach (var address in new[] { known.Email!, linked.Email!, unknown })
+        {
+            _fixture.Hasher.TakePeak();
+            // Another spelling of the address is the same address.
+            var answers = await Task.WhenAll(Enumerable.Range(0, SignInGate.MaxPerAccount)
+                .Select(i => Task.Run(() => AnonymousLoginAsync(i % 2 == 0 ? address : address.ToUpperInvariant(), WrongPassword))));
+            Assert.All(answers, a => Assert.Equal(Invalid, a));
+            Assert.Equal(1, _fixture.Hasher.TakePeak());
+        }
+
+        Assert.Equal(0, _fixture.Services.GetRequiredService<SignInGate>().Count);
+    }
+
     private async Task<ApplicationUser> UserAsync()
     {
         var user = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician);

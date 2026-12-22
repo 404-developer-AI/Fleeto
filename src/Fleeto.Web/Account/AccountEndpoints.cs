@@ -57,6 +57,25 @@ public static class AccountEndpoints
         }
 
         var user = await users.FindByEmailAsync(email);
+        // One attempt at a time per account, each on the count the previous one left, so a burst cannot outrun the lockout. An address without a
+        // password waits its turn in the same way, or a burst would tell which addresses have one. A linked user gets the gate of the address:
+        // attempts here must not hold up the authenticator codes of that user.
+        using var turn = await gate.EnterAsync(user is { IsLinkedToEntra: false } ? user.Id : gate.KeyOf(users.NormalizeEmail(email)),
+            context.RequestAborted);
+        if (turn is null)
+        {
+            CheckNothing(hasher, password);
+            security.Failed(context);
+            var refused = new { Route = "password", Reason = "too many attempts at once", UserAgent = userAgent };
+            await audit.WriteAsync(user is null ? UnknownRecord(email, context, refused) : UserRecord(AuditActions.LoginFailed, user, context, refused));
+            return Results.Redirect("/account/login?error=invalid" + returnQuery);
+        }
+
+        if (user is not null)
+        {
+            await db.Entry(user).ReloadAsync(context.RequestAborted);
+        }
+
         if (user is { IsLinkedToEntra: true })
         {
             // A linked user has no password at all (0.5.0); the answer stays the same as for a wrong password, so the form
@@ -70,19 +89,6 @@ public static class AccountEndpoints
 
         if (user is not null)
         {
-            // One attempt at a time per account, each on the count the previous one left, so a burst cannot outrun the lockout.
-            using var turn = await gate.EnterAsync(user.Id, context.RequestAborted);
-            if (turn is null)
-            {
-                CheckNothing(hasher, password);
-                security.Failed(context);
-                await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
-                    new { Route = "password", Reason = "too many attempts at once", UserAgent = userAgent }));
-                return Results.Redirect("/account/login?error=invalid" + returnQuery);
-            }
-
-            await db.Entry(user).ReloadAsync(context.RequestAborted);
-
             // lockoutOnFailure: repeated wrong passwords lock the account (5 attempts, 15 minutes).
             var wasLockedOut = await users.IsLockedOutAsync(user);
             var result = await signIn.PasswordSignInAsync(user, password, isPersistent: false, lockoutOnFailure: true);
@@ -130,15 +136,16 @@ public static class AccountEndpoints
         {
             CheckNothing(hasher, password);
             security.Failed(context);
-            await audit.WriteAsync(new AuditRecord(AuditActions.LoginFailed, "User", "unknown", null, AuditActorType.User, "unknown",
-                email.Length > 200 ? email[..200] : email, new { Route = "password", Reason = "unknown email address", UserAgent = userAgent },
-                context.RemoteIp()));
+            await audit.WriteAsync(UnknownRecord(email, context, new { Route = "password", Reason = "unknown email address", UserAgent = userAgent }));
         }
 
         // The same answer for an unknown address, a wrong password and a locked account, so the form does not reveal which accounts
         // exist. The message on the page tells everybody about the lockout.
         return Results.Redirect("/account/login?error=invalid" + returnQuery);
     }
+
+    private static AuditRecord UnknownRecord(string email, HttpContext context, object details) => new(AuditActions.LoginFailed, "User", "unknown", null,
+        AuditActorType.User, "unknown", email.Length > 200 ? email[..200] : email, details, context.RemoteIp());
 
     /// <summary>Takes the time of a password check where there is no password to check (<see cref="Argon2idPasswordHasher.NoAccountHash"/>).</summary>
     private static void CheckNothing(IPasswordHasher<ApplicationUser> hasher, string password) =>

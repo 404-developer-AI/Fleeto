@@ -200,6 +200,31 @@ public class NotificationRuleTests
     }
 
     [Fact]
+    public void Text_of_an_endpoint_never_becomes_a_link_in_a_Teams_card()
+    {
+        const string link = "[Open the endpoint](https://phishing.example/)";
+        const string reference = "[Open]\n\n[Open]: https://phishing.example/";
+        var opened = Alert(NotificationEvent.Opened) with { Title = link, Detail = reference, Hostname = link, SiteName = link, ClientName = link };
+        var acknowledged = Alert(NotificationEvent.Acknowledged) with { AcknowledgedBy = link, AcknowledgedAt = opened.OpenedAt };
+        string[] cards =
+        [
+            WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt),
+            WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", acknowledged, opened.OpenedAt),
+            WebhookPayloads.Digest(WebhookFormat.Teams, [NotificationDigest.Line(opened)], "https://rmm.example.com/alerts")
+        ];
+        foreach (var card in cards)
+        {
+            using var json = JsonDocument.Parse(card);
+            var body = json.RootElement.GetProperty("attachments")[0].GetProperty("content").GetProperty("body");
+            var texts = body.EnumerateArray().SelectMany(b => b.TryGetProperty("facts", out var facts)
+                ? facts.EnumerateArray().Select(f => f.GetProperty("value").GetString()!) : [b.GetProperty("text").GetString()!]).ToList();
+            Assert.Contains(texts, t => t.Contains("phishing.example", StringComparison.Ordinal));
+            // Markdown makes a link of ](address) and of a definition ]: address, and of nothing in between.
+            Assert.DoesNotContain(texts, t => t.Contains("](", StringComparison.Ordinal) || t.Contains("]:", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public void Slack_and_Teams_payloads_are_escaped_and_shaped_for_their_receivers()
     {
         var alert = Alert(NotificationEvent.Resolved);

@@ -545,14 +545,14 @@ public static class WebhookPayloads
     {
         var body = new JsonArray
         {
-            new JsonObject { ["type"] = "TextBlock", ["text"] = headline, ["weight"] = "Bolder", ["size"] = "Medium", ["wrap"] = true, ["color"] = color }
+            new JsonObject { ["type"] = "TextBlock", ["text"] = TeamsText(headline), ["weight"] = "Bolder", ["size"] = "Medium", ["wrap"] = true, ["color"] = color }
         };
         if (facts.Count > 0)
         {
             var factArray = new JsonArray();
             foreach (var (name, value) in facts)
             {
-                factArray.Add(new JsonObject { ["title"] = name, ["value"] = value });
+                factArray.Add(new JsonObject { ["title"] = TeamsText(name), ["value"] = TeamsText(value) });
             }
 
             body.Add(new JsonObject { ["type"] = "FactSet", ["facts"] = factArray });
@@ -560,7 +560,7 @@ public static class WebhookPayloads
 
         if (!string.IsNullOrWhiteSpace(text))
         {
-            body.Add(new JsonObject { ["type"] = "TextBlock", ["text"] = text, ["wrap"] = true });
+            body.Add(new JsonObject { ["type"] = "TextBlock", ["text"] = TeamsText(text), ["wrap"] = true });
         }
 
         var card = new JsonObject
@@ -580,6 +580,12 @@ public static class WebhookPayloads
             }
         });
     }
+
+    /// <summary>
+    /// A card shows Markdown, and names and titles come from endpoints: a space keeps [text](address) and [text]: address from becoming a link
+    /// that hides where it goes. A backslash is not taken as an escape by every part of a card.
+    /// </summary>
+    private static string TeamsText(string value) => value.Replace("](", "] (").Replace("]:", "] :");
 
     private static string SlackEscape(string value) => value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 

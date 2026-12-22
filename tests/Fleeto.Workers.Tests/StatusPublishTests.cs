@@ -70,7 +70,7 @@ public sealed class StatusPublishTests : IAsyncLifetime
             }
 
             var message = StatusProtocol.Deserialize<StatusMessage>(body)!;
-            Assert.Null(StatusMessageRules.Refuse(message, message.InstanceId, new HashSet<string> { Domain }, Messages.LastOrDefault()?.SentAt, message.SentAt));
+            Assert.Null(StatusMessageRules.Refuse(message, message.InstanceId, Name, new HashSet<string> { Domain }, Messages.LastOrDefault()?.SentAt, message.SentAt));
             Messages.Add(message);
             Bodies.Add(body);
             Signatures.Add(Convert.FromBase64String(request.Headers.GetValues(StatusProtocol.SignatureHeader).Single()));
@@ -435,6 +435,128 @@ public sealed class StatusPublishTests : IAsyncLifetime
         Pass(1);
         Assert.False(await PublishAsync());
         Assert.Equal(sent, _host.Messages.Count);
+    }
+
+    /// <summary>Several status hosts that were left, each with its own answer and the key it knows.</summary>
+    private sealed class LeftHosts : HttpMessageHandler
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<(string Host, StatusMessage Message)> Taken { get; } = [];
+        public System.Collections.Concurrent.ConcurrentDictionary<string, HttpStatusCode> Status { get; } = [];
+        public System.Collections.Concurrent.ConcurrentDictionary<string, byte[]> Keys { get; } = [];
+        public Task Gate { get; set; } = Task.CompletedTask;
+        private int _waiting;
+        public int Waiting => Volatile.Read(ref _waiting);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var host = request.RequestUri!.Host;
+            var body = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+            Interlocked.Increment(ref _waiting);
+            await Gate.WaitAsync(cancellationToken);
+            if (Status.TryGetValue(host, out var status) && status != HttpStatusCode.OK)
+            {
+                return new HttpResponseMessage(status);
+            }
+
+            var signature = Convert.FromBase64String(request.Headers.GetValues(StatusProtocol.SignatureHeader).Single());
+            if (Keys.TryGetValue(host, out var key) && !StatusProtocol.Verify(key, body, signature))
+            {
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            }
+
+            var message = StatusProtocol.Deserialize<StatusMessage>(body)!;
+            Assert.Equal(host, message.Recipient);
+            Taken.Enqueue((host, message));
+            if (message.NextPublicKey is { } next)
+            {
+                Keys[host] = Convert.FromBase64String(next);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(StatusProtocol.Serialize(new StatusAnswer { Version = "0.1.4", Formats = [1] }))
+            };
+        }
+    }
+
+    private Task LeftAsync(string fqdn, DateTime? at = null) => _fixture.Settings().SetAsync(SettingKeys.StatusHostLeftFor(fqdn),
+        new LeftStatusHost { Fqdn = fqdn, LeftAt = at ?? _fixture.Now }, false, null);
+
+    [Fact]
+    public async Task Every_status_host_that_was_left_loses_the_pages_and_one_that_does_not_answer_holds_up_nobody()
+    {
+        await PageAsync();
+        await _fixture.Settings().SetAsync(SettingKeys.StatusHost, new StatusHostSettings(), false, null);
+        var hosts = new LeftHosts();
+        hosts.Status["dead.example.net"] = HttpStatusCode.BadGateway;
+        var gate = new TaskCompletionSource();
+        hosts.Gate = gate.Task;
+        var service = _fixture.StatusPublish(hosts);
+        // As 0.9.0 wrote it, and as it is written now.
+        await _fixture.Settings().SetStringAsync(SettingKeys.StatusHostLeft, "old.example.net", false, null);
+        await LeftAsync("one.example.net");
+        await LeftAsync("dead.example.net");
+        await LeftAsync("two.example.net");
+
+        var run = service.PublishAsync(CancellationToken.None);
+        // All at the same time: none waits for the answer of another.
+        Assert.True(await UntilAsync(() => hosts.Waiting == 4));
+        gate.SetResult();
+        await run;
+        Assert.Equal(["old.example.net", "one.example.net", "two.example.net"], hosts.Taken.Select(t => t.Host).Order());
+        Assert.All(hosts.Taken, t => Assert.Equal(StatusMessageKind.Removed, t.Message.Kind));
+
+        hosts.Status.Clear();
+        Pass(1);
+        await service.PublishAsync(CancellationToken.None);
+        Assert.Equal("dead.example.net", hosts.Taken.Last().Host);
+        Pass(1);
+        await service.PublishAsync(CancellationToken.None);
+        Assert.Equal(4, hosts.Taken.Count);
+    }
+
+    [Fact]
+    public async Task A_status_host_that_is_left_with_an_older_key_first_gets_the_new_one_and_a_dead_one_is_given_up_after_a_month()
+    {
+        await PageAsync();
+        Assert.True(await PublishAsync());
+        byte[] first;
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            first = (await db.StatusSigningKeys.AsNoTracking().SingleAsync()).PublicKey;
+        }
+
+        await _fixture.Settings().SetAsync(SettingKeys.StatusHost, new StatusHostSettings(), false, null);
+        await _fixture.Settings().SetStringAsync(SettingKeys.StatusKeyRenewalAskedAt, "now", false, null);
+        await _fixture.Settings().SetStringAsync(SettingKeys.StatusHostLeft, "status.example.net", false, null);
+        await LeftAsync("dead.example.net");
+        var hosts = new LeftHosts();
+        hosts.Keys["status.example.net"] = first;
+        hosts.Status["dead.example.net"] = HttpStatusCode.BadGateway;
+        var service = _fixture.StatusPublish(hosts);
+        for (var i = 0; i < 3; i++)
+        {
+            Pass(1);
+            await service.PublishAsync(CancellationToken.None);
+        }
+
+        Assert.Equal([StatusMessageKind.KeyChanged, StatusMessageKind.Removed], hosts.Taken.Select(t => t.Message.Kind));
+        var asked = hosts.Waiting;
+        Pass(60 * 24 * 31);
+        await service.PublishAsync(CancellationToken.None);
+        Assert.Equal(asked, hosts.Waiting);
+        Assert.Equal("", await _fixture.Settings().GetStringAsync(SettingKeys.StatusHostLeftFor("dead.example.net")));
+    }
+
+    private static async Task<bool> UntilAsync(Func<bool> condition)
+    {
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition() && waiting.Elapsed < TimeSpan.FromSeconds(20))
+        {
+            await Task.Delay(20);
+        }
+
+        return condition();
     }
 
     [Fact]

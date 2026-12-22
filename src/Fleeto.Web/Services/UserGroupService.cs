@@ -623,12 +623,20 @@ internal static class AccessChanges
     /// <summary>
     /// Marks every open remote session connection of these users revoked, whatever they may still reach (0.9.0): for a change that
     /// ends their sign-in sessions (deleted, two-factor reset, a new password, linked to or unlinked from Entra ID), so a connection
-    /// opened before it never outlives it. Runs on the caller's context, so it commits with the change; publish after the commit.
+    /// opened before it never outlives it. A link to a web interface that is not a connection yet ends too (0.9.1). Runs on the caller's
+    /// context, in its transaction, so it commits with the change; publish after the commit.
     /// </summary>
-    public static Task<int> RevokeAllAsync(FleetoDbContext db, IReadOnlyCollection<Guid> userIds, DateTime now, CancellationToken cancellationToken) =>
-        db.RemoteSessionParticipants.IgnoreQueryFilters()
+    public static async Task<int> RevokeAllAsync(FleetoDbContext db, IReadOnlyCollection<Guid> userIds, DateTime now, CancellationToken cancellationToken)
+    {
+        // The claims first, also one that is being used at this moment: opening its connection locks the claim, so either that waits and finds the
+        // claim ended, or it is committed and the statement below sees the connection.
+        await db.RemoteSessionClaims.IgnoreQueryFilters()
+            .Where(c => userIds.Contains(c.UserId) && !db.RemoteSessionParticipants.IgnoreQueryFilters().Any(p => p.Id == c.Id))
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ExpiresAt, now), cancellationToken);
+        return await db.RemoteSessionParticipants.IgnoreQueryFilters()
             .Where(p => userIds.Contains(p.UserId) && p.EndedAt == null && p.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.RevokedAt, now), cancellationToken);
+    }
 
     /// <summary>Tells the gateway and the open pages of these users that what they may reach changed.</summary>
     public static async Task PublishAsync(INotificationBus bus, ILogger logger, IEnumerable<Guid> userIds, CancellationToken cancellationToken)

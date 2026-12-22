@@ -37,7 +37,7 @@ public class StatusMessageTests
     };
 
     private static string? Refuse(StatusMessage message, DateTime? last = null) =>
-        StatusMessageRules.Refuse(message, Instance, Domains, last, Now);
+        StatusMessageRules.Refuse(message, Instance, "status.example.net", Domains, last, Now);
 
     [Fact]
     public void A_valid_snapshot_is_the_same_after_the_journey_and_accepted()
@@ -123,6 +123,25 @@ public class StatusMessageTests
         Assert.NotNull(Refuse(Snapshot(Page(Content() with { TimeZone = "Mars/Base" }))));
         Assert.NotNull(Refuse(Snapshot(Page(Content() with { Title = "a\u202Eb" }))));
         Assert.NotNull(Refuse(Snapshot(Page(Content() with { Look = new PageLook { Name = "X", Accent = "red;}" } }))));
+    }
+
+    [Theory]
+    [InlineData("UTC", true)]
+    [InlineData("Europe/Brussels", true)]
+    [InlineData("Etc/GMT+1", true)]
+    [InlineData("America/Argentina/Buenos_Aires", true)]
+    [InlineData("", false)]
+    [InlineData("/etc/localtime", false)]
+    [InlineData("./Europe/Brussels", false)]
+    [InlineData("../zoneinfo/Europe/Brussels", false)]
+    [InlineData("Europe//Brussels", false)]
+    [InlineData("Romance Standard Time", false)]
+    [InlineData("C:\\zones\\UTC", false)]
+    [InlineData("UTC\n", false)]
+    public void A_time_zone_is_the_name_of_a_zone_and_never_a_path(string zone, bool valid)
+    {
+        Assert.Equal(valid, StatusMessageRules.IsTimeZoneName(zone));
+        Assert.Equal(valid, Refuse(Snapshot(Page(Content() with { TimeZone = zone }))) is null);
     }
 
     [Fact]

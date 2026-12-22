@@ -148,6 +148,7 @@ history of 90 days, incidents and planned maintenance.
   - An endpoint that moves to another client, is switched to agent-only or is deleted leaves its components; the confirmation
     names them. The link does not go along with a move (`EndpointMoveSql`).
   - A component without a source left is taken off the public page and marked in Fleeto; its history stays in the instance.
+    Its incidents leave the page with it, and one that lasts ends (0.9.1).
   - An expired license (after the grace period): the pages show the notice "temporarily interrupted"; nothing is removed, and
     they return with a valid license. What a user withdraws is still taken away: a page taken offline or deleted, and the old
     address of a renewed one (message `withdrawn`, §3).
@@ -285,7 +286,8 @@ and both sides judge a message by the same rules.
 - **Request**: `POST /v1/messages` over TLS, body JSON in UTF-8. The headers carry the instance id and the ed25519 signature. The
   signature covers a fixed context string (`fleeto-status-message-v1`) followed by a zero byte and the exact bytes of the body, and is
   verified before the body is parsed. The context string keeps a signature from being valid for anything else.
-- **Every message**: `format`, `instanceId` (equal to the header), `sentAt` and `kind`:
+- **Every message**: `format`, `instanceId` (equal to the header), `recipient` (0.9.1: the name of the status host it is for; every status
+  host of an instance knows the same key, so another one refuses it), `sentAt` and `kind`:
   - `snapshot`: the pages with their id and content hash, the content of the pages that changed, and the targets to measure.
   - `updateStarted` and `updateEnded`: the announcement of an update of Fleeto.
   - `keyChanged`: the next public key, signed with the current one.
@@ -293,7 +295,7 @@ and both sides judge a message by the same rules.
   - `withdrawn`: sent once when a user withdraws a page while the license is not valid: the ids and addresses of the pages that stay
     and the targets that are still measured. It only takes away, and the notice that the monitoring is interrupted stays. A status
     host older than 0.1.4 refuses it; instance health then says that it needs an update.
-- **Order of the checks at the status host**: size, known instance, signature, format, time (newer than the last one accepted, at most
+- **Order of the checks at the status host**: size, known instance, signature, format, recipient (when there is one), time (newer than the last one accepted, at most
   5 minutes off), then the content. The time of a message is stored durably before the message takes effect, so a replay is
   refused after a restart too.
 - **Bodies held at the same time**: the body is read before the signature can be judged, so the status host holds one per instance and
@@ -341,8 +343,9 @@ Choices made while mapping the design onto the code:
 - **Renewing the status key** (Settings, Status host): the workers make the new key at once and retire the old one. When the status host
   refuses the new key, they announce it in a message signed with the old one. So it does not matter whether the status host can be
   reached at that moment, or whether its answer got lost.
-- **Leaving a status host**: with another name, or none, in Settings, the workers send `removed` to the one before it and try again until it
-  answers.
+- **Leaving a status host**: with another name, or none, in Settings, the workers send `removed` to every one that was left, all at the
+  same time, and try again until it answers, for at most 30 days: by then it removed the pages by itself. One that still knows the key from
+  before a renewal first gets the new one. A status host that is chosen again keeps its pages.
 - **Announcing an update**: `install.sh` runs `fleeto-workers announce-update check|start|end` in the workers container that is there
   (exit code 0 done, 1 failed, 3 nothing to announce). It never fails an update, and is not used on an instance older than
   0.9.0-alpha.32, whose workers do not know the command. `--announce` and `--no-announce` answer the question; without a terminal and

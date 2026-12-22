@@ -257,7 +257,7 @@ public sealed partial class RemoteSessionService
 
     private async Task<ServiceResult<RemoteTicket>> OpenAsync(Caller caller, Guid endpointId, string hostname, RemoteSessionKind kind,
         AgentComponent component, int? windowsSessionId, byte[] browserPublicKey, string? reason, CancellationToken cancellationToken,
-        Guid? joinSessionId = null, Guid? participantId = null, object? claimedAudit = null)
+        Guid? joinSessionId = null, RemoteSessionClaim? claim = null, object? claimedAudit = null)
     {
         // A claim of Fleeto Connect (0.8.0) took its request when the technician opened the web interface.
         if (claimedAudit is null && !TryTakeRequest(caller.UserId))
@@ -279,7 +279,7 @@ public sealed partial class RemoteSessionService
         };
         var participant = new RemoteSessionParticipant
         {
-            Id = participantId ?? Guid.NewGuid(), SessionId = session.Id, ClientId = clientId, EndpointId = endpointId, UserId = caller.UserId, UserName = name,
+            Id = claim?.Id ?? Guid.NewGuid(), SessionId = session.Id, ClientId = clientId, EndpointId = endpointId, UserId = caller.UserId, UserName = name,
             Reason = reason, BrowserPublicKey = browserPublicKey, State = RemoteParticipantState.Requested, CreatedAt = now
         };
         var request = new SigningRequest
@@ -303,7 +303,19 @@ public sealed partial class RemoteSessionService
                 Hostname = hostname, EndpointId = endpointId, ParticipantId = participant.Id, Kind = session.Kind.ToString(), WindowsSessionId = windowsSessionId,
                 Reason = reason, JoinsRunningSession = joined is not null
             }), now));
-        await db.SaveChangesAsync(cancellationToken);
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
+        {
+            // Holds the claim until the connection is there, or finds that the sessions of the user ended after it was taken
+            // (AccessChanges.RevokeAllAsync).
+            if (claim is not null && await db.RemoteSessionClaims.Where(c => c.Id == claim.Id && c.ExpiresAt == claim.ExpiresAt)
+                    .ExecuteUpdateAsync(s => s.SetProperty(c => c.ExpiresAt, claim.ExpiresAt), cancellationToken) == 0)
+            {
+                return ServiceResult<RemoteTicket>.Fail(RemoteSessionTokenProblem);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         var outcome = await WaitForTokenAsync(caller, participant.Id, request.Id, cancellationToken);
         if (outcome.Problem is not null)

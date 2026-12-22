@@ -203,6 +203,61 @@ public sealed class WebInterfaceServiceTests
     }
 
     [Fact]
+    public async Task A_new_password_also_ends_a_link_that_was_not_used_yet()
+    {
+        var (endpoint, technician) = await ProxmoxAsync();
+        var start = (await Service.StartWebInterfaceAsync(technician, endpoint.Id, RemoteSessionKind.ProxmoxWeb, null)).Value!;
+        var changed = await _fixture.Services.GetRequiredService<UserAdminService>().SetPasswordAsync(WebFixtureBase.Admin(), technician.UserId,
+            Convert.ToHexString(RandomNumberGenerator.GetBytes(16)) + "-aA1");
+        Assert.True(changed.Success, changed.Problem);
+
+        using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var claimed = await Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null, patience.Token);
+        Assert.Equal(RemoteSessionService.ClaimProblem, claimed.Problem);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.False(await db.RemoteSessionParticipants.AnyAsync(p => p.Id == start.ClaimId));
+    }
+
+    [Fact]
+    public async Task A_link_that_is_being_used_while_the_sessions_of_its_user_end_opens_nothing_that_stays()
+    {
+        // The end of the sessions falls in between the claim and the session it becomes, before and after the change is committed.
+        for (var round = 0; round < 8; round++)
+        {
+            var (endpoint, technician) = await ProxmoxAsync();
+            var start = (await Service.StartWebInterfaceAsync(technician, endpoint.Id, RemoteSessionKind.ProxmoxWeb, null)).Value!;
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var claim = Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null, patience.Token);
+            await Task.Delay(round * 5);
+            await AccessChanges.RevokeAllAsync(db, [technician.UserId], _fixture.Database.Time.GetUtcNow().UtcDateTime, CancellationToken.None);
+            await Task.Delay(30);
+            await transaction.CommitAsync();
+
+            await using var read = _fixture.Database.DbFactory.CreateSystem();
+            var waiting = Stopwatch.StartNew();
+            RemoteSessionParticipant? participant = null;
+            while (!claim.IsCompleted && participant is null && waiting.Elapsed < SignerPatience)
+            {
+                participant = await read.RemoteSessionParticipants.AsNoTracking().SingleOrDefaultAsync(p => p.Id == start.ClaimId);
+                await Task.Delay(10);
+            }
+
+            participant ??= await read.RemoteSessionParticipants.AsNoTracking().SingleOrDefaultAsync(p => p.Id == start.ClaimId);
+            Assert.True(participant is null || participant.RevokedAt is not null, $"Round {round}: a connection outlived the end of the sessions.");
+            patience.Cancel();
+            try
+            {
+                Assert.False((await claim).Success);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+    }
+
+    [Fact]
     public async Task The_synology_web_interface_is_its_own_kind_with_its_own_permission()
     {
         // The same claim of Fleeto Connect, for a Synology NAS: the session it becomes is of the Synology web interface.

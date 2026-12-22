@@ -299,6 +299,52 @@ public sealed class StatusPageServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_component_that_lost_its_last_source_ends_its_incident_and_takes_it_off_the_page()
+    {
+        var setup = await ComponentAsync();
+        var other = await ComponentAsync();
+        foreach (var down in new[] { setup, other })
+        {
+            await OnlineAsync(down.Endpoint.Id, false);
+            await AlertAsync(down, AlertKind.Offline);
+        }
+
+        await RunAsync();
+        Assert.Null(Assert.Single(await EventsAsync(setup)).EndsAt);
+        Assert.Single((await ContentAsync(setup)).Events);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.StatusComponentEndpoints.Where(s => s.StatusComponentId == setup.Component.Id).ExecuteDeleteAsync();
+            db.StatusEvents.Add(new StatusEvent
+            {
+                Id = Guid.NewGuid(), StatusPageId = setup.Page.Id, ClientId = setup.Page.ClientId, Kind = StatusEventKind.Incident, Title = "Written by a user",
+                StartsAt = _fixture.Now, CreatedAt = _fixture.Now, CreatedByUserId = Guid.NewGuid()
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // At once, also before the workers looked: the name of the component is not on the page any more.
+        Assert.Equal("Written by a user", Assert.Single((await ContentAsync(setup)).Events).Title);
+
+        Pass(TimeSpan.FromMinutes(1));
+        await RunAsync();
+        await RunAsync();
+        var events = await EventsAsync(setup);
+        Same(_fixture.Now, events.Single(e => e.StatusComponentId is not null).EndsAt);
+        Assert.Null(events.Single(e => e.StatusComponentId is null).EndsAt);
+        // One that still has a source goes on.
+        Assert.Null(Assert.Single(await EventsAsync(other)).EndsAt);
+    }
+
+    private async Task<Fleeto.StatusPages.PageContent> ContentAsync(Setup setup)
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        return (await Fleeto.Infrastructure.StatusPages.StatusPageContents.BuildAsync(db, [setup.Page], new Fleeto.Infrastructure.Settings.StatusPageLook(),
+            _fixture.Now, CancellationToken.None))[setup.Page.Id];
+    }
+
+    [Fact]
     public async Task An_agent_only_endpoint_is_never_measured_and_a_removed_component_stops()
     {
         var agentOnly = await ComponentAsync();

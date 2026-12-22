@@ -48,7 +48,9 @@ public static class StatusPageContents
 
         var since = now.AddDays(-StatusProtocol.MaxDays);
         var events = (await db.StatusEvents.AsNoTracking()
-                .Where(e => ids.Contains(e.StatusPageId) && e.CorrectedAt == null && (e.EndsAt == null || e.EndsAt >= since))
+                .Where(e => ids.Contains(e.StatusPageId) && e.CorrectedAt == null
+                    // What belongs to a component that is not on the page is not on it either: its title names the component.
+                    && (e.StatusComponentId == null || componentIds.Contains(e.StatusComponentId.Value)) && (e.EndsAt == null || e.EndsAt >= since))
                 .OrderByDescending(e => e.StartsAt).ToListAsync(cancellationToken))
             .ToLookup(e => e.StatusPageId);
         // Marked as a measurement error by a user: that time counts neither as up nor as down, and undoing it brings the time back.
@@ -76,7 +78,6 @@ public static class StatusPageContents
                 Look = new PageLook { Name = look.Name.Length > 0 ? look.Name : page.Title[..Math.Min(page.Title.Length, StatusProtocol.MaxName)], Accent = look.Accent, Logo = look.Logo },
                 Components = [.. shown.Select(c => Component(c, latest[c.Id],
                     Without(corrected[c.Id], days[c.Id].Where(d => d.Day >= first).TakeLast(StatusProtocol.MaxDays), zone, now), now))],
-                // An incident that lasts may have begun on a component that is not on the page any more.
                 Events = [.. events[page.Id].Take(StatusProtocol.MaxEvents).Select(e => new PageEvent
                 {
                     Id = e.Id,

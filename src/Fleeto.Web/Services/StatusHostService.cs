@@ -114,15 +114,25 @@ public sealed partial class StatusHostService
         }
 
         var before = await _settings.GetAsync<StatusHostSettings>(SettingKeys.StatusHost, cancellationToken) ?? new StatusHostSettings();
-        await _settings.SetAsync(SettingKeys.StatusHost, next, false, caller.UserId, cancellationToken);
         if (before.Fqdn != next.Fqdn && before.Fqdn.Length > 0)
         {
-            // The workers take the pages off the one that is left.
-            await _settings.SetStringAsync(SettingKeys.StatusHostLeft, before.Fqdn, false, caller.UserId, cancellationToken);
+            // The workers take the pages off every one that was left. Written first, so a failure in between never forgets one; the workers skip the
+            // one that is in use.
+            await _settings.SetAsync(SettingKeys.StatusHostLeftFor(before.Fqdn), new LeftStatusHost { Fqdn = before.Fqdn, LeftAt = DateTime.UtcNow }, false,
+                caller.UserId, cancellationToken);
         }
-        else if (await _settings.GetStringAsync(SettingKeys.StatusHostLeft, cancellationToken) == next.Fqdn)
+
+        await _settings.SetAsync(SettingKeys.StatusHost, next, false, caller.UserId, cancellationToken);
+        if (next.Fqdn.Length > 0)
         {
-            await _settings.SetStringAsync(SettingKeys.StatusHostLeft, string.Empty, false, caller.UserId, cancellationToken);
+            // In use again: its pages stay.
+            foreach (var key in new[] { SettingKeys.StatusHostLeftFor(next.Fqdn), SettingKeys.StatusHostLeft })
+            {
+                if (await _settings.GetStringAsync(key, cancellationToken) is { Length: > 0 } value && (key != SettingKeys.StatusHostLeft || value == next.Fqdn))
+                {
+                    await _settings.SetStringAsync(key, string.Empty, false, caller.UserId, cancellationToken);
+                }
+            }
         }
 
         await _audit.WriteAsync(caller.Audit(AuditActions.StatusHostChanged, "Setting", SettingKeys.StatusHost, null,

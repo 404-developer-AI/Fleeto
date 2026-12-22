@@ -86,8 +86,27 @@ public static class SettingKeys
     /// <summary>When an admin asked for a new status key (0.9.0), plain. The workers make it and empty this.</summary>
     public const string StatusKeyRenewalAskedAt = "status-pages.key-renewal-asked-at";
 
-    /// <summary>The name of a status host this instance no longer uses (0.9.0), plain. The workers take the pages off it and empty this.</summary>
+    /// <summary>
+    /// The name of a status host this instance no longer uses, plain, as 0.9.0 wrote it: one name, so a second one replaced it. Still read, so
+    /// a host that was left before the update is not forgotten; new ones get <see cref="StatusHostLeftFor"/>.
+    /// </summary>
     public const string StatusHostLeft = "status-pages.host-left";
+
+    /// <summary>The start of the keys of <see cref="StatusHostLeftFor"/>.</summary>
+    public const string StatusHostLeftPrefix = StatusHostLeft + ":";
+
+    /// <summary>
+    /// One row per status host this instance no longer uses (0.9.1), <see cref="LeftStatusHost"/>, plain. The workers take the pages off it and
+    /// empty the row. The key holds a hash, because a host name can be longer than a key.
+    /// </summary>
+    public static string StatusHostLeftFor(string fqdn) => StatusHostLeftPrefix + Fleeto.StatusPages.StatusProtocol.HashOf(fqdn);
+}
+
+/// <summary>A status host this instance no longer uses, and since when (0.9.1).</summary>
+public sealed record LeftStatusHost
+{
+    public string Fqdn { get; init; } = string.Empty;
+    public DateTime LeftAt { get; init; }
 }
 
 /// <summary>The status host and the domain of the pages (0.9.0, STATUS-PAGES.md).</summary>

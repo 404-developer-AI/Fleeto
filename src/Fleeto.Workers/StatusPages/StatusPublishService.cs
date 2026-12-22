@@ -24,6 +24,9 @@ public sealed class StatusPublishService : WorkerLoop
     /// <summary>Room for content in one message; what does not fit goes with the next one, the page that waited longest first.</summary>
     internal const int ContentBudget = StatusProtocol.MaxMessageBytes * 5 / 8;
 
+    /// <summary>A status host that was left removes the pages by itself after this long without a snapshot.</summary>
+    private static readonly TimeSpan LeavingFor = TimeSpan.FromDays(30);
+
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly LicenseService _licenses;
     private readonly SettingsStore _settings;
@@ -31,6 +34,7 @@ public sealed class StatusPublishService : WorkerLoop
     private readonly StatusHostClient _client;
     private readonly CircuitBreaker _breaker;
     private readonly Dictionary<Guid, (string Hash, DateTime At)> _delivered = [];
+    private readonly Lock _sending = new();
     private DateTime _lastSent;
 
     public StatusPublishService(IFleetoDbContextFactory dbFactory, LicenseService licenses, SettingsStore settings, StatusKeyStore keys, StatusHostClient client,
@@ -92,7 +96,7 @@ public sealed class StatusPublishService : WorkerLoop
         }
         catch (StatusHostException ex)
         {
-            if (ex.Answer == HttpStatusCode.Unauthorized && await AnnounceKeyAsync(host.Fqdn, message.InstanceId, cancellationToken))
+            if (ex.Answer == HttpStatusCode.Unauthorized && await AnnounceKeyAsync(host.Fqdn, message.InstanceId, cancellationToken) is true)
             {
                 // The next snapshot is signed with the key it knows now.
                 return false;
@@ -134,10 +138,10 @@ public sealed class StatusPublishService : WorkerLoop
     }
 
     /// <summary>
-    /// The status host refused the key: it may still know the one before it, which then announces the new one. Returns whether it took it. A
-    /// status host that knows neither needs the link line, as its refusal says.
+    /// The status host refused the key: it may still know the one before it, which then announces the new one. Returns whether it took it,
+    /// or null when it did not answer that. A status host that knows neither needs the link line, as its refusal says.
     /// </summary>
-    private async Task<bool> AnnounceKeyAsync(string fqdn, Guid instanceId, CancellationToken cancellationToken)
+    private async Task<bool?> AnnounceKeyAsync(string fqdn, Guid instanceId, CancellationToken cancellationToken)
     {
         if (await _keys.OpenPreviousAsync(cancellationToken) is not { } previous)
         {
@@ -154,9 +158,9 @@ public sealed class StatusPublishService : WorkerLoop
             Logger.LogInformation("The status host uses the new status key.");
             return true;
         }
-        catch (StatusHostException)
+        catch (StatusHostException ex)
         {
-            return false;
+            return ex.Answer is HttpStatusCode.NotFound or HttpStatusCode.Unauthorized or HttpStatusCode.BadRequest ? false : null;
         }
         finally
         {
@@ -164,50 +168,95 @@ public sealed class StatusPublishService : WorkerLoop
         }
     }
 
-    /// <summary>Takes the pages off a status host this instance no longer uses. One that does not answer gets another try with the next run.</summary>
+    /// <summary>
+    /// Takes the pages off every status host this instance no longer uses. All at the same time, so one that does not answer holds up neither the
+    /// others nor the pages; it gets another try with the next run, for as long as a status host keeps pages without a snapshot.
+    /// </summary>
     private async Task LeaveAsync(CancellationToken cancellationToken)
     {
-        if (await _settings.GetStringAsync(SettingKeys.StatusHostLeft, cancellationToken) is not { Length: > 0 } fqdn)
+        await using var db = _dbFactory.CreateSystem();
+        var rows = await db.Settings.AsNoTracking()
+            .Where(s => (s.Key == SettingKeys.StatusHostLeft || s.Key.StartsWith(SettingKeys.StatusHostLeftPrefix)) && s.Value != "")
+            .ToListAsync(cancellationToken);
+        if (rows.Count == 0)
         {
             return;
         }
 
-        await using var db = _dbFactory.CreateSystem();
+        var current = (await _settings.GetAsync<StatusHostSettings>(SettingKeys.StatusHost, cancellationToken))?.Fqdn;
         var instanceId = await db.InstanceSettings.AsNoTracking().Select(i => i.InstanceId).SingleAsync(cancellationToken);
+        var now = Time.GetUtcNow().UtcDateTime;
         var key = await _keys.OpenAsync(cancellationToken);
         try
         {
-            await _client.SendAsync(fqdn, new StatusMessage
+            await Task.WhenAll(rows.Select(async row =>
             {
-                Format = StatusProtocol.Format, InstanceId = instanceId, SentAt = NextTime(), Kind = StatusMessageKind.Removed
-            }, key, cancellationToken);
-            Logger.LogInformation("The pages were taken off the status host that is no longer used.");
-        }
-        catch (StatusHostException ex) when (ex.Answer is not (HttpStatusCode.NotFound or HttpStatusCode.Unauthorized or HttpStatusCode.BadRequest))
-        {
-            Logger.LogWarning("The pages were not taken off the status host that is no longer used: {Message}", ex.Message);
-            return;
-        }
-        catch (StatusHostException ex)
-        {
-            // It answered and will not change its mind. It removes pages that get no snapshot by itself after 30 days.
-            Logger.LogWarning("The status host that is no longer used refused to take the pages off: {Message}", ex.Message);
+                // 0.9.0 wrote the name alone, and the time of the row says when.
+                var left = row.Key == SettingKeys.StatusHostLeft ? new LeftStatusHost { Fqdn = row.Value, LeftAt = row.UpdatedAt }
+                    : await _settings.GetAsync<LeftStatusHost>(row.Key, cancellationToken);
+                if (left is null || left.Fqdn == current || !await LeaveAsync(left, instanceId, key, now, cancellationToken))
+                {
+                    return;
+                }
+
+                // Only what was read: an admin may have come back to this one and left it again.
+                await using var own = _dbFactory.CreateSystem();
+                await own.Settings.Where(s => s.Key == row.Key && s.Value == row.Value)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Value, string.Empty).SetProperty(x => x.UpdatedAt, now), cancellationToken);
+            }));
         }
         finally
         {
             CryptographicOperations.ZeroMemory(key);
         }
+    }
 
-        await _settings.SetStringAsync(SettingKeys.StatusHostLeft, string.Empty, false, null, cancellationToken);
+    /// <summary>Returns whether Fleeto is done with this one: the pages are off, or asking again changes nothing.</summary>
+    private async Task<bool> LeaveAsync(LeftStatusHost left, Guid instanceId, byte[] key, DateTime now, CancellationToken cancellationToken)
+    {
+        if (now - left.LeftAt > LeavingFor)
+        {
+            Logger.LogWarning("A status host that is no longer used did not take the pages off in {Days} days. Fleeto stops asking.", LeavingFor.Days);
+            return true;
+        }
+
+        try
+        {
+            await _client.SendAsync(left.Fqdn, new StatusMessage
+            {
+                Format = StatusProtocol.Format, InstanceId = instanceId, SentAt = NextTime(), Kind = StatusMessageKind.Removed
+            }, key, cancellationToken);
+            Logger.LogInformation("The pages were taken off a status host that is no longer used.");
+            return true;
+        }
+        catch (StatusHostException ex) when (ex.Answer is not (HttpStatusCode.NotFound or HttpStatusCode.Unauthorized or HttpStatusCode.BadRequest))
+        {
+            Logger.LogWarning("The pages were not taken off a status host that is no longer used: {Message}", ex.Message);
+            return false;
+        }
+        catch (StatusHostException ex)
+        {
+            if (ex.Answer == HttpStatusCode.Unauthorized && await AnnounceKeyAsync(left.Fqdn, instanceId, cancellationToken) is not false)
+            {
+                // The key was renewed and this one did not hear it. It knows the new one with the next run, or it did not answer.
+                return false;
+            }
+
+            // It answered and will not change its mind. It removes pages that get no snapshot by itself after 30 days.
+            Logger.LogWarning("A status host that is no longer used refused to take the pages off: {Message}", ex.Message);
+            return true;
+        }
     }
 
     /// <summary>Two messages never have the same time; the status host takes the second one for a replay.</summary>
     private DateTime NextTime()
     {
-        var now = Time.GetUtcNow().UtcDateTime;
-        return _lastSent = now > _lastSent ? now : _lastSent.AddMilliseconds(1);
+        lock (_sending)
+        {
+            var now = Time.GetUtcNow().UtcDateTime;
+            return _lastSent = now > _lastSent ? now : _lastSent.AddMilliseconds(1);
+        }
     }
-
     /// <summary>The pages and targets that stay. A page the status host does not have is ignored there, so nothing new appears without a license.</summary>
     private async Task<StatusMessage> WithdrawalAsync(StatusHostSettings host, CancellationToken cancellationToken)
     {

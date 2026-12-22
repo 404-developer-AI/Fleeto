@@ -34,6 +34,7 @@ namespace Fleeto.Web.Tests;
 /// </summary>
 public sealed class PendingKeyFixture : WebFixtureBase
 {
+    public const string VisitorAddress = "81.2.78.44";
     private WebApplication? _app;
 
     public PendingKeyFixture() : base("web_pending_key")
@@ -63,6 +64,12 @@ public sealed class PendingKeyFixture : WebFixtureBase
             options.AddPolicy(AccountEndpoints.AuthRateLimitPolicy, _ => RateLimitPartition.GetNoLimiter("test")));
 
         _app = builder.Build();
+        // The test server has no connection and so no address of the visitor.
+        _app.Use((context, next) =>
+        {
+            context.Connection.RemoteIpAddress = IPAddress.Parse(VisitorAddress);
+            return next(context);
+        });
         _app.UseRouting();
         _app.UseRateLimiter();
         _app.UseAuthentication();
@@ -261,6 +268,19 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
         Assert.Equal("/", await EntraSignInAsync(second, objectId, mfaProven: true));
         Assert.Equal(HttpStatusCode.OK, (await first.SendAsync(HttpMethod.Get, "/test/whoami")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await second.SendAsync(HttpMethod.Get, "/test/whoami")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_finished_sign_in_with_Microsoft_remembers_the_network_as_one_with_a_password_does(bool mfaProven)
+    {
+        var objectId = await LinkedUserAsync();
+        using var browser = fixture.NewBrowser();
+        Assert.Equal(mfaProven ? "/" : "/account/setup-2fa", await EntraSignInAsync(browser, objectId, mfaProven));
+        await using var db = fixture.Database.DbFactory.CreateSystem();
+        var userId = await db.Users.Where(u => u.EntraObjectId == objectId).Select(u => u.Id).SingleAsync();
+        Assert.Equal("81.2.78.0/24", await db.UserSignInNetworks.Where(n => n.UserId == userId).Select(n => n.Network).SingleOrDefaultAsync());
     }
 
     private UserAdminService Users => fixture.Services.GetRequiredService<UserAdminService>();

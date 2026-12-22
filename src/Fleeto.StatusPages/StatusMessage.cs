@@ -55,6 +55,12 @@ public sealed record StatusMessage
     public required StatusMessageKind Kind { get; init; }
 
     /// <summary>
+    /// The name of the status host the message is for. Another one refuses it, so a status host cannot pass a message on to the next. Null from
+    /// a Fleeto older than 0.9.1; ignored by a status host older than 0.1.4.
+    /// </summary>
+    public string? Recipient { get; init; }
+
+    /// <summary>
     /// Snapshot: every page of the instance. A page that is not listed is removed from the status host. Withdrawn: the pages that stay, with
     /// their address and never with content.
     /// </summary>

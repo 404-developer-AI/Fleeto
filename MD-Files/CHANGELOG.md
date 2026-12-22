@@ -33,6 +33,18 @@ Found by a security review of 0.9.0 and each reproduced with a test before it wa
 - The status host limits how many messages it holds at the same time and for how long, before their signature is verified.
 - The status host no longer writes the requested address of a page to its log, and the logs of its containers have a maximum size.
 - One slow or abandoned sign-in with Microsoft no longer delays or fails the sign-in of somebody else.
+- A new password, a reset of two-factor authentication, deleting a user and linking or unlinking it also end a link to a Proxmox or Synology
+  web interface that was not opened yet.
+- A sign-in with Microsoft that finishes without an authenticator code protects the network of the user against automatic blocks, as every
+  other sign-in does.
+- Only managed endpoints keep their network free of automatic blocks. An agent-only endpoint did so too.
+- Sign-in attempts that arrive together are handled one at a time for every address, also one without an account.
+- An incident of a component that is no longer on a status page leaves the page too, and ends.
+- Every status host an instance left takes its pages off, not only the last one, also after the status key was renewed.
+- A message to a status host names that status host, and another one refuses it. Needs status host 0.1.4.
+- The status host accepts only the name of a time zone as the time zone of a page.
+- Text from an endpoint can no longer appear as a link in a Teams notification.
+- The menu is not built for a visitor who is not signed in.
 
 ## [0.9.0] — 2026-12-22
 

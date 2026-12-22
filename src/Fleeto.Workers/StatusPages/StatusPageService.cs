@@ -140,7 +140,13 @@ public sealed class StatusPageService : WorkerLoop
             open.Remove(period.StatusComponentId);
         }
 
-        foreach (var incident in incidents.Values.Where(i => !active.ContainsKey(i.StatusComponentId!.Value)))
+        // Neither does the incident of a component without a source last: nothing would ever say that it is over. Asked by the sources that are
+        // set and not by what they measure, so a license that ended closes nothing.
+        var incidentIds = incidents.Keys.ToList();
+        var withSource = (await db.StatusComponentEndpoints.Where(s => incidentIds.Contains(s.StatusComponentId)).Select(s => s.StatusComponentId)
+            .Union(db.StatusTargets.Where(t => incidentIds.Contains(t.StatusComponentId)).Select(t => t.StatusComponentId))
+            .ToListAsync(cancellationToken)).ToHashSet();
+        foreach (var incident in incidents.Values.Where(i => !active.ContainsKey(i.StatusComponentId!.Value) || !withSource.Contains(i.StatusComponentId!.Value)))
         {
             incident.EndsAt = Later(now, Utc(incident.StartsAt));
         }

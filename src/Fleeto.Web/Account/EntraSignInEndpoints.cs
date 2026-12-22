@@ -89,7 +89,7 @@ public static class EntraSignInEndpoints
 
     private static async Task<IResult> CallbackAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
         IDataProtectionProvider protection, ISecretProtector protector, INotificationBus bus, SignInManager<ApplicationUser> signIn,
-        UserManager<ApplicationUser> users, IAuditLog audit, TimeProvider time, ILoggerFactory loggerFactory)
+        UserManager<ApplicationUser> users, IAuditLog audit, TimeProvider time, SignInSecurity security, ILoggerFactory loggerFactory)
     {
         var pending = ReadCookie(context, protection);
         context.Response.Cookies.Delete(CookieName, new CookieOptions { Path = "/", Secure = true, SameSite = SameSiteMode.Lax });
@@ -235,6 +235,7 @@ public static class EntraSignInEndpoints
             // of the two it was; TwoFactorGate checks the link again on every request, so unlinking the user ends the
             // exemption, and switching the setting off ends the sessions of linked users.
             await signIn.SignInWithClaimsAsync(user, isPersistent: false, [new Claim(TwoFactorGate.SecondFactorClaim, secondFactor)]);
+            await security.SucceededAsync(user.Id, context);
             await audit.WriteAsync(SuccessRecord(user, context, claims,
                 secondFactor == EntraSignIn.ProvenSecondFactor ? "Microsoft Entra ID" : "left to Microsoft"));
             return Results.Redirect(pending.ReturnUrl);
@@ -251,6 +252,7 @@ public static class EntraSignInEndpoints
             }
 
             await signIn.SignInAsync(user, isPersistent: false);
+            await security.SucceededAsync(user.Id, context);
             await audit.WriteAsync(SuccessRecord(user, context, claims, "not set up"));
             return Results.Redirect("/account/setup-2fa");
         }

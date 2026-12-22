@@ -301,7 +301,7 @@ public sealed partial class RemoteSessionService
         }
 
         var opened = await OpenAsync(caller, claim.EndpointId, target.Hostname, claim.Kind, AgentComponent.Agent, null, publicKey, claim.Reason,
-            cancellationToken, participantId: claim.Id, claimedAudit: new
+            cancellationToken, claim: claim, claimedAudit: new
             {
                 target.Hostname, EndpointId = claim.EndpointId, ParticipantId = claim.Id, Kind = claim.Kind.ToString(), claim.ClaimedBy, Address = address
             });

@@ -43,7 +43,7 @@ public sealed class InstanceRegistry
             }
 
             var folder = Path.Combine(options.DataPath, linked.InstanceId.ToString("N"));
-            var instance = new HostedInstance(linked, new InstanceFiles(folder), time);
+            var instance = new HostedInstance(linked, options.Fqdn, new InstanceFiles(folder), time);
             _byId.Add(linked.InstanceId, instance);
             foreach (var domain in linked.Domains)
             {

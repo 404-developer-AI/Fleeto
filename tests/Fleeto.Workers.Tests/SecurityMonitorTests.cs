@@ -141,6 +141,29 @@ public sealed class SecurityMonitorTests
     }
 
     [Theory]
+    [InlineData(EndpointTier.Managed, false)]
+    [InlineData(EndpointTier.AgentOnly, true)]
+    public async Task Only_the_network_of_a_managed_endpoint_is_never_blocked(EndpointTier tier, bool blocked)
+    {
+        await ResetAsync();
+        var (_, site) = await _fixture.CreateClientAndSiteAsync();
+        var endpoint = await _fixture.Db.CreateEndpointAsync(site, tier, "SRV-NET");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.PublicIpAddress, "81.2.77.10")
+                .SetProperty(e => e.PublicIpSeenAt, _fixture.Now));
+        }
+
+        await SignalAsync(SecuritySignalKind.SensitivePath, 1, "81.2.77.10/32");
+        await Service().EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(blocked, await db.IpBlocks.AnyAsync());
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteDeleteAsync();
+        }
+    }
+
+    [Theory]
     [InlineData("81.2.76.33/32")]
     [InlineData("2a01:4f8:aa:bb::/64")]
     public async Task A_probe_a_browser_sent_for_another_web_site_is_reported_but_never_blocks_the_visitor(string network)
