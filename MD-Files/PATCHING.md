@@ -7,8 +7,8 @@
 >
 > Written 2026-11-04 as a proposal, from the code and the documentation as they are at `v0.8.0-alpha.16`, and **decided with the
 > developer on 2026-11-04**: every recommendation of §14, with four changes from the review (§14, decisions 2, 7, 8 and 11). The rules
-> are in `CLAUDE.md` (Patch management). Every step of the build plan (§13) is built (2026-11-05) and in test from `v0.9.0-alpha.1`; what
-> still has to be checked on real endpoints before the release is in §15. One choice of patch management for the whole instance was added
+> are in `CLAUDE.md` (Patch management). Every step of the build plan (§13) is built (2026-11-05) and released in 0.9.0 (2026-12-22); what
+> was not checked on real endpoints is in §15. One choice of patch management for the whole instance was added
 > on 2026-11-27 (§16); postponing the restart after updates was decided on 2026-11-30 (§17) and is built in `v0.9.0-alpha.13`, before the release.
 
 ## 1. What it is, and what it is not

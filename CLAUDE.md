@@ -8,10 +8,10 @@ clients. This file is the starting point for all development work: the rules, an
 
 - **Language**: conversation with the developer is always in Dutch. Documentation, code, comments, commit messages, log messages and UI
   text are always in English.
-- **Current phase**: 0.9.0 (patch management by the Fleeto agent itself on Linux and Windows, servers and workstations, for endpoints
-  without Action1, next to Action1; and since 2026-12-19 the public status pages with their status host) is built and in test on the first
-  test VPS from `v0.9.0-alpha.1`; it is released once the developer approves it there (what is left: `MD-Files/ROADMAP.md`). 0.8.0 is the latest release (2026-11-04). The other integrations moved to "Not
-  yet scheduled" on 2026-09-23. Local development runs without Docker (`README.md`); Docker is for the VPS and CI only.
+- **Current phase**: 0.9.0 (patch management by the Fleeto agent itself on Linux and Windows, servers and workstations, next to Action1; and
+  the public status pages with their status host) is the latest release (2026-12-22), tested on the first test VPS through `v0.9.0-alpha.1` to
+  `alpha.34`. What comes next is not decided yet: `MD-Files/ROADMAP.md`. The other integrations moved to "Not yet scheduled" on 2026-09-23.
+  Local development runs without Docker (`README.md`); Docker is for the VPS and CI only.
 - **Git**: always ask before committing, pushing or tagging. No intermediate commits while a version is being built. Tag a version only
   after its commits are pushed and CI is green.
 - **Source control**: git, default branch `main`, public GitHub repository `404-developer-AI/Fleeto` as `origin` (public since 2026-09-21,

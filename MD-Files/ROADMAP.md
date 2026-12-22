@@ -7,24 +7,12 @@
 
 ## Current
 
-Released versions, from 0.0.0 to 0.8.0, are described in `CHANGELOG.md` and `CHANGELOG-ARCHIVE.md`; this file keeps only
-what is not released yet. The latest release is **0.8.0** (2026-11-04, `v0.8.0`): vulnerability reporting, the Proxmox and
-Synology web interfaces, the dashboard designer, column layouts and the end-of-life report, tested through `v0.8.0-alpha.1` to
-`alpha.16`.
+Released versions, from 0.0.0 to 0.9.0, are described in `CHANGELOG.md` and `CHANGELOG-ARCHIVE.md`; this file keeps only
+what is not released yet. The latest release is **0.9.0** (2026-12-22, `v0.9.0`): patch management by the Fleeto agent itself next to
+Action1, the public status pages with their status host, deployment tokens for Intune and Autopilot, moving an endpoint to another client
+and recovering an agent, tested through `v0.9.0-alpha.1` to `alpha.34`.
 
-**0.9.0** — in test: patch management by the Fleeto agent itself on Windows, Windows Server, Ubuntu, Debian, AlmaLinux and Proxmox
-VE, next to Action1 (designed in `PATCHING.md`), with deployment tokens for Intune and Autopilot, moving an endpoint to another
-client, recovering an agent and feature updates of Windows. Everything but the public status pages runs on the test VPS, the latest build there being
-`v0.9.0-alpha.31` (2026-12-19); the status pages are in `v0.9.0-alpha.32`, and the status host behind a proxy of the owner in `v0.9.0-alpha.33`, and their layout (with status host 0.1.3) in `v0.9.0-alpha.34`; `CHANGELOG.md` (Unreleased) lists it. Released as `v0.9.0` once the developer approves it there
-(decided 2026-11-05). To do before the release:
-
-- [open] **Public status pages** and the status host that shows them, taken into 0.9.0 by the developer on 2026-12-19 (first build:
-  `v0.9.0-alpha.32`). Built, not released or tested on a VPS yet. What is open: `STATUS-PAGES.md` §2.
-- [open] **Release `v0.9.0`** after the approval of the developer on the test VPS.
-
-The separate test rounds, the load test of patch scans at 10,000 agents and the captures of Debian and of a Proxmox VE host without a
-subscription were dropped from this list by the developer on 2026-12-14: some were tested, the others are taken up again when a
-problem or such an endpoint turns up.
+The version after 0.9.0 is not decided yet: it is chosen from "Not yet scheduled" below.
 
 **Platforms**: Windows and Linux. macOS is not supported for now; it may come later when there is demand (decided
 2026-09-15, see Later).
@@ -83,6 +71,9 @@ the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0
     previous RMM agent, for example); unused exclusions are holes in the protection.
   - Open questions: passive mode or off (passive needs Defender for Endpoint onboarding to mean anything), whether a
     restart is needed, and whether Fleeto should touch Defender at all when a group policy manages it.
+
+- **An alert in Fleeto for a web site or internet line of a status page that is down** (left out of 0.9.0): the page and its incident show it,
+  but `Alert.EndpointId` is required, so an alert without an endpoint needs a decision of the developer first (`STATUS-PAGES.md` §2).
 
 - A code signing certificate for Fleeto Connect on Windows. Until Steaan has one, SmartScreen warns on its first run; its
   integrity comes from the signed release manifest (decided 2026-10-27; moved out of

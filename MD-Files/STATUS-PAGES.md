@@ -266,7 +266,7 @@ history of 90 days, incidents and planned maintenance.
 6. The installer of the status host, the question in `install.sh`, CI and release.
 7. Tests, including the load test, and the documentation with the API waiting list.
 
-Built in `v0.9.0-alpha.32`, with these parts open:
+Released in 0.9.0 (2026-12-22, first built in `v0.9.0-alpha.32`), with these parts open:
 
 - [open] **An alert in Fleeto for a web site or line that is down.** It shows on the page and opens an incident there, but `Alert.EndpointId`
   is required and a row without one would break the previous release after a rollback (§4).
