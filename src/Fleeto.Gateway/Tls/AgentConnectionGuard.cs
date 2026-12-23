@@ -183,5 +183,6 @@ public sealed class GatewayScannerMiddleware
     /// reachable on the address of the web UI, so a page elsewhere can make a visitor send it.
     /// </summary>
     internal static string? Subject(HttpRequest request) =>
-        SecuritySignal.SubjectOf(request.Headers["Sec-Fetch-Site"].ToString(), request.Headers["Sec-Fetch-Mode"].ToString());
+        SecuritySignal.SubjectOf(request.Headers["Sec-Fetch-Site"].ToString(), request.Headers["Sec-Fetch-Mode"].ToString(),
+            request.Headers.Origin.ToString(), request.Host.Host);
 }

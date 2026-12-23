@@ -45,6 +45,12 @@ Found by a security review of 0.9.0 and each reproduced with a test before it wa
 - The status host accepts only the name of a time zone as the time zone of a page.
 - Text from an endpoint can no longer appear as a link in a Teams notification.
 - The menu is not built for a visitor who is not signed in.
+- A page on another web site can no longer get the address of its visitor blocked with a WebSocket, with connections to the agent gateway or
+  with a wrong setup link, nor use up the sign-in attempts of that address.
+- When many IPv6 networks of one /48 attack, Fleeto blocks the whole /48, so one attacker cannot use up all automatic blocks. A /48 with an
+  allowed address, a recent sign-in or a managed endpoint is never blocked as a whole.
+- The security monitor keeps up when attacks come from very many addresses. It announces at most 10 security incidents of one kind an hour one
+  by one; one incident, "Many addresses at once", stands for the others.
 
 ## [0.9.0] — 2026-12-22
 

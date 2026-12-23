@@ -2203,10 +2203,17 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   blocked address. `TR_SecuritySignals_Component` lets each role write only its own rows; the table is a hypertable with a
   91-day ceiling where TimescaleDB is installed, and the workers delete after 90 days.
 - **Probes a browser makes for another web site** (0.9.0, security review): an `<img src="https://<fqdn>/.env">` on any page
-  makes a visitor's browser send a probe without credentials. Such requests (`Sec-Fetch-Site: cross-site` or
-  `Sec-Fetch-Mode: no-cors`; `SecuritySignal.SubjectOf`, in web, the public API and the gateway) are counted with the subject `cross-site`, raise their incidents, and never lead to an automatic block
-  on their own: a block needs the threshold reached by requests without that metadata. Trade-off: a scanner that sends the header
-  itself is reported, not blocked automatically.
+  makes a visitor's browser send a probe without credentials. Such requests (`Sec-Fetch-Site: cross-site`,
+  `Sec-Fetch-Mode: no-cors`, or (0.9.1) an `Origin` of another host, which a WebSocket always carries, unless the browser says `same-origin`; `SecuritySignal.SubjectOf`, in
+  web, the public API and the gateway) are counted with the subject `cross-site`, raise their incidents, and never lead to an automatic
+  block on their own: a block needs the threshold reached by requests without those headers. Trade-off: a scanner that sends the header
+  itself is reported, not blocked automatically. A visit to the setup page with a wrong link keeps that subject too (0.9.1); a failed
+  sign-in through a form never does, because its antiforgery token shows that it came from a page of the instance. TLS connections to
+  the agent port that are broken off never block on their own either (0.9.1), because a browser does that when a page makes it open that
+  address: a block needs the threshold reached by requests without a valid certificate.
+- **The sign-in limit and other web sites** (0.9.1): the sign-in endpoints share 10 requests per 5 minutes and address (`AuthRateLimit`).
+  A form another web site posts gets 403 before the limiter counts it (`CrossSiteSignInMiddleware`), and the way back from Microsoft has
+  limits of its own, so a page elsewhere cannot use up the attempts of the address of its visitor.
 - **Scanner detection** (`ScannerPatterns`, pure): after routing, so a request that matches a route is never judged by its
   path, only by exploit fragments in its path or query (traversal, also double encoded, null bytes, Log4Shell, SQL and script
   injection) and the User-Agent of scanning tools. A request without a route is also judged by its path (`/.env`, `/.git/`,
@@ -2245,12 +2252,18 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   for a day (15 minutes for set-up findings) resolves. An incident is not an alert: it belongs to no client. An admin acknowledges or
   resolves one with a required comment. Notifications go out in the same transaction to the channels with
   `SecurityIncidents` switched on (email and webhook, `security_incident.opened/escalated/resolved`, never in a digest), except
-  for a scanner, enumeration, flood or agent-port scan that was blocked: those would arrive all day.
+  for a scanner, enumeration, flood or agent-port scan that was blocked, and for broken off TLS connections alone: those would arrive all
+  day. Anybody can cause incidents about an address, in any number, so (0.9.1) at most 10 of a kind in an hour are announced one by one and
+  at most 500 of a kind are open; one incident "Many addresses at once" stands for the others. `NotifiedAt` records what was announced:
+  only that is announced as resolved.
 - **Automatic blocking** (step 2): a finding that asks for it upserts the row of its network in `IpBlocks` as `Automatic`, with
   `Times` counting the blocks within 30 days: 1 hour, 24 hours, then 7 days, a scanner at least 24 hours, never permanent, at most
   10,000 active, and only while `security.monitor` has automatic blocking on. Never for an allowed address, a reserved range, a
   network (IPv4 /24, IPv6 /64) a user signed in from or a managed endpoint connected from in the last 30 days (read every 10
-  minutes); the incident then says why it was not blocked. A manual block is never touched. Each automatic block is audited
+  minutes); the incident then says why it was not blocked. **A whole /48** (0.9.1): when a 16th /64 of one IPv6 /48 has to be blocked, one
+  automatic block of the /48 takes the place of the others, at least as long as the longest of them, so one caller with 65,536 networks
+  cannot use up the maximum. What to keep free is read again at that moment, and a /48 that holds an allowed address or a network to keep
+  free is never blocked whole; it then gets at most 256 blocks. Accepted: a caller with a much larger range can still take many blocks. A manual block is never touched. Each automatic block is audited
   with the security monitor as actor. Web acknowledges and resolves incidents (`SELECT, UPDATE`); only the workers write them.
 - **Blocklists** (`IpFeeds`, `IpFeedEntries`, `IpFeedService`, step 3): the catalog (`Fleeto.Core.Domain.IpFeeds`) names each
   list, its addresses and format: Spamhaus DROP, abuse.ch Feodo Tracker and FireHOL level1 are on by default, blocklist.de is optional; a row per list holds whether an admin switched it on and the state of the last fetch. Only the

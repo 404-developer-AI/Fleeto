@@ -231,13 +231,14 @@ Fleeto watches for attacks itself and refuses the addresses they come from. Rule
   or /19, or one holding their own address. A manual block holds everywhere; an automatic block or a blocklist never refuses an agent that
   presents a valid certificate. The list fails open while it was never loaded.
 - Automatic blocks are never permanent, and never hit an allowed address, a reserved range or a network a user signed in from or a managed
-  endpoint connected from in the last 30 days; an admin can switch automatic blocking off. A probe a browser marks as made for another web
-  site (`Sec-Fetch-Site: cross-site`) is reported but never blocks on its own, so a page elsewhere cannot get its visitors blocked
-  (2026-11-10).
+  endpoint connected from in the last 30 days; an admin can switch automatic blocking off. What a page
+  elsewhere can make the browser of a visitor send (`Sec-Fetch-Site: cross-site`, a foreign `Origin`, a broken off TLS connection to the
+  agent port) is reported but never blocks on its own (2026-11-10, 2026-12-23), and never uses up the sign-in attempts of that visitor.
+- 16 blocked /64 networks of one IPv6 /48 become one automatic block of the /48, never when it holds a network to keep free (2026-12-23).
 - A blocklist never refuses a network a user signed in from in the last 30 days (2026-11-10). CrowdSec is fetched once a day, also after a
   failure: its plan answers 429 to more, and only at `admin.api.crowdsec.net`. A list that looks broken is refused. **No sharing with CrowdSec.**
 - Security incidents are not alerts: they belong to no client. Handling one needs a comment; a scan Fleeto blocked by itself sends no
-  notification.
+  notification, and of incidents about an address at most 10 of a kind an hour are announced one by one.
 
 When working on the security monitor: read `MD-Files/ARCHITECTURE.md` §5 (Security monitor) first.
 

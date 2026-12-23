@@ -85,6 +85,23 @@ public sealed class GatewayCrossSiteSignalTests
         Assert.True(Assert.Single(SecurityRules.Evaluate(Evidence(signals))).Block);
     }
 
+    [Theory]
+    [InlineData("https://evil.example", false)]
+    [InlineData("https://rmm.example.com", true)]
+    public async Task A_web_socket_of_another_page_without_fetch_metadata_never_blocks(string origin, bool block)
+    {
+        var (middleware, signals) = Build(NotFound);
+        var context = CrossSiteImage("/relay/x?a=%00");
+        context.Request.Headers.Remove("Sec-Fetch-Site");
+        context.Request.Headers.Remove("Sec-Fetch-Mode");
+        context.Request.Host = new HostString("rmm.example.com");
+        context.Request.Headers.Origin = origin;
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(block, Assert.Single(SecurityRules.Evaluate(Evidence(signals))).Block);
+    }
+
     private static Task NotFound(HttpContext context)
     {
         context.Response.StatusCode = StatusCodes.Status404NotFound;

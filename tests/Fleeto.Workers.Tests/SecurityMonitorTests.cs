@@ -228,6 +228,192 @@ public sealed class SecurityMonitorTests
         }
     }
 
+    private async Task SignalsAsync(SecuritySignalKind kind, IEnumerable<string> networks, string? subject = null, int count = 1)
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        db.SecuritySignals.AddRange(networks.Select(n => new SecuritySignal
+        {
+            Minute = _fixture.Now.AddMinutes(-1), Component = "web", Kind = kind, Network = n, Subject = subject, Count = count
+        }));
+        await db.SaveChangesAsync();
+    }
+
+    private static IEnumerable<string> Networks64(string prefix, int first, int count) =>
+        Enumerable.Range(first, count).Select(i => $"{prefix}:{i:x}::/64");
+
+    [Fact]
+    public async Task Many_networks_of_one_48_become_one_block_of_the_whole_48()
+    {
+        await ResetAsync();
+        var service = Service();
+        await SignalsAsync(SecuritySignalKind.SensitivePath, Networks64("2a01:4f8:c0", 1, 5));
+        await service.EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(5, await db.IpBlocks.CountAsync());
+            Assert.All(await db.IpBlocks.ToListAsync(), b => Assert.EndsWith("/64", b.Network));
+        }
+
+        // The rest of the /48 joins in, and another /48 only a little.
+        await SignalsAsync(SecuritySignalKind.SensitivePath, [.. Networks64("2a01:4f8:c0", 6, 300), .. Networks64("2a01:4f8:c1", 1, 3)]);
+        await service.EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var blocks = await db.IpBlocks.ToListAsync();
+            var whole = Assert.Single(blocks, b => b.Network.StartsWith("2a01:4f8:c0:", StringComparison.Ordinal));
+            Assert.Equal(("2a01:4f8:c0::/48", IpBlockSource.Automatic, 1), (whole.Network, whole.Source, whole.Times));
+            Assert.InRange((whole.ExpiresAt!.Value - whole.CreatedAt) - TimeSpan.FromHours(24), TimeSpan.FromSeconds(-1), TimeSpan.FromSeconds(1));
+            Assert.Equal(3, blocks.Count(b => b.Network.StartsWith("2a01:4f8:c1:", StringComparison.Ordinal)));
+        }
+
+        // Another network of the blocked /48 takes no block of its own.
+        await SignalsAsync(SecuritySignalKind.SensitivePath, Networks64("2a01:4f8:c0", 1000, 1));
+        await service.EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(4, await db.IpBlocks.CountAsync());
+            Assert.Contains("2a01:4f8:c0::/48", (await db.SecurityIncidents.SingleAsync(i => i.Network == "2a01:4f8:c0:3e8::/64")).Detail);
+        }
+    }
+
+    [Theory]
+    [InlineData("allow")]
+    [InlineData("sign-in")]
+    [InlineData("endpoint")]
+    public async Task A_48_that_holds_a_network_to_keep_free_is_never_blocked_whole_and_takes_a_limited_share(string kind)
+    {
+        await ResetAsync();
+        const string free = "2a01:4f8:c2:ffff::/64";
+        Guid? endpointId = null;
+        var service = Service();
+        // The networks to keep free are remembered for ten minutes; this one appears after that reading.
+        await service.EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            if (kind == "allow")
+            {
+                db.IpAllows.Add(new IpAllow { Id = Guid.NewGuid(), Network = free, Description = "office", CreatedAt = _fixture.Now, CreatedByName = "t" });
+            }
+            else if (kind == "sign-in")
+            {
+                var user = await _fixture.Db.CreateUserAsync(FleetoRoles.Technician);
+                db.UserSignInNetworks.Add(new UserSignInNetwork { UserId = user.Id, Network = free, FirstSeen = _fixture.Now.AddDays(-3), LastSeen = _fixture.Now });
+            }
+            else
+            {
+                var (_, site) = await _fixture.CreateClientAndSiteAsync();
+                var endpoint = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "SRV-V6");
+                endpointId = endpoint.Id;
+                await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+                    .SetProperty(e => e.PublicIpAddress, "2a01:4f8:c2:ffff::10").SetProperty(e => e.PublicIpSeenAt, _fixture.Now));
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        await SignalsAsync(SecuritySignalKind.SensitivePath, Networks64("2a01:4f8:c2", 1, 400));
+        await service.EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var blocks = await db.IpBlocks.Select(b => b.Network).ToListAsync();
+            Assert.All(blocks, b => Assert.EndsWith("/64", b));
+            Assert.DoesNotContain(free, blocks);
+            Assert.InRange(blocks.Count, 16, 256);
+            if (endpointId is { } id)
+            {
+                await db.Endpoints.Where(e => e.Id == id).ExecuteDeleteAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task One_48_never_uses_up_the_automatic_blocks_of_the_instance()
+    {
+        await ResetAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.IpBlocks.AddRange(Networks64("2a01:4f8:c3", 1, SecurityRules.MaxAutomaticBlocks).Select(n => new IpBlock
+            {
+                Id = Guid.NewGuid(), Network = n, Source = IpBlockSource.Automatic, Reason = "t", CreatedAt = _fixture.Now,
+                ExpiresAt = _fixture.Now.AddHours(24), CreatedByName = "Security monitor", Times = 1
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        // The pass that puts the /48 in their place may judge the other attacker before that; the next one, a minute later, has room.
+        await SignalsAsync(SecuritySignalKind.SensitivePath, ["2a01:4f8:c3:ffff::/64", Attacker]);
+        await Service().EvaluateAsync(CancellationToken.None);
+        await Service().EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(["2a01:4f8:c3::/48", Attacker], await db.IpBlocks.Select(b => b.Network).OrderBy(n => n == Attacker).ToListAsync());
+        }
+    }
+
+    [Theory]
+    [InlineData(SecuritySignalKind.SensitivePath, SecuritySignal.CrossSiteSubject, 1)]
+    [InlineData(SecuritySignalKind.ApiKeyInvalid, null, SecurityRules.ApiKeyFailures)]
+    public async Task Many_attacking_networks_send_a_few_notifications_and_one_that_says_there_are_more(SecuritySignalKind kind, string? subject, int count)
+    {
+        var recipient = await ResetAsync();
+        var service = Service();
+        await SignalsAsync(kind, Networks64("2a01:4f8:c4", 1, 200), subject, count);
+        await service.EvaluateAsync(CancellationToken.None);
+        Assert.InRange(await EmailsAsync(recipient, SecurityMonitorService.CategoryOpened), 2, 11);
+
+        // More of them in the same hour add nothing.
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(2));
+        await SignalsAsync(kind, Networks64("2a01:4f8:c5", 1, 200), subject, count);
+        await service.EvaluateAsync(CancellationToken.None);
+        Assert.InRange(await EmailsAsync(recipient, SecurityMonitorService.CategoryOpened), 2, 11);
+
+        // Another kind of incident still arrives.
+        await SignalAsync(SecuritySignalKind.SignInFailed, SecurityRules.BruteForceAttempts);
+        await service.EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.True(await db.OutboxEmails.AnyAsync(e => e.ToAddress == recipient && e.Subject.Contains("81.2.69.160")));
+        }
+
+        // What was not announced is not announced as resolved either.
+        _fixture.Db.Time.Advance(SecurityRules.QuietPeriod + TimeSpan.FromMinutes(1));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.NotificationChannels.Where(c => c.Recipients == recipient).ExecuteUpdateAsync(s => s.SetProperty(c => c.NotifyOnResolve, true));
+        }
+
+        await service.EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.False(await db.SecurityIncidents.AnyAsync(i => i.ResolvedAt == null));
+        }
+
+        Assert.InRange(await EmailsAsync(recipient, SecurityMonitorService.CategoryResolved), 1, 12);
+    }
+
+    [Fact]
+    public async Task The_number_of_open_incidents_of_one_kind_is_limited()
+    {
+        await ResetAsync();
+        await SignalsAsync(SecuritySignalKind.SensitivePath, Networks64("2a01:4f8:c6", 1, 1200), SecuritySignal.CrossSiteSubject);
+        await Service().EvaluateAsync(CancellationToken.None);
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.InRange(await db.SecurityIncidents.CountAsync(), 100, 501);
+        Assert.Contains("1200", (await db.SecurityIncidents.SingleAsync(i => i.Network == null)).Detail);
+    }
+
+    [Fact]
+    public async Task A_page_that_makes_a_browser_break_off_tls_connections_blocks_and_mails_nobody()
+    {
+        var recipient = await ResetAsync();
+        await SignalAsync(SecuritySignalKind.TlsHandshakeFailed, SecurityRules.AgentPortFailures * 5);
+        await Service().EvaluateAsync(CancellationToken.None);
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Empty(await db.IpBlocks.ToListAsync());
+        Assert.Equal(SecurityIncidentKind.AgentPortAttack, (await db.SecurityIncidents.SingleAsync()).Kind);
+        Assert.Equal(0, await EmailsAsync(recipient, SecurityMonitorService.CategoryOpened));
+    }
+
     [Fact]
     public async Task A_privilege_change_in_the_audit_log_is_reported_once()
     {

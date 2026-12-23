@@ -96,7 +96,7 @@
             if (!string.IsNullOrEmpty(Token) && _state is SetupTokenState.Invalid or SetupTokenState.Expired or SetupTokenState.Used
                 && HttpContext is not null)
             {
-                SignInSecurity.Failed(HttpContext, SecuritySignalKind.SetupTokenInvalid);
+                SignInSecurity.SetupLinkRefused(HttpContext);
             }
         }
         catch (Exception ex)

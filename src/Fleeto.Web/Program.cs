@@ -108,9 +108,7 @@ builder.Services.AddRateLimiter(options =>
     };
 
     // Credential stuffing and password spraying: lockout protects one account, this protects the endpoint.
-    options.AddPolicy(AccountEndpoints.AuthRateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
-        EndpointExtensions.ClientPartitionKey(context),
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(5), QueueLimit = 0 }));
+    options.AddPolicy(AccountEndpoints.AuthRateLimitPolicy, AuthRateLimit.Partition);
 
     // The agent download is anonymous and large; a generous limit that still stops someone from draining bandwidth.
     options.AddPolicy(AccountEndpoints.DownloadRateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
@@ -181,6 +179,8 @@ app.UseRouting();
 app.UseMiddleware<ScannerDetectionMiddleware>();
 // Right after routing, so the route template is known and refused requests are measured too (0.7.0).
 app.UseMiddleware<PerfHttpMiddleware>();
+// Before the limiter: a sign-in form another web site posts must not use up the attempts of the visitor's address.
+app.UseMiddleware<CrossSiteSignInMiddleware>();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();

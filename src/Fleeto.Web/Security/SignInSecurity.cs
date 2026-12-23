@@ -35,8 +35,19 @@ public sealed class SignInSecurity
         return value.Length == 0 ? null : value.Length > MaxUserAgentLength ? value[..MaxUserAgentLength] : value;
     }
 
+    /// <summary>
+    /// A failed attempt through a form. Its antiforgery token was valid, so it came from a page of this instance: it always counts as sent
+    /// by the caller itself, whatever its headers say.
+    /// </summary>
     public void Failed(HttpContext context, SecuritySignalKind kind = SecuritySignalKind.SignInFailed) =>
         _signals.Record(kind, context.Connection.RemoteIpAddress);
+
+    /// <summary>
+    /// A visit to the setup page with a link that is not valid: a plain GET, which any web page can make a visitor send, so it keeps
+    /// where it came from.
+    /// </summary>
+    public void SetupLinkRefused(HttpContext context) =>
+        _signals.Record(SecuritySignalKind.SetupTokenInvalid, context.Connection.RemoteIpAddress, ScannerDetectionMiddleware.Subject(context.Request));
 
     /// <summary>Remembers the network of a successful sign-in: added with its first time, or its last time moved forward.</summary>
     public async Task SucceededAsync(Guid userId, HttpContext context, CancellationToken cancellationToken = default)
