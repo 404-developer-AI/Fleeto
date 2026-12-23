@@ -345,13 +345,14 @@ public static class DatabaseGrants
     /// Functions an application role may call. Every one is created with EXECUTE revoked from PUBLIC, so only these roles can.
     /// The performance monitor (0.7.0 step 2): web runs ANALYZE on one table when an admin asks, and plans a stored statement. The
     /// workers analyze the vulnerability findings before they count them per site (0.8.0 step 2). Web moves an endpoint to another
-    /// client (0.9.0, <see cref="EndpointMoveSql"/>).
+    /// client (0.9.0, <see cref="EndpointMoveSql"/>). The workers drop whole days of security signals (0.9.1).
     /// </summary>
     public static readonly IReadOnlyList<(string Function, string Role)> FunctionGrants =
     [
         ("fleeto_perf_analyze(text)", DatabaseRoles.Web),
         ("fleeto_perf_explain(text)", DatabaseRoles.Web),
         ("fleeto_perf_analyze(text)", DatabaseRoles.Workers),
+        ("fleeto_drop_security_signals(timestamptz)", DatabaseRoles.Workers),
         ("fleeto_move_endpoint(uuid, uuid, boolean, timestamptz)", DatabaseRoles.Web),
     ];
 

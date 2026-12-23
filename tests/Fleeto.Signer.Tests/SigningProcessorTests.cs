@@ -5,6 +5,8 @@ using Fleeto.Signer.Handlers;
 using Fleeto.Signer.Keys;
 using Fleeto.Signer.Processing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting.Internal;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Fleeto.Signer.Tests;
@@ -110,6 +112,49 @@ public sealed class SigningProcessorTests
 
         // Leave nothing pending for other tests.
         Assert.Equal(ProcessStatus.Completed, (await _fixture.CreateProcessor().ProcessRequestAsync(fresh.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Requests_that_wait_for_their_limit_do_not_hold_up_other_kinds()
+    {
+        var agent = await _fixture.EnrollAsync("WS-RATE-OTHERS");
+        var (site, token, _) = await _fixture.CreateSiteWithTokenAsync();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var waiting = await _fixture.InsertRequestAsync(SigningRequestKind.AgentEnrollment, site.ClientId, null,
+            SignerFixture.EnrollPayload(token, SignerFixture.Csr(key), "WS-RATE-WAITS"), "gateway");
+        var others = new List<Guid>();
+        for (var i = 0; i < SigningRequestProcessor.BatchSize * 3; i++)
+        {
+            others.Add((await _fixture.InsertRequestAsync(SigningRequestKind.AgentConfig, agent.ClientId, agent.EndpointId, [], "workers")).Id);
+        }
+
+        var limits = new Dictionary<SigningRequestKind, int> { [SigningRequestKind.AgentEnrollment] = 0, [SigningRequestKind.AgentConfig] = 1000 };
+        using var ring = new SignerKeyRing();
+        using var service = new SigningService(_fixture.CreateBootstrapper(_fixture.Database.SignerKey, ring),
+            _fixture.CreateProcessor(new SigningRateLimiter(limits), ring), _fixture.Database.Bus,
+            new ApplicationLifetime(NullLogger<ApplicationLifetime>.Instance), NullLogger<SigningService>.Instance);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        await service.StartAsync(CancellationToken.None);
+        try
+        {
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            while (await db.SigningRequests.AnyAsync(r => others.Contains(r.Id) && r.State == SigningRequestState.Pending) &&
+                   elapsed.Elapsed < TimeSpan.FromMinutes(1))
+            {
+                await Task.Delay(50);
+            }
+
+            // Each batch that met the waiting request used to cost a pause.
+            Assert.InRange(elapsed.Elapsed, TimeSpan.Zero, SigningService.RateLimitBackoff * 1.8);
+            Assert.Equal(SigningRequestState.Pending, (await _fixture.LoadRequestAsync(waiting.Id)).State);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+        }
+
+        // Leave nothing pending for other tests.
+        Assert.Equal(ProcessStatus.Completed, (await _fixture.CreateProcessor().ProcessRequestAsync(waiting.Id)).Status);
     }
 
     [Fact]

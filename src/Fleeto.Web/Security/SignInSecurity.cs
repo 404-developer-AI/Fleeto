@@ -43,6 +43,17 @@ public sealed class SignInSecurity
         _signals.Record(kind, context.Connection.RemoteIpAddress);
 
     /// <summary>
+    /// A way back from Microsoft that did not carry what the started sign-in asked for. It is a GET that a browser sends on behalf of the
+    /// pages of Microsoft, so it keeps where it came from: a person who cancels there again and again is never blocked for it, a caller that
+    /// makes the answers up itself is.
+    /// </summary>
+    public void CallbackRefused(HttpContext context) =>
+        _signals.Record(SecuritySignalKind.SignInFailed, context.Connection.RemoteIpAddress, ScannerDetectionMiddleware.Subject(context.Request));
+
+    /// <summary>A sign-in form that was refused by a limit of its own, after the antiforgery check.</summary>
+    public void RateLimited(HttpContext context) => _signals.Record(SecuritySignalKind.RateLimited, context.Connection.RemoteIpAddress);
+
+    /// <summary>
     /// A visit to the setup page with a link that is not valid: a plain GET, which any web page can make a visitor send, so it keeps
     /// where it came from.
     /// </summary>

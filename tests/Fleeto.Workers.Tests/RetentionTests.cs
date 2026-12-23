@@ -18,6 +18,52 @@ public sealed class RetentionTests
         _fixture = fixture;
     }
 
+    private async Task<List<DateTime>> SignalMinutesAsync()
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        return await db.SecuritySignals.AsNoTracking().Select(s => s.Minute).Distinct().OrderBy(m => m).ToListAsync();
+    }
+
+    [Fact]
+    public async Task Security_signals_are_kept_for_30_days()
+    {
+        var now = _fixture.Now;
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.SecuritySignals.ExecuteDeleteAsync();
+            db.SecuritySignals.AddRange(new[] { 29, 31 }.Select(days => new SecuritySignal
+            {
+                Minute = now.AddDays(-days), Component = "web", Kind = SecuritySignalKind.NotFound, Network = "81.2.69.1/32", Count = 1
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        await _fixture.Retention().RunAsync(CancellationToken.None);
+
+        Assert.InRange(now - Assert.Single(await SignalMinutesAsync()), TimeSpan.FromDays(28.9), TimeSpan.FromDays(29.1));
+    }
+
+    [Fact]
+    public async Task Security_signals_above_their_number_go_oldest_first()
+    {
+        var now = _fixture.Now;
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.SecuritySignals.ExecuteDeleteAsync();
+            db.SecuritySignals.AddRange(Enumerable.Range(1, 5).SelectMany(hours => Enumerable.Range(1, 2).Select(n => new SecuritySignal
+            {
+                Minute = now.AddHours(-hours), Component = "web", Kind = SecuritySignalKind.NotFound, Network = $"81.2.69.{n}/32", Count = 1
+            })));
+            await db.SaveChangesAsync();
+        }
+
+        await _fixture.Retention(maxSecuritySignals: 4).RunAsync(CancellationToken.None);
+
+        var kept = await SignalMinutesAsync();
+        Assert.Equal(2, kept.Count);
+        Assert.InRange(now - kept[0], TimeSpan.FromHours(1.9), TimeSpan.FromHours(2.1));
+    }
+
     [Fact]
     public async Task Retention_deletes_only_what_is_out_of_retention()
     {

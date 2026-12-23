@@ -29,14 +29,26 @@ public sealed class GatewayOptions
     /// <summary>Remote session relays the gateway runs at the same time.</summary>
     public int MaxRelays { get; set; } = 2000;
 
-    /// <summary>Remote session relays one browser address may open per minute.</summary>
+    /// <summary>Remote session relays one browser address (an IPv6 address with its /64) may open per minute.</summary>
     public int RelayConnectsPerMinutePerAddress { get; set; } = 30;
+
+    /// <summary>Relay connections that may wait at the same time for the message with their token, of all browsers together.</summary>
+    public int MaxRelaysWaiting { get; set; } = 1000;
+
+    /// <summary>The same for one IPv4 address or IPv6 /48.</summary>
+    public int MaxRelaysWaitingPerLine { get; set; } = 100;
 
     /// <summary>How long a requester waits for fleeto-signer.</summary>
     public int SigningTimeoutSeconds { get; set; } = 30;
 
-    /// <summary>Enrollment requests allowed per remote address per minute.</summary>
+    /// <summary>Enrollment requests allowed per remote address (an IPv6 address with its /64) per minute.</summary>
     public int EnrollmentsPerMinutePerAddress { get; set; } = 20;
+
+    /// <summary>
+    /// Enrollments with one enrollment token per minute, whatever their addresses. Well under what fleeto-signer handles a minute for the
+    /// whole instance, so a leaked token never keeps the other sites from enrolling.
+    /// </summary>
+    public int EnrollmentsPerMinutePerToken { get; set; } = 120;
 
     /// <summary>Heartbeat interval announced in HelloAck until a signed configuration says otherwise.</summary>
     public int HeartbeatIntervalSeconds { get; set; } = ProtocolLimits.DefaultHeartbeatSeconds;

@@ -89,7 +89,7 @@ public static class EntraSignInEndpoints
 
     private static async Task<IResult> CallbackAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
         IDataProtectionProvider protection, ISecretProtector protector, INotificationBus bus, SignInManager<ApplicationUser> signIn,
-        UserManager<ApplicationUser> users, IAuditLog audit, TimeProvider time, SignInSecurity security, ILoggerFactory loggerFactory)
+        UserManager<ApplicationUser> users, IAuditLog audit, FailedAttemptAudit failures, TimeProvider time, SignInSecurity security, ILoggerFactory loggerFactory)
     {
         var pending = ReadCookie(context, protection);
         context.Response.Cookies.Delete(CookieName, new CookieOptions { Path = "/", Secure = true, SameSite = SameSiteMode.Lax });
@@ -103,7 +103,8 @@ public static class EntraSignInEndpoints
             // Microsoft refused or the person cancelled; its own words go to the log, never to the page.
             loggerFactory.CreateLogger("Fleeto.Web.Account.EntraSignIn")
                 .LogInformation("Microsoft ended a sign-in with {Error}", LogText.Clean(context.Request.Query["error"].ToString(), 100));
-            await FailAsync(audit, context, "Microsoft ended the sign-in", null);
+            security.CallbackRefused(context);
+            await FailAsync(failures, context, "Microsoft ended the sign-in", null);
             return Results.Redirect("/account/login?error=entra");
         }
 
@@ -111,7 +112,8 @@ public static class EntraSignInEndpoints
         var code = context.Request.Query["code"].ToString();
         if (!FixedTimeEquals(state, pending.State) || code.Length is 0 or > 4000)
         {
-            await FailAsync(audit, context, "The answer did not match the sign-in that was started", null);
+            security.CallbackRefused(context);
+            await FailAsync(failures, context, "The answer did not match the sign-in that was started", null);
             return Results.Redirect("/account/login?error=entrastate");
         }
 
@@ -159,13 +161,19 @@ public static class EntraSignInEndpoints
 
         if (claims is null)
         {
-            await FailAsync(audit, context, finished?.FailureReason ?? "The sign-in did not finish in time", null);
+            if (finished?.State == SignInExchangeState.Failed)
+            {
+                security.CallbackRefused(context);
+            }
+
+            await FailAsync(failures, context, finished?.FailureReason ?? "The sign-in did not finish in time", null);
             return Results.Redirect("/account/login?error=entra");
         }
 
         if (!FixedTimeEquals(claims.Nonce ?? string.Empty, pending.Nonce))
         {
-            await FailAsync(audit, context, "The sign-in did not carry the nonce of this browser", claims.Account);
+            security.CallbackRefused(context);
+            await FailAsync(failures, context, "The sign-in did not carry the nonce of this browser", claims.Account);
             return Results.Redirect("/account/login?error=entrastate");
         }
 
@@ -177,26 +185,26 @@ public static class EntraSignInEndpoints
 
         if (!Guid.TryParse(claims.ObjectId, out var objectId))
         {
-            await FailAsync(audit, context, "The sign-in did not name the account", claims.Account);
+            await FailAsync(failures, context, "The sign-in did not name the account", claims.Account);
             return Results.Redirect("/account/login?error=entra");
         }
 
         var user = await users.Users.SingleOrDefaultAsync(u => u.EntraObjectId == objectId, context.RequestAborted);
         if (user is null)
         {
-            await FailAsync(audit, context, "No user of this instance is linked to that Entra ID account", claims.Account);
+            await FailAsync(failures, context, "No user of this instance is linked to that Entra ID account", claims.Account);
             return Results.Redirect("/account/login?error=entra");
         }
 
         if (user.EntraTenantId is { Length: > 0 } linkedTenant && !string.Equals(linkedTenant, claims.TenantId, StringComparison.OrdinalIgnoreCase))
         {
-            await FailAsync(audit, context, "The account belongs to another tenant than the link was made for", claims.Account);
+            await FailAsync(failures, context, "The account belongs to another tenant than the link was made for", claims.Account);
             return Results.Redirect("/account/login?error=entra");
         }
 
         if (await users.IsLockedOutAsync(user) || !await signIn.CanSignInAsync(user))
         {
-            await FailAsync(audit, context, "The account is locked out or not allowed to sign in", claims.Account);
+            await FailAsync(failures, context, "The account is locked out or not allowed to sign in", claims.Account);
             return Results.Redirect("/account/login?error=lockedout");
         }
 
@@ -247,7 +255,7 @@ public static class EntraSignInEndpoints
             // page, exactly as after a first password sign-in, with an authenticator key of its own.
             if (!await AccountService.StartTwoFactorSetupAsync(users, user))
             {
-                await FailAsync(audit, context, "The account changed during the sign-in", claims.Account);
+                await FailAsync(failures, context, "The account changed during the sign-in", claims.Account);
                 return Results.Redirect("/account/login?error=entra");
             }
 
@@ -323,8 +331,8 @@ public static class EntraSignInEndpoints
 
     private static string Describe(IReadOnlyList<string> values) => values.Count == 0 ? "none" : string.Join(",", values);
 
-    private static Task FailAsync(IAuditLog audit, HttpContext context, string reason, string? account) =>
-        audit.WriteAsync(new AuditRecord(AuditActions.LoginFailed, "User", "unknown", null, AuditActorType.User, "unknown",
+    private static Task FailAsync(FailedAttemptAudit failures, HttpContext context, string reason, string? account) =>
+        failures.WriteForUnknownAsync(EntraRoute, new AuditRecord(AuditActions.LoginFailed, "User", "unknown", null, AuditActorType.User, "unknown",
             Trim(account, 200) ?? "unknown", new { Route = "entra", Reason = reason }, context.RemoteIp()));
 
     private static bool FixedTimeEquals(string left, string right) =>

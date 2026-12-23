@@ -17,9 +17,9 @@
 // Before a run
 //   - Create an enrollment token with enough uses (unlimited or at least --agents) for a site in a test instance.
 //     The CA fingerprint is in the install command shown with the token.
-//   - The gateway allows 20 enrollments per minute per remote address. All simulated agents share one address, so
-//     start the gateway for the first (enrolling) run with --Gateway:EnrollmentsPerMinutePerAddress=100000, or enroll
-//     slowly once with --identity-cache and reuse the identities afterwards.
+//   - The gateway allows 20 enrollments per minute per remote address. All simulated agents share one address, and
+//     120 per minute per enrollment token. So start the gateway for the first (enrolling) run with
+//     --Gateway:EnrollmentsPerMinutePerAddress=100000 --Gateway:EnrollmentsPerMinutePerToken=100000, or enroll slowly once with --identity-cache and reuse the identities afterwards.
 //   - Enrolled endpoints start agent-only: the gateway acknowledges their results without storing them. Switch the
 //     endpoints to managed (and link a monitoring template) to load the ingest path for real.
 //   - --identity-cache stores each simulated agent's certificate AND PRIVATE KEY as an unprotected .pfx file so a rerun

@@ -20,12 +20,21 @@ using Microsoft.Extensions.Logging;
 namespace Fleeto.Web.Tests;
 
 /// <summary>The sign-in endpoints with the real limit per address, and the setup page, on an instance that has no admin yet.</summary>
-public sealed class CrossSiteSignInFixture : WebFixtureBase
+public class CrossSiteSignInFixture : WebFixtureBase
 {
     public const string AddressHeader = "X-Test-Address";
     private WebApplication? _app;
 
     public CrossSiteSignInFixture() : base("web_cross_site_sign_in")
+    {
+    }
+
+    protected CrossSiteSignInFixture(string databaseName) : base(databaseName)
+    {
+    }
+
+    /// <summary>What a test replaces of the services of web.</summary>
+    protected virtual void Replace(IServiceCollection services)
     {
     }
 
@@ -49,6 +58,7 @@ public sealed class CrossSiteSignInFixture : WebFixtureBase
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
             options.AddPolicy(AccountEndpoints.AuthRateLimitPolicy, AuthRateLimit.Partition);
         });
+        Replace(builder.Services);
 
         _app = builder.Build();
         _app.Use((context, next) =>

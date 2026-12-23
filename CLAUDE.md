@@ -225,7 +225,10 @@ Fleeto watches for attacks itself and refuses the addresses they come from. Rule
 
 - **Inside Fleeto, per instance**: web and the gateway enforce, nothing on the host (no firewall rule, no fail2ban, the host Caddy
   unchanged), managed in Settings, Security and audited. No blocking by country.
-- **Signals, never a write per request**: counted per minute and address (an IPv6 address with its /64), written once a minute.
+- **Signals, never a write per request**: counted per minute and address (an IPv6 address with its /64), written once a minute, kept 30 days
+  (2026-12-23).
+- **What a caller without a session or certificate can make Fleeto do or store has a limit over all addresses together**, never only one per
+  address: an IPv6 caller has as many as it wants (2026-12-23). Failed sign-ins above a number share one audit entry.
 - A path Fleeto never serves gets a bare 404 and counts. A real route is never judged by its path.
 - **An allow always wins. Private and reserved ranges are never blocked**, whatever lists them. An admin cannot block a network wider than /8
   or /19, or one holding their own address. A manual block holds everywhere; an automatic block or a blocklist never refuses an agent that

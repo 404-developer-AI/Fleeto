@@ -42,7 +42,8 @@ public static class AccountEndpoints
     }
 
     private static async Task<IResult> LoginAsync(HttpContext context, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users,
-        IAuditLog audit, TimeProvider time, SignInSecurity security, SignInGate gate, IPasswordHasher<ApplicationUser> hasher, FleetoDbContext db)
+        IAuditLog audit, FailedAttemptAudit failures, TimeProvider time, SignInSecurity security, SignInGate gate, PasswordCheckLimit checks,
+        IPasswordHasher<ApplicationUser> hasher, FleetoDbContext db)
     {
         var userAgent = SignInSecurity.UserAgent(context);
         var form = await context.Request.ReadFormAsync();
@@ -56,18 +57,36 @@ public static class AccountEndpoints
             return Results.Redirect("/account/login?error=invalid" + returnQuery);
         }
 
+        if (!checks.TryCount(context.Connection.RemoteIpAddress))
+        {
+            security.RateLimited(context);
+            return Results.Text("Too many attempts from this network. Wait a few minutes, then try again.",
+                statusCode: StatusCodes.Status429TooManyRequests);
+        }
+
         var user = await users.FindByEmailAsync(email);
         // One attempt at a time per account, each on the count the previous one left, so a burst cannot outrun the lockout. An address without a
         // password waits its turn in the same way, or a burst would tell which addresses have one. A linked user gets the gate of the address:
         // attempts here must not hold up the authenticator codes of that user.
         using var turn = await gate.EnterAsync(user is { IsLinkedToEntra: false } ? user.Id : gate.KeyOf(users.NormalizeEmail(email)),
             context.RequestAborted);
+        // After the turn of the account, so attempts on one account never hold the places of the others. Every way through takes a place, so
+        // a busy moment does not tell which addresses have an account either. It ends with the password check; disposing it twice is fine.
+        using var check = await checks.EnterAsync(context.RequestAborted);
+        if (check is null)
+        {
+            return Results.Redirect("/account/login?error=busy" + returnQuery);
+        }
+
         if (turn is null)
         {
             CheckNothing(hasher, password);
+            check.Dispose();
             security.Failed(context);
             var refused = new { Route = "password", Reason = "too many attempts at once", UserAgent = userAgent };
-            await audit.WriteAsync(user is null ? UnknownRecord(email, context, refused) : UserRecord(AuditActions.LoginFailed, user, context, refused));
+            await (user is null
+                ? failures.WriteForUnknownAsync("password", UnknownRecord(email, context, refused))
+                : failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context, refused)));
             return Results.Redirect("/account/login?error=invalid" + returnQuery);
         }
 
@@ -81,8 +100,9 @@ public static class AccountEndpoints
             // A linked user has no password at all (0.5.0); the answer stays the same as for a wrong password, so the form
             // does not say which accounts sign in with Microsoft. The button for that is on the page.
             CheckNothing(hasher, password);
+            check.Dispose();
             security.Failed(context);
-            await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
+            await failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context,
                 new { Route = "password", Reason = "the account signs in with Microsoft Entra ID", UserAgent = userAgent }));
             return Results.Redirect("/account/login?error=invalid" + returnQuery);
         }
@@ -92,6 +112,13 @@ public static class AccountEndpoints
             // lockoutOnFailure: repeated wrong passwords lock the account (5 attempts, 15 minutes).
             var wasLockedOut = await users.IsLockedOutAsync(user);
             var result = await signIn.PasswordSignInAsync(user, password, isPersistent: false, lockoutOnFailure: true);
+            if (!result.Succeeded && !result.RequiresTwoFactor && (wasLockedOut || user.PasswordHash is null))
+            {
+                // Identity did not look at the password.
+                CheckNothing(hasher, password);
+            }
+
+            check.Dispose();
             if (result.Succeeded)
             {
                 // Succeeded means the account has no two-factor authentication yet: the session is restricted to the setup
@@ -118,14 +145,8 @@ public static class AccountEndpoints
                 return Results.Redirect("/account/two-factor" + (returnUrl == "/" ? string.Empty : "?returnUrl=" + Uri.EscapeDataString(returnUrl)));
             }
 
-            if (wasLockedOut || user.PasswordHash is null)
-            {
-                // Identity did not look at the password.
-                CheckNothing(hasher, password);
-            }
-
             security.Failed(context);
-            await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
+            await failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context,
                 new { Route = "password", Reason = result.IsLockedOut ? "locked out" : result.IsNotAllowed ? "not allowed" : "wrong password", UserAgent = userAgent }));
             if (result.IsLockedOut && !wasLockedOut)
             {
@@ -135,8 +156,10 @@ public static class AccountEndpoints
         else
         {
             CheckNothing(hasher, password);
+            check.Dispose();
             security.Failed(context);
-            await audit.WriteAsync(UnknownRecord(email, context, new { Route = "password", Reason = "unknown email address", UserAgent = userAgent }));
+            await failures.WriteForUnknownAsync("password",
+                UnknownRecord(email, context, new { Route = "password", Reason = "unknown email address", UserAgent = userAgent }));
         }
 
         // The same answer for an unknown address, a wrong password and a locked account, so the form does not reveal which accounts
@@ -152,7 +175,7 @@ public static class AccountEndpoints
         hasher.VerifyHashedPassword(new ApplicationUser(), Argon2idPasswordHasher.NoAccountHash, password);
 
     private static async Task<IResult> TwoFactorAsync(HttpContext context, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users,
-        IAuditLog audit, TimeProvider time, SignInSecurity security, SignInGate gate, FleetoDbContext db)
+        IAuditLog audit, FailedAttemptAudit failures, TimeProvider time, SignInSecurity security, SignInGate gate, FleetoDbContext db)
     {
         var userAgent = SignInSecurity.UserAgent(context);
         var form = await context.Request.ReadFormAsync();
@@ -182,7 +205,7 @@ public static class AccountEndpoints
         if (turn is null)
         {
             security.Failed(context);
-            await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
+            await failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context,
                 new { Route = route, Reason = "too many attempts at once", UserAgent = userAgent }));
             return Results.Redirect("/account/two-factor?error=invalid");
         }
@@ -192,7 +215,7 @@ public static class AccountEndpoints
         {
             // An admin changed the account after the first factor (a new password, a link or an unlink): that factor no longer counts.
             await context.SignOutAsync(IdentityConstants.TwoFactorUserIdScheme);
-            await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
+            await failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context,
                 new { Route = route, Reason = "the account changed after the first factor", UserAgent = userAgent }));
             return Results.Redirect("/account/login?error=twofactorexpired");
         }
@@ -212,7 +235,7 @@ public static class AccountEndpoints
         }
 
         security.Failed(context);
-        await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context,
+        await failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context,
             new { Route = route, Reason = result.IsLockedOut ? "locked out" : isRecoveryCode ? "wrong recovery code" : "wrong two-factor code",
                 UserAgent = userAgent }));
         if (result.IsLockedOut && !wasLockedOut)
@@ -236,7 +259,7 @@ public static class AccountEndpoints
     }
 
     private static async Task<IResult> SetupTwoFactorAsync(HttpContext context, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users,
-        IAuditLog audit, SignInSecurity security)
+        IAuditLog audit, FailedAttemptAudit failures, SignInSecurity security)
     {
         // Only a session with the user's current security stamp may enrol an authenticator: a cookie from before an admin reset
         // two-factor authentication (or set a password) is still accepted by the cookie handler for up to five minutes, and
@@ -262,7 +285,7 @@ public static class AccountEndpoints
         if (!valid)
         {
             security.Failed(context, SecuritySignalKind.TwoFactorSetupFailed);
-            await audit.WriteAsync(UserRecord(AuditActions.LoginFailed, user, context, new { Reason = "wrong code during two-factor setup" }));
+            await failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context, new { Reason = "wrong code during two-factor setup" }));
             return Results.Redirect("/account/setup-2fa?error=invalid" + (fromSetup ? "&" + setupQuery : string.Empty));
         }
 

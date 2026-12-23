@@ -37,7 +37,7 @@ public sealed class EnrollmentTests
         var validator = new EnrollmentTokenValidator(database.DataSource, database.Time);
 
         var (valid, validRow) = await database.CreateEnrollmentTokenAsync(site);
-        Assert.Equal(client.Id, await validator.ValidateAsync(valid, CancellationToken.None));
+        Assert.Equal(client.Id, (await validator.ValidateAsync(valid, CancellationToken.None))?.ClientId);
 
         var otherSecret = Infrastructure.Security.OpaqueTokens.Create(Infrastructure.Security.OpaqueTokens.EnrollmentPrefix).Token.Split('_', 3)[2];
         var wrongSecret = $"fet_{validRow.Id:N}_{otherSecret}";
@@ -53,7 +53,7 @@ public sealed class EnrollmentTests
         var unknown = $"fet_{Guid.NewGuid():N}_{valid.Split('_', 3)[2]}";
 
         using var harness = _fixture.CreateHarness(o => o.SigningTimeoutSeconds = 1);
-        var handler = new EnrollmentHandler(validator, harness.Signing, harness.AllowList, harness.Metrics, NullLogger<EnrollmentHandler>.Instance);
+        var handler = new EnrollmentHandler(validator, harness.Signing, harness.AllowList, harness.Metrics, Microsoft.Extensions.Options.Options.Create(harness.Options), NullLogger<EnrollmentHandler>.Instance);
         var requestsBefore = await CountSigningRequestsAsync();
 
         string? firstBody = null;
@@ -80,7 +80,7 @@ public sealed class EnrollmentTests
         await using var signer = new FakeSigner(_fixture);
         using var harness = _fixture.CreateHarness();
         var handler = new EnrollmentHandler(new EnrollmentTokenValidator(database.DataSource, database.Time), harness.Signing, harness.AllowList,
-            harness.Metrics, NullLogger<EnrollmentHandler>.Instance);
+            harness.Metrics, Microsoft.Extensions.Options.Options.Create(harness.Options), NullLogger<EnrollmentHandler>.Instance);
 
         var (status, _, bytes) = await PostAsync(handler, token);
 
@@ -104,7 +104,7 @@ public sealed class EnrollmentTests
         var (token, _) = await database.CreateEnrollmentTokenAsync(site);
         using var harness = _fixture.CreateHarness(o => o.SigningTimeoutSeconds = 1);
         var handler = new EnrollmentHandler(new EnrollmentTokenValidator(database.DataSource, database.Time), harness.Signing, harness.AllowList,
-            harness.Metrics, NullLogger<EnrollmentHandler>.Instance);
+            harness.Metrics, Microsoft.Extensions.Options.Options.Create(harness.Options), NullLogger<EnrollmentHandler>.Instance);
 
         var (status, body, _, headers) = await PostWithHeadersAsync(handler, token);
 
@@ -118,7 +118,7 @@ public sealed class EnrollmentTests
     {
         using var harness = _fixture.CreateHarness();
         var handler = new EnrollmentHandler(new EnrollmentTokenValidator(_fixture.Database.DataSource, _fixture.Database.Time), harness.Signing, harness.AllowList,
-            harness.Metrics, NullLogger<EnrollmentHandler>.Instance);
+            harness.Metrics, Microsoft.Extensions.Options.Options.Create(harness.Options), NullLogger<EnrollmentHandler>.Instance);
 
         var context = NewContext(Encoding.UTF8.GetBytes("{}"), "application/json");
         await handler.HandleAsync(context);

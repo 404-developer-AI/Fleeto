@@ -153,7 +153,7 @@ public static class SecurityRules
                     block
                         ? "Somebody is guessing passwords or codes. Lockout protects each account; Fleeto blocks the address. If it is your own " +
                           "office, allow the address in Settings, Security and check who mistyped."
-                        : $"Visits to the setup page with a link that is not valid. {CrossSiteNote} No action is needed unless it goes on.",
+                        : $"Sign-ins with Microsoft that did not finish, or visits to the setup page with a link that is not valid. {CrossSiteNote} No action is needed unless it goes on.",
                     network, signIns, Block: block));
             }
 

@@ -405,8 +405,17 @@ CADDY
 	default_sni $fqdn
 	fallback_sni $fqdn
 	servers {
+		# No HTTP/3: nobody needs it here, and it opens a second way in over UDP.
+		protocols h1 h2
 		trusted_proxies static $proxies
 		trusted_proxies_strict
+	}
+CADDY
+    else
+        cat <<'CADDY'
+	servers {
+		# No HTTP/3: nobody needs it here, and it opens a second way in over UDP.
+		protocols h1 h2
 	}
 CADDY
     fi

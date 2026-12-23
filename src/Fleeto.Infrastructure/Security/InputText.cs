@@ -1,11 +1,11 @@
 using System.Text;
 
-namespace Fleeto.Signer.Handlers;
+namespace Fleeto.Infrastructure.Security;
 
-/// <summary>Cleans free text reported by agents before it is stored: printable characters only, trimmed, bounded.</summary>
-internal static class InputText
+/// <summary>Cleans free text reported by agents before it is used or stored: printable characters only, trimmed, bounded.</summary>
+public static class InputText
 {
-    /// <summary>Largest CSR the signer accepts. A P-256 CSR is a few hundred bytes.</summary>
+    /// <summary>Largest CSR the gateway and the signer accept. A P-256 CSR is a few hundred bytes.</summary>
     public const int MaxCsrBytes = 16 * 1024;
 
     public static string Clean(string? value, int maxLength)

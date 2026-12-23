@@ -563,6 +563,12 @@ is marked used; the endpoint appears in the site as **agent-only**. The only fir
 trust is the install command itself, which the technician copies from the web UI over
 HTTPS; tokens expire and are single-use by default to limit a leaked command.
 
+**Limits on enrollment (0.9.1).** The gateway stores no signing request that fleeto-signer would refuse: after the token was verified it
+refuses a request without a host name, one that is too large (20 KB, a certificate signing request 16 KB) and one with a deployment token that
+has `MaxPending` endpoints waiting. One token enrolls at most 120 endpoints a minute (429 with `Retry-After`), a fifth of what the signer
+handles for the instance, so a leaked token never keeps other sites from enrolling. The signer checks everything again, and requests that wait
+for the limit of their kind no longer hold up those of other kinds.
+
 **Deployment tokens and approval (0.9.0, decided 2026-11-30, `fleeto-deployment-tokens.md`).** For a package that installs the
 agent by itself, such as a Win32 app in Intune during Autopilot, a technician with "Add endpoints" and the whole site creates a
 **deployment token** (`EnrollmentTokens.Kind = Deployment`): no limit on uses, no expiry by default or one year, and a limit of
@@ -1508,7 +1514,7 @@ connection. The flow for one technician (a participant):
 3. Web returns the token, its signature and the public key fingerprints (SHA-256 of the SubjectPublicKeyInfo) of the
    serving service's valid certificates. The browser opens `wss://<fqdn>/relay/v1/sessions/<participant>` (Caddy passes
    it to the gateway's relay port) and sends the token as its first message.
-4. The gateway checks the Origin (the instance's web URL only), a per-address rate limit, the token signature against the
+4. The gateway checks the Origin (the instance's web URL only), a per-address rate limit, a place to wait (§5), the token signature against the
    instance signing keys, the participant in the path, the instance and the validity on its own clock, then **claims the
    participant once**: `Signed` becomes `Connecting` only while the stored token is byte for byte the one presented and
    still valid. It refuses an endpoint whose stored tier is not managed, and sends `RemoteSessionOffer` with the token over
@@ -1792,6 +1798,15 @@ Per instance, on the VPS
   password or a reset of two-factor authentication by an admin ends it. The sign-in form gives an unknown address, a linked user, a wrong
   password and a locked account the same answer after the same work (`Argon2idPasswordHasher.NoAccountHash`), and attempts that run together
   wait for each other on every address, whether it has an account or not (0.9.1).
+- **Limits on the sign-in form over all callers** (0.9.1): a password check takes 46 MiB and a processor on purpose, and a limit per address
+  does not bound the total. So at most half the processors check passwords at the same time (`PasswordCheckLimit`): others wait up to 5
+  seconds, at most 200 of them, and then hear that it is busy, the same for every kind of address, without counting as a failed sign-in. The
+  networks of one IPv6 /48 share 100 attempts in 5 minutes, next to the 10 of each address or /64.
+- **Failed attempts in the audit log** (0.9.1, `FailedAttemptAudit`): the audit log is append-only and nothing removes its entries, so failed
+  sign-ins and wrong API key secrets are written one by one up to a number per 10 minutes: 30 per account or API key, and 100 per way to sign in
+  for everything that names no account. What comes above it is counted in one entry with the number and how many addresses it came from,
+  without an address or a name. The limit per account is apart, so attempts on addresses without an account never hide those on one that has
+  one, and it is above what the rule for an attack on an account needs. The signals of the security monitor count every attempt.
 - Algorithms: AES-256-GCM for data and key wrapping, ed25519 for every signature, X25519
   for key agreement (remote control, backups), mTLS with per-agent certificates.
 - Rotation: DEK rotation re-encrypts the data of that purpose in the background; root key
@@ -2201,7 +2216,12 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   holds the revoked fingerprints that have not expired, to tell them apart), agent connections that never complete their TLS
   handshake, scanner paths, scanner tools, exploit patterns, other 404s of anonymous callers without a route, and refusals of a
   blocked address. `TR_SecuritySignals_Component` lets each role write only its own rows; the table is a hypertable with a
-  91-day ceiling where TimescaleDB is installed, and the workers delete after 90 days.
+  31-day ceiling where TimescaleDB is installed, and the workers delete after 30 days (90 until 0.9.1; incidents and blocks keep their own
+  time). They also keep at most 2 million signals, oldest removed first (0.9.1), so an attack from many addresses never fills the disk; whole
+  days go through `fleeto_drop_security_signals`, which only the workers may call. Detection reads the last hour, which always fits.
+- **Limits for callers without a certificate or session** (0.9.1). Every limit per address counts an IPv6 address with its /64. The relay of
+  remote sessions also limits the WebSockets that wait for the message with their token: 1,000 in total and 100 per IPv4 address or IPv6 /48,
+  a place that is free again once the message arrived. Enrollment: see the flow in §4.
 - **Probes a browser makes for another web site** (0.9.0, security review): an `<img src="https://<fqdn>/.env">` on any page
   makes a visitor's browser send a probe without credentials. Such requests (`Sec-Fetch-Site: cross-site`,
   `Sec-Fetch-Mode: no-cors`, or (0.9.1) an `Origin` of another host, which a WebSocket always carries, unless the browser says `same-origin`; `SecuritySignal.SubjectOf`, in
@@ -2597,7 +2617,7 @@ internal CA → regenerate the host Caddyfile from all instances: the layer4 mod
 listener wrapper on Caddy's own :443 server, sends `tls sni agents.<fqdn>` untouched (after a
 PROXY protocol v2 header with the agent's address) to the gateway's loopback port and lets
 everything else fall through to Caddy's TLS, which serves the FQDN with HSTS and proxies to the
-web's loopback port (no second internal hop; real client IPs reach the web through
+web's loopback port, over HTTP/1.1 and HTTP/2 only (0.9.1: HTTP/3 would pass the wrapper by) (no second internal hop; real client IPs reach the web through
 X-Forwarded-For), except `/relay/*`, which goes to the gateway's relay port (0.3.0; `RELAY_PORT` in instance.conf, allocated
 from the top of the loopback range and kept; an instance from before 0.3.0 gets one at its next update) → print the URL, the one-time first-admin setup link
 and a reminder to run the key

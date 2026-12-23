@@ -19,6 +19,9 @@ together with Fleeto.
 - A status page that a user takes offline, deletes or gives a new address also leaves the status host while the license is not valid. The
   pages that stay keep saying that the monitoring is interrupted. Needs status host 0.1.4.
 
+- The counts of attacks that the security monitor works with are kept 30 days instead of 90. Security incidents, blocked addresses and the
+  audit log are kept as before.
+
 ### Security
 
 Found by a security review of 0.9.0 and each reproduced with a test before it was fixed.
@@ -51,6 +54,16 @@ Found by a security review of 0.9.0 and each reproduced with a test before it wa
   allowed address, a recent sign-in or a managed endpoint is never blocked as a whole.
 - The security monitor keeps up when attacks come from very many addresses. It announces at most 10 security incidents of one kind an hour one
   by one; one incident, "Many addresses at once", stands for the others.
+- The number of password checks that run at the same time is limited, whatever the number of addresses they come from, so sign-in attempts
+  cannot take all memory and processors of the server.
+- Many failed sign-ins in a short time are counted together in one entry of the audit log, with a limit per account of its own.
+- A sign-in with Microsoft whose answer does not match counts as a failed sign-in for the security monitor.
+- The counts of the security monitor have a maximum number.
+- One enrollment token enrolls at most 120 endpoints a minute, and a deployment token with too many waiting endpoints is refused before
+  anything is stored. Enrollments that wait no longer delay other signed requests.
+- Limits per address on enrollment and remote sessions count an IPv6 address with its /64, and the number of remote session connections that
+  have not shown their token yet is limited.
+- The host proxy and the status host no longer offer HTTP/3.
 
 ## [0.9.0] — 2026-12-22
 

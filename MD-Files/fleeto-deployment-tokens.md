@@ -72,7 +72,8 @@ connect again (the gateway uses `AgentCertificates` as an allow list). The agent
 `AgentEnrollmentHandler` checks the token, CSR and host name as for every token, then for a deployment token:
 
 1. Counts the endpoints with `EnrolledWithTokenId = token` that wait, under the row lock of the token, and refuses at `MaxPending`
-   ("Too many endpoints are waiting for approval for this deployment token. Approve or reject them in Fleeto first.").
+   ("Too many endpoints are waiting for approval for this deployment token. Approve or reject them in Fleeto first."). The gateway
+   gives the same answer before it stores a request (0.9.1), and takes at most 120 enrollments a minute with one token.
 2. Creates the endpoint agent-only with `ApprovalState = Pending` and `EnrolledWithTokenId`.
 3. Issues the agent certificate and signs the first configuration as for every endpoint: the agent connects, reports its inventory
    and can be identified.

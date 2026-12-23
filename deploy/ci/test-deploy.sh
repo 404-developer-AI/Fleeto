@@ -546,6 +546,7 @@ FLEETO_ROOT="$work/root" bash -c "source '$repo_root/deploy/install.sh'; generat
 FLEETO_ROOT="$work/empty" bash -c "source '$repo_root/deploy/install.sh'; generate_caddyfile" >"$work/caddy-empty/Caddyfile"
 grep -q 'tls sni agents.rmm.b.example' "$work/caddy-two/Caddyfile" || fail "SNI route missing"
 grep -q 'proxy 127.0.0.1:20003' "$work/caddy-two/Caddyfile" || fail "gateway upstream missing"
+grep -q '^[[:space:]]*protocols h1 h2$' "$work/caddy-two/Caddyfile" || fail "HTTP/3 is not switched off"
 grep -q 'proxy_protocol v2' "$work/caddy-two/Caddyfile" || fail "PROXY protocol towards the gateway missing"
 grep -q 'reverse_proxy 127.0.0.1:20000' "$work/caddy-two/Caddyfile" || fail "web upstream missing"
 grep -qF 'handle /relay/* {' "$work/caddy-two/Caddyfile" || fail "remote session relay route missing"

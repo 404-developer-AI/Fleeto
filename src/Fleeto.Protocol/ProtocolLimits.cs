@@ -7,7 +7,7 @@ public static class ProtocolLimits
     public const int MaxMessageBytes = 4 * 1024 * 1024;
 
     /// <summary>Largest enrollment request body.</summary>
-    public const int MaxEnrollRequestBytes = 64 * 1024;
+    public const int MaxEnrollRequestBytes = 20 * 1024;
 
     public const int MaxResultsPerBatch = 500;
 

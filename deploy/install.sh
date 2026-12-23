@@ -1310,6 +1310,8 @@ generate_caddyfile() {
     printf '\tadmin unix//run/caddy/admin.sock\n'
     if [[ ${#instances[@]} -gt 0 ]]; then
         printf '\n\tservers :443 {\n'
+        printf '\t\t# No HTTP/3: its packets do not pass the listener below, so nothing there would see or limit them.\n'
+        printf '\t\tprotocols h1 h2\n'
         printf '\t\tlistener_wrappers {\n'
         printf '\t\t\tlayer4 {\n'
         for conf in "${instances[@]}"; do

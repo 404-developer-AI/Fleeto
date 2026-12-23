@@ -173,6 +173,12 @@ public sealed class RetentionService : WorkerLoop
         DELETE FROM "SecuritySignals" WHERE ("Minute", "Id") IN (SELECT "Minute", "Id" FROM "SecuritySignals" WHERE "Minute" < @cutoff LIMIT 5000)
         """;
 
+    private const string OldestKeptSignalSql = """
+        SELECT (SELECT "Minute" FROM "SecuritySignals" ORDER BY "Minute" DESC OFFSET @skip LIMIT 1) AS "Value"
+        """;
+
+    private const string DropSecuritySignalsSql = "SELECT fleeto_drop_security_signals(@cutoff)";
+
     private const string DeleteEndedIpBlocksSql = """
         DELETE FROM "IpBlocks" WHERE "Id" IN (
           SELECT "Id" FROM "IpBlocks" WHERE "ExpiresAt" IS NOT NULL AND "ExpiresAt" < @cutoff LIMIT 5000)
@@ -294,6 +300,9 @@ public sealed class RetentionService : WorkerLoop
         _settings = settings;
     }
 
+    /// <summary>The most security signals kept; a test sets a small number.</summary>
+    internal int MaxSecuritySignals { get; init; } = SecurityMonitorRules.MaxSignals;
+
     protected override TimeSpan Interval => TimeSpan.FromHours(1);
 
     protected override TimeSpan MaxRunDuration => TimeSpan.FromHours(1);
@@ -365,8 +374,7 @@ public sealed class RetentionService : WorkerLoop
             () => [new NpgsqlParameter("cutoff", now - InstanceHealthRules.SampleRetention)], cancellationToken));
         deleted["InstanceHealthIssues"] = await StepAsync("InstanceHealthIssues", failed, () => DeleteInBatchesAsync(DeleteHealthIssuesSql,
             () => [new NpgsqlParameter("cutoff", now - InstanceHealthRules.ResolvedRetention)], cancellationToken));
-        deleted["SecuritySignals"] = await StepAsync("SecuritySignals", failed, () => DeleteInBatchesAsync(DeleteSecuritySignalsSql,
-            () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.SignalRetention)], cancellationToken));
+        deleted["SecuritySignals"] = await StepAsync("SecuritySignals", failed, () => PurgeSecuritySignalsAsync(now, cancellationToken));
         deleted["IpBlocks"] = await StepAsync("IpBlocks", failed, () => DeleteInBatchesAsync(DeleteEndedIpBlocksSql,
             () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.EndedBlockRetention)], cancellationToken));
         deleted["SecurityIncidents"] = await StepAsync("SecurityIncidents", failed, () => DeleteInBatchesAsync(DeleteSecurityIncidentsSql,
@@ -415,6 +423,31 @@ public sealed class RetentionService : WorkerLoop
             failed.Add(name);
             return 0;
         }
+    }
+
+    /// <summary>
+    /// Security signals after their retention, or earlier when there are more than <see cref="MaxSecuritySignals"/>. On TimescaleDB whole
+    /// days go first, which gives the disk back at once; the rest is deleted by row.
+    /// </summary>
+    private async Task<int> PurgeSecuritySignalsAsync(DateTime now, CancellationToken cancellationToken)
+    {
+        var cutoff = now - SecurityMonitorRules.SignalRetention;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
+            var oldestKept = await db.Database.SqlQueryRaw<DateTime?>(OldestKeptSignalSql, new NpgsqlParameter("skip", MaxSecuritySignals - 1))
+                .SingleAsync(cancellationToken);
+            if (oldestKept > cutoff)
+            {
+                Logger.LogWarning("More than {Max} security signals: those before {Cutoff:u} are removed before their retention ends",
+                    MaxSecuritySignals, oldestKept);
+                cutoff = oldestKept.Value;
+            }
+
+            await db.Database.ExecuteSqlRawAsync(DropSecuritySignalsSql, [new NpgsqlParameter("cutoff", cutoff)], cancellationToken);
+        }
+
+        return await DeleteInBatchesAsync(DeleteSecuritySignalsSql, () => [new NpgsqlParameter("cutoff", cutoff)], cancellationToken);
     }
 
     private async Task<int> CheckResultsDaysAsync(CancellationToken cancellationToken)

@@ -1,8 +1,13 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Security;
 using Npgsql;
 
 namespace Fleeto.Gateway.Enrollment;
+
+/// <summary>An enrollment token that can be used now.</summary>
+/// <param name="MaxPending">Set for a deployment token: how many endpoints may wait for approval at the same time.</param>
+public sealed record UsableEnrollmentToken(Guid Id, Guid ClientId, int? MaxPending);
 
 /// <summary>
 /// Pre-check of an enrollment token before a signing request is written. The signer checks the token again (and marks
@@ -22,8 +27,8 @@ public sealed class EnrollmentTokenValidator
         _time = time;
     }
 
-    /// <summary>Returns the ClientId of the token's site when the token is usable, otherwise null.</summary>
-    public async Task<Guid?> ValidateAsync(string? token, CancellationToken cancellationToken)
+    /// <summary>Returns the token when it is usable, otherwise null.</summary>
+    public async Task<UsableEnrollmentToken?> ValidateAsync(string? token, CancellationToken cancellationToken)
     {
         if (!OpaqueTokens.TryParse(token, OpaqueTokens.EnrollmentPrefix, out var id, out var secretHash))
         {
@@ -31,7 +36,7 @@ public sealed class EnrollmentTokenValidator
         }
 
         await using var command = _dataSource.CreateCommand("""
-            SELECT "ClientId", "TokenHash", "ExpiresAt", "MaxUses", "UseCount", "RevokedAt" FROM "EnrollmentTokens" WHERE "Id" = $1
+            SELECT "ClientId", "TokenHash", "ExpiresAt", "MaxUses", "UseCount", "RevokedAt", "Kind", "MaxPending" FROM "EnrollmentTokens" WHERE "Id" = $1
             """);
         command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -54,6 +59,32 @@ public sealed class EnrollmentTokenValidator
         };
 
         var hashMatches = SecureCompare.HexEquals(secretHash, row.TokenHash);
-        return hashMatches && row.IsUsable(_time.GetUtcNow().UtcDateTime) ? row.ClientId : null;
+        if (!hashMatches || !row.IsUsable(_time.GetUtcNow().UtcDateTime))
+        {
+            return null;
+        }
+
+        int? maxPending = reader.GetString(6) == nameof(EnrollmentTokenKind.Deployment)
+            ? reader.IsDBNull(7) ? EndpointApprovalRules.DefaultMaxPending : reader.GetInt32(7)
+            : null;
+        return new UsableEnrollmentToken(id, row.ClientId, maxPending);
+    }
+
+    /// <summary>
+    /// Whether another endpoint may wait for approval for this token. The signer decides it again under the lock of the token; this keeps
+    /// requests it would refuse, and the audit entry of each, out of the database.
+    /// </summary>
+    public async Task<bool> HasRoomAsync(UsableEnrollmentToken token, CancellationToken cancellationToken)
+    {
+        if (token.MaxPending is not { } maxPending)
+        {
+            return true;
+        }
+
+        await using var command = _dataSource.CreateCommand("""
+            SELECT count(*) FROM "Endpoints" WHERE "EnrolledWithTokenId" = $1 AND "ApprovalState" = 'Pending'
+            """);
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = token.Id });
+        return (long)(await command.ExecuteScalarAsync(cancellationToken))! < maxPending;
     }
 }

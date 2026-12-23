@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.Threading.RateLimiting;
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Gateway.Diagnostics;
 using Fleeto.Gateway.Http;
@@ -11,6 +12,7 @@ using Fleeto.Protocol;
 using Fleeto.Protocol.Agent.V1;
 using Google.Protobuf;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace Fleeto.Gateway.Enrollment;
@@ -20,7 +22,7 @@ namespace Fleeto.Gateway.Enrollment;
 /// and returns its EnrollResponse. The TLS connection is authenticated by the gateway certificate the agent validated
 /// against the pinned CA fingerprint, so the response needs no signature of its own.
 /// </summary>
-public sealed class EnrollmentHandler
+public sealed class EnrollmentHandler : IDisposable
 {
     public const string RateLimitPolicy = "enrollment";
 
@@ -31,16 +33,22 @@ public sealed class EnrollmentHandler
     private readonly CertificateAllowList _allowList;
     private readonly GatewayMetrics _metrics;
     private readonly ILogger<EnrollmentHandler> _logger;
+    private readonly PartitionedRateLimiter<Guid> _perToken;
 
     public EnrollmentHandler(EnrollmentTokenValidator tokens, SigningRequestClient signing, CertificateAllowList allowList, GatewayMetrics metrics,
-        ILogger<EnrollmentHandler> logger)
+        IOptions<GatewayOptions> options, ILogger<EnrollmentHandler> logger)
     {
         _tokens = tokens;
         _signing = signing;
         _allowList = allowList;
         _metrics = metrics;
         _logger = logger;
+        var perToken = options.Value.EnrollmentsPerMinutePerToken;
+        _perToken = PartitionedRateLimiter.Create<Guid, Guid>(token => RateLimitPartition.GetFixedWindowLimiter(token,
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = perToken, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     }
+
+    public void Dispose() => _perToken.Dispose();
 
     public async Task HandleAsync(HttpContext context)
     {
@@ -74,10 +82,10 @@ public sealed class EnrollmentHandler
             return;
         }
 
-        Guid? clientId;
+        UsableEnrollmentToken? token;
         try
         {
-            clientId = await _tokens.ValidateAsync(request.Token, cancellationToken);
+            token = await _tokens.ValidateAsync(request.Token, cancellationToken);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
         {
@@ -86,7 +94,7 @@ public sealed class EnrollmentHandler
             return;
         }
 
-        if (clientId is null)
+        if (token is null)
         {
             _metrics.EnrollmentRefused();
             _logger.LogInformation("Enrollment from {RemoteAddress} refused: token not usable", remoteAddress);
@@ -94,8 +102,33 @@ public sealed class EnrollmentHandler
             return;
         }
 
+        // What follows needs a valid token, so the answers tell nothing to a caller without one. fleeto-signer checks all of it again;
+        // refusing it here keeps a leaked token from filling the database, the audit log and the queue of the signer.
+        using var share = _perToken.AttemptAcquire(token.Id);
+        if (!share.IsAcquired)
+        {
+            _metrics.EnrollmentRefused();
+            _logger.LogInformation("Enrollment from {RemoteAddress} refused: too many with enrollment token {TokenId}", remoteAddress, token.Id);
+            context.Response.Headers.RetryAfter = "60";
+            await Problems.WriteAsync(context, StatusCodes.Status429TooManyRequests, "Too many enrollment attempts",
+                "Too many endpoints enroll with this token at the moment. Wait a minute and try again.");
+            return;
+        }
+
+        if (InputText.Clean(request.Hostname, 255).Length == 0)
+        {
+            await Problems.WriteAsync(context, StatusCodes.Status400BadRequest, "Invalid enrollment request",
+                "The enrollment request has no host name. Check the host name of the endpoint and run the install command again.");
+            return;
+        }
+
         try
         {
+            if (request.CsrDer.Length > InputText.MaxCsrBytes)
+            {
+                throw new InvalidOperationException("The certificate signing request is too large.");
+            }
+
             // Proof of possession and key type, before the signer spends work on it.
             InternalCertificateAuthority.CsrPublicKeyFingerprint(request.CsrDer.ToByteArray());
         }
@@ -109,7 +142,16 @@ public sealed class EnrollmentHandler
         SigningOutcome outcome;
         try
         {
-            outcome = await _signing.RequestAsync(SigningRequestKind.AgentEnrollment, clientId, null, body, $"gateway:{remoteAddress}",
+            if (!await _tokens.HasRoomAsync(token, cancellationToken))
+            {
+                _metrics.EnrollmentRefused();
+                _logger.LogWarning("Enrollment from {RemoteAddress} refused: {MaxPending} endpoints already wait for approval for deployment token {TokenId}",
+                    remoteAddress, token.MaxPending, token.Id);
+                await Problems.WriteAsync(context, StatusCodes.Status401Unauthorized, "Enrollment refused", EndpointApprovalRules.TooManyPendingReason);
+                return;
+            }
+
+            outcome = await _signing.RequestAsync(SigningRequestKind.AgentEnrollment, token.ClientId, null, body, $"gateway:{remoteAddress}",
                 cancellationToken);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
@@ -150,13 +192,13 @@ public sealed class EnrollmentHandler
         }
     }
 
-    /// <summary>Per remote address: at most N enrollment attempts per minute, answered with problem+json 429.</summary>
+    /// <summary>Per remote address, an IPv6 address with its /64: at most N enrollment attempts per minute, answered with problem+json 429.</summary>
     public static void AddRateLimiting(IServiceCollection services, int permitsPerMinute)
     {
         services.AddRateLimiter(options =>
         {
             options.AddPolicy(RateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
-                context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                context.Connection.RemoteIpAddress is { } address ? IpNetworks.Format(IpNetworks.AttackerNetwork(address)) : "unknown",
                 _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = permitsPerMinute,

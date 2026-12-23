@@ -142,8 +142,8 @@ public sealed class WorkersFixture : IAsyncLifetime
     public LicenseMonitorService LicenseMonitor() =>
         new(Db.DbFactory, Db.Licenses, Db.SecretProtector, Heartbeat(), Db.Time, NullLogger<LicenseMonitorService>.Instance);
 
-    public RetentionService Retention() =>
-        new(Db.DbFactory, Settings(), Heartbeat(), Db.Time, NullLogger<RetentionService>.Instance);
+    public RetentionService Retention(int maxSecuritySignals = Fleeto.Core.Domain.SecurityMonitorRules.MaxSignals) =>
+        new(Db.DbFactory, Settings(), Heartbeat(), Db.Time, NullLogger<RetentionService>.Instance) { MaxSecuritySignals = maxSecuritySignals };
 
     public async Task<(Client Client, Site Site)> CreateClientAndSiteAsync(string siteName = "Monitoring")
     {

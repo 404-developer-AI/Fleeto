@@ -55,6 +55,9 @@ public static class WebServiceRegistration
         // The security monitor (0.7.0): sign-in signals and networks, and the blocked and allowed addresses in Settings.
         services.AddSingleton<SignInSecurity>();
         services.AddSingleton<SignInGate>();
+        services.AddSingleton<PasswordCheckLimit>();
+        services.AddSingleton<FailedAttemptAudit>();
+        services.AddHostedService(sp => sp.GetRequiredService<FailedAttemptAudit>());
         services.AddSingleton<SecurityService>();
         // Security advisories on the dashboard (0.8.0).
         services.AddSingleton<AdvisoryService>();
