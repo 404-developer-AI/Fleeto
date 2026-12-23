@@ -39,7 +39,8 @@ services:
     volumes:
       - /etc/status-host/instances:/etc/status-host/instances:ro
       - /var/lib/status-host:/var/lib/status-host
-    mem_limit: 512m
+    # Holds the pages and measurements of all instances together at their maximum (StatusHostOptions), while four messages arrive.
+    mem_limit: 1g
     pids_limit: 256
 
   caddy:

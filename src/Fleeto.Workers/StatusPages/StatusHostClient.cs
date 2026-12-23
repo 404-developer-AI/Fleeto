@@ -50,6 +50,7 @@ public sealed class StatusHostClient : IDisposable
                     HttpStatusCode.NotFound => "The status host does not know this instance. Link the instance with the line on the status host settings.",
                     HttpStatusCode.Unauthorized => "The status host refused the signature. Link the instance again with the line on the status host settings.",
                     HttpStatusCode.BadRequest => "The status host refused the message. Check that the domain is linked and that both clocks are right.",
+                    HttpStatusCode.RequestEntityTooLarge => "The status pages take more room than the status host has for this instance. Use a smaller logo, or take pages offline that nobody uses.",
                     _ => $"The status host answered {(int)response.StatusCode}. Fleeto keeps trying."
                 }, answer: response.StatusCode);
             }

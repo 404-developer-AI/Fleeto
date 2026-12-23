@@ -599,6 +599,39 @@ public sealed class StatusPublishTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Measurements_close_together_make_no_periods_of_their_own()
+    {
+        var setup = await PageAsync();
+        var start = _fixture.Now.AddMinutes(-5);
+        // Up, down, down and again, a microsecond apart: every three would make two periods.
+        _host.Measurements = [.. Enumerable.Range(0, 30).Select(i => Seen(setup, i + 1, i % 3 == 0, start.AddMicroseconds(i)))];
+        Assert.True(await PublishAsync());
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(1, await db.StatusTargetPeriods.CountAsync(p => p.StatusTargetId == setup.Target.Id));
+    }
+
+    [Fact]
+    public async Task A_status_host_that_keeps_changing_its_mind_is_not_followed_for_the_rest_of_the_day()
+    {
+        var setup = await PageAsync();
+        var start = _fixture.Now.AddHours(-30);
+        // A measurement a minute for 30 hours, in three answers: honest in pace, but two changes every three minutes.
+        var all = Enumerable.Range(0, 1800).Select(i => Seen(setup, i + 1, i % 3 == 0, start.AddMinutes(i))).ToList();
+        foreach (var part in all.Chunk(600))
+        {
+            _host.Measurements = [.. part];
+            Assert.True(await PublishAsync());
+            Pass(1);
+        }
+
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        var periods = await db.StatusTargetPeriods.AsNoTracking().Where(p => p.StatusTargetId == setup.Target.Id).OrderBy(p => p.StartedAt).ToListAsync();
+        Assert.All(periods, p => Assert.InRange(periods.Count(o => o.StartedAt > p.StartedAt.AddDays(-1) && o.StartedAt <= p.StartedAt), 1, 100));
+        // Time after the limit is not measured from there; a day later it counts again.
+        Assert.Contains(periods.Zip(periods.Skip(1)), pair => pair.Second.StartedAt - pair.First.LastMeasuredAt > TimeSpan.FromHours(12));
+    }
+
+    [Fact]
     public async Task When_the_line_of_the_instance_itself_is_gone_no_target_goes_down()
     {
         var setup = await PageAsync();

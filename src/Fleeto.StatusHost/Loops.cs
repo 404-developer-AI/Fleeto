@@ -29,43 +29,58 @@ public sealed class RefreshLoop(InstanceRegistry instances, ILogger<RefreshLoop>
     }
 }
 
-/// <summary>Measures every target once a minute, spread over the minute, at most 32 at the same time.</summary>
+/// <summary>
+/// Measures every target once a minute. Every instance has a loop and places of its own, so targets of one that do not answer never hold back
+/// the measurements of another.
+/// </summary>
 public sealed class MeasureLoop(InstanceRegistry instances, TargetProbe probe, TimeProvider time, ILogger<MeasureLoop> logger) : BackgroundService
 {
     private const int MaxParallel = 32;
-    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    /// <summary>With 10 places, 200 targets that all run into the timeout of 10 seconds are done before their results are too old.</summary>
+    private const int MinPerInstance = 10;
+
+    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+    private long _lastUp;
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        RunAsync((target, token) => probe.MeasureAsync(target, token), stoppingToken);
+
+    internal Task RunAsync(Func<MeasuringTarget, CancellationToken, Task<ProbeResult>> measure, CancellationToken stoppingToken) =>
+        Task.WhenAll(instances.All.Select(instance => RunAsync(instance, measure, stoppingToken)));
+
+    private async Task RunAsync(HostedInstance instance, Func<MeasuringTarget, CancellationToken, Task<ProbeResult>> measure, CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(Interval);
+        using var timer = new PeriodicTimer(Interval, time);
         do
         {
             try
             {
-                await RoundAsync((target, token) => probe.MeasureAsync(target, token), stoppingToken);
+                await RoundAsync(instance, measure, stoppingToken);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
-                logger.LogError(ex, "A round of measurements failed");
+                logger.LogError(ex, "A round of measurements of instance {InstanceId} failed", instance.Id);
             }
         }
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    internal async Task RoundAsync(Func<MeasuringTarget, CancellationToken, Task<ProbeResult>> measure, CancellationToken cancellationToken)
+    internal async Task RoundAsync(HostedInstance instance, Func<MeasuringTarget, CancellationToken, Task<ProbeResult>> measure,
+        CancellationToken cancellationToken)
     {
-        var rounds = await Task.WhenAll(instances.All.Select(async instance => (Instance: instance, Results: await MeasureAsync(instance, measure, cancellationToken))));
-        // Nothing answers and no instance was heard either: it is the line of this server that is gone, which says nothing about the targets.
+        var started = time.GetUtcNow().UtcDateTime;
+        var results = await MeasureAsync(instance, measure, cancellationToken);
+        // No target of any instance answered since the round before this one and no instance was heard either: it is the line of this server
+        // that is gone, which says nothing about the targets.
         var now = time.GetUtcNow().UtcDateTime;
-        if (rounds.All(r => r.Results.All(m => m.Result.Outcome != ProbeOutcome.Up) && !r.Instance.HeardSince(now - HostedInstance.SnapshotStale)))
+        if (new DateTime(Interlocked.Read(ref _lastUp), DateTimeKind.Utc) < started - Interval
+            && !instances.All.Any(i => i.HeardSince(now - HostedInstance.SnapshotStale)))
         {
             return;
         }
 
-        foreach (var (instance, results) in rounds)
-        {
-            instance.Add(results);
-        }
+        instance.Add(results);
     }
 
     private async Task<IReadOnlyList<(Guid TargetId, DateTime At, ProbeResult Result)>> MeasureAsync(HostedInstance instance,
@@ -73,14 +88,19 @@ public sealed class MeasureLoop(InstanceRegistry instances, TargetProbe probe, T
     {
         var targets = instance.Targets;
         var results = new System.Collections.Concurrent.ConcurrentBag<(Guid TargetId, DateTime At, ProbeResult Result)>();
-        var parallel = Math.Max(1, MaxParallel / Math.Max(1, instances.All.Count));
+        var parallel = Math.Max(MinPerInstance, MaxParallel / instances.All.Count);
         await Parallel.ForEachAsync(targets, new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = cancellationToken },
             async (target, token) =>
             {
                 var at = time.GetUtcNow().UtcDateTime;
                 try
                 {
-                    results.Add((target.Id, at, await measure(target, token)));
+                    var result = await measure(target, token);
+                    results.Add((target.Id, at, result));
+                    if (result.Outcome == ProbeOutcome.Up)
+                    {
+                        Interlocked.Exchange(ref _lastUp, time.GetUtcNow().UtcTicks);
+                    }
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
@@ -101,12 +121,15 @@ public sealed class MeasureLoop(InstanceRegistry instances, TargetProbe probe, T
 
 /// <summary>
 /// Who asked for a page, to stop abuse: the time, the address of the visitor, the id of the page and the answer. Never the path, which is a
-/// secret. One file per day, kept 7 days. Lines are dropped rather than slowing a visitor down.
+/// secret. One file per day, kept 7 days. Lines are dropped rather than slowing a visitor down, and a file has a maximum size: the limit per
+/// address does not bound what many addresses write together, and the disk is shared with the data of every instance.
 /// </summary>
 public sealed class AccessLog(StatusHostOptions options, TimeProvider time) : BackgroundService
 {
     internal const int DaysKept = 7;
     private readonly Channel<string> _lines = Channel.CreateBounded<string>(new BoundedChannelOptions(10_000) { FullMode = BoundedChannelFullMode.DropWrite });
+
+    private DateOnly? _full;
 
     private string Folder => Path.Combine(options.DataPath, "access");
 
@@ -123,18 +146,48 @@ public sealed class AccessLog(StatusHostOptions options, TimeProvider time) : Ba
                 batch.Add(line);
             }
 
+            var today = DateOnly.FromDateTime(time.GetUtcNow().UtcDateTime);
             try
             {
+                // First and on its own: on a full disk this is what makes room.
                 Directory.CreateDirectory(Folder);
-                var today = DateOnly.FromDateTime(time.GetUtcNow().UtcDateTime);
-                await File.AppendAllLinesAsync(Path.Combine(Folder, $"{today:yyyy-MM-dd}.log"), batch, stoppingToken);
                 DeleteOld(today);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Tried again with the next lines.
+            }
+
+            try
+            {
+                await AppendAsync(today, batch, stoppingToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // A full disk must not stop the pages.
             }
         }
+    }
+
+    private async Task AppendAsync(DateOnly today, List<string> lines, CancellationToken cancellationToken)
+    {
+        if (_full == today)
+        {
+            return;
+        }
+
+        var file = new FileInfo(Path.Combine(Folder, $"{today:yyyy-MM-dd}.log"));
+        var room = options.AccessLogBytesPerDay - (file.Exists ? file.Length : 0);
+        // Every line is ASCII: a time, an address, an id and a number.
+        var fitting = lines.TakeWhile(line => (room -= line.Length + Environment.NewLine.Length) > 0).ToList();
+        var full = fitting.Count < lines.Count;
+        if (full)
+        {
+            fitting.Add("The log of this day is full; later requests are not in it.");
+        }
+
+        await File.AppendAllLinesAsync(file.FullName, fitting, cancellationToken);
+        _full = full ? today : null;
     }
 
     internal void DeleteOld(DateOnly today)

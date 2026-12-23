@@ -54,6 +54,11 @@ Found by a security review of 0.9.0 and each reproduced with a test before it wa
   allowed address, a recent sign-in or a managed endpoint is never blocked as a whole.
 - The security monitor keeps up when attacks come from very many addresses. It announces at most 10 security incidents of one kind an hour one
   by one; one incident, "Many addresses at once", stands for the others.
+- Fleeto limits how many changes it takes from the measurements of a status host, so one that is not honest cannot fill the database.
+- Instances that share a status host each have their own share of its memory and storage, and stored data of one that cannot be used no
+  longer keeps the pages of the others away. Needs status host 0.1.4, whose container may now use 1 GB of memory instead of 512 MB.
+- Addresses of one instance that do not answer no longer delay the measurements of the other instances on the same status host.
+- The access log of the status host has a maximum size per day, and old files are removed also when the disk is full.
 - The number of password checks that run at the same time is limited, whatever the number of addresses they come from, so sign-in attempts
   cannot take all memory and processors of the server.
 - Many failed sign-ins in a short time are counted together in one entry of the audit log, with a limit per account of its own.

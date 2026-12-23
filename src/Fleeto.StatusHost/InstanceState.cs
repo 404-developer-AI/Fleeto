@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Fleeto.StatusPages;
 
@@ -37,17 +38,29 @@ public sealed record InstanceData
 /// <summary>Files of one instance in a folder of its own.</summary>
 public sealed class InstanceFiles(string folder)
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    // Read by this service only, so quotes in the content of a page do not have to take six characters.
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly string _data = Path.Combine(folder, "state.json");
     private readonly string _measurements = Path.Combine(folder, "measurements.jsonl");
 
-    public InstanceData LoadData() =>
-        File.Exists(_data) ? JsonSerializer.Deserialize<InstanceData>(File.ReadAllBytes(_data), Json) ?? new InstanceData() : new InstanceData();
+    /// <summary>Throws when the file cannot be read, is not valid or is larger than <paramref name="maxBytes"/>.</summary>
+    public InstanceData LoadData(long maxBytes)
+    {
+        if (!File.Exists(_data))
+        {
+            return new InstanceData();
+        }
+
+        using var stream = File.OpenRead(_data);
+        return stream.Length > maxBytes ? throw new InvalidDataException("The file is larger than the room of the instance.")
+            : JsonSerializer.Deserialize<InstanceData>(stream, Json) ?? new InstanceData();
+    }
 
     /// <summary>On the disk before it returns: a replay must be refused after a power cut too.</summary>
     public void SaveData(InstanceData data) => Replace(_data, stream => JsonSerializer.Serialize(stream, data, Json));
 
-    public List<Measurement> LoadMeasurements()
+    /// <summary>The newest ones, at most <paramref name="maximum"/>.</summary>
+    public List<Measurement> LoadMeasurements(int maximum)
     {
         var result = new List<Measurement>();
         if (!File.Exists(_measurements))
@@ -62,6 +75,10 @@ public sealed class InstanceFiles(string folder)
                 if (JsonSerializer.Deserialize<Measurement>(line, Json) is { } measurement)
                 {
                     result.Add(measurement);
+                    if (result.Count >= 2L * maximum)
+                    {
+                        result.RemoveRange(0, result.Count - maximum);
+                    }
                 }
             }
             catch (JsonException)
@@ -70,6 +87,7 @@ public sealed class InstanceFiles(string folder)
             }
         }
 
+        result.RemoveRange(0, Math.Max(0, result.Count - maximum));
         return result;
     }
 

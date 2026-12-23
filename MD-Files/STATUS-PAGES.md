@@ -92,11 +92,16 @@ history of 90 days, incidents and planned maintenance.
   Fleeto and holds no key to it; it answers each snapshot with the results of its own measurements since the last snapshot it
   answered.
   - The workers treat them as untrusted input: only for targets this instance asked for, limited in size, stamped on ingest.
+  - A measurement less than 30 seconds after the one before it is skipped, and the answers of the status host start at most 100 periods per
+    target in 24 hours (2026-12-23, 0.9.1). Above that the status host counts as not measuring that target until the day is over, and the
+    workers decide.
   - They land in the same check and alert model as agent data (one alert pipeline), so a web site that is down opens an alert
     in Fleeto too.
   - The status host keeps unanswered results for 7 days, so an outage of the instance loses none.
-  - A status host without an internet line finds everything down. When no target of any instance answers and no instance was heard for 3
-    minutes, it drops the round (2026-12-20), as the workers do with theirs. A firewall of a client must let both places through: a target
+  - Every instance has a measuring loop and places of its own (at least 10 at the same time), so targets of one that do not answer never
+    delay the measurements of another (2026-12-23, 0.9.1).
+  - A status host without an internet line finds everything down. When no target of any instance answered for a minute and no instance was
+    heard for 3 minutes, it drops the round (2026-12-20), as the workers do with theirs. A firewall of a client must let both places through: a target
     only one of them can reach has nobody to contradict it when that one is cut off.
   - A web site and an internet line are measured from both places, the workers and the status host, and count as down only
     when both agree. While one of the two does not measure, the page shows what the other one sees, and the instance settles
@@ -125,6 +130,12 @@ history of 90 days, incidents and planned maintenance.
 - **Snapshots are untrusted on the status host** (decided 2026-12-19): each one is checked against the format and refused as a
   whole when it does not fit. Limits per instance on the size of a snapshot, the number of pages and components and the
   storage, so one instance never crowds out another. An instance can only write pages under its own domains.
+  - **Every linked instance has an equal share of the room** (2026-12-23, 0.9.1): 192 MB of memory for the pages of all instances together
+    (content, HTML and logo) and 1,000,000 waiting measurements. A snapshot that would exceed the share is refused with 413 and nothing of
+    it is kept, which shows as an instance health notice; of the measurements the oldest leave first. Linking another instance makes every
+    share smaller. A page of five components with a logo takes about 135 KB.
+  - The stored data of an instance that cannot be read, or is larger than its share, never keeps the status host from starting: that
+    instance starts empty (or with the pages that fit), the log says so, and it sends its pages again by itself.
 - **Public texts are plain text** (decided 2026-12-19): no HTML, no markdown, no links, a title of at most 120 characters and a
   text of at most 2,000, escaped when the page is made. The text of an incident Fleeto opens is fixed and generic ("Mail server
   is not reachable"): never the output of a check, an alert title or an error.
@@ -191,7 +202,7 @@ history of 90 days, incidents and planned maintenance.
   risk: when it is gone, the pages are gone and Fleeto goes on. Static pages can be put behind a CDN later without another
   design.
 - **Personal data on the status host** (decided 2026-12-19): only the addresses of visitors, in the access log, kept 7 days to
-  stop abuse. With a provider from the United States in an EU region, that and the published status are what such a provider
+  stop abuse and at most 64 MB a day; the file says when it is full. With a provider from the United States in an EU region, that and the published status are what such a provider
   could be made to hand over; accepted, and named in the data processing agreement of 1.0.0.
 - **Accepted risk: a public page helps an attacker look around** (2026-12-19): it shows what a client runs, when something is
   down and when maintenance is planned. That follows from "no sign-in". What limits it: names chosen by the user, never a host

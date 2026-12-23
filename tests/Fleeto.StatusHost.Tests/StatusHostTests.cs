@@ -56,7 +56,9 @@ public sealed class StatusHostTests : IDisposable
         return new Linked(id, key, domain);
     }
 
-    private WebApplicationFactory<Program> Start() => new WebApplicationFactory<Program>().WithWebHostBuilder(web => web
+    /// <param name="settings">Limits other than the usual ones, so a test reaches them with little data.</param>
+    private WebApplicationFactory<Program> Start(params (string Name, string Value)[] settings) => new WebApplicationFactory<Program>().WithWebHostBuilder(web => settings
+        .Aggregate(web, (builder, s) => builder.UseSetting("StatusHost:" + s.Name, s.Value))
         .UseSetting("StatusHost:Fqdn", Fqdn)
         .UseSetting("StatusHost:InstancesPath", Path.Combine(_folder, "instances"))
         .UseSetting("StatusHost:DataPath", Path.Combine(_folder, "data"))
@@ -358,8 +360,15 @@ public sealed class StatusHostTests : IDisposable
             Microsoft.Extensions.Logging.Abstractions.NullLogger<MeasureLoop>.Instance);
         var one = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.one.example" };
         var two = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.two.example" };
-        Task RoundAsync(params Guid[] up) => loop.RoundAsync(
-            (target, _) => Task.FromResult(new ProbeResult(up.Contains(target.Id) ? ProbeOutcome.Up : ProbeOutcome.Down)), CancellationToken.None);
+        async Task RoundAsync(params Guid[] up)
+        {
+            foreach (var instance in new[] { _two, _one })
+            {
+                await loop.RoundAsync(Hosted(instance),
+                    (target, _) => Task.FromResult(new ProbeResult(up.Contains(target.Id) ? ProbeOutcome.Up : ProbeOutcome.Down)), CancellationToken.None);
+            }
+        }
+
         await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = [one] });
         await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot) with { Targets = [two] });
 
@@ -463,8 +472,11 @@ public sealed class StatusHostTests : IDisposable
         await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = [broken, beside] });
         await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot) with { Targets = [other] });
 
-        await loop.RoundAsync((target, _) => target.Id == broken.Id ? throw new UriFormatException() : Task.FromResult(new ProbeResult(ProbeOutcome.Up)),
-            CancellationToken.None);
+        foreach (var instance in new[] { _one, _two })
+        {
+            await loop.RoundAsync(Hosted(instance),
+                (target, _) => target.Id == broken.Id ? throw new UriFormatException() : Task.FromResult(new ProbeResult(ProbeOutcome.Up)), CancellationToken.None);
+        }
 
         Pass(1);
         var one = (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = [broken, beside] })).Answer!.Measurements;
@@ -510,6 +522,195 @@ public sealed class StatusHostTests : IDisposable
             Microsoft.Extensions.Logging.LogLevel.Information, 0, "control", null, (state, _) => state);
         Assert.Contains("control", log.Lines);
         Assert.Empty(log.Lines.Where(l => l.Contains(ClientPath, StringComparison.Ordinal) || l.Contains("secret-query", StringComparison.Ordinal)).Take(3));
+    }
+
+    private static string PathOf(int number) => "client-" + new string((char)('a' + number), 26);
+
+    private void Restart(params (string Name, string Value)[] settings)
+    {
+        _host.Dispose();
+        _host = Start(settings);
+    }
+
+    [Fact]
+    public async Task One_instance_cannot_take_more_room_than_its_share_also_with_small_messages()
+    {
+        // Room for a few pages: 200 KB over two instances.
+        Restart(("PageRoom", "200000"));
+        var pages = new List<PageEntry>();
+        var refused = false;
+        for (var i = 0; i < 20 && !refused; i++)
+        {
+            Pass(1);
+            var next = Page(_one.Domain, PathOf(i));
+            var (status, _) = await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot, [.. pages.Select(p => p with { Content = null }), next]));
+            refused = status == HttpStatusCode.RequestEntityTooLarge;
+            if (!refused)
+            {
+                Assert.Equal(HttpStatusCode.OK, status);
+                pages.Add(next);
+            }
+        }
+
+        Assert.True(refused);
+        Assert.NotEmpty(pages);
+        // What was accepted stays, and the other instance has its own share.
+        Assert.Contains("Mail server", await HtmlAsync(_one.Domain, pages[^1].Path));
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot, Page(_two.Domain)))).Status);
+        // The refused message does not count, so a smaller one of the same moment is accepted.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot, pages[0]))).Status);
+    }
+
+    [Theory]
+    [InlineData("broken")]
+    [InlineData("too much")]
+    public async Task An_instance_whose_data_cannot_be_used_starts_without_it_and_the_others_stay(string how)
+    {
+        var page = Page(_one.Domain);
+        var last = Message(_one, StatusMessageKind.Snapshot, page);
+        await SendAsync(_one, last);
+        await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot, Page(_two.Domain)));
+        _host.Dispose();
+        var state = Path.Combine(_folder, "data", _one.Id.ToString("N"), "state.json");
+        if (how == "broken")
+        {
+            await File.WriteAllTextAsync(state, "{\"pages\":[{");
+            _host = Start();
+        }
+        else
+        {
+            await File.AppendAllTextAsync(state, new string(' ', 3_000_000));
+            _host = Start(("PageRoom", "200000"));
+        }
+
+        Assert.Contains("Mail server", await HtmlAsync(_two.Domain));
+        Assert.Equal(HttpStatusCode.NotFound, (await GetAsync(_one.Domain, ClientPath)).StatusCode);
+        // Nobody knows the time of the last message any more, so nothing from before the start is accepted.
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(_one, last)).Status);
+        Pass(1);
+        Assert.Equal([page.Id], (await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot, page with { Content = null }))).Answer!.MissingPages);
+        Pass(1);
+        await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot, page));
+        Assert.Contains("Mail server", await HtmlAsync(_one.Domain));
+    }
+
+    [Fact]
+    public async Task Measurements_nobody_collects_have_a_maximum_and_the_newest_stay_also_over_a_restart()
+    {
+        Restart(("MeasurementRoom", "200"));
+        var target = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.example.be" };
+        var snapshot = Message(_one, StatusMessageKind.Snapshot) with { Targets = [target] };
+        await SendAsync(_one, snapshot);
+        for (var minute = 0; minute < 300; minute++)
+        {
+            Pass(1);
+            Hosted(_one).Add([(target.Id, Now, new ProbeResult(minute % 2 == 0 ? ProbeOutcome.Up : ProbeOutcome.Down))]);
+        }
+
+        var newest = Now;
+        var file = Path.Combine(_folder, "data", _one.Id.ToString("N"), "measurements.jsonl");
+        Assert.InRange((await File.ReadAllLinesAsync(file)).Length, 50, 100);
+        Restart(("MeasurementRoom", "100"));
+        Pass(1);
+        var kept = (await SendAsync(_one, snapshot with { SentAt = Now })).Answer!.Measurements;
+        Assert.InRange(kept.Count, 25, 50);
+        Assert.Equal(newest, kept[^1].MeasuredAt);
+    }
+
+    [Fact]
+    public async Task The_access_log_stops_at_its_size_for_the_day_and_old_files_leave_before_anything_is_written()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_folder, "log", "access")).FullName;
+        var old = Path.Combine(folder, $"{Now.AddDays(-8):yyyy-MM-dd}.log");
+        await File.WriteAllTextAsync(old, "old");
+        var today = Path.Combine(folder, $"{Now:yyyy-MM-dd}.log");
+        // The file of today cannot be written, as on a full disk.
+        Directory.CreateDirectory(today);
+        using (var log = new AccessLog(new StatusHostOptions { DataPath = Path.Combine(_folder, "log") }, _time))
+        {
+            await log.StartAsync(CancellationToken.None);
+            log.Write(IPAddress.Parse("198.51.100.7"), null, 404);
+            Assert.True(await UntilAsync(() => !File.Exists(old)));
+            Assert.False(log.ExecuteTask!.IsCompleted);
+            await log.StopAsync(CancellationToken.None);
+        }
+
+        Directory.Delete(today);
+        var host = _host.WithWebHostBuilder(web => web.UseSetting("StatusHost:DataPath", Path.Combine(_folder, "log")).UseSetting("StatusHost:AccessLogBytesPerDay", "20000"));
+        await using (host)
+        {
+            var log = host.Services.GetRequiredService<AccessLog>();
+            for (var i = 0; i < 6000; i++)
+            {
+                log.Write(IPAddress.Parse("2001:db8::1"), null, 404);
+            }
+
+            Assert.True(await UntilAsync(() => File.Exists(today) && new FileInfo(today).Length > 19_000));
+            _time.Advance(TimeSpan.FromDays(1));
+            log.Write(IPAddress.Parse("2001:db8::2"), null, 404);
+            Assert.True(await UntilAsync(() => File.Exists(Path.Combine(folder, $"{Now:yyyy-MM-dd}.log"))));
+        }
+
+        Assert.InRange(new FileInfo(today).Length, 1000, 20_200);
+        Assert.Single(await File.ReadAllLinesAsync(today), l => l.Contains("full", StringComparison.Ordinal));
+    }
+
+    /// <summary>Without keeping the status host from writing at the same moment.</summary>
+    private static int LinesOf(string file)
+    {
+        using var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return reader.ReadToEnd().Count(c => c == '\n');
+    }
+
+    private static async Task<bool> UntilAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 500; i++)
+        {
+            try
+            {
+                if (condition())
+                {
+                    return true;
+                }
+            }
+            catch (IOException)
+            {
+                // Being written at this moment.
+            }
+
+            await Task.Delay(20);
+        }
+
+        return false;
+    }
+
+    [Fact]
+    public async Task Targets_of_one_instance_that_do_not_answer_hold_back_no_other_instance()
+    {
+        var loop = new MeasureLoop(_host.Services.GetRequiredService<InstanceRegistry>(), new TargetProbe(_ => false, "test"), _time,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<MeasureLoop>.Instance);
+        var silent = Enumerable.Range(0, 200).Select(i => new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = $"w{i}.one.example" }).ToList();
+        var quick = new MeasuringTarget { Id = Guid.NewGuid(), Kind = TargetKind.Ping, Address = "www.two.example" };
+        await SendAsync(_one, Message(_one, StatusMessageKind.Snapshot) with { Targets = silent });
+        await SendAsync(_two, Message(_two, StatusMessageKind.Snapshot) with { Targets = [quick] });
+
+        using var stop = new CancellationTokenSource();
+        var running = loop.RunAsync(async (target, token) =>
+        {
+            if (target.Id != quick.Id)
+            {
+                await Task.Delay(Timeout.Infinite, token);
+            }
+
+            return new ProbeResult(ProbeOutcome.Up);
+        }, stop.Token);
+        var file = Path.Combine(_folder, "data", _two.Id.ToString("N"), "measurements.jsonl");
+        Assert.True(await UntilAsync(() => File.Exists(file) && LinesOf(file) == 1));
+        // The next round of the quick one does not wait either.
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.True(await UntilAsync(() => LinesOf(file) == 2));
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
     }
 
     [Fact]

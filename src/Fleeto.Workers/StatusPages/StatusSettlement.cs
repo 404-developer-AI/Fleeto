@@ -112,6 +112,8 @@ public static class StatusSettlement
         var cuts = targets.SelectMany(t => t).SelectMany(p => new[] { Utc(p.StartedAt), Utc(p.LastMeasuredAt) })
             .Concat(maintenance.SelectMany(m => new[] { Utc(m.StartsAt), Utc(m.EndsAt!.Value) }))
             .Where(t => t > start && t < end).Append(start).Append(end).Distinct().Order().ToList();
+        // Periods of one place never overlap, so walking along with the cuts finds the one that covers a span without reading them all again.
+        var walks = targets.Select(t => t.GroupBy(p => p.Place).Select(g => new Walk([.. g.OrderBy(p => p.StartedAt)])).ToList()).ToList();
         var result = new List<StatusPeriodSpan>();
         for (var i = 0; i + 1 < cuts.Count; i++)
         {
@@ -119,7 +121,7 @@ public static class StatusSettlement
             var planned = maintenance.Any(m => Utc(m.StartsAt) <= from && Utc(m.EndsAt!.Value) >= to);
             var status = StatusPageRules.Combine(rule,
             [
-                .. targets.Select(periods => StatusPageRules.TargetStatus([.. periods.Where(p => Utc(p.StartedAt) <= from && Utc(p.LastMeasuredAt) >= to).Select(p => p.Up)])
+                .. walks.Select(places => StatusPageRules.TargetStatus([.. places.Select(w => w.Covering(from, to)).Where(p => p is not null).Select(p => p!.Up)])
                     is { } known ? planned ? ServiceStatus.Maintenance : known : (ServiceStatus?)null)
             ]);
             if (status is not { } value)
@@ -138,6 +140,22 @@ public static class StatusSettlement
         }
 
         return result;
+    }
+
+    private sealed class Walk(List<StatusTargetPeriod> periods)
+    {
+        private int _next;
+
+        /// <summary>The period that covers the whole span, or null. The spans are asked in order.</summary>
+        public StatusTargetPeriod? Covering(DateTime from, DateTime to)
+        {
+            while (_next < periods.Count && Utc(periods[_next].LastMeasuredAt) < to)
+            {
+                _next++;
+            }
+
+            return _next < periods.Count && Utc(periods[_next].StartedAt) <= from ? periods[_next] : null;
+        }
     }
 
     /// <summary>

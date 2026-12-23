@@ -15,6 +15,18 @@ namespace Fleeto.Workers.StatusPages;
 /// <summary>Adds measurements to the periods of their targets: an equal one extends a period, so a target takes a few rows per week.</summary>
 public static class StatusTargetWriter
 {
+    /// <summary>
+    /// Both places measure once a minute. Closer together a measurement is skipped: the status host is not trusted, and every change in its
+    /// answer could become a row.
+    /// </summary>
+    internal static readonly TimeSpan MinDistance = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// The most periods the answers of the status host may start within a day, per target. When it changes its mind more often it is not
+    /// followed until the day is over: that time counts as not measured by it, and the workers decide.
+    /// </summary>
+    internal const int MaxPeriodsPerDay = 100;
+
     /// <summary>Applies measurements of one place, oldest first. Older than the last stored one is skipped. The caller saves.</summary>
     public static async Task ApplyAsync(FleetoDbContext db, StatusTargetPlace place, IReadOnlyCollection<Measurement> measurements, DateTime now,
         CancellationToken cancellationToken)
@@ -27,18 +39,49 @@ public static class StatusTargetWriter
             .GroupBy(p => p.StatusTargetId).Select(g => g.OrderByDescending(p => p.StartedAt).First().Id).ToListAsync(cancellationToken);
         var last = await db.StatusTargetPeriods.Where(p => lastIds.Contains(p.Id)).ToDictionaryAsync(p => p.StatusTargetId, cancellationToken);
 
+        // Only what may count, so an old time in an answer does not make the workers read a week of periods.
+        var from = measurements.Where(m => IsRecent(m, now) && targets.ContainsKey(m.TargetId)
+                && (!last.TryGetValue(m.TargetId, out var period) || m.MeasuredAt - period.LastMeasuredAt >= MinDistance))
+            .Select(m => (DateTime?)m.MeasuredAt).Min();
+        if (from is not { } first)
+        {
+            return;
+        }
+
+        var since = DateTime.SpecifyKind(first, DateTimeKind.Utc).AddDays(-1);
+        var started = place != StatusTargetPlace.StatusHost ? [] : (await db.StatusTargetPeriods.Where(p => known.Contains(p.StatusTargetId) && p.Place == place && p.StartedAt > since)
+                .Select(p => new { p.StatusTargetId, p.StartedAt }).ToListAsync(cancellationToken))
+            .GroupBy(p => p.StatusTargetId).ToDictionary(g => g.Key, g => new Queue<DateTime>(g.Select(p => Utc(p.StartedAt)).Order()));
+
         foreach (var group in measurements.Where(m => targets.ContainsKey(m.TargetId)).GroupBy(m => m.TargetId))
         {
             last.TryGetValue(group.Key, out var period);
+            var starts = started.GetValueOrDefault(group.Key) ?? new Queue<DateTime>();
             foreach (var measurement in group.OrderBy(m => m.MeasuredAt))
             {
                 var at = DateTime.SpecifyKind(measurement.MeasuredAt, DateTimeKind.Utc);
-                if (at > now || at < now - CheckHistoryRules.MaximumBufferAge || (period is not null && at <= Utc(period.LastMeasuredAt)))
+                if (!IsRecent(measurement, now) || (period is not null && at - Utc(period.LastMeasuredAt) < MinDistance))
                 {
                     continue;
                 }
 
-                period = Next(db, targets[group.Key], place, period, measurement, at);
+                while (starts.TryPeek(out var oldest) && at - oldest >= TimeSpan.FromDays(1))
+                {
+                    starts.Dequeue();
+                }
+
+                if (place == StatusTargetPlace.StatusHost && starts.Count >= MaxPeriodsPerDay)
+                {
+                    continue;
+                }
+
+                var next = Next(db, targets[group.Key], place, period, measurement, at);
+                if (next != period)
+                {
+                    starts.Enqueue(Utc(next.StartedAt));
+                }
+
+                period = next;
                 period.LastMeasuredAt = at;
                 period.StatusCode = measurement.StatusCode is >= 100 and <= 999 ? measurement.StatusCode : null;
                 period.ResponseMilliseconds = measurement.ResponseMilliseconds is >= 0 ? measurement.ResponseMilliseconds : null;
@@ -84,6 +127,9 @@ public static class StatusTargetWriter
         db.StatusTargetPeriods.Add(next);
         return next;
     }
+
+    private static bool IsRecent(Measurement measurement, DateTime now) =>
+        measurement.MeasuredAt <= now && measurement.MeasuredAt >= now - CheckHistoryRules.MaximumBufferAge;
 
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 }
