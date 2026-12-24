@@ -57,6 +57,10 @@ services:
     security_opt:
       - no-new-privileges:true
     read_only: true
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     environment:
       XDG_DATA_HOME: /data
       XDG_CONFIG_HOME: /config

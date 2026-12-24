@@ -368,6 +368,7 @@ Choices made while mapping the design onto the code:
   functions that verify a release and install Docker are those of `install.sh`: `deploy/ci/bundle-install.sh --product status-host` copies them
   into the script, so they exist once.
 - **Commands**: `install`, `update`, `check`, `link`, `unlink`, `list`. An update that does not start goes back to the version before it.
+- **Time limits at the proxy** (0.9.1): a visitor has 15 seconds for the headers and a minute to send a request or read an answer.
 - **Two containers**: the service, without privileges, reachable from the VPS only; and the official Caddy image, pinned by digest, on the
   network of the host, so the address of a visitor survives and the limit per address works.
 - **A proxy of the owner in front** (asked 2026-12-20): at the installation, or later with `update --proxy <address>`, the status host can be

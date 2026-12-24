@@ -1312,6 +1312,15 @@ generate_caddyfile() {
         printf '\n\tservers :443 {\n'
         printf '\t\t# No HTTP/3: its packets do not pass the listener below, so nothing there would see or limit them.\n'
         printf '\t\tprotocols h1 h2\n'
+        printf '\t\t# A visitor who stops reading or sending loses the request; the hour is for an agent download on a slow line.\n'
+        printf '\t\t# WebSockets (the UI, remote sessions) have no limit here.\n'
+        printf '\t\ttimeouts {\n'
+        printf '\t\t\tread_header 15s\n'
+        printf '\t\t\tread_body 1h\n'
+        printf '\t\t\tread_body_idle 1m\n'
+        printf '\t\t\twrite 1h\n'
+        printf '\t\t\twrite_idle 1m\n'
+        printf '\t\t}\n'
         printf '\t\tlistener_wrappers {\n'
         printf '\t\t\tlayer4 {\n'
         for conf in "${instances[@]}"; do
@@ -1324,6 +1333,7 @@ generate_caddyfile() {
             printf '\t\t\t\troute @%s {\n' "$matcher"
             printf '\t\t\t\t\tproxy 127.0.0.1:%s {\n' "$agent_port"
             printf '\t\t\t\t\t\tproxy_protocol v2\n'
+            printf '\t\t\t\t\t\thalf_close_timeout 10s\n'
             printf '\t\t\t\t\t}\n'
             printf '\t\t\t\t}\n'
         done

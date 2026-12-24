@@ -1,9 +1,12 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Fleeto.Core.Entities;
 using Fleeto.Gateway.Tls;
 using Fleeto.Infrastructure.Security;
 using Fleeto.Testing;
 using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
@@ -17,12 +20,12 @@ namespace Fleeto.Gateway.Tests;
 /// </summary>
 public sealed class AgentConnectionGuardTests
 {
-    private static (AgentConnectionGuard Guard, SecuritySignalRecorder Signals) NewGuard()
+    private static (AgentConnectionGuard Guard, SecuritySignalRecorder Signals) NewGuard(GatewayOptions? settings = null)
     {
         var list = new IpBlockList(null!, new InMemoryNotificationBus(), TimeProvider.System, NullLogger<IpBlockList>.Instance);
         list.Load([("81.2.69.1/32", IpBlockSource.Manual, null), ("81.2.69.2/32", IpBlockSource.Automatic, null)], []);
         var signals = new SecuritySignalRecorder("gateway", new FakeTimeProvider(DateTimeOffset.UtcNow));
-        var options = Options.Create(new GatewayOptions());
+        var options = Options.Create(settings ?? new GatewayOptions());
         var proxy = new ProxyProtocolMiddleware(options, NullLogger<ProxyProtocolMiddleware>.Instance);
         return (new AgentConnectionGuard(list, signals, proxy, options), signals);
     }
@@ -68,5 +71,44 @@ public sealed class AgentConnectionGuardTests
         var (guard, signals) = NewGuard();
         await guard.OnConnectionAsync(Connection("81.2.69.9"), _ => Task.CompletedTask);
         Assert.Equal(1, signals.Current()[(SecuritySignalKind.TlsHandshakeFailed, "81.2.69.9/32", null)]);
+    }
+
+    [Fact]
+    public async Task Connections_without_a_certificate_have_a_limit_per_line_and_in_total_and_agents_never_count()
+    {
+        var (guard, _) = NewGuard(new GatewayOptions { MaxConnectionsWithoutCertificatePerLine = 2, MaxConnectionsWithoutCertificate = 3 });
+        var hold = new TaskCompletionSource();
+        var reached = 0;
+        Task Open(string address, X509Certificate2? certificate = null)
+        {
+            var connection = Connection(address);
+            connection.Features.Set<ITlsConnectionFeature>(new TlsConnectionFeature { ClientCertificate = certificate });
+            return guard.OnConnectionAsync(connection, c => guard.OnSecuredAsync(c, _ =>
+            {
+                reached++;
+                return hold.Task;
+            }));
+        }
+
+        // One line, whatever /64 it uses, gets two.
+        var open = new List<Task> { Open("2001:db8:1:1::1"), Open("2001:db8:1:2::1"), Open("2001:db8:1:3::1") };
+        Assert.Equal(2, reached);
+        Assert.True(open[2].IsCompleted);
+
+        // Three in total.
+        open.AddRange([Open("81.2.69.10"), Open("81.2.69.11")]);
+        Assert.Equal(3, reached);
+
+        // An agent with a certificate still gets in, also from the line that is full.
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var certificate = new CertificateRequest("CN=agent", key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        open.Add(Open("2001:db8:1:1::1", certificate));
+        Assert.Equal(4, reached);
+
+        hold.SetResult();
+        await Task.WhenAll(open);
+        await Open("2001:db8:1:1::1");
+        Assert.Equal(5, reached);
     }
 }

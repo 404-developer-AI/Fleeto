@@ -31,7 +31,7 @@ readonly CONF="$HOST_ROOT/status-host.conf"
 readonly CADDY_CONFIG_DIR="$HOST_ROOT/caddy"
 # The official Caddy image, pinned by digest (the same version as deploy/caddy/Dockerfile). This script is covered by the signed
 # manifest, so this pin is too.
-readonly CADDY_IMAGE="caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648"
+readonly CADDY_IMAGE="caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 readonly APP_UID=10001
 readonly APP_PORT=8080
 
@@ -407,6 +407,14 @@ CADDY
 	servers {
 		# No HTTP/3: nobody needs it here, and it opens a second way in over UDP.
 		protocols h1 h2
+		# Pages and messages are small: nobody keeps a request open for longer.
+		timeouts {
+			read_header 15s
+			read_body 1m
+			write 1m
+			write_idle 30s
+			idle 1m
+		}
 		trusted_proxies static $proxies
 		trusted_proxies_strict
 	}
@@ -416,6 +424,14 @@ CADDY
 	servers {
 		# No HTTP/3: nobody needs it here, and it opens a second way in over UDP.
 		protocols h1 h2
+		# Pages and messages are small: nobody keeps a request open for longer.
+		timeouts {
+			read_header 15s
+			read_body 1m
+			write 1m
+			write_idle 30s
+			idle 1m
+		}
 	}
 CADDY
     fi

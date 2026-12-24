@@ -132,6 +132,7 @@ link "$a" "$key" "uptime.a.example" || fail "linking an instance failed"
 [[ "$(jq -r '.domains[0]' "$work/etc/instances/$a.json")" == "uptime.a.example" ]] || fail "the domain was not stored"
 grep -q '^uptime.a.example {$' "$work/opt/caddy/Caddyfile" || fail "the proxy does not serve the domain"
 grep -q '^[[:space:]]*protocols h1 h2$' "$work/opt/caddy/Caddyfile" || fail "HTTP/3 is not switched off"
+[[ "$(grep -cE '^[[:space:]]*(read_body|write) 1m$' "$work/opt/caddy/Caddyfile")" == 2 ]] || fail "the proxy has no time limits"
 if link "$b" "$key" "uptime.a.example"; then fail "two instances share a domain"; fi
 if link "$b" "$key" "status.example.net"; then fail "an instance took the name of the status host"; fi
 if link "$b" "$key" "elsewhere.example"; then fail "a domain that points elsewhere was linked"; fi
@@ -171,6 +172,7 @@ caddyfile="$work/opt/caddy/Caddyfile"
 [[ "$(grep -c 'tls internal' "$caddyfile")" == 2 && "$(grep -c '@other not remote_ip 192.0.2.1$' "$caddyfile")" == 2 ]] \
     || fail "a name is open to others than the proxy"
 grep -q '^[[:space:]]*protocols h1 h2$' "$caddyfile" || fail "HTTP/3 is not switched off behind a proxy"
+[[ "$(grep -cE '^[[:space:]]*(read_body|write) 1m$' "$caddyfile")" == 2 ]] || fail "the proxy has no time limits behind a proxy"
 grep -q 'trusted_proxies static 192.0.2.1$' "$caddyfile" || fail "the address of the visitor is not taken from the proxy"
 SCRIPT_VERSION=1.1.0 run 'command_update' >/dev/null || fail "the update behind a proxy failed"
 grep -qx 'PROXY=192.0.2.1' "$work/opt/status-host.conf" || fail "the update lost the proxy"

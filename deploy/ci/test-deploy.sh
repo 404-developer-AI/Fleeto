@@ -547,6 +547,10 @@ FLEETO_ROOT="$work/empty" bash -c "source '$repo_root/deploy/install.sh'; genera
 grep -q 'tls sni agents.rmm.b.example' "$work/caddy-two/Caddyfile" || fail "SNI route missing"
 grep -q 'proxy 127.0.0.1:20003' "$work/caddy-two/Caddyfile" || fail "gateway upstream missing"
 grep -q '^[[:space:]]*protocols h1 h2$' "$work/caddy-two/Caddyfile" || fail "HTTP/3 is not switched off"
+for limit in 'read_header 15s' 'read_body 1h' 'read_body_idle 1m' 'write 1h' 'write_idle 1m'; do
+    grep -q "^[[:space:]]*$limit$" "$work/caddy-two/Caddyfile" || fail "the time limit '$limit' is missing"
+done
+[[ "$(grep -c 'half_close_timeout 10s' "$work/caddy-two/Caddyfile")" == 2 ]] || fail "an agent route has no limit for half closed connections"
 grep -q 'proxy_protocol v2' "$work/caddy-two/Caddyfile" || fail "PROXY protocol towards the gateway missing"
 grep -q 'reverse_proxy 127.0.0.1:20000' "$work/caddy-two/Caddyfile" || fail "web upstream missing"
 grep -qF 'handle /relay/* {' "$work/caddy-two/Caddyfile" || fail "remote session relay route missing"
@@ -571,6 +575,23 @@ for config in caddy-two caddy-empty; do
     bash -c "source '$repo_root/deploy/install.sh'; caddy_adapt '$caddy_image' '$work/$config'" || fail "caddy adapt rejected $config"
 done
 pass "fleeto-caddy image adapts both generated Caddyfiles under the restrictions of the running proxy"
+
+# The health check of the image, with and without instances. Without a network: no certificate is requested, port 443 listens anyway.
+for config in caddy-two caddy-empty; do
+    chmod 0755 "$work" "$work/$config" && chmod 0644 "$work/$config/Caddyfile"
+    proxy="$(docker run --detach --network none --read-only --user 0:0 --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges:true \
+        --health-interval 2s --tmpfs /data --tmpfs /config --tmpfs /run/caddy --volume "$work/$config:/etc/caddy:ro" "$caddy_image")"
+    state=""
+    for _ in $(seq 40); do
+        state="$(docker inspect -f '{{.State.Status}}/{{.State.Health.Status}}' "$proxy")"
+        [[ "$state" == "running/healthy" || "$state" == exited/* ]] && break
+        sleep 1
+    done
+    [[ "$state" == "running/healthy" ]] || docker logs "$proxy" >&2
+    docker rm --force "$proxy" >/dev/null
+    [[ "$state" == "running/healthy" ]] || fail "the proxy with $config is $state"
+done
+pass "the health check of the proxy passes with and without instances"
 
 instance="$work/root/rmm-a-example"
 mkdir -p "$instance/secrets"

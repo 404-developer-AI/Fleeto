@@ -69,6 +69,12 @@ Found by a security review of 0.9.0 and each reproduced with a test before it wa
 - Limits per address on enrollment and remote sessions count an IPv6 address with its /64, and the number of remote session connections that
   have not shown their token yet is limited.
 - The host proxy and the status host no longer offer HTTP/3.
+- Connections have limits everywhere: the number and duration of connections to the agent port without a certificate, and at the host proxy
+  and the status host how long a visitor may take to send a request or read an answer. Agents with a certificate, the UI and remote sessions
+  are not affected.
+- The host proxy keeps accepting connections after a moment without free resources, may hold more of them, and its health check covers
+  port 443.
+- The host proxy and the status host run Caddy 2.11.9 (was 2.11.4), and the host proxy version 0.1.3 of its layer4 module.
 
 ## [0.9.0] — 2026-12-22
 

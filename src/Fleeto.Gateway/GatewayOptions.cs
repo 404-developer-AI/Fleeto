@@ -50,6 +50,21 @@ public sealed class GatewayOptions
     /// </summary>
     public int EnrollmentsPerMinutePerToken { get; set; } = 120;
 
+    /// <summary>
+    /// Connections on the agent port without a client certificate (enrollment, recovery, the CA) that may be open at the same time, of all
+    /// callers together. Agents show a certificate and never count, so this never keeps an agent out.
+    /// </summary>
+    public int MaxConnectionsWithoutCertificate { get; set; } = 1000;
+
+    /// <summary>The same for one IPv4 address or IPv6 /48.</summary>
+    public int MaxConnectionsWithoutCertificatePerLine { get; set; } = 50;
+
+    /// <summary>
+    /// How long such a connection may take new requests. The one that is running is finished; an enrollment waits up to
+    /// <see cref="SigningTimeoutSeconds"/> for its answer.
+    /// </summary>
+    public int SecondsWithoutCertificate { get; set; } = 30;
+
     /// <summary>Heartbeat interval announced in HelloAck until a signed configuration says otherwise.</summary>
     public int HeartbeatIntervalSeconds { get; set; } = ProtocolLimits.DefaultHeartbeatSeconds;
 

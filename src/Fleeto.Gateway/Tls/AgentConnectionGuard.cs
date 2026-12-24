@@ -3,6 +3,8 @@ using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Security;
 using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Fleeto.Gateway.Tls;
 
@@ -17,13 +19,19 @@ namespace Fleeto.Gateway.Tls;
 /// is involved: enrollment, recovery and the CA endpoint (<see cref="RefuseBlocked"/>). An endpoint with a valid certificate is
 /// stronger evidence than an address on a list.
 /// </para>
+/// <para>
+/// A connection without a client certificate is needed for enrollment, recovery and the CA only, and those are short. It shares the
+/// path of the agents through the host proxy, so <see cref="OnSecuredAsync"/> limits how many there are and how long they last (0.9.1).
+/// </para>
 /// </summary>
 public sealed class AgentConnectionGuard
 {
     private readonly IpBlockList _list;
     private readonly SecuritySignalRecorder _signals;
     private readonly ProxyProtocolMiddleware _proxy;
-    private readonly int _relayPort;
+    private readonly GatewayOptions _options;
+    private readonly Dictionary<string, int> _withoutCertificate = new(StringComparer.Ordinal);
+    private int _withoutCertificateTotal;
 
     public AgentConnectionGuard(IpBlockList list, SecuritySignalRecorder signals, ProxyProtocolMiddleware proxy,
         Microsoft.Extensions.Options.IOptions<GatewayOptions> options)
@@ -31,7 +39,7 @@ public sealed class AgentConnectionGuard
         _list = list;
         _signals = signals;
         _proxy = proxy;
-        _relayPort = options.Value.RelayPort;
+        _options = options.Value;
     }
 
     /// <summary>
@@ -41,7 +49,7 @@ public sealed class AgentConnectionGuard
     public IPAddress? ClientAddress(HttpContext context)
     {
         var remote = context.Connection.RemoteIpAddress;
-        if (remote is not null && context.Connection.LocalPort == _relayPort &&
+        if (remote is not null && context.Connection.LocalPort == _options.RelayPort &&
             _proxy.IsTrusted(new IPEndPoint(remote, context.Connection.RemotePort)) &&
             context.Request.Headers["X-Forwarded-For"].ToString() is { Length: > 0 } forwarded)
         {
@@ -81,15 +89,74 @@ public sealed class AgentConnectionGuard
         }
     }
 
-    /// <summary>After TLS: the handshake completed.</summary>
-    public Task OnSecuredAsync(ConnectionContext connection, ConnectionDelegate next)
+    /// <summary>After TLS: the handshake completed. Without a client certificate the connection gets a place and an end, or is dropped.</summary>
+    public async Task OnSecuredAsync(ConnectionContext connection, ConnectionDelegate next)
     {
         if (connection.Features.Get<HandshakeFeature>() is { } handshake)
         {
             handshake.Completed = true;
         }
 
-        return next(connection);
+        if (connection.Features.Get<ITlsConnectionFeature>()?.ClientCertificate is not null)
+        {
+            await next(connection);
+            return;
+        }
+
+        var line = connection.RemoteEndPoint is IPEndPoint remote ? IpNetworks.Format(IpNetworks.LineNetwork(remote.Address)) : "unknown";
+        if (!TryTakePlace(line))
+        {
+            connection.Abort(new ConnectionAbortedException("Too many connections without a certificate."));
+            return;
+        }
+
+        try
+        {
+            // First no new requests, so an enrollment that is running still gets its answer; then the end, whatever is going on.
+            var time = TimeSpan.FromSeconds(_options.SecondsWithoutCertificate);
+            using var idle = new Timer(_ => connection.Features.Get<IConnectionLifetimeNotificationFeature>()?.RequestClose(), null,
+                time, Timeout.InfiniteTimeSpan);
+            using var end = new Timer(_ => connection.Abort(new ConnectionAbortedException("A connection without a certificate took too long.")), null,
+                time + _options.SigningTimeout + TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+            await next(connection);
+        }
+        finally
+        {
+            ReleasePlace(line);
+        }
+    }
+
+    private bool TryTakePlace(string line)
+    {
+        lock (_withoutCertificate)
+        {
+            var taken = _withoutCertificate.GetValueOrDefault(line);
+            if (taken >= _options.MaxConnectionsWithoutCertificatePerLine || _withoutCertificateTotal >= _options.MaxConnectionsWithoutCertificate)
+            {
+                return false;
+            }
+
+            _withoutCertificate[line] = taken + 1;
+            _withoutCertificateTotal++;
+            return true;
+        }
+    }
+
+    private void ReleasePlace(string line)
+    {
+        lock (_withoutCertificate)
+        {
+            if (_withoutCertificate[line] == 1)
+            {
+                _withoutCertificate.Remove(line);
+            }
+            else
+            {
+                _withoutCertificate[line]--;
+            }
+
+            _withoutCertificateTotal--;
+        }
     }
 
     /// <summary>

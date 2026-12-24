@@ -9,6 +9,7 @@ which installs and updates instances. Design background: `MD-Files/ARCHITECTURE.
 | `compose/compose.yml` | Template of one instance stack (postgres, migrator, signer, gateway, workers, web). |
 | `postgres/init/10-fleeto-roles.sh` | Creates the database roles at first start of an instance database. |
 | `caddy/Dockerfile`, `caddy/compose.yml` | Host proxy image (Caddy + layer4 module) and its Compose file. |
+| `caddy/caddy-l4.patch` | Our change to the layer4 module, with its tests; applied when the image is built. |
 | `ci/bundle-install.sh` | Produces the release `install.sh` (version, public keys, embedded templates). |
 | `ci/test-deploy.sh` | Self-test of the bundle, signature checks, Caddyfile generation and Compose rendering. |
 | `ci/branding-check.sh` | Fails on the old internal name outside the migration files, and on "device" or "machine" in user-visible UI text. |

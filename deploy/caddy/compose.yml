@@ -26,6 +26,11 @@ services:
     security_opt:
       - no-new-privileges:true
     read_only: true
+    # Every connection of an agent or watchdog takes two, for all instances together.
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=16m
       - /run/caddy:rw,noexec,nosuid,nodev,size=1m,mode=0700

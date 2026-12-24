@@ -32,7 +32,8 @@ public sealed class GatewayFixture : IAsyncLifetime
     {
         Database = await TestDatabase.CreateAsync("gateway");
         var now = Database.Time.GetUtcNow().UtcDateTime;
-        Ca = InternalCertificateAuthority.CreateCa(TestDatabase.Fqdn, now);
+        // A name of its own: on Windows a TLS host stores its CA for the user, and many with one name break building the chain.
+        Ca = InternalCertificateAuthority.CreateCa($"{Guid.NewGuid():N}.test.example", now);
         await using var db = Database.DbFactory.CreateSystem();
         db.CertificateAuthorities.Add(new CertificateAuthority
         {
@@ -47,7 +48,18 @@ public sealed class GatewayFixture : IAsyncLifetime
         await db.SaveChangesAsync();
     }
 
-    public async Task DisposeAsync() => await Database.DisposeAsync();
+    public async Task DisposeAsync()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var store = new X509Store(StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+            store.Open(OpenFlags.ReadWrite);
+            using var own = X509CertificateLoader.LoadCertificate(Ca.CertificateDer);
+            store.Remove(own);
+        }
+
+        await Database.DisposeAsync();
+    }
 
     /// <summary>A managed or agent-only endpoint in a fresh client.</summary>
     public async Task<Endpoint> CreateEndpointAsync(EndpointTier tier = EndpointTier.AgentOnly)

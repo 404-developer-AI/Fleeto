@@ -568,6 +568,9 @@ refuses a request without a host name, one that is too large (20 KB, a certifica
 has `MaxPending` endpoints waiting. One token enrolls at most 120 endpoints a minute (429 with `Retry-After`), a fifth of what the signer
 handles for the instance, so a leaked token never keeps other sites from enrolling. The signer checks everything again, and requests that wait
 for the limit of their kind no longer hold up those of other kinds.
+Connections to the agent port without a client certificate (enrollment, recovery, the CA) are limited (0.9.1, `AgentConnectionGuard`): 50 at
+the same time per IPv4 address or IPv6 /48 and 1,000 in total, and after 30 seconds one gets no new request, only the answer it waits for.
+Agents show their certificate and never count.
 
 **Deployment tokens and approval (0.9.0, decided 2026-11-30, `fleeto-deployment-tokens.md`).** For a package that installs the
 agent by itself, such as a Win32 app in Intune during Autopilot, a technician with "Add endpoints" and the whole site creates a
@@ -2617,7 +2620,9 @@ internal CA → regenerate the host Caddyfile from all instances: the layer4 mod
 listener wrapper on Caddy's own :443 server, sends `tls sni agents.<fqdn>` untouched (after a
 PROXY protocol v2 header with the agent's address) to the gateway's loopback port and lets
 everything else fall through to Caddy's TLS, which serves the FQDN with HSTS and proxies to the
-web's loopback port, over HTTP/1.1 and HTTP/2 only (0.9.1: HTTP/3 would pass the wrapper by) (no second internal hop; real client IPs reach the web through
+web's loopback port, over HTTP/1.1 and HTTP/2 only (0.9.1: HTTP/3 would pass the wrapper by) and with time limits (0.9.1: a request or
+answer that stands still for a minute ends, and every one ends after an hour, enough for an agent download on a slow line; a WebSocket has
+no limit; the connection of an agent whose gateway side ended closes within 10 seconds) (no second internal hop; real client IPs reach the web through
 X-Forwarded-For), except `/relay/*`, which goes to the gateway's relay port (0.3.0; `RELAY_PORT` in instance.conf, allocated
 from the top of the loopback range and kept; an instance from before 0.3.0 gets one at its next update) → print the URL, the one-time first-admin setup link
 and a reminder to run the key
@@ -2631,6 +2636,10 @@ restart the stack → health check → on failure roll back to the previous imag
 `install.sh --all` updates every instance on the VPS in turn. Operational details (VPS
 requirements, DNS, networks, restore outline, per-instance footprint) are in `deploy/README.md`;
 release signing steps in `deploy/RELEASING.md`.
+
+The proxy image builds the layer4 module with a small patch of our own (0.9.1, `deploy/caddy/caddy-l4.patch`, whose tests the image build
+runs): an accept error that passes never stops port 443, and one write to a client may take a minute at most. With a new version of the
+module, renew the patch or drop it.
 
 **Local development** needs no Docker: `tools/dev/setup-dev.ps1` creates the roles, database,
 secrets and development keys against a local PostgreSQL 17, and `tools/dev/start-dev.ps1` runs
