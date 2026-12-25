@@ -114,41 +114,72 @@ func TestEnsureProtectedDirRefusesALink(t *testing.T) {
 	}
 }
 
-// Taking over a directory replaces the access list of everything in it, so a folder the creator planted with access of its own does
-// not keep it; a link inside is refused.
-func TestTakeOverTreeReplacesTheAccessOfEverythingInside(t *testing.T) {
+// The owner and access list of a folder can be changed, but a handle its creator opened before keeps its rights. So the folder is replaced:
+// what the old handle still controls is no longer the folder at that path, and nothing the creator put in it is there.
+func TestReplaceDirectoryLeavesNothingToAHandleFromBefore(t *testing.T) {
 	me, err := currentUserSID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	dirSDDL := "D:P(A;OICI;FA;;;" + me + ")"
-	fileSDDL := "D:P(A;;FA;;;" + me + ")"
-	dir := t.TempDir()
-	updates := filepath.Join(dir, "updates")
-	staged := filepath.Join(updates, "fleeto-agent.exe")
-	if err := os.MkdirAll(updates, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(staged, []byte("planted"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// Everyone may write the planted folder and file.
-	setDACL(t, updates, "D:P(A;OICI;FA;;;WD)(A;OICI;FA;;;"+me+")")
-	setDACL(t, staged, "D:P(A;;FA;;;WD)(A;;FA;;;"+me+")")
-
-	if err := takeOverTree(dir, nil, dirSDDL, fileSDDL); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{updates, staged} {
-		if _, sddl := securityOf(t, path); strings.Contains(sddl, ";WD)") {
-			t.Errorf("%s kept its own access list: %s", path, sddl)
+	dir := filepath.Join(t.TempDir(), "Agent")
+	elsewhere := t.TempDir()
+	kept := filepath.Join(elsewhere, "kept")
+	for _, path := range []string{filepath.Join(dir, "updates", "planted"), kept} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
+	junction(t, filepath.Join(dir, "link"), elsewhere)
+	old, err := openNoFollow(dir, windows.READ_CONTROL|windows.WRITE_DAC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(old)
 
-	junction(t, filepath.Join(updates, "link"), t.TempDir())
-	defer os.Remove(filepath.Join(updates, "link"))
-	if err := takeOverTree(dir, nil, dirSDDL, fileSDDL); !errors.Is(err, errLink) {
-		t.Fatalf("expected a refusal of a link inside, got %v", err)
+	if _, err := replaceDirectory(dir, "D:P(A;OICI;FA;;;"+me+")"); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("expected a new, empty folder, got %v, %v", entries, err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("a link in the old folder was followed: %v", err)
+	}
+	// Whatever the old handle can still do, it does not reach the new folder.
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;WD)(A;OICI;FA;;;" + me + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, _ := sd.DACL()
+	_ = windows.SetSecurityInfo(old, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	if _, sddl := securityOf(t, dir); strings.Contains(sddl, ";WD)") {
+		t.Fatalf("a handle from before changed the access list of the new folder: %s", sddl)
+	}
+}
+
+// A folder that cannot be renamed away is never reused: the call fails and leaves it as it was.
+func TestReplaceDirectoryFailsWhenTheFolderIsInUse(t *testing.T) {
+	me, err := currentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "Agent")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(filepath.Join(dir, "open"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := replaceDirectory(dir, "D:P(A;OICI;FA;;;"+me+")"); err == nil || !strings.Contains(err.Error(), "cannot be replaced") {
+		t.Fatalf("expected a refusal, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "open")); err != nil {
+		t.Fatalf("the folder must stay as it was: %v", err)
 	}
 }
 
@@ -177,37 +208,104 @@ func TestTrustedOwnerIsSystemOrAdministrators(t *testing.T) {
 	}
 }
 
-// Elevated (as the install and the service run), a directory another account owns is taken over: Administrators own it and everything in
-// it, and nothing in it keeps an access list of its own.
-func TestEnsureProtectedDirTakesOverADirectoryAnotherAccountOwns(t *testing.T) {
-	if !IsElevated() {
-		t.Skip("taking over a directory needs an elevated process")
-	}
+func giveToUsers(t *testing.T, paths ...string) {
+	t.Helper()
 	restore := enableOwnershipPrivileges()
+	defer restore()
 	users, err := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, path := range paths {
+		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, users, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Elevated (as the install and the service run), a directory another account owns is replaced by a new, empty one of Administrators.
+func TestEnsureProtectedDirReplacesADirectoryAnotherAccountOwns(t *testing.T) {
+	if !IsElevated() {
+		t.Skip("replacing a directory of another account needs an elevated process")
 	}
 	dir := filepath.Join(t.TempDir(), "Watchdog")
 	updates := filepath.Join(dir, "updates")
 	if err := os.MkdirAll(updates, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{dir, updates} {
-		if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, users, nil, nil, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setDACL(t, updates, "D:P(A;OICI;FA;;;WD)")
-	restore()
+	giveToUsers(t, updates, dir)
+	// Not even SYSTEM is let in.
+	setDACL(t, updates, "D:P(D;OICI;FA;;;SY)(D;OICI;FA;;;BA)(A;OICI;FA;;;BU)")
 
 	if err := EnsureProtectedDir(dir, AccessSystem); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{dir, updates} {
-		owner, sddl := securityOf(t, path)
-		if !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || strings.Contains(sddl, ";WD)") {
-			t.Errorf("%s was not taken over: %s", path, sddl)
+	owner, sddl := securityOf(t, dir)
+	if !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || strings.Contains(sddl, ";BU)") {
+		t.Errorf("%s is not a folder of the system: %s", dir, sddl)
+	}
+	if siblings, err := os.ReadDir(filepath.Dir(dir)); err != nil || len(siblings) != 1 {
+		t.Errorf("the old folder was left behind: %v, %v", siblings, err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("the new folder is not empty: %v, %v", entries, err)
+	}
+	// Its own folder is kept with what is in it.
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureProtectedDir(dir, AccessSystem); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "state.json")); err != nil {
+		t.Errorf("a folder of the system was replaced: %v", err)
+	}
+}
+
+// An install starts with a new data folder, whoever owned the one before; a running agent keeps its state when the folder is taken over.
+func TestAnInstallStartsWithANewDataFolder(t *testing.T) {
+	if !IsElevated() {
+		t.Skip("creating a folder of the system needs an elevated process")
+	}
+	t.Setenv("ProgramData", t.TempDir())
+	marker := filepath.Join(DataDir(), "uninstalling")
+	journal := filepath.Join(WatchdogStateDir(), "update-journal.json")
+	for _, foreign := range []bool{true, false} {
+		if err := os.MkdirAll(WatchdogStateDir(), 0o755); err != nil {
+			t.Fatal(err)
 		}
+		for _, path := range []string{marker, journal} {
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if foreign {
+			giveToUsers(t, marker, journal, WatchdogStateDir(), DataDir())
+			if CheckSystemOwned(marker) == nil {
+				t.Fatal("a marker of another account counts as one of the system")
+			}
+		}
+		if err := ProtectDataDir(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(journal); err != nil {
+			t.Fatalf("protecting the folder of an installed agent must keep its content: %v", err)
+		}
+		leftover, err := NewDataDir()
+		if err != nil || leftover != "" {
+			t.Fatalf("new data folder: %q, %v", leftover, err)
+		}
+		if entries, err := os.ReadDir(DataDir()); err != nil || len(entries) != 0 {
+			t.Fatalf("the data folder is not empty: %v, %v", entries, err)
+		}
+		if err := CheckSystemOwned(DataDir()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteSystemFile(marker, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSystemOwned(marker); err != nil {
+		t.Fatal(err)
 	}
 }

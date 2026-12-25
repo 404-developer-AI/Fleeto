@@ -347,12 +347,19 @@ public static partial class InstallCommand
         var inner =
             "$ErrorActionPreference=" + Quote("Stop") + "; " +
             "$a=if ($env:PROCESSOR_ARCHITECTURE -eq " + Quote("ARM64") + ") {" + Quote("arm64") + "} else {" + Quote("amd64") + "}; " +
-            "$p=Join-Path $env:TEMP " + Quote("fleeto-agent.exe") + "; " +
+            "if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(544)) {throw " +
+            Quote("Run this in PowerShell as administrator.") + "}; " +
+            // A new folder below Program Files, where only administrators can write: in a temp folder that others can write, somebody could
+            // replace the program before it runs. New-Item without -Force fails when the folder exists.
+            "$d=Join-Path $env:ProgramFiles (" + Quote("Fleeto-install-") + " + [guid]::NewGuid().ToString(" + Quote("N") + ")); " +
+            "New-Item -ItemType Directory -Path $d | Out-Null; " +
+            "$p=Join-Path $d " + Quote("fleeto-agent.exe") + "; $c=1; " +
             // One argument: a quoted string followed by $a would be two positional arguments.
-            "Invoke-WebRequest -UseBasicParsing -Uri (" + Quote(downloadBase + "windows-") + " + $a) -OutFile $p; " +
+            "try {Invoke-WebRequest -UseBasicParsing -Uri (" + Quote(downloadBase + "windows-") + " + $a) -OutFile $p; " +
             "& $p install --server " + Quote(server) +
             " --token " + Quote(token) +
-            " --ca-fingerprint " + Quote(fingerprint);
+            " --ca-fingerprint " + Quote(fingerprint) + "; $c=$LASTEXITCODE} " +
+            "finally {Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue}; exit $c";
 
         return "powershell -NoProfile -ExecutionPolicy Bypass -Command '" + inner.Replace("'", "''", StringComparison.Ordinal) + "'";
     }
@@ -408,12 +415,19 @@ public static partial class InstallCommand
             "$arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }",
             "$a = if ($arch -eq 'ARM64') { 'arm64' } else { 'amd64' }",
             "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12",
-            "$p = Join-Path $env:TEMP 'fleeto-agent.exe'",
-            "Invoke-WebRequest -UseBasicParsing -Uri (" + Quote(downloadBase) + " + $a) -OutFile $p",
-            "& $p install --server " + Quote($"{agentHostName}:{agentPort}") + " --token-file (Join-Path $PSScriptRoot " + Quote(DeploymentTokenFile) +
+            "# A new folder that only administrators can write; the temp folder of SYSTEM is open to every user of the device.",
+            "$d = Join-Path $env:ProgramFiles ('Fleeto-install-' + [guid]::NewGuid().ToString('N'))",
+            "New-Item -ItemType Directory -Path $d | Out-Null",
+            "$p = Join-Path $d 'fleeto-agent.exe'",
+            "$code = 1",
+            "try {",
+            "  Invoke-WebRequest -UseBasicParsing -Uri (" + Quote(downloadBase) + " + $a) -OutFile $p",
+            "  & $p install --server " + Quote($"{agentHostName}:{agentPort}") + " --token-file (Join-Path $PSScriptRoot " + Quote(DeploymentTokenFile) +
             ") --ca-fingerprint " + Quote(caFingerprint.ToLowerInvariant()),
-            "$code = $LASTEXITCODE",
-            "Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue",
+            "  $code = $LASTEXITCODE",
+            "} finally {",
+            "  Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue",
+            "}",
             "exit $code",
             string.Empty);
         return new DeploymentPackage(script, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1", WindowsAgentPath);

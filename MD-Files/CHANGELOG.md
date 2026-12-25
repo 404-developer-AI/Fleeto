@@ -9,6 +9,23 @@ When a third released version is added, the oldest entry moves to the top of
 
 ## [Unreleased]
 
+### Changed
+
+- The Windows install command and the Intune script download the agent to a new folder below Program Files and remove it afterwards. The
+  command says so when it does not run as administrator. **Rebuild an existing Intune package with the new script**; the old one keeps
+  working, but without this protection.
+- Installing the agent on Windows always starts with a new data folder, so the logs of an earlier installation in it are gone. When a
+  program uses the folder, the install stops and says so.
+
+### Security
+
+- An installation on Windows uses nothing that another account put in the data folder of Fleeto before it, and that account keeps no access
+  to it.
+- The recovery of an interrupted agent update changes only the program of the agent or the watchdog.
+- A file from before the installation, or with a time in the future, no longer holds back the watchdog, agent updates or an uninstall.
+- The agent and the watchdog report an uninstall as accepted only once it was started, so Settings, Agent uninstalls no longer shows
+  "Removed" for an agent that could not start it.
+
 ## [0.9.1] — 2026-12-22
 
 The fixes of a security review of the parts of Fleeto that can be reached without signing in. The status host moves to 0.1.4; update it

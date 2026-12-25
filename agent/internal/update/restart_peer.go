@@ -142,5 +142,5 @@ func journalRecent(dir string, now time.Time) bool {
 		return false
 	}
 	info, err := os.Stat(filepath.Join(dir, JournalFileName))
-	return err == nil && now.Sub(info.ModTime()) < PeerJournalMaxAge
+	return err == nil && startedRecently(info.ModTime(), now, PeerJournalMaxAge)
 }

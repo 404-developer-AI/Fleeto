@@ -295,7 +295,7 @@ func (w *Watchdog) Close() error {
 // Run supervises the agent and keeps the gateway session until ctx is cancelled. A revoked or expired certificate stops the session
 // but not the supervision: the agent gives the watchdog a new identity and restarts it.
 func (w *Watchdog) Run(ctx context.Context) error {
-	update.Recover(w.store.Dir(), w.logger)
+	update.Recover(w.store.Dir(), filepath.Join(w.opts.ProgramDir, platform.BinaryName), w.logger)
 	update.CancelPendingUninstall(w.logger)
 	background, stopBackground := context.WithCancel(ctx)
 	defer stopBackground()
@@ -605,15 +605,14 @@ func (w *Watchdog) handleUninstall(signed *agentv1.SignedUninstall, send func(*a
 		return nil
 	}
 	w.logger.Warn("the endpoint was deleted from the instance; removing the agent and the watchdog", "requestedBy", command.GetRequestedBy())
-	if err := send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UninstallAccepted{
-		UninstallAccepted: &agentv1.UninstallAccepted{UninstallId: command.GetUninstallId()},
-	}}); err != nil {
-		return err
-	}
+	// Accepted only once it runs, as in the agent.
 	if err := w.opts.Uninstall(); err != nil {
 		w.logger.Error("could not start removing the agent; remove it with 'fleeto-agent uninstall'", "error", err)
+		return nil
 	}
-	return nil
+	return send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UninstallAccepted{
+		UninstallAccepted: &agentv1.UninstallAccepted{UninstallId: command.GetUninstallId()},
+	}})
 }
 
 func (w *Watchdog) storeRenewal(resp *agentv1.RenewCertificateResponse) bool {

@@ -168,8 +168,9 @@ func rollback(ctx context.Context, r InstallRequest, previous string) error {
 }
 
 // Recover finishes a replacement that a crash interrupted: when the installed binary is missing but .previous exists, the previous binary
-// is put back. The journal is removed either way; the other service or the service manager starts the service again.
-func Recover(dir string, logger *slog.Logger) {
+// is put back. The journal is removed either way; the other service or the service manager starts the service again. exe is the only
+// binary the service in dir replaces: a journal that names another path is removed and nothing it names is touched.
+func Recover(dir, exe string, logger *slog.Logger) {
 	path := filepath.Join(dir, JournalFileName)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -179,6 +180,10 @@ func Recover(dir string, logger *slog.Logger) {
 	var j Journal
 	if err := json.Unmarshal(data, &j); err != nil || j.Exe == "" || j.Previous != j.Exe+".previous" {
 		logger.Warn("an unreadable update journal was removed")
+		return
+	}
+	if filepath.Clean(j.Exe) != filepath.Clean(exe) {
+		logger.Warn("an update journal for another program was removed", "exe", j.Exe, "expected", exe)
 		return
 	}
 	if _, err := os.Stat(j.Exe); errors.Is(err, os.ErrNotExist) {

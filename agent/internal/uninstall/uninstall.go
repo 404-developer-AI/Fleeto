@@ -12,13 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/signedconfig"
 	"github.com/404-developer-AI/Fleeto/agent/internal/update"
@@ -79,10 +77,10 @@ func Verify(signed *agentv1.SignedUninstall, trust signedconfig.Trust, now time.
 	return &command, nil
 }
 
-// Running reports whether an uninstall already runs on this endpoint: the agent and the watchdog may both receive the command.
+// Running reports whether an uninstall already runs on this endpoint: the agent and the watchdog may both receive the command. A marker
+// that an interrupted uninstall left behind does not count, so the command can still be carried out.
 func Running() bool {
-	_, err := os.Stat(filepath.Join(platform.DataDir(), update.UninstallMarkerName))
-	return err == nil
+	return update.UninstallInProgress()
 }
 
 // Start runs '<agentExe> uninstall' in a process of its own that survives the services it stops, unless one runs already.

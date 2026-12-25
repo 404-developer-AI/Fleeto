@@ -139,7 +139,9 @@ must not be on the command line.
    - `token.txt`: the deployment token and nothing else.
    - `install.ps1`: downloads the agent from the instance for the architecture of Windows (Intune runs 32-bit PowerShell, so the
      script reads `PROCESSOR_ARCHITEW6432`), runs `fleeto-agent.exe install --server <agents host>:<port> --token-file
-     (Join-Path $PSScriptRoot 'token.txt') --ca-fingerprint <fingerprint>` and ends with the exit code of the agent.
+     (Join-Path $PSScriptRoot 'token.txt') --ca-fingerprint <fingerprint>` and ends with the exit code of the agent. It downloads to
+     a new folder below Program Files and removes it afterwards. A package made with 0.9.1 or older keeps working, but downloads to
+     the temp folder, which every user of the device can write: rebuild it with the new script.
    - `IntuneWinAppUtil.exe -c .\source -s install.ps1 -o .\output -q`
 3. Intune → Win32 app:
    - Install command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1`

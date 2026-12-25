@@ -32,6 +32,7 @@ public class EnrollmentTests
         Assert.StartsWith("powershell -NoProfile -ExecutionPolicy Bypass -Command '", command);
         Assert.Contains("-Uri (''https://rmm.example.com/agent/download/windows-'' + $a) -OutFile", command);
         Assert.Contains("''ARM64''", command);
+        AssertStagesInAFolderOfAdministrators(command);
         Assert.Contains("--server ''agents.rmm.example.com:443''", command);
         Assert.Contains($"--token ''{token}''", command);
         Assert.Contains($"--ca-fingerprint ''{Fingerprint}''", command);
@@ -40,6 +41,18 @@ public class EnrollmentTests
         Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com", "agents'; calc", 443, token, Fingerprint));
         Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com", "agents.example.com", 443, token, "not-hex"));
         Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com/'; rm -rf /", "agents.example.com", 443, token, Fingerprint));
+    }
+
+    /// <summary>
+    /// The agent is downloaded to and started from a new folder below Program Files: in the temp folder of SYSTEM every user can create files.
+    /// </summary>
+    internal static void AssertStagesInAFolderOfAdministrators(string script)
+    {
+        Assert.DoesNotContain("$env:TEMP", script, StringComparison.OrdinalIgnoreCase);
+        Assert.Matches(@"\$d ?= ?Join-Path \$env:ProgramFiles \('+Fleeto-install-'+ \+ \[guid\]::NewGuid\(\)", script);
+        Assert.Contains("New-Item -ItemType Directory -Path $d | Out-Null", script);
+        Assert.Matches(@"\$p ?= ?Join-Path \$d ", script);
+        Assert.Contains("Remove-Item -LiteralPath $d -Recurse", script);
     }
 
     [Fact]

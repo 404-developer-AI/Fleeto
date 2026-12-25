@@ -123,6 +123,14 @@ func Install(ctx context.Context, opts InstallOptions, out io.Writer) (err error
 		return err
 	}
 
+	// An enrollment without its service is not thrown away silently.
+	stateDir := platform.DefaultStateDir()
+	if systemOwnedState(stateDir) {
+		if err := agent.CheckNotEnrolled(state.NewStore(stateDir, platform.AccessSystem)); err != nil {
+			return err
+		}
+	}
+
 	var rollback []func()
 	defer func() {
 		if err != nil {
@@ -154,9 +162,15 @@ func Install(ctx context.Context, opts InstallOptions, out io.Writer) (err error
 		fmt.Fprintf(out, "Cancelled %d deletion(s) an earlier uninstall left for the next restart\n", len(removed))
 	}
 
-	// 2. State directory, SYSTEM and Administrators only.
-	stateDir := platform.DefaultStateDir()
-	stateDirExisted := exists(stateDir)
+	// 2. State directory, SYSTEM and Administrators only, in a new data folder: every user may create folders in C:\ProgramData, so
+	// nothing that was there before is used.
+	leftover, err := platform.NewDataDir()
+	if err != nil {
+		return err
+	}
+	if leftover != "" {
+		fmt.Fprintf(out, "Warning: %s is left from before this install and could not be deleted. Nothing uses it; delete it by hand.\n", leftover)
+	}
 	if err := platform.EnsureProtectedDir(stateDir, platform.AccessSystem); err != nil {
 		return err
 	}
@@ -168,9 +182,7 @@ func Install(ctx context.Context, opts InstallOptions, out io.Writer) (err error
 	defer closeLog()
 	rollback = append(rollback, func() {
 		closeLog()
-		if !stateDirExisted {
-			_ = os.RemoveAll(stateDir)
-		}
+		_ = os.RemoveAll(stateDir)
 	})
 
 	// 3. Enrollment, with a non-exportable machine key (TPM when available).
@@ -199,6 +211,16 @@ func Install(ctx context.Context, opts InstallOptions, out io.Writer) (err error
 	logger.Info("service installed and started", "endpointId", st.EndpointID)
 	fmt.Fprintf(out, "The %s service is running.\n", DisplayName)
 	return nil
+}
+
+// systemOwnedState reports whether the state in stateDir was written by an agent and not by another account.
+func systemOwnedState(stateDir string) bool {
+	for _, path := range []string{filepath.Dir(stateDir), stateDir, filepath.Join(stateDir, state.FileName)} {
+		if platform.CheckSystemOwned(path) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // createAndStartService creates the agent service (LocalSystem, automatic start, restart on failure) and waits until it runs. Removing
@@ -304,11 +326,13 @@ func Uninstall(out io.Writer) error {
 		return fmt.Errorf("uninstalling the agent requires administrator rights: %s", platform.ElevationHint)
 	}
 	var errs []error
-	marker := filepath.Join(platform.DataDir(), update.UninstallMarkerName)
-	if err := os.MkdirAll(platform.DataDir(), 0o755); err == nil {
-		_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+	marker, err := update.WriteUninstallMarker()
+	if err != nil {
+		fmt.Fprintf(out, "Warning: could not tell the services that the uninstall runs: %v\n", err)
 	}
 	defer os.Remove(marker)
+	// The service that started this uninstall for the instance first answers that it runs.
+	time.Sleep(uninstallAnswerDelay)
 
 	// The watchdog first: while it runs it would start the agent again.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

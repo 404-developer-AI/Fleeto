@@ -319,7 +319,7 @@ func (u *Updater) peerBusy() bool {
 			started = j.StartedAt
 		}
 	}
-	return u.opts.Now().Sub(started) < PeerJournalMaxAge
+	return startedRecently(started, u.opts.Now(), PeerJournalMaxAge)
 }
 
 // waitForPeer postpones an installation while the target replaces a binary itself, logging it once per release.

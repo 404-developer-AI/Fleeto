@@ -138,6 +138,10 @@ func (a *Agent) recoverFunc(managesWatchdog bool) func(ctx context.Context, out 
 
 // run supervises the watchdog and acts on offers until ctx is cancelled.
 func (m *watchdogManager) run(ctx context.Context) {
+	// Before anything reads the state folder of the watchdog: the updater looks in it to see whether the watchdog replaces a binary.
+	if err := platform.EnsureProtectedDir(m.opts.StateDir, m.a.store.Access()); err != nil {
+		m.a.logger.Error("the state folder of the watchdog could not be protected", "error", err)
+	}
 	safego.Go(m.a.logger, "watchdog updater", func() { m.updater.Run(ctx) })
 	supervise := time.NewTicker(supervisionInterval)
 	defer supervise.Stop()

@@ -121,8 +121,10 @@ func takeOverLegacyAgent(ctx context.Context, m *mgr.Mgr, opts InstallOptions, o
 	})
 
 	// 3. The state directory moves (same volume), into a data folder that belongs to the system, and is protected again there.
-	if err := platform.ProtectDataDir(); err != nil {
+	if leftover, err := platform.NewDataDir(); err != nil {
 		return false, err
+	} else if leftover != "" {
+		fmt.Fprintf(out, "Warning: %s is left from before this install and could not be deleted. Nothing uses it; delete it by hand.\n", leftover)
 	}
 	if err := os.Rename(legacyStateDir, stateDir); err != nil {
 		return false, fmt.Errorf("move %s to %s: %w", legacyStateDir, stateDir, err)

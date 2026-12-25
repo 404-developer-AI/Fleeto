@@ -666,7 +666,8 @@ closes with Revoked; 503 with Retry-After while the command is not signed yet. T
 verify the command against the pinned instance signing key and start `fleeto-agent uninstall` in a process of
 their own (Windows: a detached process, which the service manager does not stop with the service; Linux: a
 transient unit through `systemd-run`, because stopping a unit kills its control group), which removes both
-services, keys and files. An agent from before 0.6.0 ignores the command and is closed with Revoked as before.
+services, keys and files. They send `UninstallAccepted` only once that process was started, and it waits 3 seconds before it stops a
+service so the answer still leaves. An agent from before 0.6.0 ignores the command and is closed with Revoked as before.
 Settings, Agent uninstalls lists the waiting and recently removed ones, a waiting one with its expiry and a removed one
 with the day the workers take it off the list; "Stop waiting" deletes the row. The
 workers remove a row after its expiry, or a week after it was accepted. The gateway keeps the allow list in memory, loaded from the database at start,
@@ -1936,13 +1937,22 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
 - **The state of the agent on Windows belongs to the system** (0.9.0, security review). A standard user may create folders
   under `C:\ProgramData`, and the owner of a folder can always change its access. So `C:\ProgramData\Fleeto` gets owner
   Administrators and a protected DACL (SYSTEM and Administrators full control, Users read), and every state folder
-  (`Agent`, `Watchdog`, their `updates`) is created with its protected DACL at once. One that exists already and belongs to
-  anybody else is taken over with everything in it (owner Administrators, protected DACL, hard links refused), or refused
-  with its next step when that is not possible; a junction or symlink is always refused. On Linux the state folders are
-  owned by root and a symlink is refused.
+  (`Agent`, `Watchdog`, their `updates`) is created with its owner and protected DACL at once. **An install never uses a folder
+  that was there before**: it renames an existing `C:\ProgramData\Fleeto` away, creates a new one and deletes the old one, whoever
+  owned it, because Windows checks access when a handle is opened and a handle from before keeps its rights under a new DACL.
+  A folder that is in use cannot be renamed; the install then stops with its next step. It also stops when the folder holds an
+  enrollment of the system that still works. A running agent or watchdog that finds a state folder of somebody else replaces it the
+  same way (the watchdog then gets a new identity); only `C:\ProgramData\Fleeto` itself is taken over in place there, because the
+  state in it is in use. A junction or symlink is always refused. On Linux the state folders are owned by root and a symlink is
+  refused.
+- **What the services read from those folders is limited too**: the update journal may only name the binary the service replaces, the
+  `uninstalling` marker counts only when SYSTEM or Administrators (root on Linux) own it, and a marker or journal that started
+  in the future (more than 5 minutes) does not count. The Windows install scripts download the agent to a new folder below
+  Program Files, never to a temp folder, which other users can write when SYSTEM installs.
 - **An agent starts only from a state its CA vouches for**: the stored certificate must be issued by the pinned CA, name the
-  endpoint and no other instance (dates are not checked, so an expired certificate can still be recovered). A forged state
-  file therefore cannot make the agent run a configuration signed with a key of its own.
+  endpoint and no other instance (dates are not checked, so an expired certificate can still be recovered). The CA is in the
+  same file, so this stops a state that was changed in part, not one that was forged as a whole: only the protection of the
+  folder keeps another account from writing that.
 
 ### Jobs
 

@@ -53,6 +53,7 @@ public sealed class DeploymentTokenTests
         Assert.Contains("PROCESSOR_ARCHITEW6432", package.InstallScript);
         Assert.Contains("'https://rmm.example.com/agent/download/windows-' + $a", package.InstallScript);
         Assert.Contains("exit $code", package.InstallScript);
+        EnrollmentTests.AssertStagesInAFolderOfAdministrators(package.InstallScript);
         Assert.Equal(@"C:\Program Files\Fleeto\Agent\fleeto-agent.exe", package.DetectionPath);
         Assert.Contains("-File install.ps1", package.InstallCommand);
 

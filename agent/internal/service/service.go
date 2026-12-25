@@ -37,6 +37,10 @@ type InstallOptions struct {
 // retryDelay is how long the service waits before it tries to start the agent again after a start failure.
 const retryDelay = 30 * time.Second
 
+// uninstallAnswerDelay is how long an uninstall waits, once its marker is written, before it stops the services: the service that started
+// it for the instance answers only when it runs, and that answer has to leave before the service stops.
+const uninstallAnswerDelay = 3 * time.Second
+
 // RunAgent runs the enrolled agent from stateDir until ctx is cancelled. Start failures (a key store that is not
 // ready yet during boot, a damaged state file) are logged and retried; a revoked agent stays idle so the service
 // does not restart in a loop.

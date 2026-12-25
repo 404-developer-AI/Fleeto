@@ -50,8 +50,8 @@ func Enroll(ctx context.Context, p EnrollParams) (*state.State, error) {
 		return nil, err
 	}
 	store := state.NewStore(p.StateDir, p.Access)
-	if existing, err := store.Load(); err == nil && !existing.Revoked && !certificateExpired(existing, time.Now()) {
-		return nil, fmt.Errorf("the agent is already enrolled as endpoint %s; uninstall it first to enroll again", existing.EndpointID)
+	if err := CheckNotEnrolled(store); err != nil {
+		return nil, err
 	}
 
 	// A stale key from an earlier, failed or revoked enrollment is useless; remove it so creation starts clean.
@@ -104,6 +104,14 @@ func Enroll(ctx context.Context, p EnrollParams) (*state.State, error) {
 	p.Logger.Info("enrolled", "endpointId", st.EndpointID, "instanceId", st.InstanceID, "server", st.Server,
 		"certificateExpires", res.Certificate.NotAfter.UTC().Format(time.RFC3339))
 	return st, nil
+}
+
+// CheckNotEnrolled returns an error when store holds an enrollment that still works.
+func CheckNotEnrolled(store *state.Store) error {
+	if existing, err := store.Load(); err == nil && !existing.Revoked && !certificateExpired(existing, time.Now()) {
+		return fmt.Errorf("the agent is already enrolled as endpoint %s; uninstall it first to enroll again", existing.EndpointID)
+	}
+	return nil
 }
 
 // certificateExpired reports whether the stored certificate has passed its end date (or cannot be read). Such an agent may be

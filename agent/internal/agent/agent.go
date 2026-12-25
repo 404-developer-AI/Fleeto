@@ -22,6 +22,7 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/jobs"
 	"github.com/404-developer-AI/Fleeto/agent/internal/keystore"
 	"github.com/404-developer-AI/Fleeto/agent/internal/patch"
+	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/remote"
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
@@ -415,7 +416,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.mu.Unlock()
 	if a.watchdog != nil {
 		// A replacement of the watchdog binary that a crash interrupted is undone first.
-		update.Recover(a.store.Dir(), a.logger)
+		update.Recover(a.store.Dir(), filepath.Join(a.watchdog.opts.ProgramDir, platform.WatchdogBinaryName), a.logger)
 		update.CancelPendingUninstall(a.logger)
 		watchdogCtx, stopWatchdog := context.WithCancel(ctx)
 		defer stopWatchdog()

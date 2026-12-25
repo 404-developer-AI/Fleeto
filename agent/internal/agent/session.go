@@ -566,15 +566,15 @@ func (s *session) handleUninstall(signed *agentv1.SignedUninstall) error {
 		return nil
 	}
 	a.logger.Warn("the endpoint was deleted from the instance; removing the agent and the watchdog", "requestedBy", command.GetRequestedBy())
-	if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UninstallAccepted{
-		UninstallAccepted: &agentv1.UninstallAccepted{UninstallId: command.GetUninstallId()},
-	}}); err != nil {
-		return err
-	}
+	// Accepted only once it runs: the instance shows an accepted uninstall as removed and does not send the command again. The uninstall
+	// waits a moment before it stops the services, so this answer still leaves.
 	if err := a.opts.Uninstall(); err != nil {
 		a.logger.Error("could not start removing the agent; remove it with 'fleeto-agent uninstall'", "error", err)
+		return nil
 	}
-	return nil
+	return s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UninstallAccepted{
+		UninstallAccepted: &agentv1.UninstallAccepted{UninstallId: command.GetUninstallId()},
+	}})
 }
 
 func (s *session) handleHelloAck(ack *agentv1.HelloAck) error {

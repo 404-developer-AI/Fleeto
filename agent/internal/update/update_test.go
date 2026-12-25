@@ -208,12 +208,67 @@ func TestRecoverRestoresThePreviousBinaryAfterACrash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	Recover(dir, discard())
+	Recover(dir, exe, discard())
 	if readFile(t, exe) != "old binary" {
 		t.Fatal("the previous binary was not restored")
 	}
 	if _, err := os.Stat(filepath.Join(dir, JournalFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the journal was not removed")
+	}
+}
+
+// The journal names what a recovery renames and deletes, so only the binary the service replaces is accepted.
+func TestRecoverLeavesOtherProgramsAlone(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	present, missing := filepath.Join(other, "present"), filepath.Join(other, "missing")
+	writeFile(t, present, "program")
+	writeFile(t, present+".new", "kept")
+	writeFile(t, missing+".previous", "kept")
+	for _, exe := range []string{present, missing} {
+		data, _ := json.Marshal(Journal{Service: "fleeto-agent", Exe: exe, Previous: exe + ".previous"})
+		if err := os.WriteFile(filepath.Join(dir, JournalFileName), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		Recover(dir, filepath.Join(dir, "fleeto-agent.exe"), discard())
+		if _, err := os.Stat(filepath.Join(dir, JournalFileName)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("the journal was not removed")
+		}
+	}
+	if readFile(t, present+".new") != "kept" || readFile(t, missing+".previous") != "kept" {
+		t.Fatal("a file of another program was changed")
+	}
+}
+
+// A start in the future would hold back the other service until that time.
+func TestAStartInTheFutureHoldsNothingBack(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	u := NewUpdater(UpdaterOptions{Target: Target{HealthDir: dir}, StateDir: t.TempDir(), Access: platform.AccessCurrentUser, Logger: discard(),
+		Now: func() time.Time { return now }})
+	journal := filepath.Join(dir, JournalFileName)
+	marker := filepath.Join(dir, UninstallMarkerName)
+	writeFile(t, marker, "")
+	for _, test := range []struct {
+		start time.Time
+		want  bool
+	}{{now, true}, {now.Add(time.Minute), true}, {now.Add(24 * time.Hour), false}, {now.Add(-24 * time.Hour), false}} {
+		if err := writeJournal(dir, platform.AccessCurrentUser, Journal{StartedAt: test.start}); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{journal, marker} {
+			if err := os.Chtimes(path, test.start, test.start); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := u.peerBusy(); got != test.want {
+			t.Errorf("peerBusy with a start at %s = %v", test.start.Sub(now), got)
+		}
+		if got := journalRecent(dir, now); got != test.want {
+			t.Errorf("journalRecent with a start at %s = %v", test.start.Sub(now), got)
+		}
+		if got := markerRecent(marker, now); got != test.want {
+			t.Errorf("markerRecent with a start at %s = %v", test.start.Sub(now), got)
+		}
 	}
 }
 
