@@ -2492,6 +2492,14 @@ container can publish a false status, and a public page shows an attacker what a
 
 ### Other controls
 
+- **Text of an endpoint never stops the work of others** (after 0.9.1). PostgreSQL refuses a NUL and half a surrogate pair, and one refused
+  value fails everything saved with it. So text that is stored is cut only with `SafeText.Cut` (Fleeto.Core), also in the gateway
+  (`DbText`) and for emails; a test fails on a plain `value[..max]`. As a second layer the workers loops that save rows of many endpoints
+  together (installations by Fleeto, folder growth, missing updates after a scan, task outcomes, the Action1 agent) save through
+  `IsolatedBatch`: a refused value (SQLSTATE class 22 or text that cannot be encoded) splits the batch until only the endpoint it belongs
+  to is left out; matching vulnerabilities does the same per endpoint. An installation ends there as unknown and a task run as failed,
+  with the reason; the Action1 agent and the vulnerabilities of that endpoint are tried again after an hour. Any other failure, such as a
+  database that is down, still fails the whole pass, which is tried again.
 - Containers non-root, read-only filesystems where possible, no Docker socket in app
   containers, egress from agents limited to the gateway host.
 - Instances on one VPS: separate Compose projects, networks, volumes and secret directories.

@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -158,7 +159,7 @@ public sealed class EntraSignInClient : IDisposable
             // Microsoft's own message can name the app registration and the tenant, so it goes to the log, never to the
             // browser: the person signing in gets the message of the caller instead.
             _logger.LogWarning("Microsoft refused the token request with {Status}: {Body}", (int)response.StatusCode,
-                body.Length > 500 ? body[..500] : body);
+                SafeText.Cut(body, 500));
             return null;
         }
 

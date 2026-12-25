@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Workers.Email;
 using System.Globalization;
 using Fleeto.Core.Entities;
@@ -182,7 +183,7 @@ public sealed class BackupService : WorkerLoop
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             var error = ex is BackupFailureException ? ex.Message : $"The backup failed unexpectedly ({ex.GetType().Name}): {ex.Message}";
-            error = error.Length <= 2000 ? error : error[..2000];
+            error = SafeText.Cut(error, 2000);
             Logger.LogError(ex, "Backup {RunId} failed: {Error}", run.Id, error);
             await RecordFailureAsync(run, error);
         }

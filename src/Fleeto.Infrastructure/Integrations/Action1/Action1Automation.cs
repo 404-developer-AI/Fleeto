@@ -181,5 +181,5 @@ public sealed record Action1Automation(PatchPolicy Policy, IReadOnlyList<string>
         }
     }
 
-    private static string Cut(string value, int length) => value.Length <= length ? value : value[..length];
+    private static string Cut(string value, int length) => SafeText.Cut(value, length);
 }

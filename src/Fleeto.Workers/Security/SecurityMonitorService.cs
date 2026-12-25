@@ -632,7 +632,7 @@ public sealed class SecurityMonitorService : WorkerLoop
         }
     }
 
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Truncate(string value, int max) => SafeText.Cut(value, max);
 
     /// <summary>What is never blocked automatically: networks users signed in from, networks of managed endpoints, allowed addresses.</summary>
     internal sealed record Trusted(HashSet<string> SignInNetworks, HashSet<string> AgentNetworks, IReadOnlyList<IPNetwork> Allows);

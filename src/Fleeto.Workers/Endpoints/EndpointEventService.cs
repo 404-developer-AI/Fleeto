@@ -191,5 +191,5 @@ public sealed class EndpointEventService : WorkerLoop
         return count;
     }
 
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Truncate(string value, int max) => SafeText.Cut(value, max);
 }

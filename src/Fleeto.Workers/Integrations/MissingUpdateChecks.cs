@@ -86,7 +86,7 @@ public static class MissingUpdateChecks
                     CheckDefinitionId = check.Id,
                     Target = string.Empty,
                     Value = result.Value,
-                    Detail = result.Detail.Length <= 1000 ? result.Detail : result.Detail[..1000]
+                    Detail = SafeText.Cut(result.Detail, 1000)
                 });
             }
 

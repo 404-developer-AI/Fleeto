@@ -125,7 +125,7 @@ public sealed class ApiKeyService
             AllClients = input.AllClients,
             Clients = clientIds.Select(c => new ApiKeyClient { ApiKeyId = id, ClientId = c }).ToList(),
             CreatedByUserId = caller.UserId,
-            CreatedByName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200],
+            CreatedByName = SafeText.Cut(caller.Name, 200),
             CreatedAt = now,
             ExpiresAt = input.Validity is { } validity ? now + validity : null
         };
@@ -164,7 +164,7 @@ public sealed class ApiKeyService
         var now = _time.GetUtcNow().UtcDateTime;
         key.RevokedAt = now;
         key.RevokedByUserId = caller.UserId;
-        key.RevokedByName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200];
+        key.RevokedByName = SafeText.Cut(caller.Name, 200);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.ApiKeyRevoked, "ApiKey", key.Id.ToString(), null, new { key.Name }), now));
         await db.SaveChangesAsync(cancellationToken);
         return ServiceResult.Ok();

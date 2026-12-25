@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
@@ -169,7 +170,7 @@ public sealed class SignInExchangeService : WorkerLoop
     private static void Fail(SignInExchange exchange, string reason, DateTime now)
     {
         exchange.State = SignInExchangeState.Failed;
-        exchange.FailureReason = reason.Length > 500 ? reason[..500] : reason;
+        exchange.FailureReason = SafeText.Cut(reason, 500);
         exchange.CompletedAt = now;
     }
 }

@@ -116,7 +116,7 @@ public sealed class AgentRecoveryService
             CreatedAt = now,
             ValidUntil = now + AgentRecoveryRules.Validity,
             InitiatedByUserId = caller.UserId,
-            InitiatedByName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200]
+            InitiatedByName = SafeText.Cut(caller.Name, 200)
         };
         db.Jobs.Add(job);
         db.SigningRequests.Add(new SigningRequest

@@ -181,7 +181,7 @@ public sealed class PlannedRestartService : WorkerLoop
     private static void Fail(FleetoDbContext db, EndpointRestart restart, string reason, DateTime now)
     {
         restart.State = EndpointRestartState.Failed;
-        restart.Reason = reason.Length <= 1000 ? reason : reason[..1000];
+        restart.Reason = SafeText.Cut(reason, 1000);
         db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.EndpointRestartFailed, "Endpoint", restart.EndpointId.ToString(), restart.ClientId,
             AuditActorType.System, "fleeto-workers", "fleeto-workers", new { restart.DueAt, RequestedBy = restart.RequestedByName, restart.Reason }), now));
     }

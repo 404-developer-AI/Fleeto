@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 namespace Fleeto.Core.Performance;
 
 /// <summary>
@@ -61,5 +62,5 @@ public static class PerfKeys
         _ => "OTHER"
     };
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

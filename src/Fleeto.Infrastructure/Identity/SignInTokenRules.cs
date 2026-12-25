@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 namespace Fleeto.Infrastructure.Identity;
 
 /// <summary>
@@ -99,5 +100,5 @@ public static class SignInTokenRules
     }
 
     private static string? Trim(string? value, int max) =>
-        string.IsNullOrWhiteSpace(value) ? null : value.Length <= max ? value : value[..max];
+        string.IsNullOrWhiteSpace(value) ? null : SafeText.Cut(value, max);
 }

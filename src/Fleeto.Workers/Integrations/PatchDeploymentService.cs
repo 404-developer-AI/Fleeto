@@ -469,5 +469,5 @@ public sealed class PatchDeploymentService : WorkerLoop
 
     private static string Count(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

@@ -43,5 +43,5 @@ public static class PerformanceHealth
                 Cut($"{f.Finding.Explanation} {f.Finding.Action} Settings, Performance shows the evidence and where to look.", 2000)))
             .ToList();
 
-    private static string Cut(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
+    private static string Cut(string text, int max) => text.Length <= max ? text : SafeText.Cut(text, max - 1) + "…";
 }

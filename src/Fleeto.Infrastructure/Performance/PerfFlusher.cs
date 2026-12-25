@@ -157,7 +157,7 @@ public sealed class PerfFlusher : BackgroundService
             """, connection);
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = minute, NpgsqlDbType = NpgsqlDbType.TimestampTz });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = _recorder.Component });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = FleetoVersion.Current.Length <= 50 ? FleetoVersion.Current : FleetoVersion.Current[..50] });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = SafeText.Cut(FleetoVersion.Current, 50) });
         command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = level.ToString() });
         command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = runtime.CpuPercent });
         command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = runtime.CpuPercentMax });

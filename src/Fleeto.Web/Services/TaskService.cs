@@ -1615,7 +1615,7 @@ public sealed class TaskService
     private static string Preview(byte[] data)
     {
         var text = new UTF8Encoding(false, false).GetString(data, 0, Math.Min(data.Length, PreviewLength * 4)).Trim();
-        return text.Length <= PreviewLength ? text : text[..PreviewLength] + "…";
+        return text.Length <= PreviewLength ? text : SafeText.Cut(text, PreviewLength) + "…";
     }
 
     private static string Field(string? value)
@@ -1709,7 +1709,7 @@ public sealed class TaskService
         }
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     /// <summary>The script of a task of one step, or "3 steps: Update, Restart, Start containers".</summary>
     public static string StepSummary(TaskPlan plan)

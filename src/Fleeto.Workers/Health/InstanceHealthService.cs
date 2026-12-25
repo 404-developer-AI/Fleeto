@@ -438,7 +438,7 @@ public sealed class InstanceHealthService : WorkerLoop
         return statistics;
     }
 
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Truncate(string value, int max) => SafeText.Cut(value, max);
 
     private sealed class DatabaseRow
     {

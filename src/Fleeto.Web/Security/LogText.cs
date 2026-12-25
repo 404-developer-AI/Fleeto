@@ -1,3 +1,5 @@
+using Fleeto.Core.Domain;
+
 namespace Fleeto.Web.Security;
 
 /// <summary>
@@ -21,6 +23,6 @@ public static class LogText
             clean = string.Concat(clean.Select(c => char.IsControl(c) ? '?' : c));
         }
 
-        return clean.Length <= maxLength ? clean : clean[..maxLength] + "...";
+        return clean.Length <= maxLength ? clean : SafeText.Cut(clean, maxLength) + "...";
     }
 }

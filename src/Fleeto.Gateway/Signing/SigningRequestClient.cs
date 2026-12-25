@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Fleeto.Core.Entities;
@@ -95,7 +96,7 @@ public sealed class SigningRequestClient : IDisposable
         command.Parameters.Add(new NpgsqlParameter<string>("kind", kind.ToString()));
         command.Parameters.Add(new NpgsqlParameter("subjectId", NpgsqlDbType.Uuid) { Value = (object?)subjectId ?? DBNull.Value });
         command.Parameters.Add(new NpgsqlParameter<byte[]>("payload", payload));
-        command.Parameters.Add(new NpgsqlParameter<string>("requestedBy", requestedBy.Length > 200 ? requestedBy[..200] : requestedBy));
+        command.Parameters.Add(new NpgsqlParameter<string>("requestedBy", SafeText.Cut(requestedBy, 200)));
         command.Parameters.Add(new NpgsqlParameter<DateTime>("createdAt", _time.GetUtcNow().UtcDateTime));
         await command.ExecuteNonQueryAsync(cancellationToken);
     }

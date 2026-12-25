@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Performance;
 using Fleeto.Infrastructure.Data;
@@ -197,7 +198,7 @@ public sealed class PerfSnapshotService : WorkerLoop
         db.PerfTableSnapshots.AddRange(tables.Values.Select(t => new PerfTableSnapshot
         {
             Time = now,
-            Table = t.Table.Length <= 200 ? t.Table : t.Table[..200],
+            Table = SafeText.Cut(t.Table, 200),
             Bytes = t.Bytes,
             Rows = t.Rows,
             SequentialScans = t.SequentialScans,

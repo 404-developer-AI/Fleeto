@@ -938,7 +938,7 @@ public sealed class PatchService
                 AutoReboot = autoReboot,
                 State = PatchDeploymentState.Requested,
                 RequestedByUserId = caller.UserId,
-                RequestedByName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name,
+                RequestedByName = SafeText.Cut(caller.Name, 200),
                 RequestedAt = now
             };
             deployment.Targets.AddRange(targets);
@@ -1332,5 +1332,5 @@ public sealed class PatchService
             .OrderBy(t => t.Hostname, StringComparer.OrdinalIgnoreCase)],
         deployment.PatchPolicyId, deployment.Engine, deployment.SecurityOnly, deployment.FeatureUpdate);
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

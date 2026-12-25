@@ -5,6 +5,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Services;
 using Fleeto.Workers.Alerts;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -126,7 +127,7 @@ public sealed class PatchScanWriter : WorkerLoop
         await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
-        await WriteCheckResultsAsync(db, changed, now, cancellationToken);
+        await WriteCheckResultsAsync(changed, now, cancellationToken);
         foreach (var endpointId in changed.Concat(gone))
         {
             await _bus.PublishAsync(NotificationChannels.PatchRequests, endpointId.ToString(), cancellationToken);
@@ -458,20 +459,23 @@ public sealed class PatchScanWriter : WorkerLoop
     }
 
     /// <summary>Gives the missing updates checks their results from the patch state just stored, then wakes check evaluation.</summary>
-    private async Task WriteCheckResultsAsync(FleetoDbContext db, IReadOnlyCollection<Guid> endpointIds, DateTime now, CancellationToken cancellationToken)
-    {
-        var written = await MissingUpdateChecks.WriteResultsAsync(db, endpointIds, now, cancellationToken);
-        if (written.Count == 0)
-        {
-            return;
-        }
+    private Task WriteCheckResultsAsync(IReadOnlyList<Guid> endpointIds, DateTime now, CancellationToken cancellationToken) =>
+        IsolatedBatch.RunAsync(endpointIds,
+            async ids =>
+            {
+                await using var db = _dbFactory.CreateSystem();
+                var written = await MissingUpdateChecks.WriteResultsAsync(db, ids, now, cancellationToken);
+                await db.SaveChangesAsync(cancellationToken);
+                foreach (var endpointId in written)
+                {
+                    await _bus.PublishAsync(NotificationChannels.CheckResults, endpointId.ToString(), cancellationToken);
+                }
+            },
+            (endpointId, ex) =>
+            {
+                Logger.LogError(ex, "The missing updates result of endpoint {EndpointId} cannot be stored; it is left out", endpointId);
+                return Task.CompletedTask;
+            });
 
-        await db.SaveChangesAsync(cancellationToken);
-        foreach (var endpointId in written)
-        {
-            await _bus.PublishAsync(NotificationChannels.CheckResults, endpointId.ToString(), cancellationToken);
-        }
-    }
-
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

@@ -516,7 +516,7 @@ public sealed class EndpointService
 
     /// <summary>The trimmed search term, or null when there is nothing to search for. At most 200 characters are used.</summary>
     private static string? SearchTerm(string? search) =>
-        string.IsNullOrWhiteSpace(search) ? null : search.Trim() is var term && term.Length > 200 ? term[..200] : search.Trim();
+        string.IsNullOrWhiteSpace(search) ? null : SafeText.Cut(search.Trim(), 200);
 
     /// <summary>
     /// Switches endpoints between agent-only and managed. The license problem text is returned verbatim. With

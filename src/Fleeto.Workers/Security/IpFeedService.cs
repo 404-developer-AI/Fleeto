@@ -257,7 +257,7 @@ public sealed class IpFeedService : WorkerLoop
         await using var db = _dbFactory.CreateSystem();
         await db.IpFeeds.Where(f => f.Key == key).ExecuteUpdateAsync(s => s
             .SetProperty(f => f.LastAttemptAt, now)
-            .SetProperty(f => f.Problem, success ? null : problem!.Length > 1000 ? problem[..1000] : problem)
+            .SetProperty(f => f.Problem, success ? null : SafeText.Cut(problem!, 1000))
             .SetProperty(f => f.RefreshRequestedAt, (DateTime?)null), cancellationToken);
     }
 

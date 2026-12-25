@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -408,7 +409,7 @@ public sealed class Action1Client : IIntegration, IDisposable
     public static string OrganizationName(string clientCode, string clientName)
     {
         var name = $"[{clientCode}] {clientName.Trim()}";
-        return name.Length <= 200 ? name : name[..200];
+        return SafeText.Cut(name, 200);
     }
 
     /// <summary>
@@ -981,7 +982,7 @@ public sealed class Action1Client : IIntegration, IDisposable
         };
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     internal static IReadOnlyList<JsonElement> Items(JsonElement root)
     {

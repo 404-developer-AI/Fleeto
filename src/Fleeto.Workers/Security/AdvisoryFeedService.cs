@@ -210,7 +210,7 @@ public sealed class AdvisoryFeedService : WorkerLoop
         await db.AdvisorySources.Where(s => s.Key == key).ExecuteUpdateAsync(s => s
             .SetProperty(x => x.LastAttemptAt, now)
             .SetProperty(x => x.FailingSince, x => x.FailingSince ?? now)
-            .SetProperty(x => x.Problem, problem.Length > 1000 ? problem[..1000] : problem), cancellationToken);
+            .SetProperty(x => x.Problem, SafeText.Cut(problem, 1000)), cancellationToken);
     }
 
     public override void Dispose()

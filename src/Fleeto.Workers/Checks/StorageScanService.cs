@@ -3,6 +3,7 @@ using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Services;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -82,16 +83,22 @@ public sealed class StorageScanService : WorkerLoop
         var fresh = scans.Where(s => !_evaluated.ContainsKey(s.Id)).ToList();
         if (fresh.Count > 0)
         {
-            var written = await FolderGrowthChecks.WriteResultsAsync(db,
-                fresh.Select(s => (s.EndpointId, s.Volume)).Distinct().ToList(), now, cancellationToken);
-            if (written.Count > 0)
-            {
-                await db.SaveChangesAsync(cancellationToken);
-                foreach (var endpointId in written)
+            await IsolatedBatch.RunAsync(fresh.Select(s => (s.EndpointId, s.Volume)).Distinct().ToList(),
+                async scanned =>
                 {
-                    await _bus.PublishAsync(NotificationChannels.CheckResults, endpointId.ToString(), cancellationToken);
-                }
-            }
+                    await using var results = _dbFactory.CreateSystem();
+                    var written = await FolderGrowthChecks.WriteResultsAsync(results, scanned, now, cancellationToken);
+                    await results.SaveChangesAsync(cancellationToken);
+                    foreach (var endpointId in written)
+                    {
+                        await _bus.PublishAsync(NotificationChannels.CheckResults, endpointId.ToString(), cancellationToken);
+                    }
+                },
+                (scanned, ex) =>
+                {
+                    Logger.LogError(ex, "The folder growth result of endpoint {EndpointId} cannot be stored; it is left out", scanned.EndpointId);
+                    return Task.CompletedTask;
+                });
 
             foreach (var scan in fresh)
             {
@@ -221,9 +228,9 @@ public static class FolderGrowthChecks
                         ClientId = endpoint.ClientId,
                         EndpointId = endpoint.Id,
                         CheckDefinitionId = check.Id,
-                        Target = volume.Length <= 256 ? volume : volume[..256],
+                        Target = SafeText.Cut(volume, 256),
                         Value = StorageRules.ToGigabytes(growth.GrowthBytes),
-                        Detail = detail.Length <= 1000 ? detail : detail[..1000]
+                        Detail = SafeText.Cut(detail, 1000)
                     });
                     any = true;
                 }

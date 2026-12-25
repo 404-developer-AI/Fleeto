@@ -184,5 +184,5 @@ public sealed class CheckRunRequestService : WorkerLoop
         return true;
     }
 
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Truncate(string value, int max) => SafeText.Cut(value, max);
 }

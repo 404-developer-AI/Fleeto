@@ -441,7 +441,7 @@ public sealed class PatchAutomationService : WorkerLoop
     internal static string Hash(Action1Automation automation) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(automation.ToJson().ToJsonString())));
 
-    private static string Cut(string value, int length) => value.Length <= length ? value : value[..length];
+    private static string Cut(string value, int length) => SafeText.Cut(value, length);
 
     private sealed record Target(string TenantId, PatchPolicy Policy, IReadOnlyList<string> EndpointIds, IReadOnlyList<Guid> FleetoEndpointIds);
 

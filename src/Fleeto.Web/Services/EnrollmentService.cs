@@ -209,7 +209,7 @@ public sealed class EnrollmentService
             ClientId = clientId,
             SiteId = siteId,
             EndpointId = endpointId,
-            Name = name.Length > 100 ? name[..100] : name,
+            Name = SafeText.Cut(name, 100),
             TokenHash = hash,
             Kind = kind,
             ExpiresAt = lifetime is { } span ? now + span : null,

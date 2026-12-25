@@ -710,5 +710,5 @@ public sealed class CheckEvaluationService : WorkerLoop
     }
 
     private static string Truncate(string? value, int max) =>
-        string.IsNullOrEmpty(value) ? string.Empty : value.Length <= max ? value : value[..max];
+        string.IsNullOrEmpty(value) ? string.Empty : SafeText.Cut(value, max);
 }

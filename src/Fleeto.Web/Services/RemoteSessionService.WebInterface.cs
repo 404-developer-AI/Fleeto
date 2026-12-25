@@ -137,7 +137,7 @@ public sealed partial class RemoteSessionService
         var claim = new RemoteSessionClaim
         {
             Id = Guid.NewGuid(), ClientId = clientId, EndpointId = endpointId, UserId = caller.UserId, Kind = kind,
-            UserName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name, Reason = reason,
+            UserName = SafeText.Cut(caller.Name, 200), Reason = reason,
             SecretHash = SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(secretText)), CreatedAt = now, ExpiresAt = now + RemoteSessionRules.ClaimValidity
         };
         db.RemoteSessionClaims.Add(claim);
@@ -260,7 +260,7 @@ public sealed partial class RemoteSessionService
             var by = $"Fleeto Connect {DbText(connectVersion, 40)} ({DbText(platform, 30) ?? "unknown"})";
             var taken = await db.RemoteSessionClaims.Where(c => c.Id == claimId && c.ClaimedAt == null && c.ExpiresAt > now)
                 .ExecuteUpdateAsync(s => s.SetProperty(c => c.ClaimedAt, now).SetProperty(c => c.ClaimedFrom, DbText(address, 64))
-                    .SetProperty(c => c.ClaimedBy, by.Length > 100 ? by[..100] : by), cancellationToken);
+                    .SetProperty(c => c.ClaimedBy, SafeText.Cut(by, 100)), cancellationToken);
             if (taken == 0)
             {
                 return ServiceResult<ConnectTicket>.Fail(ClaimProblem);
@@ -275,7 +275,7 @@ public sealed partial class RemoteSessionService
             await using var db = _dbFactory.CreateSystem();
             var problem = result.Problem ?? ServiceSupport.GenericProblem;
             await db.RemoteSessionClaims.Where(c => c.Id == claimId)
-                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Problem, problem.Length > 500 ? problem[..500] : problem), cancellationToken);
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Problem, SafeText.Cut(problem, 500)), cancellationToken);
         }
 
         return result;
@@ -363,7 +363,7 @@ public sealed partial class RemoteSessionService
         }
 
         var clean = new string(value.Where(c => !char.IsControl(c)).ToArray()).Trim();
-        return clean.Length > max ? clean[..max] : clean;
+        return SafeText.Cut(clean, max);
     }
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');

@@ -268,7 +268,7 @@ public sealed partial class RemoteSessionService
         await using var db = _dbFactory.Create(caller.Scope);
         var clientId = await db.Endpoints.Where(e => e.Id == endpointId).Select(e => e.ClientId).SingleAsync(cancellationToken);
         var now = _time.GetUtcNow().UtcDateTime;
-        var name = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name;
+        var name = SafeText.Cut(caller.Name, 200);
         var joined = joinSessionId is { } joinId
             ? await db.RemoteSessions.AsNoTracking().SingleOrDefaultAsync(s => s.Id == joinId && s.EndpointId == endpointId && s.EndedAt == null, cancellationToken)
             : null;

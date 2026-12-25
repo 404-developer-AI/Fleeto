@@ -426,5 +426,5 @@ public sealed class IntegrationService
     }
 
     private static string? Trim(string? value, int max = 1000) =>
-        string.IsNullOrEmpty(value) ? null : value.Length <= max ? value : value[..max];
+        string.IsNullOrEmpty(value) ? null : SafeText.Cut(value, max);
 }

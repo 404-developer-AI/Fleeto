@@ -497,7 +497,7 @@ public sealed class EndpointHealthService : WorkerLoop
                             : Enum.TryParse<AlertSeverity>(candidate.Severity, out var severity) ? severity : AlertSeverity.Critical,
                         State = AlertState.Open,
                         Title = kind == AlertKind.AgentStopped ? AgentStoppedTitle(candidate.Hostname, state, since) : WatchdogStoppedTitle(candidate.Hostname, state, since),
-                        Detail = candidate.ServiceDetail.Length <= 2000 ? candidate.ServiceDetail : candidate.ServiceDetail[..2000],
+                        Detail = SafeText.Cut(candidate.ServiceDetail, 2000),
                         OpenedAt = now,
                         UpdatedAt = now
                     };

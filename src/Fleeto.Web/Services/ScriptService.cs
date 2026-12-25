@@ -521,7 +521,7 @@ public sealed class ScriptService
 
         var approvedAt = _time.GetUtcNow().UtcDateTime;
         version.ApprovedByUserId = caller.UserId;
-        version.ApprovedByName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name;
+        version.ApprovedByName = SafeText.Cut(caller.Name, 200);
         version.ApprovedAt = approvedAt;
         version.ApprovedSha256 = version.Sha256;
         db.ConfigChangeEvents.Add(ScriptChecks.ChangeEvent(version.ScriptId, approvedAt));
@@ -588,7 +588,7 @@ public sealed class ScriptService
         return new ScriptVersion
         {
             Id = Guid.NewGuid(), ScriptId = script.Id, ClientId = script.ClientId, Number = number, Body = normalized, Sha256 = ScriptLanguages.Sha256(normalized),
-            TimeoutSeconds = timeoutSeconds, AuthorUserId = caller.UserId, AuthorName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name, CreatedAt = now
+            TimeoutSeconds = timeoutSeconds, AuthorUserId = caller.UserId, AuthorName = SafeText.Cut(caller.Name, 200), CreatedAt = now
         };
     }
 

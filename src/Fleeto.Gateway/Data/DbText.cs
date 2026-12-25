@@ -1,3 +1,5 @@
+using Fleeto.Core.Domain;
+
 namespace Fleeto.Gateway.Data;
 
 /// <summary>
@@ -6,32 +8,7 @@ namespace Fleeto.Gateway.Data;
 /// </summary>
 internal static class DbText
 {
-    public static string Clean(string? value, int maxLength)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        if (value.Contains('\0'))
-        {
-            value = value.Replace("\0", string.Empty, StringComparison.Ordinal);
-        }
-
-        if (value.Length <= maxLength)
-        {
-            return value;
-        }
-
-        // Do not cut a surrogate pair in half: PostgreSQL rejects invalid UTF-16 after encoding.
-        var length = maxLength;
-        if (length > 0 && char.IsHighSurrogate(value[length - 1]))
-        {
-            length--;
-        }
-
-        return value[..length];
-    }
+    public static string Clean(string? value, int maxLength) => string.IsNullOrEmpty(value) ? string.Empty : SafeText.Cut(value, maxLength);
 
     public static int ClampToInt(ulong value) => value > int.MaxValue ? int.MaxValue : (int)value;
 

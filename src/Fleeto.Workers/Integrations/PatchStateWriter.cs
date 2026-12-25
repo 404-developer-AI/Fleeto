@@ -179,5 +179,5 @@ internal static class PatchStateWriter
         transitions.Add(new AlertTransition(alert.Id, NotificationEvent.Resolved));
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

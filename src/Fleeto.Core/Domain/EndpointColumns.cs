@@ -141,7 +141,7 @@ public static class ColumnLayoutRules
 
         if (columns.FirstOrDefault(c => EndpointColumns.Find(c) is null) is { } unknown)
         {
-            return (null, $"The column \"{(unknown.Length > 40 ? unknown[..40] : unknown)}\" does not exist in this version of Fleeto.");
+            return (null, $"The column \"{(SafeText.Cut(unknown, 40))}\" does not exist in this version of Fleeto.");
         }
 
         if (columns.Distinct(StringComparer.Ordinal).Count() != columns.Count)

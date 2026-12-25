@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -339,7 +340,7 @@ public static class EntraSignInEndpoints
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(left), Encoding.UTF8.GetBytes(right));
 
     private static string? Trim(string? value, int max) =>
-        string.IsNullOrEmpty(value) ? null : value.Length <= max ? value : value[..max];
+        string.IsNullOrEmpty(value) ? null : SafeText.Cut(value, max);
 
     /// <summary>What the cookie of a started sign-in carries.</summary>
     private sealed record PendingSignIn(string State, string Nonce, string Verifier, string ReturnUrl);

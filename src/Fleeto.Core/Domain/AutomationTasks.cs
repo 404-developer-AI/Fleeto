@@ -468,7 +468,7 @@ public static class AutomationTasks
         };
         var where = step is null ? string.Empty : $" at {step}";
         var text = $"Task {taskName} {cause}{where} on {hostname}. Open the run on the task to see its output.";
-        return text.Length <= 500 ? text : text[..500];
+        return SafeText.Cut(text, 500);
     }
 
     /// <summary>
@@ -480,7 +480,7 @@ public static class AutomationTasks
         var code = exitCode is { } c ? $" (exit code {c})" : string.Empty;
         var where = step is null ? string.Empty : $" at {step}";
         var text = $"Task {taskName} ended with a warning{code}{where} on {hostname}. Open the run on the task to see its output.";
-        return text.Length <= 500 ? text : text[..500];
+        return SafeText.Cut(text, 500);
     }
 
     /// <summary>True when a job that ended in this state counts as a failed run; an expired job is a missed run, a cancelled one nothing.</summary>

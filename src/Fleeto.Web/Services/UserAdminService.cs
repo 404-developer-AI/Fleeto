@@ -379,7 +379,7 @@ public sealed class UserAdminService
         var cleanName = ServiceSupport.Clean(displayName) ?? cleanEmail!;
         if (cleanName.Length > 200)
         {
-            cleanName = cleanName[..200];
+            cleanName = SafeText.Cut(cleanName, 200);
         }
 
         var cleanAccount = ServiceSupport.Clean(account);

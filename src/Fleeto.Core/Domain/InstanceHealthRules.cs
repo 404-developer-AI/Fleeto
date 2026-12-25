@@ -133,7 +133,7 @@ public static class InstanceHealthRules
             .Where(c => c.Calls > 0)
             .OrderByDescending(c => c.TotalMs)
             .Take(ListedStatements)
-            .Select(c => new SlowQuery(c.Query.Length <= 400 ? c.Query : c.Query[..400], c.Calls, Math.Round(c.TotalMs, 1),
+            .Select(c => new SlowQuery(SafeText.Cut(c.Query, 400), c.Calls, Math.Round(c.TotalMs, 1),
                 Math.Round(c.TotalMs / c.Calls, 2), c.Rows))
             .ToList();
 

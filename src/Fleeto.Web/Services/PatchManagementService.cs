@@ -405,7 +405,7 @@ public sealed class PatchManagementService
             }
 
             result.Add(new Action1AgentEndpointView(e.Id, e.ClientId, e.Code, e.Hostname, e.Class, managed, way, status,
-                detail is { Length: > 300 } ? detail[..300] : detail));
+                detail is null ? null : SafeText.Cut(detail, 300)));
         }
 
         return [.. result.OrderByDescending(a => a.Managed).ThenBy(a => a.ClientCode, StringComparer.Ordinal)

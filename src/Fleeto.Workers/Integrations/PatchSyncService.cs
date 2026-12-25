@@ -138,7 +138,7 @@ public sealed class PatchSyncService : WorkerLoop
                 failed = true;
                 Logger.LogWarning("Reading the endpoints of organization {Tenant} failed: {Message}", mapping.ExternalTenantId, result.Message);
                 integration.Status = IntegrationStatus.Failing;
-                integration.StatusMessage = result.Message.Length <= 1000 ? result.Message : result.Message[..1000];
+                integration.StatusMessage = SafeText.Cut(result.Message, 1000);
                 continue;
             }
 
@@ -322,5 +322,5 @@ public sealed class PatchSyncService : WorkerLoop
         return detailBudget;
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

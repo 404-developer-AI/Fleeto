@@ -6,6 +6,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Services;
 using Fleeto.Workers.Alerts;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -524,7 +525,8 @@ public sealed class AutomationTaskService : WorkerLoop
         }
 
         // The job first: the database lets the workers ask for a signature only for a job of theirs that already exists.
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Part of the transaction of the pass when there is one, so the pass is saved completely or not at all.
+        await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         db.Jobs.Add(job);
         await db.SaveChangesAsync(cancellationToken);
         target.State = TaskTargetState.Started;
@@ -553,7 +555,11 @@ public sealed class AutomationTaskService : WorkerLoop
                 RetryId = retry?.Id, RequestedBy = retry?.RequestedByName, Type = job.Type.ToString(), job.ScriptName, job.ScriptVersionNumber, job.ScriptSha256, job.ValidUntil, RunAs = job.RunAs.ToString()
             }), now));
         await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         return (job, null);
     }
 
@@ -679,17 +685,59 @@ public sealed class AutomationTaskService : WorkerLoop
     /// </summary>
     public async Task<int> FollowOutcomesAsync(CancellationToken cancellationToken)
     {
-        await using var db = _dbFactory.CreateSystem();
-        var now = Time.GetUtcNow().UtcDateTime;
-        // An anonymous projection, so the targets in it are tracked and the changes below are saved.
-        var ended = (await (
+        List<Guid> ids;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            ids = await (
                     from t in db.AutomationTaskRunTargets
                     join j in db.Jobs on t.JobId equals j.Id
                     where t.JobId != null && t.OutcomeHandledAt == null &&
                           j.State != JobState.PendingSignature && j.State != JobState.Queued && j.State != JobState.Running
                     orderby j.CompletedAt
-                    select new { Target = t, j.TaskStepId, j.State, j.Result, j.ExitCode, j.ExitStatus, j.TaskRetryId })
+                    select j.Id)
                 .Take(BatchSize)
+                .ToListAsync(cancellationToken);
+        }
+
+        await IsolatedBatch.RunAsync(ids, batch => FollowBatchAsync(batch, cancellationToken), (jobId, ex) => EndUnstorableAsync(jobId, ex, cancellationToken));
+        // What belongs to no job that ended: runs whose job is gone and alerts nothing resolves any more.
+        return ids.Count + await FollowBatchAsync([], cancellationToken);
+    }
+
+    /// <summary>What a run says on an endpoint whose outcome cannot be stored.</summary>
+    public const string NotStoredReason = "The result of this run could not be stored. See the output of its job.";
+
+    /// <summary>Ends the run on an endpoint whose outcome the database refuses, so it does not come back every pass.</summary>
+    private async Task EndUnstorableAsync(Guid jobId, Exception reason, CancellationToken cancellationToken)
+    {
+        Logger.LogError(reason, "The outcome of task job {JobId} cannot be stored; the run ends on its endpoint as failed, without an alert", jobId);
+        await using var db = _dbFactory.CreateSystem();
+        var now = Time.GetUtcNow().UtcDateTime;
+        await db.AutomationTaskStepRetries
+            .Where(r => r.FinishedAt == null && r.JobId == jobId)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.FinishedAt, now), cancellationToken);
+        await db.AutomationTaskRunTargets.Where(t => t.JobId == jobId).ExecuteUpdateAsync(s => s
+            .SetProperty(t => t.OutcomeHandledAt, now)
+            .SetProperty(t => t.FinishedAt, now)
+            .SetProperty(t => t.Outcome, TaskTargetOutcome.Failed)
+            .SetProperty(t => t.Reason, NotStoredReason)
+            .SetProperty(t => t.UpdatedAt, now), cancellationToken);
+    }
+
+    /// <summary>Handles the steps whose jobs these are, which ended; without any, what belongs to no ended step. Returns the number of runs without a job.</summary>
+    private async Task<int> FollowBatchAsync(IReadOnlyList<Guid> jobIds, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var now = Time.GetUtcNow().UtcDateTime;
+        // An anonymous projection, so the targets in it are tracked and the changes below are saved.
+        var ended = (await (
+                    from t in db.AutomationTaskRunTargets
+                    join j in db.Jobs on t.JobId equals j.Id
+                    where jobIds.Contains(j.Id) && t.OutcomeHandledAt == null &&
+                          j.State != JobState.PendingSignature && j.State != JobState.Queued && j.State != JobState.Running
+                    orderby j.CompletedAt
+                    select new { Target = t, j.TaskStepId, j.State, j.Result, j.ExitCode, j.ExitStatus, j.TaskRetryId })
                 .ToListAsync(cancellationToken))
             .Select(e => new EndedStep(e.Target, e.TaskStepId, e.State, e.Result, e.ExitCode, e.ExitStatus, e.TaskRetryId))
             .ToList();
@@ -800,6 +848,7 @@ public sealed class AutomationTaskService : WorkerLoop
         await db.SaveChangesAsync(cancellationToken);
         await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId).Concat(released), cancellationToken);
         foreach (var endpointId in started.Select(j => j.EndpointId).Distinct())
         {
@@ -811,7 +860,7 @@ public sealed class AutomationTaskService : WorkerLoop
             await _bus.PublishAsync(NotificationChannels.Tasks, taskId.ToString(), cancellationToken);
         }
 
-        return ended.Count + orphans.Count;
+        return orphans.Count;
     }
 
     private sealed record EndedStep(AutomationTaskRunTarget Target, Guid? StepId, JobState State, JobResult? Result, int? ExitCode,
@@ -1002,5 +1051,5 @@ public sealed class AutomationTaskService : WorkerLoop
 
     private static DateTime Max(DateTime a, DateTime b) => a > b ? a : b;
     private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

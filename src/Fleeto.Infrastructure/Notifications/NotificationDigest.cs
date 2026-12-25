@@ -97,5 +97,5 @@ public static class NotificationDigest
             : new DigestDecision(allowance, true, null);
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

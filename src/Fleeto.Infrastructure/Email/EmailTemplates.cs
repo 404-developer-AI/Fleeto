@@ -604,7 +604,7 @@ public static class EmailTemplates
         }
 
         var subject = builder.ToString().Trim();
-        return subject.Length <= 250 ? subject : subject[..247] + "...";
+        return subject.Length <= 250 ? SafeText.Cut(subject, 250) : SafeText.Cut(subject, 247) + "...";
     }
 
     private static string AlertFacts(AlertEmailModel alert) => $"""

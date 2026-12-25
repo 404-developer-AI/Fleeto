@@ -342,7 +342,7 @@ public sealed class StorageService
             EndpointId = endpointId,
             Reason = StorageScanReason.Technician,
             RequestedByUserId = caller.UserId,
-            RequestedByName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200],
+            RequestedByName = SafeText.Cut(caller.Name, 200),
             RequestedAt = now,
             ExpiresAt = now + StorageRules.TechnicianRequestLifetime
         };

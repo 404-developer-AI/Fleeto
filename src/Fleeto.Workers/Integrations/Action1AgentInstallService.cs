@@ -7,6 +7,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Services;
 using Fleeto.Workers.Alerts;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -63,6 +64,13 @@ public sealed class Action1AgentInstallService : WorkerLoop
     private readonly AlertNotificationService _notifier;
     private readonly LicenseService _licenses;
 
+    /// <summary>Endpoints whose state could not be stored, with the time they are tried again. Lost at a restart, which only tries them sooner.</summary>
+    private readonly Dictionary<Guid, DateTime> _putOff = [];
+    private int _starts;
+
+    /// <summary>How long an endpoint whose state could not be stored is left out.</summary>
+    internal static readonly TimeSpan RetryAfterFailure = TimeSpan.FromHours(1);
+
     public Action1AgentInstallService(IFleetoDbContextFactory dbFactory, INotificationBus bus, AlertNotificationService notifier,
         LicenseService licenses, WorkerHeartbeat heartbeat, TimeProvider time, ILogger<Action1AgentInstallService> logger)
         : base("action1-agent", heartbeat, time, logger)
@@ -84,8 +92,36 @@ public sealed class Action1AgentInstallService : WorkerLoop
     /// <summary>One pass over every endpoint in view.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        await using var db = _dbFactory.CreateSystem();
         var now = Time.GetUtcNow().UtcDateTime;
+        foreach (var id in _putOff.Where(p => p.Value <= now).Select(p => p.Key).ToList())
+        {
+            _putOff.Remove(id);
+        }
+
+        List<Guid> ids;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            ids = await db.Endpoints
+                .Where(e => e.Tier == EndpointTier.Managed && db.IntegrationMappings.Any(m => m.ClientId == e.ClientId) ||
+                            db.Action1AgentInstallStates.Any(s => s.EndpointId == e.Id))
+                .OrderBy(e => e.Id)
+                .Select(e => e.Id)
+                .ToListAsync(cancellationToken);
+        }
+
+        _starts = 0;
+        await IsolatedBatch.RunAsync([.. ids.Where(id => !_putOff.ContainsKey(id))], batch => RunBatchAsync(batch, now, cancellationToken), (id, ex) =>
+        {
+            _putOff[id] = now + RetryAfterFailure;
+            Logger.LogError(ex, "The Action1 agent state of endpoint {EndpointId} cannot be stored; tried again in an hour", id);
+            return Task.CompletedTask;
+        });
+    }
+
+    private async Task RunBatchAsync(IReadOnlyList<Guid> batch, DateTime now, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var integration = await db.Integrations.AsNoTracking().Include(i => i.Mappings)
             .SingleOrDefaultAsync(i => i.Type == IntegrationType.Action1, cancellationToken);
         if (integration is not { Enabled: true })
@@ -102,16 +138,17 @@ public sealed class Action1AgentInstallService : WorkerLoop
         var clientIds = installers.Keys.ToList();
 
         var endpoints = (await db.Endpoints.AsNoTracking()
-                .Where(e => clientIds.Contains(e.ClientId) && e.Tier == EndpointTier.Managed)
+                .Where(e => batch.Contains(e.Id) && clientIds.Contains(e.ClientId) && e.Tier == EndpointTier.Managed)
                 .Select(e => new Candidate(e.Id, e.ClientId, e.Hostname, e.OsPlatform, e.IsOnline, e.Tier))
                 .ToListAsync(cancellationToken))
             .Where(e => TierRules.EffectiveTier(e.Tier, license) == EndpointTier.Managed && ScriptLanguages.RunsOn(ScriptLanguage.PowerShell, e.OsPlatform))
             .ToDictionary(e => e.Id);
         var ids = endpoints.Keys.ToList();
 
-        var rows = await db.Action1AgentInstallStates.ToDictionaryAsync(r => r.EndpointId, cancellationToken);
+        var rows = await db.Action1AgentInstallStates.Where(r => batch.Contains(r.EndpointId)).ToDictionaryAsync(r => r.EndpointId, cancellationToken);
         var transitions = new List<AlertTransition>();
         var changed = new HashSet<Guid>();
+        var starts = _starts;
 
         // Out of view (no longer managed, Windows or mapped): its checks lose their result once. The row stays, so an agent
         // removed through Fleeto is not installed again when the endpoint comes back into view; it goes with its endpoint.
@@ -170,7 +207,6 @@ public sealed class Action1AgentInstallService : WorkerLoop
                     .ToListAsync(cancellationToken))
                 .ToHashSet();
 
-            var starts = 0;
             foreach (var endpoint in endpoints.Values)
             {
                 if (!rows.TryGetValue(endpoint.Id, out var row))
@@ -275,6 +311,8 @@ public sealed class Action1AgentInstallService : WorkerLoop
 
         await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        _starts = starts;
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
         foreach (var endpointId in written)
         {
@@ -524,7 +562,8 @@ public sealed class Action1AgentInstallService : WorkerLoop
         };
 
         // The job first: the database lets the workers ask for a signature only for a job of theirs that already exists.
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Part of the transaction of the pass when there is one, so the pass is saved completely or not at all.
+        await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         db.Jobs.Add(job);
         await db.SaveChangesAsync(cancellationToken);
         db.SigningRequests.Add(new SigningRequest
@@ -548,7 +587,11 @@ public sealed class Action1AgentInstallService : WorkerLoop
                 PatchPolicy = policyName
             }), now));
         await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         return job.Id;
     }
 
@@ -650,7 +693,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
         _ => null
     };
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     private sealed record Candidate(Guid Id, Guid ClientId, string Hostname, string OsPlatform, bool IsOnline, EndpointTier Tier);
 

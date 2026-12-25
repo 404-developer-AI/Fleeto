@@ -216,7 +216,7 @@ public sealed class JobService
                     MaxOutputBytes = ScriptRules.OutputCap(endpoint.MaxOutputBytes ?? ScriptRules.DefaultMaxOutputBytes), RunAs = runAs,
                     RunAsUserId = user?.Id, RunAsChosenAccount = user?.Account,
                     CreatedAt = now, ValidUntil = now + validity, InitiatedByUserId = caller.UserId,
-                    InitiatedByName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name
+                    InitiatedByName = SafeText.Cut(caller.Name, 200)
                 };
                 created.Add(job);
                 db.Jobs.Add(job);

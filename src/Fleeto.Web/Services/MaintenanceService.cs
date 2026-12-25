@@ -113,7 +113,7 @@ public sealed class MaintenanceService
 
         entry.Property("MaintenanceEndsAt").CurrentValue = endsAtUtc;
         entry.Property("MaintenanceStartedByUserId").CurrentValue = caller.UserId;
-        entry.Property("MaintenanceStartedByName").CurrentValue = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200];
+        entry.Property("MaintenanceStartedByName").CurrentValue = SafeText.Cut(caller.Name, 200);
         entry.Property("MaintenanceReason").CurrentValue = cleanReason;
         entry.Property("UpdatedAt").CurrentValue = now;
 

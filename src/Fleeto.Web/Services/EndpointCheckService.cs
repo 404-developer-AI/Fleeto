@@ -641,7 +641,7 @@ public sealed class EndpointCheckService
             CheckDefinitionId = checkId,
             Reset = reset,
             RequestedByUserId = caller.UserId,
-            RequestedByName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200],
+            RequestedByName = SafeText.Cut(caller.Name, 200),
             RequestedAt = now,
             ExpiresAt = now + RunRequestLifetime
         };

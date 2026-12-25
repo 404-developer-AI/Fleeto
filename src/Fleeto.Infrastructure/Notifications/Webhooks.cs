@@ -589,7 +589,7 @@ public static class WebhookPayloads
 
     private static string SlackEscape(string value) => value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
-    private static string Trim(string value) => value.Length <= MaxDetailLength ? value : value[..MaxDetailLength] + "…";
+    private static string Trim(string value) => value.Length <= MaxDetailLength ? value : SafeText.Cut(value, MaxDetailLength) + "…";
 
     private static string Utc(DateTime value) =>
         DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);

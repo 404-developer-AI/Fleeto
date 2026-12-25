@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Net;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
@@ -383,5 +384,5 @@ public sealed class SigningRequestProcessor
         return IPAddress.TryParse(requestedBy[prefix.Length..], out var address) ? address.ToString() : null;
     }
 
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Truncate(string value, int max) => SafeText.Cut(value, max);
 }

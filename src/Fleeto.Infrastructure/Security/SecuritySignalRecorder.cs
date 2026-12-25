@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -56,9 +57,9 @@ public sealed class SecuritySignalRecorder
         }
 
         var network = IpNetworks.AttackerNetwork(address);
-        if (subject is { Length: > MaxSubjectLength })
+        if (subject is not null)
         {
-            subject = subject[..MaxSubjectLength];
+            subject = SafeText.Cut(subject, MaxSubjectLength);
         }
 
         Volatile.Read(ref _window).Add(new SignalKey(kind, network, subject));

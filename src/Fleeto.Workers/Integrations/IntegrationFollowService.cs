@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -653,7 +654,7 @@ public sealed class IntegrationFollowService : WorkerLoop
     internal static string Hash(IEnumerable<string> ids) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', ids))));
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     private sealed class TransientException : Exception;
 

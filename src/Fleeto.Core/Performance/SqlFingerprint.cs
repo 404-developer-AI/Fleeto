@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -27,7 +28,7 @@ public static partial class SqlFingerprint
         text = InListPattern().Replace(text, "$1(?)");
         text = ArrayPattern().Replace(text, "ARRAY[?]");
         text = ValuesPattern().Replace(text, "VALUES $1");
-        return text.Length <= MaxLength ? text : text[..MaxLength];
+        return SafeText.Cut(text, MaxLength);
     }
 
     /// <summary>A short, stable hash of the normalized text: 16 hexadecimal characters.</summary>

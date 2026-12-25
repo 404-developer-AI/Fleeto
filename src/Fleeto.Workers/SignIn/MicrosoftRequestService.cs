@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
@@ -260,6 +261,6 @@ public sealed class MicrosoftRequestService : WorkerLoop
     private static void Fail(MicrosoftRequest request, string reason)
     {
         request.State = MicrosoftRequestState.Failed;
-        request.FailureReason = reason.Length > 500 ? reason[..500] : reason;
+        request.FailureReason = SafeText.Cut(reason, 500);
     }
 }

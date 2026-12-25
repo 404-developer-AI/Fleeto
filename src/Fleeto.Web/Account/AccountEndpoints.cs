@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Security.Claims;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
@@ -168,7 +169,7 @@ public static class AccountEndpoints
     }
 
     private static AuditRecord UnknownRecord(string email, HttpContext context, object details) => new(AuditActions.LoginFailed, "User", "unknown", null,
-        AuditActorType.User, "unknown", email.Length > 200 ? email[..200] : email, details, context.RemoteIp());
+        AuditActorType.User, "unknown", SafeText.Cut(email, 200), details, context.RemoteIp());
 
     /// <summary>Takes the time of a password check where there is no password to check (<see cref="Argon2idPasswordHasher.NoAccountHash"/>).</summary>
     private static void CheckNothing(IPasswordHasher<ApplicationUser> hasher, string password) =>

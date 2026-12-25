@@ -442,7 +442,7 @@ public sealed class PatchRequestService : WorkerLoop
         await _bus.PublishAsync(NotificationChannels.PatchRequests, request.Id.ToString(), cancellationToken);
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     /// <summary>What a request changed, for the work that follows its save.</summary>
     private sealed class Outcome

@@ -106,7 +106,7 @@ public sealed class NoteService
             ClientId = endpoint.ClientId,
             EndpointId = endpoint.Id,
             AuthorUserId = caller.UserId,
-            AuthorName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200],
+            AuthorName = SafeText.Cut(caller.Name, 200),
             Body = body!.Trim(),
             CreatedAt = now,
             UpdatedAt = now

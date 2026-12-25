@@ -25,6 +25,9 @@ When a third released version is added, the oldest entry moves to the top of
 - A file from before the installation, or with a time in the future, no longer holds back the watchdog, agent updates or an uninstall.
 - The agent and the watchdog report an uninstall as accepted only once it was started, so Settings, Agent uninstalls no longer shows
   "Removed" for an agent that could not start it.
+- Text an endpoint sends (host names, folder paths, package versions, names of updates, the output of jobs) can no longer stop the work of
+  the workers for other endpoints and clients: it is always cut to a form the database accepts, and a result that still cannot be stored is
+  left out for that endpoint alone and written to the log. An installation or task run it belongs to ends and says so.
 
 ## [0.9.1] — 2026-12-22
 

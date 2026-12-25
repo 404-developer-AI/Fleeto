@@ -293,7 +293,7 @@ public sealed class PerformanceService
         await using var db = _dbFactory.CreateSystem();
         var redactor = await RedactorAsync(db, cancellationToken);
         var stored = redactor.Text(text);
-        db.PerfMarkers.Add(new PerfMarker { Time = now, Kind = PerfMarkerKind.Manual, Label = stored.Length <= MaxMarkerLength ? stored : stored[..MaxMarkerLength] });
+        db.PerfMarkers.Add(new PerfMarker { Time = now, Kind = PerfMarkerKind.Manual, Label = SafeText.Cut(stored, MaxMarkerLength) });
         var instance = await InstanceQueries.GetInstanceAsync(db, cancellationToken);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.PerformanceMarkerAdded, "Instance", instance.InstanceId.ToString(), null,
             new { text.Length }), now));

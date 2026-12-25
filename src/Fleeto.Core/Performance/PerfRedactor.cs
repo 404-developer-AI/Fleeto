@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -126,7 +127,7 @@ public sealed partial class PerfRedactor
         var value = result.Length == 0 ? "/" : result.ToString();
         if (value.Length > MaxRouteLength)
         {
-            value = value[..MaxRouteLength];
+            value = SafeText.Cut(value, MaxRouteLength);
         }
 
         return value;

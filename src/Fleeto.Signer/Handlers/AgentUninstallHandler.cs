@@ -114,7 +114,7 @@ public sealed class AgentUninstallHandler : ISigningRequestHandler
     {
         if (context.Request.SubjectId is { } uninstallId)
         {
-            var text = reason.Length > 500 ? reason[..500] : reason;
+            var text = SafeText.Cut(reason, 500);
             await context.Db.AgentUninstalls.Where(u => u.Id == uninstallId && u.SignedAt == null)
                 .ExecuteUpdateAsync(s => s.SetProperty(u => u.RefusalReason, text), cancellationToken);
         }

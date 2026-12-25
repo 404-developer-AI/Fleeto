@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Security;
@@ -32,7 +33,7 @@ public sealed class SignInSecurity
     public static string? UserAgent(HttpContext context)
     {
         var value = context.Request.Headers.UserAgent.ToString();
-        return value.Length == 0 ? null : value.Length > MaxUserAgentLength ? value[..MaxUserAgentLength] : value;
+        return value.Length == 0 ? null : SafeText.Cut(value, MaxUserAgentLength);
     }
 
     /// <summary>

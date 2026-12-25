@@ -1045,7 +1045,7 @@ public sealed class JobHandler : ISigningRequestHandler
         }
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     private async Task<SigningOutcome> SignInstallAsync(Infrastructure.Data.FleetoDbContext db, Job job, PatchDeployment deployment, Guid endpointId,
         string hostname, PatchInstallJob install, int timeoutSeconds, DateTime now, CancellationToken cancellationToken)
@@ -1185,7 +1185,7 @@ public sealed class JobHandler : ISigningRequestHandler
             return [];
         }
 
-        var reasonText = reason.Length > 500 ? reason[..500] : reason;
+        var reasonText = SafeText.Cut(reason, 500);
         var endpointIds = await context.Db.Jobs.IgnoreQueryFilters()
             .Where(j => j.Id == jobId && j.ClientId == context.Request.ClientId && j.State == JobState.PendingSignature)
             .Select(j => j.EndpointId)

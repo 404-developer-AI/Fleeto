@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -265,7 +266,7 @@ public sealed record Action1DeploymentStep(DateTime? Time, string Operation, str
     private static string Cut(string value, int max)
     {
         var clean = value.Trim();
-        return clean.Length <= max ? clean : clean[..max];
+        return SafeText.Cut(clean, max);
     }
 }
 

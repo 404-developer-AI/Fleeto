@@ -269,7 +269,7 @@ public static partial class Vulnerabilities
         }
     }
 
-    private static string Cap(string value) => value.Length <= 200 ? value : value[..200];
+    private static string Cap(string value) => SafeText.Cut(value, 200);
 
     [GeneratedRegex(@"^USN-[0-9]{1,6}-[0-9]{1,3}$", RegexOptions.CultureInvariant)]
     private static partial Regex UsnPattern();

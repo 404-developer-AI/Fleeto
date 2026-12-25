@@ -282,7 +282,7 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
             return [];
         }
 
-        var reasonText = reason.Length > 500 ? reason[..500] : reason;
+        var reasonText = SafeText.Cut(reason, 500);
         await context.Db.RemoteSessionParticipants.IgnoreQueryFilters()
             .Where(p => p.Id == participantId && p.ClientId == context.Request.ClientId && p.State == RemoteParticipantState.Requested)
             .ExecuteUpdateAsync(s => s

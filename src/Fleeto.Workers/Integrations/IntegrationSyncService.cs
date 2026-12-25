@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Text.Json;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
@@ -241,5 +242,5 @@ public sealed class IntegrationSyncService : WorkerLoop
     }
 
     private static string? Trim(string? value, int max = 1000) =>
-        string.IsNullOrEmpty(value) ? null : value.Length <= max ? value : value[..max];
+        string.IsNullOrEmpty(value) ? null : SafeText.Cut(value, max);
 }
