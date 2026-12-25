@@ -79,8 +79,18 @@ public sealed class SigningRequestProcessor
     }
 
     /// <summary>
+    /// Certificate requests an agent waits for: one that waited longer than <see cref="RateLimitedRefusalAge"/> for its rate limit is refused,
+    /// because nobody waits for the answer any more. The claim query and the refusal read this one set: a kind in only one of them is
+    /// claimed again and again and holds up every other kind.
+    /// </summary>
+    private static readonly IReadOnlySet<SigningRequestKind> RefusedWhenOldKinds = new HashSet<SigningRequestKind>
+    {
+        SigningRequestKind.AgentEnrollment, SigningRequestKind.AgentRenewal, SigningRequestKind.AgentRecovery, SigningRequestKind.WatchdogCertificate
+    };
+
+    /// <summary>
     /// Handles up to <see cref="BatchSize"/> pending requests, oldest first. A kind that hits its rate limit is left
-    /// out for the rest of the batch (enrollments and renewals older than a minute stay eligible, to be refused).
+    /// out for the rest of the batch (certificate requests older than a minute stay eligible, to be refused).
     /// </summary>
     public async Task<BatchResult> ProcessBatchAsync(CancellationToken cancellationToken = default)
     {
@@ -101,10 +111,9 @@ public sealed class SigningRequestProcessor
             if (result.Status == ProcessStatus.RateLimited)
             {
                 rateLimited++;
-                if (result.Kind is SigningRequestKind.AgentEnrollment or SigningRequestKind.AgentRenewal or SigningRequestKind.AgentRecovery or
-                    SigningRequestKind.WatchdogCertificate)
+                if (result.Kind is { } refusable && RefusedWhenOldKinds.Contains(refusable))
                 {
-                    youngOnlyKinds.Add(result.Kind.Value);
+                    youngOnlyKinds.Add(refusable);
                 }
                 else if (result.Kind is { } kind)
                 {
@@ -199,8 +208,7 @@ public sealed class SigningRequestProcessor
             }
             else if (!_rateLimiter.TryAcquire(kind, now))
             {
-                if (kind is SigningRequestKind.AgentEnrollment or SigningRequestKind.AgentRenewal or SigningRequestKind.AgentRecovery &&
-                    age > RateLimitedRefusalAge)
+                if (RefusedWhenOldKinds.Contains(kind) && age > RateLimitedRefusalAge)
                 {
                     outcome = SigningOutcome.Refused(TooManyRequestsReason);
                 }

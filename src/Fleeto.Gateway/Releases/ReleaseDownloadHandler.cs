@@ -8,8 +8,9 @@ namespace Fleeto.Gateway.Releases;
 /// <summary>
 /// <c>GET /v1/releases/{version}/{file}</c> (0.2.1): one agent binary of the current release for an agent or watchdog with a valid client
 /// certificate. Only files named in the verified release manifest are served, at most <see cref="GatewayOptions.MaxConcurrentDownloads"/>
-/// at a time and a few per endpoint per hour, so a release reaching thousands of endpoints at once cannot saturate the VPS link. The endpoint
-/// verifies what it downloads against the signed manifest; this handler adds no trust.
+/// at a time and a few per endpoint per hour, so a release reaching thousands of endpoints at once cannot saturate the VPS link. One endpoint
+/// has at most <see cref="GatewayOptions.MaxConcurrentDownloadsPerEndpoint"/> of those places, each for at most
+/// <see cref="GatewayOptions.MaxDownloadMinutes"/>, so slow readers never keep the updates from the others. The endpoint verifies what it downloads against the signed manifest; this handler adds no trust.
 /// </summary>
 public sealed class ReleaseDownloadHandler
 {
@@ -20,7 +21,16 @@ public sealed class ReleaseDownloadHandler
     private readonly TimeProvider _time;
     private readonly ILogger<ReleaseDownloadHandler> _logger;
     private readonly SemaphoreSlim _slots;
-    private readonly ConcurrentDictionary<Guid, Queue<DateTime>> _perEndpoint = new();
+    private readonly int _maxRunningPerEndpoint;
+    private readonly TimeSpan _maxDuration;
+    private readonly ConcurrentDictionary<Guid, Downloads> _perEndpoint = new();
+
+    private sealed class Downloads
+    {
+        /// <summary>When the downloads of the last hour started; one that got no place does not count.</summary>
+        public List<DateTime> Started { get; } = [];
+        public int Running { get; set; }
+    }
 
     public ReleaseDownloadHandler(ReleaseCatalog catalog, CertificateAllowList allowList, TimeProvider time, IOptions<GatewayOptions> options,
         ILogger<ReleaseDownloadHandler> logger)
@@ -30,6 +40,8 @@ public sealed class ReleaseDownloadHandler
         _time = time;
         _logger = logger;
         _slots = new SemaphoreSlim(Math.Max(1, options.Value.MaxConcurrentDownloads));
+        _maxRunningPerEndpoint = Math.Max(1, options.Value.MaxConcurrentDownloadsPerEndpoint);
+        _maxDuration = TimeSpan.FromMinutes(Math.Max(1, options.Value.MaxDownloadMinutes));
     }
 
     public async Task HandleAsync(HttpContext context, string version, string file)
@@ -51,74 +63,116 @@ public sealed class ReleaseDownloadHandler
             return;
         }
 
-        if (!TryCountDownload(identity.EndpointId))
+        var downloads = _perEndpoint.GetOrAdd(identity.EndpointId, _ => new Downloads());
+        var started = _time.GetUtcNow().UtcDateTime;
+        if (TryStart(downloads, started) is { } retryAfterSeconds)
         {
-            context.Response.Headers.RetryAfter = "3600";
+            context.Response.Headers.RetryAfter = retryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
             await Problems.WriteAsync(context, StatusCodes.Status429TooManyRequests, "Too many downloads",
-                "This endpoint downloaded agent binaries too often in the last hour. It tries again later.");
+                "This endpoint is already downloading agent binaries, or did so too often in the last hour. It tries again later.");
             return;
         }
 
-        if (!await _slots.WaitAsync(0, context.RequestAborted))
+        var hasSlot = false;
+        try
         {
-            context.Response.Headers.RetryAfter = "60";
-            await Problems.WriteAsync(context, StatusCodes.Status503ServiceUnavailable, "Busy",
-                "Many endpoints are downloading an update right now. The agent tries again in a minute.");
-            return;
-        }
+            hasSlot = await _slots.WaitAsync(0, context.RequestAborted);
+            if (!hasSlot)
+            {
+                context.Response.Headers.RetryAfter = "60";
+                await Problems.WriteAsync(context, StatusCodes.Status503ServiceUnavailable, "Busy",
+                    "Many endpoints are downloading an update right now. The agent tries again in a minute.");
+                return;
+            }
 
+            await SendAsync(context, identity, release.Version, binary);
+        }
+        finally
+        {
+            if (hasSlot)
+            {
+                _slots.Release();
+            }
+
+            lock (downloads)
+            {
+                downloads.Running--;
+                if (!hasSlot)
+                {
+                    downloads.Started.Remove(started);
+                }
+            }
+
+            Prune();
+        }
+    }
+
+    private async Task SendAsync(HttpContext context, AgentIdentity identity, string version, ReleaseBinary binary)
+    {
+        using var timeout = new CancellationTokenSource(_maxDuration, _time);
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, timeout.Token);
         try
         {
             _logger.LogInformation("Endpoint {EndpointId} ({Role}) downloads {File} of release {Version}", identity.EndpointId, identity.Role,
-                binary.Binary.File, release.Version);
+                binary.Binary.File, version);
             context.Response.ContentType = "application/octet-stream";
             context.Response.ContentLength = binary.Binary.Size;
             context.Response.Headers.CacheControl = "no-store";
-            await context.Response.SendFileAsync(binary.Path, 0, binary.Binary.Size, context.RequestAborted);
+            await context.Response.SendFileAsync(binary.Path, 0, binary.Binary.Size, ended.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException)
         {
             _logger.LogInformation("Endpoint {EndpointId}: download of {File} ended early", identity.EndpointId, binary.Binary.File);
         }
-        finally
+
+        if (timeout.IsCancellationRequested)
         {
-            _slots.Release();
+            // The agent sees a broken connection, never a short file, and tries again later.
+            _logger.LogWarning("Endpoint {EndpointId}: download of {File} ended after {Minutes} minutes", identity.EndpointId, binary.Binary.File,
+                _maxDuration.TotalMinutes);
+            context.Abort();
         }
     }
 
-    private bool TryCountDownload(Guid endpointId)
+    /// <summary>Counts a download that starts now; the seconds to wait when the endpoint may not start one.</summary>
+    private int? TryStart(Downloads downloads, DateTime now)
     {
-        var now = _time.GetUtcNow().UtcDateTime;
-        var queue = _perEndpoint.GetOrAdd(endpointId, _ => new Queue<DateTime>());
-        lock (queue)
+        lock (downloads)
         {
-            while (queue.Count > 0 && now - queue.Peek() > TimeSpan.FromHours(1))
+            downloads.Started.RemoveAll(t => now - t > TimeSpan.FromHours(1));
+            if (downloads.Started.Count >= MaxDownloadsPerEndpointPerHour)
             {
-                queue.Dequeue();
+                return 3600;
             }
 
-            if (queue.Count >= MaxDownloadsPerEndpointPerHour)
+            if (downloads.Running >= _maxRunningPerEndpoint)
             {
-                return false;
+                return 60;
             }
 
-            queue.Enqueue(now);
+            downloads.Started.Add(now);
+            downloads.Running++;
+            return null;
+        }
+    }
+
+    private void Prune()
+    {
+        if (_perEndpoint.Count <= 50_000)
+        {
+            return;
         }
 
-        if (_perEndpoint.Count > 50_000)
+        var now = _time.GetUtcNow().UtcDateTime;
+        foreach (var (id, downloads) in _perEndpoint)
         {
-            foreach (var (id, entries) in _perEndpoint)
+            lock (downloads)
             {
-                lock (entries)
+                if (downloads.Running == 0 && downloads.Started.TrueForAll(t => now - t > TimeSpan.FromHours(1)))
                 {
-                    if (entries.Count == 0 || now - entries.Peek() > TimeSpan.FromHours(1))
-                    {
-                        _perEndpoint.TryRemove(id, out _);
-                    }
+                    _perEndpoint.TryRemove(id, out _);
                 }
             }
         }
-
-        return true;
     }
 }

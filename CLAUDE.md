@@ -480,6 +480,8 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
 
 - **Text that is stored is cut only with `SafeText.Cut`**, never `value[..max]` (a test enforces it), and a workers loop that saves rows of
   many endpoints together does it through `IsolatedBatch`: one endpoint never holds back the others (`MD-Files/ARCHITECTURE.md` §5).
+- **What one endpoint can make Fleeto store, or hold of something the endpoints share, has a limit per endpoint** in the gateway, also with a
+  valid certificate; reaching it is recorded once a day, never silent (`MD-Files/ARCHITECTURE.md` §5, Limits for one endpoint).
 - Idempotent job execution: re-delivered commands must not run twice (job IDs + agent-side dedupe).
 - **Acknowledge only after a durable write**: the gateway writes agent batches (check results) and job output chunks to Postgres and only then
   acks; the agent deletes data from its disk buffer only after the ack. Job output travels as numbered chunks per stream, stored idempotently,

@@ -258,6 +258,28 @@ public sealed class CertificateAllowList : BackgroundService
                entry.ExpiresAt > _time.GetUtcNow().UtcDateTime;
     }
 
+    /// <summary>
+    /// The endpoint of a certificate on the list, for limits on a connection whose TLS handshake proved the key. It checks no chain:
+    /// what the connection may do is decided by <see cref="Authorize"/>.
+    /// </summary>
+    public AllowListDecision Identify(X509Certificate2 certificate, out Guid endpointId, out string fingerprint)
+    {
+        endpointId = Guid.Empty;
+        fingerprint = KeyIds.Sha256Hex(certificate.RawDataMemory.Span);
+        if (_snapshot is not { } snapshot)
+        {
+            return AllowListDecision.NotLoaded;
+        }
+
+        if (!TryGetEntry(snapshot, fingerprint, out var entry) || entry.ExpiresAt <= _time.GetUtcNow().UtcDateTime)
+        {
+            return AllowListDecision.Refused;
+        }
+
+        endpointId = entry.EndpointId;
+        return AllowListDecision.Accepted;
+    }
+
     /// <summary>The client of the endpoint of an allowed certificate (0.9.0), or null when this list does not know it (yet).</summary>
     public Guid? ClientOf(string fingerprint) =>
         _snapshot is { } snapshot && snapshot.Entries.TryGetValue(fingerprint, out var entry) && entry.ClientId != Guid.Empty ? entry.ClientId : null;

@@ -222,6 +222,12 @@ public sealed partial class AgentSessionManager
             return;
         }
 
+        if (!_remoteActionLimit.TryTake(session.EndpointId, 1))
+        {
+            await ReportStorageLimitAsync(session, _remoteActionLimit, "remote session actions", _options.MaxRemoteActionsPerEndpointPerDay, cancellationToken);
+            return;
+        }
+
         try
         {
             var time = report.Time?.ToDateTime() ?? _time.GetUtcNow().UtcDateTime;
@@ -229,6 +235,7 @@ public sealed partial class AgentSessionManager
                 _time.GetUtcNow().UtcDateTime, cancellationToken);
             if (!recorded)
             {
+                _remoteActionLimit.Return(session.EndpointId, 1);
                 _logger.LogWarning("Endpoint {EndpointId}: a remote session action was reported for an unknown participant {ParticipantId}",
                     session.EndpointId, participantId);
             }
@@ -385,17 +392,27 @@ public sealed partial class AgentSessionManager
         });
     }
 
+    /// <summary>An ECDSA P-256 signature in DER is at most 72 bytes; this leaves room for a larger key later.</summary>
+    private const int MaxAgentSignatureBytes = 256;
+
     /// <summary>
     /// Issues a certificate for the watchdog of the session's endpoint. Only an agent session may ask, and the watchdog key must differ from
     /// the key of the agent certificate this connection authenticated with; the signer checks the rest again.
     /// </summary>
     internal async Task<ServerMessage> IssueWatchdogCertificateAsync(AgentSession session, WatchdogCertificateRequest request, CancellationToken cancellationToken)
     {
-        var csrDer = request.CsrDer.ToByteArray();
         if (session.IsWatchdog)
         {
             return WatchdogCertificateError("Only the agent can request a watchdog certificate.");
         }
+
+        // The signer refuses these too; a request it would refuse is never stored.
+        if (request.CsrDer.Length > InputText.MaxCsrBytes || request.AgentSignature.Length > MaxAgentSignatureBytes)
+        {
+            return WatchdogCertificateError($"The watchdog certificate request is too large. The certificate signing request may be at most {InputText.MaxCsrBytes / 1024} KB.");
+        }
+
+        var csrDer = request.CsrDer.ToByteArray();
 
         string csrKey;
         try

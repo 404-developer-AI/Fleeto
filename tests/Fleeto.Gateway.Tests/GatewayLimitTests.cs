@@ -260,7 +260,7 @@ public sealed class GatewayLimitTests
         var signals = new SecuritySignalRecorder("gateway", TimeProvider.System);
         var list = new IpBlockList(null!, new InMemoryNotificationBus(), TimeProvider.System, NullLogger<IpBlockList>.Instance);
         list.Load([], []);
-        var services = new ServiceCollection().AddSingleton(signals).AddSingleton(new AgentConnectionGuard(list, signals, proxy, options)).BuildServiceProvider();
+        var services = new ServiceCollection().AddSingleton(signals).AddSingleton(new AgentConnectionGuard(list, signals, proxy, options, new CertificateAllowList(null!, new InMemoryNotificationBus(), TimeProvider.System, NullLogger<CertificateAllowList>.Instance))).BuildServiceProvider();
         var relay = new RemoteRelay(harness.Store, harness.Manager, harness.AllowList, proxy, _fixture.Database.Bus, _fixture.Database.Time, options,
             NullLogger<RemoteRelay>.Instance);
         await relay.StartAsync(CancellationToken.None);

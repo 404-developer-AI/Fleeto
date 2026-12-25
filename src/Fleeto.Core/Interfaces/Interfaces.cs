@@ -338,6 +338,8 @@ public static class AuditActions
     public const string EndpointRestartPlanned = "endpoint.restart_planned";
     public const string EndpointRestartCancelled = "endpoint.restart_cancelled";
     public const string EndpointRestartFailed = "endpoint.restart_failed";
+    /// <summary>An endpoint sent more in a day than the gateway stores for one endpoint; the rest of that day is not stored.</summary>
+    public const string EndpointStorageLimit = "endpoint.storage_limit";
     public const string EndpointDeleted = "endpoint.deleted";
     public const string EndpointChecksChanged = "endpoint.checks_changed";
     /// <summary>The policy or patch policy of one endpoint changed (0.6.0).</summary>

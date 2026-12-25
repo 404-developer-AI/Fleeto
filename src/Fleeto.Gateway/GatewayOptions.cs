@@ -52,7 +52,8 @@ public sealed class GatewayOptions
 
     /// <summary>
     /// Connections on the agent port without a client certificate (enrollment, recovery, the CA) that may be open at the same time, of all
-    /// callers together. Agents show a certificate and never count, so this never keeps an agent out.
+    /// callers together. A certificate that is not on the allow list (revoked, expired, of a deleted endpoint) counts as none. Agents with
+    /// a valid certificate never count here, so this never keeps an agent out.
     /// </summary>
     public int MaxConnectionsWithoutCertificate { get; set; } = 1000;
 
@@ -64,6 +65,27 @@ public sealed class GatewayOptions
     /// <see cref="SigningTimeoutSeconds"/> for its answer.
     /// </summary>
     public int SecondsWithoutCertificate { get; set; } = 30;
+
+    /// <summary>
+    /// Connections one endpoint may have open at the same time with its valid certificates: agent, watchdog, remote sessions and
+    /// downloads together. Far above what an endpoint needs.
+    /// </summary>
+    public int MaxConnectionsPerEndpoint { get; set; } = 100;
+
+    /// <summary>
+    /// What one endpoint may have stored in a day of check results, in bytes. More is acknowledged and not stored, and
+    /// recorded once. An agent keeps at most 256 MiB of results during an outage, so a full backlog and a normal day fit together.
+    /// </summary>
+    public long MaxStoredBytesPerEndpointPerDay { get; set; } = 512L * 1024 * 1024;
+
+    /// <summary>Remote session actions one endpoint may have recorded in a day; more are not stored, and that is recorded once.</summary>
+    public int MaxRemoteActionsPerEndpointPerDay { get; set; } = 100_000;
+
+    /// <summary>
+    /// Connect, disconnect and duplicate identity events one endpoint may have recorded in a day. The online state is written always; only
+    /// the event rows stop.
+    /// </summary>
+    public int MaxConnectionEventsPerEndpointPerDay { get; set; } = 2000;
 
     /// <summary>Heartbeat interval announced in HelloAck until a signed configuration says otherwise.</summary>
     public int HeartbeatIntervalSeconds { get; set; } = ProtocolLimits.DefaultHeartbeatSeconds;
@@ -88,6 +110,12 @@ public sealed class GatewayOptions
 
     /// <summary>Agent binary downloads served at the same time; more get 503 with Retry-After.</summary>
     public int MaxConcurrentDownloads { get; set; } = 20;
+
+    /// <summary>Downloads one endpoint may have running at the same time: its agent and its watchdog.</summary>
+    public int MaxConcurrentDownloadsPerEndpoint { get; set; } = 2;
+
+    /// <summary>After this time a download is ended, whatever was sent, so a slow reader never keeps a place.</summary>
+    public int MaxDownloadMinutes { get; set; } = 30;
 
     /// <summary>PROXY protocol v2 from the host proxy on the agent port, so the gateway sees agent addresses.</summary>
     public ProxyProtocolOptions ProxyProtocol { get; set; } = new();

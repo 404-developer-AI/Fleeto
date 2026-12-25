@@ -119,7 +119,7 @@ public sealed class DeployedProxyTrustTests
         var list = new IpBlockList(null!, new InMemoryNotificationBus(), TimeProvider.System, NullLogger<IpBlockList>.Instance);
         list.Load([], []);
         var guard = new AgentConnectionGuard(list, new SecuritySignalRecorder("gateway", new FakeTimeProvider(DateTimeOffset.UtcNow)),
-            new ProxyProtocolMiddleware(options, NullLogger<ProxyProtocolMiddleware>.Instance), options);
+            new ProxyProtocolMiddleware(options, NullLogger<ProxyProtocolMiddleware>.Instance), options, new CertificateAllowList(null!, new InMemoryNotificationBus(), TimeProvider.System, NullLogger<CertificateAllowList>.Instance));
 
         var context = new DefaultHttpContext();
         context.Connection.LocalPort = 8082;

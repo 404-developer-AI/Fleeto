@@ -27,7 +27,8 @@ public sealed class AgentConnectionGuardTests
         var signals = new SecuritySignalRecorder("gateway", new FakeTimeProvider(DateTimeOffset.UtcNow));
         var options = Options.Create(settings ?? new GatewayOptions());
         var proxy = new ProxyProtocolMiddleware(options, NullLogger<ProxyProtocolMiddleware>.Instance);
-        return (new AgentConnectionGuard(list, signals, proxy, options), signals);
+        return (new AgentConnectionGuard(list, signals, proxy, options,
+            new CertificateAllowList(null!, new InMemoryNotificationBus(), TimeProvider.System, NullLogger<CertificateAllowList>.Instance)), signals);
     }
 
     private static DefaultConnectionContext Connection(string address) =>
@@ -74,7 +75,7 @@ public sealed class AgentConnectionGuardTests
     }
 
     [Fact]
-    public async Task Connections_without_a_certificate_have_a_limit_per_line_and_in_total_and_agents_never_count()
+    public async Task Connections_without_a_certificate_have_a_limit_per_line_and_in_total()
     {
         var (guard, _) = NewGuard(new GatewayOptions { MaxConnectionsWithoutCertificatePerLine = 2, MaxConnectionsWithoutCertificate = 3 });
         var hold = new TaskCompletionSource();
@@ -99,7 +100,7 @@ public sealed class AgentConnectionGuardTests
         open.AddRange([Open("81.2.69.10"), Open("81.2.69.11")]);
         Assert.Equal(3, reached);
 
-        // An agent with a certificate still gets in, also from the line that is full.
+        // While the list of certificates is not loaded yet, a certificate is not held against its caller; EndpointLimitTests has the rest.
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         using var certificate = new CertificateRequest("CN=agent", key, HashAlgorithmName.SHA256)
             .CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));

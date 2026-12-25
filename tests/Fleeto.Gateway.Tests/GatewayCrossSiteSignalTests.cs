@@ -32,7 +32,7 @@ public sealed class GatewayCrossSiteSignalTests
         var list = new IpBlockList(null!, new InMemoryNotificationBus(), TimeProvider.System, NullLogger<IpBlockList>.Instance);
         list.Load([], []);
         var signals = new SecuritySignalRecorder("gateway", new FakeTimeProvider(DateTimeOffset.UtcNow));
-        var guard = new AgentConnectionGuard(list, signals, new ProxyProtocolMiddleware(options, NullLogger<ProxyProtocolMiddleware>.Instance), options);
+        var guard = new AgentConnectionGuard(list, signals, new ProxyProtocolMiddleware(options, NullLogger<ProxyProtocolMiddleware>.Instance), options, new CertificateAllowList(null!, new InMemoryNotificationBus(), TimeProvider.System, NullLogger<CertificateAllowList>.Instance));
         var middleware = new GatewayScannerMiddleware(c => next is null ? Task.CompletedTask : next(c), signals, guard, options);
         return (middleware, signals);
     }

@@ -570,7 +570,10 @@ handles for the instance, so a leaked token never keeps other sites from enrolli
 for the limit of their kind no longer hold up those of other kinds.
 Connections to the agent port without a client certificate (enrollment, recovery, the CA) are limited (0.9.1, `AgentConnectionGuard`): 50 at
 the same time per IPv4 address or IPv6 /48 and 1,000 in total, and after 30 seconds one gets no new request, only the answer it waits for.
-Agents show their certificate and never count.
+A certificate that is not on the allow list (revoked, expired, of a deleted endpoint) counts as none; recovery and an uninstall fit in that
+time. An agent with a valid certificate never counts there: its endpoint has 100 connections of its own, and revoking the certificate ends
+all of them at the latest after 30 seconds. An old certificate request that waited for its rate limit is refused after a minute, the same
+for every kind (`RefusedWhenOldKinds`), and the gateway stores no signing request above 20 KB.
 
 **Deployment tokens and approval (0.9.0, decided 2026-11-30, `fleeto-deployment-tokens.md`).** For a package that installs the
 agent by itself, such as a Win32 app in Intune during Autopilot, a technician with "Add endpoints" and the whole site creates a
@@ -780,7 +783,8 @@ re-evaluated when a release loads, when an admin changes a control (notification
 is strictly newer than the installed one, allowed, not rolled back before on this endpoint and not waiting for a retry. It
 waits a random 0 to 10 minutes per version, so a release does not reach every endpoint in the same second.
 → it downloads `GET /v1/releases/<version>/<file>` over mTLS (the gateway serves only files of the current manifest, at
-most 20 downloads at a time and 12 per endpoint per hour, answering 503 or 429 with `Retry-After`), checks size and
+most 20 downloads at a time, 2 of them for one endpoint and each at most 30 minutes, and 12 per endpoint per hour that got a place,
+answering 503 or 429 with `Retry-After`), checks size and
 SHA-256, and asks the staged binary for its version (`version --short`, at most 2 minutes since 0.9.0), which must equal the
 manifest version; a binary that reports another version, or no valid version, is skipped for good. A probe that cannot run or ends
 with an exit code (an antivirus holding the new file, a slow first start) says nothing about the release and is a transient
@@ -2232,6 +2236,12 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   31-day ceiling where TimescaleDB is installed, and the workers delete after 30 days (90 until 0.9.1; incidents and blocks keep their own
   time). They also keep at most 2 million signals, oldest removed first (0.9.1), so an attack from many addresses never fills the disk; whole
   days go through `fleeto_drop_security_signals`, which only the workers may call. Detection reads the last hour, which always fits.
+- **Limits for one endpoint** (`GatewayOptions`, `DailyLimit`): the endpoints of an instance share the disk of the database, so the gateway
+  stores at most 512 MB of check results of one endpoint in a day, 100,000 remote session actions, and 2,000 events each for connections and
+  for a duplicate identity. An agent keeps at most 256 MB of results during an outage, so a full backlog and a normal day fit together. More
+  results are acknowledged and not stored, because an agent that keeps them would send them for good; that is recorded once a day in the log
+  and, as `endpoint.storage_limit`, in the audit log. The online state is always written. The limits are kept in memory: they hold over
+  reconnects and start again with the gateway. A result that is sent again counts once.
 - **Limits for callers without a certificate or session** (0.9.1). Every limit per address counts an IPv6 address with its /64. The relay of
   remote sessions also limits the WebSockets that wait for the message with their token: 1,000 in total and 100 per IPv4 address or IPv6 /48,
   a place that is free again once the message arrived. Enrollment: see the flow in §4.

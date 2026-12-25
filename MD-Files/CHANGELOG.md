@@ -16,6 +16,8 @@ When a third released version is added, the oldest entry moves to the top of
   working, but without this protection.
 - Installing the agent on Windows always starts with a new data folder, so the logs of an earlier installation in it are gone. When a
   program uses the folder, the install stops and says so.
+- Fleeto stores at most 512 MB of check results of one endpoint in a day. More is not stored; the audit log says so once a day. Normal use and
+  the results an agent kept during an outage stay well below it.
 
 ### Security
 
@@ -28,6 +30,12 @@ When a third released version is added, the oldest entry moves to the top of
 - Text an endpoint sends (host names, folder paths, package versions, names of updates, the output of jobs) can no longer stop the work of
   the workers for other endpoints and clients: it is always cut to a form the database accepts, and a result that still cannot be stored is
   left out for that endpoint alone and written to the log. An installation or task run it belongs to ends and says so.
+- One endpoint can no longer use up what all endpoints share: its connections, its downloads of agent updates and what is stored of it in a
+  day have a limit of their own.
+- A revoked or expired agent certificate counts as no certificate for the limits on connections, and revoking one also ends a download that
+  is still running.
+- Certificate requests of agents that are too large are refused before they are stored, and old ones that wait for their turn no longer hold
+  up the signing of other requests.
 
 ## [0.9.1] — 2026-12-22
 

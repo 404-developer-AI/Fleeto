@@ -114,6 +114,30 @@ public sealed class SigningProcessorTests
         Assert.Equal(ProcessStatus.Completed, (await _fixture.CreateProcessor().ProcessRequestAsync(fresh.Id)).Status);
     }
 
+    [Theory]
+    [InlineData(SigningRequestKind.AgentEnrollment)]
+    [InlineData(SigningRequestKind.AgentRenewal)]
+    [InlineData(SigningRequestKind.AgentRecovery)]
+    [InlineData(SigningRequestKind.WatchdogCertificate)]
+    public async Task An_old_rate_limited_certificate_request_is_refused_and_never_holds_up_the_other_kinds(SigningRequestKind kind)
+    {
+        var agent = await _fixture.EnrollAsync("WS-RATE-OLD");
+        var old = await _fixture.InsertRequestAsync(kind, agent.ClientId, agent.EndpointId, [], "gateway", _fixture.Now.AddSeconds(-90));
+        var config = await _fixture.InsertRequestAsync(SigningRequestKind.AgentConfig, agent.ClientId, agent.EndpointId, [], "workers");
+        var limits = new Dictionary<SigningRequestKind, int> { [kind] = 0, [SigningRequestKind.AgentConfig] = 1000 };
+
+        await _fixture.CreateProcessor(new SigningRateLimiter(limits)).ProcessBatchAsync();
+
+        var refused = await _fixture.LoadRequestAsync(old.Id);
+        var signed = await _fixture.LoadRequestAsync(config.Id);
+        // Leave nothing pending for other tests.
+        await _fixture.CreateProcessor().ProcessRequestAsync(old.Id);
+        await _fixture.CreateProcessor().ProcessRequestAsync(config.Id);
+        Assert.Equal(SigningRequestState.Refused, refused.State);
+        Assert.Equal(SigningRequestProcessor.TooManyRequestsReason, refused.RefusalReason);
+        Assert.Equal(SigningRequestState.Completed, signed.State);
+    }
+
     [Fact]
     public async Task Requests_that_wait_for_their_limit_do_not_hold_up_other_kinds()
     {

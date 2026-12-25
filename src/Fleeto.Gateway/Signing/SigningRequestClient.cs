@@ -31,6 +31,9 @@ public sealed class SigningRequestClient : IDisposable
     /// <summary>Re-read interval when no notification arrives (lost notification, listener reconnecting).</summary>
     internal static TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>The largest payload stored: an enrollment request, which holds a certificate request and its facts.</summary>
+    internal const int MaxPayloadBytes = Protocol.ProtocolLimits.MaxEnrollRequestBytes;
+
     private readonly NpgsqlDataSource _dataSource;
     private readonly TimeProvider _time;
     private readonly GatewayOptions _options;
@@ -52,6 +55,12 @@ public sealed class SigningRequestClient : IDisposable
     public async Task<SigningOutcome> RequestAsync(SigningRequestKind kind, Guid? clientId, Guid? subjectId, byte[] payload,
         string requestedBy, CancellationToken cancellationToken)
     {
+        // The callers check their own limits with a better message; this one holds for every caller, also a later one.
+        if (payload.Length > MaxPayloadBytes)
+        {
+            return new SigningOutcome(SigningOutcomeState.Refused, null, "The request is too large.");
+        }
+
         var id = Guid.CreateVersion7();
         using var signal = new SemaphoreSlim(0);
         _waiters[id] = signal;

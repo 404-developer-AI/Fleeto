@@ -204,7 +204,7 @@ public sealed partial class GatewayStore
     /// Returns null when the endpoint no longer exists.
     /// </summary>
     public async Task<SessionStart?> OpenSessionAsync(Guid endpointId, Hello hello, ulong agentConfigVersion, string remoteAddress,
-        DateTime now, CancellationToken cancellationToken, string? publicIpAddress = null)
+        DateTime now, CancellationToken cancellationToken, string? publicIpAddress = null, bool recordEvent = true)
     {
         var os = hello.Os ?? new OsInfo();
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
@@ -273,6 +273,11 @@ public sealed partial class GatewayStore
             }
         };
 
+        if (!recordEvent)
+        {
+            batch.BatchCommands.RemoveAt(0);
+        }
+
         StoredConfig? config = null;
         string? inventoryHash = null;
         await using (var reader = await batch.ExecuteReaderAsync(cancellationToken))
@@ -296,7 +301,8 @@ public sealed partial class GatewayStore
     }
 
     /// <summary>Marks one endpoint offline and records a Disconnected event.</summary>
-    public async Task MarkOfflineAsync(Guid endpointId, DateTime lastSeen, string detail, DateTime now, CancellationToken cancellationToken)
+    public async Task MarkOfflineAsync(Guid endpointId, DateTime lastSeen, string detail, DateTime now, CancellationToken cancellationToken,
+        bool recordEvent = true)
     {
         await using var batch = _dataSource.CreateBatch();
         batch.BatchCommands.Add(new NpgsqlBatchCommand("""
@@ -310,19 +316,39 @@ public sealed partial class GatewayStore
                 new NpgsqlParameter<DateTime> { TypedValue = now }
             }
         });
-        batch.BatchCommands.Add(new NpgsqlBatchCommand("""
-            INSERT INTO "EndpointEvents" ("ClientId", "EndpointId", "Kind", "Detail", "Time")
-            SELECT "ClientId", "Id", 'Disconnected', $2, $3 FROM "Endpoints" WHERE "Id" = $1
-            """)
+        if (recordEvent)
         {
-            Parameters =
+            batch.BatchCommands.Add(new NpgsqlBatchCommand("""
+                INSERT INTO "EndpointEvents" ("ClientId", "EndpointId", "Kind", "Detail", "Time")
+                SELECT "ClientId", "Id", 'Disconnected', $2, $3 FROM "Endpoints" WHERE "Id" = $1
+                """)
             {
-                new NpgsqlParameter<Guid> { TypedValue = endpointId },
-                new NpgsqlParameter<string> { TypedValue = DbText.Clean(detail, 1000) },
-                new NpgsqlParameter<DateTime> { TypedValue = now }
-            }
-        });
+                Parameters =
+                {
+                    new NpgsqlParameter<Guid> { TypedValue = endpointId },
+                    new NpgsqlParameter<string> { TypedValue = DbText.Clean(detail, 1000) },
+                    new NpgsqlParameter<DateTime> { TypedValue = now }
+                }
+            });
+        }
+
         await batch.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Records that an endpoint reached what is stored for one endpoint in a day, so what is missing has a reason.</summary>
+    public async Task RecordStorageLimitAsync(Guid endpointId, Guid clientId, string kind, long limit, DateTime now, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand("""
+            INSERT INTO "AuditEntries" ("Time", "ClientId", "ActorType", "ActorId", "ActorName", "Action", "TargetType", "TargetId", "DetailsJson")
+            VALUES ($1, $2, 'System', 'fleeto-gateway', 'fleeto-gateway', $3, 'Endpoint', $4, jsonb_build_object('kind', $5::text, 'dailyLimit', $6::bigint))
+            """);
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = clientId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Core.Interfaces.AuditActions.EndpointStorageLimit });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = endpointId.ToString() });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = kind });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = limit });
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Marks many endpoints offline in one round trip, each with the time of its last message (gateway shutdown).</summary>

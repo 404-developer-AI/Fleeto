@@ -193,6 +193,17 @@ public sealed class GatewayHarness : IDisposable
         return session;
     }
 
+    /// <summary>Opens a session with an issued certificate, as the connection handler does.</summary>
+    public async Task<AgentSession> OpenAsync(Endpoint endpoint, AgentCredential credential)
+    {
+        var session = new AgentSession(credential.Identity(endpoint.Id), "192.0.2.10", Options.SendQueueCapacity, Database.Time.GetUtcNow().UtcDateTime)
+        {
+            CertificatePublicKey = credential.Key.ExportSubjectPublicKeyInfo()
+        };
+        Assert.True(await Manager.OpenAsync(session, Hello(), CancellationToken.None));
+        return session;
+    }
+
     /// <summary>Reads messages until one matches, or fails after the timeout.</summary>
     public static async Task<ServerMessage> ReadUntilAsync(AgentSession session, ServerMessage.BodyOneofCase body, TimeSpan? timeout = null)
     {

@@ -55,6 +55,12 @@ public sealed partial class AgentSessionManager : BackgroundService
     private readonly ReleaseCatalog? _releases;
     private readonly List<IDisposable> _subscriptions = [];
     private long _lastIngestWarningTicks;
+
+    // What one endpoint may have stored in a day, so an endpoint never fills the disk the others share.
+    private readonly DailyLimit _resultLimit;
+    private readonly DailyLimit _remoteActionLimit;
+    private readonly DailyLimit _connectionEventLimit;
+    private readonly DailyLimit _duplicateEventLimit;
     private volatile bool _ready;
     private volatile bool _stopping;
 
@@ -81,6 +87,10 @@ public sealed partial class AgentSessionManager : BackgroundService
         _logger = logger;
         _lifetime = lifetime;
         _releases = releases;
+        _resultLimit = new DailyLimit(time, _options.MaxStoredBytesPerEndpointPerDay);
+        _remoteActionLimit = new DailyLimit(time, _options.MaxRemoteActionsPerEndpointPerDay);
+        _connectionEventLimit = new DailyLimit(time, _options.MaxConnectionEventsPerEndpointPerDay);
+        _duplicateEventLimit = new DailyLimit(time, _options.MaxConnectionEventsPerEndpointPerDay);
 
         _allowList.Reloaded += OnAllowListReloaded;
         if (_releases is not null)
@@ -192,7 +202,7 @@ public sealed partial class AgentSessionManager : BackgroundService
                 try
                 {
                     start = await _store.OpenSessionAsync(endpointId, hello, hello.ConfigVersion, session.RemoteAddress, now, cancellationToken,
-                        session.PublicIpAddress);
+                        session.PublicIpAddress, recordEvent: _connectionEventLimit.TryTake(endpointId, 1));
                 }
                 catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
                 {
@@ -300,7 +310,8 @@ public sealed partial class AgentSessionManager : BackgroundService
             var detail = $"Disconnected from {session.RemoteAddress}: {session.CloseReason}";
             try
             {
-                await _store.MarkOfflineAsync(endpointId, session.LastSeen, detail, now, CancellationToken.None);
+                await _store.MarkOfflineAsync(endpointId, session.LastSeen, detail, now, CancellationToken.None,
+                    recordEvent: _connectionEventLimit.TryTake(endpointId, 1));
             }
             catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
             {
@@ -329,6 +340,12 @@ public sealed partial class AgentSessionManager : BackgroundService
             session.EndpointId, session.RemoteAddress, existing.RemoteAddress);
         session.Close(DisconnectCode.DuplicateIdentity,
             "Another live connection uses this agent identity. Revoke the agent in Fleeto and enroll each copy with its own token.");
+        if (!_duplicateEventLimit.TryTake(session.EndpointId, 1))
+        {
+            // The alert is open since the first one, and the next day records one again before it could resolve by itself.
+            return;
+        }
+
         try
         {
             await _store.InsertEventAsync(session.EndpointId, EndpointEventKind.DuplicateIdentity,
@@ -441,6 +458,16 @@ public sealed partial class AgentSessionManager : BackgroundService
             return;
         }
 
+        var size = StoredSize(batch);
+        if (!_resultLimit.TryTake(session.EndpointId, size))
+        {
+            // Acknowledged, so the agent drops it: kept in its buffer it would come back for good and hold up what still fits tomorrow.
+            _metrics.BatchDiscarded();
+            session.Send(new ServerMessage { BatchAck = new BatchAck { Sequence = batch.Sequence } });
+            await ReportStorageLimitAsync(session, _resultLimit, "check results", _options.MaxStoredBytesPerEndpointPerDay, cancellationToken);
+            return;
+        }
+
         (IngestOutcome Outcome, int Stored) result;
         try
         {
@@ -449,6 +476,7 @@ public sealed partial class AgentSessionManager : BackgroundService
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
         {
             // No ack: the agent keeps the batch on disk and sends it again.
+            _resultLimit.Return(session.EndpointId, size);
             _metrics.IngestFailed();
             var nowTicks = _time.GetUtcNow().UtcTicks;
             var last = Interlocked.Read(ref _lastIngestWarningTicks);
@@ -474,7 +502,33 @@ public sealed partial class AgentSessionManager : BackgroundService
         }
         else
         {
+            _resultLimit.Return(session.EndpointId, size);
             _metrics.BatchDuplicate();
+        }
+    }
+
+    /// <summary>What a batch takes in the database, about: what the agent sent, and the row and index of every result and of the batch.</summary>
+    private static long StoredSize(CheckResultBatch batch) => batch.CalculateSize() + 200L * (batch.Results.Count + 1);
+
+    /// <summary>Records once a day that an endpoint reached a limit, so what is missing has a reason.</summary>
+    private async Task ReportStorageLimitAsync(AgentSession session, DailyLimit limit, string kind, long max, CancellationToken cancellationToken)
+    {
+        if (!limit.FirstReport(session.EndpointId))
+        {
+            return;
+        }
+
+        _logger.LogWarning("Endpoint {EndpointId}: reached the daily limit of {Limit} for {Kind}; the rest of this day is not stored",
+            session.EndpointId, max, kind);
+        try
+        {
+            await _store.RecordStorageLimitAsync(session.EndpointId, session.ClientId, kind, max, _time.GetUtcNow().UtcDateTime, cancellationToken);
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
+        {
+            limit.ReportFailed(session.EndpointId);
+            _logger.LogWarning(ex, "Endpoint {EndpointId}: could not record that it reached its daily limit; trying again with the next message",
+                session.EndpointId);
         }
     }
 
@@ -550,6 +604,11 @@ public sealed partial class AgentSessionManager : BackgroundService
     /// </summary>
     internal async Task<ServerMessage> RenewAsync(AgentSession session, byte[] csrDer, CancellationToken cancellationToken)
     {
+        if (csrDer.Length > InputText.MaxCsrBytes)
+        {
+            return RenewalError($"The certificate signing request is too large. It may be at most {InputText.MaxCsrBytes / 1024} KB.");
+        }
+
         string csrKey;
         try
         {
@@ -1071,7 +1130,8 @@ public sealed partial class AgentSessionManager : BackgroundService
                 }
                 else
                 {
-                    await _store.MarkOfflineAsync(endpointId, pending.LastSeen, pending.Detail, now, cancellationToken);
+                    await _store.MarkOfflineAsync(endpointId, pending.LastSeen, pending.Detail, now, cancellationToken,
+                        recordEvent: _connectionEventLimit.TryTake(endpointId, 1));
                 }
 
                 _pendingOffline.TryRemove(KeyValuePair.Create((endpointId, component), pending));
