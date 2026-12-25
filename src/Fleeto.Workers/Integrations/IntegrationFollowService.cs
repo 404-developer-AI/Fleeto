@@ -332,7 +332,7 @@ public sealed class IntegrationFollowService : WorkerLoop
     /// Moves an endpoint into the organization of the client it belongs to in Fleeto. The target is read again here, so a
     /// mapping changed since the patch sync saw it decides; afterwards the patch state is read again at once, so the
     /// endpoint shows its state under its new client instead of "not covered" for up to four hours. Who claims the Action1
-    /// id is judged again by <see cref="Action1Claims"/> first, so a move that is not proven never reaches Action1.
+    /// id is judged again by <see cref="Action1Claims"/> first, so a move no admin confirmed never reaches Action1.
     /// </summary>
     private async Task<IntegrationResult?> MoveEndpointAsync(Pass pass, IntegrationOperation operation, CancellationToken cancellationToken)
     {
@@ -350,7 +350,8 @@ public sealed class IntegrationFollowService : WorkerLoop
         }
 
         // The Action1 id is the word of an agent, so who claims it is judged again now, as the patch sync judged it: a move
-        // that no longer goes to this client is dropped (the next sync queues the right one), one that is not proven waits.
+        // that no longer goes to this client is dropped (the next sync queues the right one), and one that no admin confirmed for the
+        // endpoint that claims it now waits.
         var key = operation.ExternalEndpointId.ToLowerInvariant();
         var claims = await Action1Claims.ReadAsync(db, [key], cancellationToken);
         var tenantOfClient = await db.IntegrationMappings.AsNoTracking()
@@ -363,11 +364,14 @@ public sealed class IntegrationFollowService : WorkerLoop
             return null;
         }
 
-        if (move.Held is not null)
+        if (!move.IsConfirmed(operation))
         {
-            operation.LastError = Cut(move.Held, 1000);
+            operation.ClaimedByEndpointId = move.CanConfirm ? move.Owner.EndpointId : null;
+            (operation.ConfirmedAt, operation.ConfirmedByUserId, operation.ConfirmedByName) = (null, null, null);
+            operation.Name = Cut(move.Owner.Hostname, 200);
+            operation.LastError = Cut(move.Reason, 1000);
             operation.NextAttemptAt = pass.Now + RefusedRetry;
-            Logger.LogWarning("Action1 endpoint {Endpoint} is not moved: its Action1 id is not proven", operation.ExternalEndpointId);
+            Logger.LogWarning("Action1 endpoint {Endpoint} is not moved: it waits for an admin", operation.ExternalEndpointId);
             return null;
         }
 
@@ -387,7 +391,8 @@ public sealed class IntegrationFollowService : WorkerLoop
             EndpointId = operation.ExternalEndpointId,
             FromTenantId = operation.ExternalTenantId,
             ToTenantId = target.ExternalTenantId,
-            ToTenantName = target.ExternalTenantName
+            ToTenantName = target.ExternalTenantName,
+            ConfirmedBy = operation.ConfirmedByName
         });
         Logger.LogInformation("Action1 endpoint {Endpoint} moved from organization {From} to {To}", operation.ExternalEndpointId,
             operation.ExternalTenantId, target.ExternalTenantId);

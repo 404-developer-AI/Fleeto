@@ -70,6 +70,12 @@ public sealed class CheckEvaluationOptions
     /// has no cursor yet.
     /// </summary>
     public int WideSweepWindowHours { get; set; } = 24;
+
+    /// <summary>Rounds of <see cref="BatchSize"/> results one endpoint gets in a pass; what is left waits at the end of the queue.</summary>
+    public int MaxRoundsPerPass { get; set; } = 10;
+
+    /// <summary>Alerts the clean-up resolves in one transaction.</summary>
+    public int CleanupBatchSize { get; set; } = 500;
 }
 
 /// <summary>Webhook delivery settings that are not secrets. Channels and URLs are configured in Settings (encrypted).</summary>

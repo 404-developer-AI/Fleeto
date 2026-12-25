@@ -192,6 +192,31 @@ public sealed class EndOfLifeServiceTests
     }
 
     [Fact]
+    public async Task A_version_that_cannot_be_read_leaves_the_report_and_the_checks_of_other_clients_alone()
+    {
+        await ResetAsync();
+        await _fixture.Db.LoadTestLicenseAsync(1000);
+        var (_, badSite) = await _fixture.CreateClientAndSiteAsync();
+        var (_, goodSite) = await _fixture.CreateClientAndSiteAsync();
+        var bad = await EndpointAsync(badSite, "WS-ODD", "windows", "Windows 11 Pro", "10.0.99999999999");
+        var good = await EndpointAsync(goodSite, "WS-GOOD", "windows", "Windows 11 Pro", "10.0.26200");
+        await _fixture.CreateCheckAsync(badSite, CheckType.EndOfLife, 90, 30);
+        await _fixture.CreateCheckAsync(goodSite, CheckType.EndOfLife, 90, 30);
+        var service = Service(new FakeEndOfLifeDate());
+        await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None);
+
+        var report = await service.RunReportAsync(false, null, null, CancellationToken.None);
+        await service.EvaluateChecksAsync(_fixture.Now, CancellationToken.None);
+
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(EndOfLifeStatus.NotRecognised,
+            (await db.EndOfLifeReportRows.AsNoTracking().SingleAsync(r => r.ReportId == report && r.EndpointId == bad.Id)).Status);
+        Assert.Equal(1, await db.EndOfLifeReportCounts.Where(c => c.ReportId == report && c.ClientId == goodSite.ClientId).SumAsync(c => c.Endpoints));
+        Assert.Single(await db.CheckResults.AsNoTracking().Where(r => r.EndpointId == good.Id).ToListAsync());
+        Assert.Empty(await db.CheckResults.AsNoTracking().Where(r => r.EndpointId == bad.Id).ToListAsync());
+    }
+
+    [Fact]
     public async Task A_scheduled_run_happens_once_and_its_message_holds_the_clients_each_channel_routes()
     {
         await ResetAsync();

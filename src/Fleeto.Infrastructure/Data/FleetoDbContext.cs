@@ -1972,6 +1972,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(o => o.ExternalEndpointId).HasMaxLength(200);
             entity.Property(o => o.Name).HasMaxLength(200);
             entity.Property(o => o.LastError).HasMaxLength(1000);
+            entity.Property(o => o.ConfirmedByName).HasMaxLength(200);
             entity.HasIndex(o => new { o.IntegrationId, o.NextAttemptAt });
             entity.HasIndex(o => o.TargetClientId);
             entity.HasOne<Integration>().WithMany().HasForeignKey(o => o.IntegrationId).OnDelete(DeleteBehavior.Cascade);

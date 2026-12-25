@@ -280,4 +280,15 @@ public class IntegrationOperation
 
     public DateTime NextAttemptAt { get; set; }
     public DateTime CreatedAt { get; set; }
+
+    /// <summary>
+    /// The Fleeto endpoint a move between clients is for. The workers set it once an admin can confirm the move, and the confirmation holds
+    /// for this endpoint alone: when another endpoint claims the Action1 agent, they clear it and an admin decides again.
+    /// </summary>
+    public Guid? ClaimedByEndpointId { get; set; }
+
+    /// <summary>When an admin confirmed the move of an endpoint to another client; null while it waits for one.</summary>
+    public DateTime? ConfirmedAt { get; set; }
+    public Guid? ConfirmedByUserId { get; set; }
+    public string? ConfirmedByName { get; set; }
 }

@@ -23,9 +23,13 @@ public sealed record IntegrationMappingView(Guid Id, Guid ClientId, string Clien
 /// <summary>
 /// A change Action1 still has to make because the integration follows clients and sites (0.6.0), for Settings.
 /// </summary>
-/// <param name="LastError">Why the last attempt failed; null while it has not been tried.</param>
+/// <param name="LastError">Why the last attempt failed, or what an admin has to know to confirm a move; null while it has not been tried.</param>
+/// <param name="ConfirmFor">The endpoint a move to another client waits for an admin for; null when there is nothing to confirm.</param>
+/// <param name="FromClient">The client a move leaves, by its code and name; null when its organization is not mapped.</param>
+/// <param name="ToClient">The client a move goes to.</param>
+/// <param name="Confirmed">An admin confirmed the move and Action1 still has to make it.</param>
 public sealed record IntegrationOperationView(Guid Id, IntegrationOperationKind Kind, string Name, int Attempts, string? LastError,
-    DateTime NextAttemptAt, DateTime CreatedAt);
+    DateTime NextAttemptAt, DateTime CreatedAt, Guid? ConfirmFor = null, string? FromClient = null, string? ToClient = null, bool Confirmed = false);
 
 /// <summary>A client of this instance, for the mapping choice.</summary>
 public sealed record IntegrationClient(Guid Id, string Code, string Name);
@@ -87,10 +91,21 @@ public sealed class IntegrationService
         var clientIds = integration.Mappings.Select(m => m.ClientId).ToList();
         var clients = await db.Clients.AsNoTracking().Where(c => clientIds.Contains(c.Id))
             .Select(c => new IntegrationClient(c.Id, c.Code, c.Name)).ToDictionaryAsync(c => c.Id, cancellationToken);
-        var operations = await db.IntegrationOperations.AsNoTracking().Where(o => o.IntegrationId == integration.Id)
-            .OrderBy(o => o.CreatedAt).Take(200)
-            .Select(o => new IntegrationOperationView(o.Id, o.Kind, o.Name, o.Attempts, o.LastError, o.NextAttemptAt, o.CreatedAt))
-            .ToListAsync(cancellationToken);
+        string? ClientOf(Guid? id) => id is { } clientId && clients.TryGetValue(clientId, out var client) ? $"{client.Code} · {client.Name}" : null;
+        var clientOfTenant = integration.Mappings.GroupBy(m => m.ExternalTenantId).ToDictionary(g => g.Key, g => g.First().ClientId);
+        var operations = (await db.IntegrationOperations.AsNoTracking().Where(o => o.IntegrationId == integration.Id)
+                .OrderBy(o => o.CreatedAt).Take(200)
+                .ToListAsync(cancellationToken))
+            .Select(o =>
+            {
+                var move = o.Kind == IntegrationOperationKind.MoveEndpoint;
+                return new IntegrationOperationView(o.Id, o.Kind, o.Name, o.Attempts, o.LastError, o.NextAttemptAt, o.CreatedAt,
+                    move && o.ConfirmedAt is null ? o.ClaimedByEndpointId : null,
+                    move && clientOfTenant.TryGetValue(o.ExternalTenantId, out var from) ? ClientOf(from) : null,
+                    move ? ClientOf(o.TargetClientId) : null,
+                    move && o.ConfirmedAt is not null);
+            })
+            .ToList();
 
         return ToView(integration, clients) with { Operations = operations };
     }
@@ -195,6 +210,56 @@ public sealed class IntegrationService
             await _bus.PublishAsync(NotificationChannels.Integrations, IntegrationType.Action1.ToString(), cancellationToken);
         }
 
+        return ServiceResult.Ok();
+    }
+
+    /// <summary>
+    /// Confirms that an endpoint moves to the Action1 organization of another client. Admins only: the Action1 agent an endpoint reports is
+    /// only its own word, so somebody who knows the machine decides. It counts for the endpoint the admin saw, and the workers judge the
+    /// move again before they ask Action1.
+    /// </summary>
+    /// <param name="endpointId">The endpoint shown when the admin confirmed (<see cref="IntegrationOperationView.ConfirmFor"/>).</param>
+    public async Task<ServiceResult> ConfirmMoveAsync(Caller caller, Guid operationId, Guid endpointId, CancellationToken cancellationToken = default)
+    {
+        if (!caller.IsAdmin)
+        {
+            return ServiceResult.Forbidden();
+        }
+
+        await using var db = _dbFactory.CreateSystem();
+        var now = _time.GetUtcNow().UtcDateTime;
+        var operation = await db.IntegrationOperations.AsNoTracking()
+            .SingleOrDefaultAsync(o => o.Id == operationId && o.Kind == IntegrationOperationKind.MoveEndpoint, cancellationToken);
+        if (operation is null)
+        {
+            return ServiceResult.NotFound("change");
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var name = SafeText.Cut(caller.Name, 200);
+        var confirmed = await db.IntegrationOperations
+            .Where(o => o.Id == operationId && o.ClaimedByEndpointId == endpointId && o.ConfirmedAt == null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(o => o.ConfirmedAt, now)
+                .SetProperty(o => o.ConfirmedByUserId, caller.UserId)
+                .SetProperty(o => o.ConfirmedByName, name)
+                .SetProperty(o => o.NextAttemptAt, now), cancellationToken);
+        if (confirmed == 0)
+        {
+            return ServiceResult.Fail("This move changed since the page was loaded, so nothing was confirmed. Reload the page and look at it again.");
+        }
+
+        db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.IntegrationMoveConfirmed, "Endpoint", endpointId.ToString(),
+            operation.TargetClientId, new
+            {
+                Hostname = operation.Name,
+                Action1EndpointId = operation.ExternalEndpointId,
+                FromTenantId = operation.ExternalTenantId,
+                Reason = operation.LastError
+            }), now));
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        await _bus.PublishAsync(NotificationChannels.Integrations, IntegrationType.Action1.ToString(), cancellationToken);
         return ServiceResult.Ok();
     }
 

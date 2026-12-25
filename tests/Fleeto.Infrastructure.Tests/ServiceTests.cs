@@ -272,11 +272,14 @@ public class ServiceTests
         await db.Database.ExecuteSqlRawAsync(DatabaseGrants.BuildSql());
 
         await using var check = _db.DataSource.CreateCommand(
-            """SELECT has_column_privilege('fleeto_web', '"InstanceSigningKeys"', 'EncryptedPrivateKey', 'SELECT'), has_column_privilege('fleeto_web', '"InstanceSigningKeys"', 'PublicKey', 'SELECT'), has_table_privilege('fleeto_gateway', '"Clients"', 'SELECT')""");
+            """SELECT has_column_privilege('fleeto_web', '"InstanceSigningKeys"', 'EncryptedPrivateKey', 'SELECT'), has_column_privilege('fleeto_web', '"InstanceSigningKeys"', 'PublicKey', 'SELECT'), has_table_privilege('fleeto_gateway', '"Clients"', 'SELECT'), has_column_privilege('fleeto_web', '"IntegrationOperations"', 'ConfirmedAt', 'UPDATE'), has_column_privilege('fleeto_web', '"IntegrationOperations"', 'ClaimedByEndpointId', 'UPDATE')""");
         await using var reader = await check.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         Assert.False(reader.GetBoolean(0));
         Assert.True(reader.GetBoolean(1));
         Assert.False(reader.GetBoolean(2));
+        // Web confirms a move between clients, but never chooses the endpoint it is for.
+        Assert.True(reader.GetBoolean(3));
+        Assert.False(reader.GetBoolean(4));
     }
 }

@@ -112,7 +112,7 @@ public sealed class EndpointClientMoveService
             // Read before the move: it deletes the group rules that include this endpoint.
             affected = await AffectedAsync(db, endpointId, endpoint.ClientId, endpoint.SiteId, target.ClientId, target.Id, cancellationToken);
             var guarded = await ScriptApprovalGuard.BeforeAsync(db, caller, r => r.EndpointId == endpointId, cancellationToken);
-            action1 = await QueueAction1MoveAsync(db, endpointId, endpoint.Hostname, endpoint.ClientId, target.ClientId, now, cancellationToken);
+            action1 = await QueueAction1MoveAsync(db, caller, endpointId, endpoint.Hostname, endpoint.ClientId, target.ClientId, now, cancellationToken);
 
             var problem = await db.Database
                 .SqlQuery<string?>($"""SELECT fleeto_move_endpoint({endpointId}, {target.Id}, {choice.KeepNotes}, {now}) AS "Value" """)
@@ -177,10 +177,12 @@ public sealed class EndpointClientMoveService
     };
 
     /// <summary>
-    /// While Action1 follows the clients: the Action1 agent of the endpoint moves to the organization of the new client. The workers judge
-    /// the move again (<c>Action1Claims</c>) before they ask Action1. True when one was queued.
+    /// While Action1 follows the clients: the Action1 agent of the endpoint moves to the organization of the new client. Every such
+    /// move needs an admin: an admin who moves the endpoint is the confirmation, unless another endpoint reports the same Action1 agent; a
+    /// move by anybody else waits for one in Settings, Integrations. The workers judge it again (<c>Action1Claims</c>) before they ask
+    /// Action1. True when one was queued.
     /// </summary>
-    private static async Task<bool> QueueAction1MoveAsync(FleetoDbContext db, Guid endpointId, string hostname, Guid fromClientId, Guid toClientId,
+    private static async Task<bool> QueueAction1MoveAsync(FleetoDbContext db, Caller caller, Guid endpointId, string hostname, Guid fromClientId, Guid toClientId,
         DateTime now, CancellationToken cancellationToken)
     {
         if (await IntegrationFollow.ActiveAsync(db, cancellationToken) is not { } integrationId)
@@ -204,6 +206,16 @@ public sealed class EndpointClientMoveService
             .ExecuteDeleteAsync(cancellationToken);
         var operation = IntegrationFollow.Operation(integrationId, IntegrationOperationKind.MoveEndpoint, toClientId, from, string.Empty, hostname, now);
         operation.ExternalEndpointId = externalId;
+        var key = externalId.ToLowerInvariant();
+        if (caller.IsAdmin && !await db.InventorySnapshots.AsNoTracking()
+                .AnyAsync(i => i.EndpointId != endpointId && i.Action1AgentId.ToLower() == key, cancellationToken))
+        {
+            operation.ClaimedByEndpointId = endpointId;
+            operation.ConfirmedAt = now;
+            operation.ConfirmedByUserId = caller.UserId;
+            operation.ConfirmedByName = SafeText.Cut(caller.Name, 200);
+        }
+
         db.IntegrationOperations.Add(operation);
         return true;
     }

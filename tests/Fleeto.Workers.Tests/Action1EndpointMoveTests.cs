@@ -17,8 +17,8 @@ namespace Fleeto.Workers.Tests;
 /// Moving an Action1 endpoint to the organization of another client while Action1 follows the clients (0.6.0). The Action1
 /// id an agent reports is only its word: a managed endpoint of client A that reports the id of an endpoint Action1 holds in
 /// client B's organization never pulls it into A's organization by itself. The move is queued waiting for an admin, with
-/// the cause, and the follow pass judges it again before it asks Action1. An endpoint enrolled again under another client,
-/// whose old record is offline and was last seen before the new enrollment, still moves.
+/// the cause, and the follow pass judges it again before it asks Action1. Every move between clients goes ahead only after an admin
+/// confirmed it, for the endpoint the admin saw.
 /// </summary>
 [Collection(WorkersCollection.Name)]
 public sealed class Action1EndpointMoveTests
@@ -156,6 +156,22 @@ public sealed class Action1EndpointMoveTests
     }
 
     [Fact]
+    public async Task A_machine_that_is_switched_off_never_moves_to_another_client_by_itself()
+    {
+        var setup = await SeedAsync();
+        await ReporterAsync(setup.ClientB, "VICTIM-B", setup.Action1Id, Now.AddDays(-2), online: false, lastSeen: Now.AddDays(-2),
+            enrolled: Now.AddDays(-60));
+        await ReporterAsync(setup.ClientA, "OTHER-A", setup.Action1Id, Now, online: true, lastSeen: Now, enrolled: Now.AddDays(-1));
+
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+
+        Assert.False(Moved(setup.Action1));
+        Assert.Equal(TenantB, setup.Action1.Endpoints[setup.Action1Id]);
+        Assert.Contains("VICTIM-B", (await MoveAsync(setup.Integration)).LastError);
+    }
+
+    [Fact]
     public async Task An_Action1_id_no_endpoint_of_the_holding_client_reported_is_not_moved_on_the_word_of_one_agent()
     {
         var setup = await SeedAsync();
@@ -195,8 +211,58 @@ public sealed class Action1EndpointMoveTests
         Assert.True(move.NextAttemptAt > Now);
     }
 
+    /// <summary>What web does when an admin confirms the move.</summary>
+    private async Task ConfirmAsync(IntegrationOperation move)
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        await db.IntegrationOperations.Where(o => o.Id == move.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(o => o.ConfirmedAt, Now).SetProperty(o => o.ConfirmedByName, "Admin").SetProperty(o => o.NextAttemptAt, Now));
+    }
+
     [Fact]
-    public async Task An_endpoint_enrolled_again_under_another_client_still_moves_to_that_organization()
+    public async Task A_confirmation_holds_only_for_the_endpoint_the_admin_saw()
+    {
+        var setup = await SeedAsync();
+        var first = await ReporterAsync(setup.ClientA, "FIRST-A", setup.Action1Id, Now.AddMinutes(-5), online: true, lastSeen: Now, enrolled: Now.AddDays(-1));
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        var move = await MoveAsync(setup.Integration);
+        Assert.Equal(first.Id, move.ClaimedByEndpointId);
+        await ConfirmAsync(move);
+        var second = await ReporterAsync(setup.ClientA, "SECOND-A", setup.Action1Id, Now, online: true, lastSeen: Now, enrolled: Now);
+
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+
+        Assert.False(Moved(setup.Action1));
+        move = await MoveAsync(setup.Integration);
+        Assert.Equal((second.Id, null, "SECOND-A"), (move.ClaimedByEndpointId, move.ConfirmedAt, move.Name));
+    }
+
+    [Fact]
+    public async Task A_confirmed_move_stops_when_an_endpoint_of_another_client_turns_out_to_use_the_agent()
+    {
+        var setup = await SeedAsync();
+        var victim = await ReporterAsync(setup.ClientB, "VICTIM-B", setup.Action1Id, Now.AddDays(-2), online: false, lastSeen: Now.AddDays(-2),
+            enrolled: Now.AddDays(-60));
+        await ReporterAsync(setup.ClientA, "OTHER-A", setup.Action1Id, Now, online: true, lastSeen: Now, enrolled: Now.AddDays(-1));
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        await ConfirmAsync(await MoveAsync(setup.Integration));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == victim.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.IsOnline, true).SetProperty(e => e.LastSeenAt, Now));
+        }
+
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+
+        Assert.False(Moved(setup.Action1));
+        var move = await MoveAsync(setup.Integration);
+        Assert.Null(move.ClaimedByEndpointId);
+        Assert.Null(move.ConfirmedAt);
+        Assert.Contains("still in use", move.LastError);
+    }
+
+    [Fact]
+    public async Task An_endpoint_enrolled_again_under_another_client_moves_to_that_organization_once_an_admin_confirms()
     {
         var setup = await SeedAsync();
         // The record left behind under B went offline a day ago; the machine enrolled under A afterwards.
@@ -205,7 +271,9 @@ public sealed class Action1EndpointMoveTests
         var moved = await ReporterAsync(setup.ClientA, "MOVED-NEW", setup.Action1Id, Now, online: true, lastSeen: Now, enrolled: Now.AddHours(-23));
 
         await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
-        Assert.Null((await MoveAsync(setup.Integration)).LastError);
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+        Assert.False(Moved(setup.Action1));
+        await ConfirmAsync(await MoveAsync(setup.Integration));
 
         await Follow(setup.Action1).FollowAsync(CancellationToken.None);
         Assert.Contains($"POST move {TenantB}/{setup.Action1Id} -> {TenantA}", setup.Action1.Calls);
@@ -219,7 +287,7 @@ public sealed class Action1EndpointMoveTests
     }
 
     [Fact]
-    public async Task An_endpoint_a_user_moved_to_another_client_in_Fleeto_moves_to_that_organization()
+    public async Task An_endpoint_a_user_moved_to_another_client_in_Fleeto_moves_to_that_organization_once_an_admin_confirms()
     {
         var setup = await SeedAsync();
         var endpoint = await ReporterAsync(setup.ClientB, "MOVED-BY-USER", setup.Action1Id, Now, online: true, lastSeen: Now, enrolled: Now.AddDays(-60));
@@ -231,7 +299,11 @@ public sealed class Action1EndpointMoveTests
         }
 
         await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
-        Assert.Null((await MoveAsync(setup.Integration)).LastError);
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+        Assert.False(Moved(setup.Action1));
+        var move = await MoveAsync(setup.Integration);
+        Assert.Contains("A user moved MOVED-BY-USER", move.LastError);
+        await ConfirmAsync(move);
         await Follow(setup.Action1).FollowAsync(CancellationToken.None);
         Assert.Equal(TenantA, setup.Action1.Endpoints[setup.Action1Id]);
     }

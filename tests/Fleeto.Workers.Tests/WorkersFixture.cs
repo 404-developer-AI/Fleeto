@@ -78,8 +78,8 @@ public sealed class WorkersFixture : IAsyncLifetime
     public ConfigChangeFanoutService Fanout() =>
         new(Db.DbFactory, Db.Bus, Heartbeat(), Db.Time, NullLogger<ConfigChangeFanoutService>.Instance);
 
-    public CheckEvaluationService CheckEvaluation() =>
-        new(Db.DbFactory, Db.Bus, Db.Licenses, new AlertNotificationService(Db.Time), MsOptions.Create(new CheckEvaluationOptions()),
+    public CheckEvaluationService CheckEvaluation(CheckEvaluationOptions? options = null) =>
+        new(Db.DbFactory, Db.Bus, Db.Licenses, new AlertNotificationService(Db.Time), MsOptions.Create(options ?? new CheckEvaluationOptions()),
             Heartbeat(), Db.Time, NullLogger<CheckEvaluationService>.Instance);
 
     public CheckRunRequestService CheckRunRequests() =>

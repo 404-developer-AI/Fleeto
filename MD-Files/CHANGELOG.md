@@ -18,6 +18,12 @@ When a third released version is added, the oldest entry moves to the top of
   program uses the folder, the install stops and says so.
 - Fleeto stores at most 512 MB of check results of one endpoint in a day. More is not stored; the audit log says so once a day. Normal use and
   the results an agent kept during an outage stay well below it.
+- An endpoint moves to the Action1 organization of another client only after an admin confirms it in Settings, Integrations, where Fleeto
+  shows what it knows about the move. An admin who moves the endpoint in Fleeto confirms it with that, unless another endpoint reports the
+  same Action1 agent.
+- A check keeps at most 100 targets (drives, disks, arrays, certificates) per endpoint, and a check of one thing keeps one. At 100, a
+  target that was not reported for two days makes room for a new one; otherwise the results of new targets are left out and the audit log
+  says so once a day. When a check of one thing is changed to another host, service or file, the alert of the old one is resolved.
 
 ### Security
 
@@ -34,6 +40,9 @@ When a third released version is added, the oldest entry moves to the top of
   day have a limit of their own.
 - A revoked or expired agent certificate counts as no certificate for the limits on connections, and revoking one also ends a download that
   is still running.
+- One endpoint can no longer hold up the evaluation of the checks of other endpoints: many results of one endpoint are evaluated in turns
+  with the others, and cleaning up old alerts happens in small steps that never stop the evaluation.
+- A Windows version Fleeto cannot read shows as not recognised in the End of life list and no longer stops the list for other endpoints.
 - Certificate requests of agents that are too large are refused before they are stored, and old ones that wait for their turn no longer hold
   up the signing of other requests.
 

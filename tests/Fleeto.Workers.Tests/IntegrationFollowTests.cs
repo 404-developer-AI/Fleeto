@@ -373,7 +373,7 @@ public sealed class IntegrationFollowTests
             {
                 Id = Guid.NewGuid(), IntegrationId = integration.Id, Kind = IntegrationOperationKind.MoveEndpoint, TargetClientId = client.Id,
                 ExternalTenantId = "org-old", ExternalEndpointId = "a1-moving", Name = "MOVING-01", NextAttemptAt = _fixture.Now,
-                CreatedAt = _fixture.Now
+                CreatedAt = _fixture.Now, ClaimedByEndpointId = enrolled.Id, ConfirmedAt = _fixture.Now, ConfirmedByName = "Admin"
             });
             await db.SaveChangesAsync();
         }

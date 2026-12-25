@@ -205,13 +205,25 @@ public static partial class EndOfLife
         return match.Success ? match.Groups[1].Value : null;
     }
 
-    /// <summary>"10.0.26200.1234" or "10.0.26200" as "10.0.26200", the form of endoflife.date.</summary>
+    /// <summary>"10.0.26200.1234" or "10.0.26200" as "10.0.26200", the form of endoflife.date; null for anything that is no version of Windows.</summary>
     public static string? WindowsBuild(string? osVersion)
     {
         var parts = (osVersion ?? string.Empty).Trim().Split('.');
-        return parts.Length >= 3 && parts.Take(3).All(p => p.Length > 0 && p.All(char.IsAsciiDigit))
-            ? string.Join('.', parts.Take(3).Select(p => int.Parse(p, CultureInfo.InvariantCulture)))
-            : null;
+        if (parts.Length < 3)
+        {
+            return null;
+        }
+
+        var numbers = new int[3];
+        for (var i = 0; i < numbers.Length; i++)
+        {
+            if (!int.TryParse(parts[i], NumberStyles.None, CultureInfo.InvariantCulture, out numbers[i]))
+            {
+                return null;
+            }
+        }
+
+        return string.Join('.', numbers);
     }
 
     private static EndOfLifeRelease? WindowsRelease(string name, string? osVersion, List<EndOfLifeRelease> releases)

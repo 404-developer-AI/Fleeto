@@ -202,9 +202,8 @@ public sealed class PatchSyncService : WorkerLoop
     /// Finds endpoints Action1 keeps in the organization of another client than the one they belong to in Fleeto (0.6.0),
     /// while Action1 follows the clients: an endpoint enrolled again under another client keeps its Action1 agent, and so
     /// its old organization. The Fleeto endpoint that reported the Action1 id most recently is where it would go, but the
-    /// id is only the word of an agent: <see cref="Action1Claims"/> lets the move go ahead by itself only when the record
-    /// the machine left behind under the old client shows it moved, and otherwise queues it waiting for an admin with the
-    /// cause. Managed endpoints only, and only into an organization that is mapped; the move itself is an
+    /// id is only the word of an agent, so the move is queued waiting for an admin to confirm it, with what
+    /// <see cref="Action1Claims"/> knows about it. Managed endpoints only, and only into an organization that is mapped; the move itself is an
     /// <see cref="IntegrationOperation"/> for the workers that follow the clients.
     /// </summary>
     private async Task QueueMovesAsync(FleetoDbContext db, Integration integration,
@@ -233,12 +232,8 @@ public sealed class PatchSyncService : WorkerLoop
                 continue;
             }
 
-            if (move.Held is not null)
-            {
-                Logger.LogWarning("Action1 endpoint {Endpoint} is not moved to the organization of endpoint {EndpointId}: its Action1 id is not proven",
-                    item.Id, move.Owner.EndpointId);
-            }
-
+            Logger.LogWarning("Action1 endpoint {Endpoint} waits for an admin before it moves to the organization of endpoint {EndpointId}",
+                item.Id, move.Owner.EndpointId);
             db.IntegrationOperations.Add(new IntegrationOperation
             {
                 Id = Guid.NewGuid(),
@@ -248,8 +243,9 @@ public sealed class PatchSyncService : WorkerLoop
                 ExternalTenantId = item.Tenant,
                 ExternalEndpointId = item.Id,
                 Name = Cut(move.Owner.Hostname, 200),
-                LastError = move.Held is null ? null : Cut(move.Held, 1000),
-                NextAttemptAt = move.Held is null ? now : now + IntegrationFollowService.RefusedRetry,
+                ClaimedByEndpointId = move.CanConfirm ? move.Owner.EndpointId : null,
+                LastError = Cut(move.Reason, 1000),
+                NextAttemptAt = now + IntegrationFollowService.RefusedRetry,
                 CreatedAt = now
             });
         }

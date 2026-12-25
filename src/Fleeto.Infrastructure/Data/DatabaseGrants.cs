@@ -229,7 +229,9 @@ public static class DatabaseGrants
             // the change in Fleeto, the workers make the calls. Web deletes an operation an admin dismisses; a site group is
             // removed by web only through the cascade of its site.
             ["IntegrationSiteGroups"] = Grants(web: Read, workers: ReadWrite),
-            ["IntegrationOperations"] = Grants(web: "SELECT, INSERT, DELETE", workers: ReadWrite),
+            // An admin confirms a move between clients in web, which changes only that part of the operation.
+            ["IntegrationOperations"] = Grants(
+                web: """SELECT, INSERT, DELETE, UPDATE ("ConfirmedAt", "ConfirmedByUserId", "ConfirmedByName", "NextAttemptAt")""", workers: ReadWrite),
             // The automations of patch policies (0.6.0): only the workers write what they made in the product; web shows it.
             ["IntegrationAutomations"] = Grants(web: Read, workers: ReadWrite),
             ["BackupRuns"] = Grants(web: Read, workers: ReadWrite),

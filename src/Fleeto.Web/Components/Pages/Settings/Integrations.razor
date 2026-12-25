@@ -6,6 +6,7 @@
 @using Fleeto.Infrastructure.Integrations.Action1
 @inject IntegrationService IntegrationSvc
 @inject PatchManagementService PatchManagementSvc
+@inject IDialogService DialogService
 
 <PageTitle>Integrations - Fleeto</PageTitle>
 
@@ -61,8 +62,8 @@
                     A new client gets its own Action1 organization, or the unmapped one with its name. The organization of every
                     mapped client is named after its client code and name, such as [ACME] Acme Corporation. Every site of a mapped client
                     becomes an endpoint group with the endpoints of that site. Renaming or deleting a client or site does the same in
-                    Action1; Action1 removes an organization only once it holds no endpoints. An endpoint enrolled again under
-                    another client is moved to the organization of that client. The role of the API credentials needs
+                    Action1; Action1 removes an organization only once it holds no endpoints. An endpoint that
+                    belongs to another client in Fleeto moves to the organization of that client once an admin confirms it below. The role of the API credentials needs
                     permission to manage organizations and endpoints.
                 </MudText>
                 <MudText Typo="Typo.caption" Class="muted d-block mb-3">
@@ -199,11 +200,16 @@
                                 }
                                 else
                                 {
-                                    <span class="muted">Waiting</span>
+                                    <span class="muted">@(context.Confirmed ? "Confirmed, waiting" : "Waiting")</span>
                                 }
                             </MudTd>
                             <MudTd Style="white-space:nowrap"><TimeText Value="context.NextAttemptAt" /></MudTd>
-                            <MudTd Style="text-align:right">
+                            <MudTd Style="text-align:right;white-space:nowrap">
+                                @if (context.ConfirmFor is not null && _isAdmin)
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
+                                               OnClick="@(() => ConfirmMoveAsync(context))">Confirm move</MudButton>
+                                }
                                 <MudTooltip Text="Dismiss: Fleeto stops trying and leaves Action1 as it is">
                                     <MudIconButton Icon="@Icons.Material.Outlined.Close" Size="Size.Small" Disabled="_busy"
                                                    OnClick="@(() => DismissAsync(context.Id))" aria-label="Dismiss this change" />
@@ -229,6 +235,7 @@
     private Action1Region _region = Action1Region.Europe;
     private bool _enabled = true;
     private bool _follow;
+    private bool _isAdmin;
 
     /// <summary>The instance patches with Fleeto (0.9.0): Action1 stays only to remove its agents.</summary>
     private bool _byFleeto;
@@ -240,6 +247,7 @@
 
     private Task ReloadAsync() => LoadAsync(async caller =>
     {
+        _isAdmin = caller.IsAdmin;
         _integration = await IntegrationSvc.GetAction1Async(caller);
         _clients = await IntegrationSvc.ListClientsAsync(caller);
         _byFleeto = await PatchManagementSvc.GetManagerAsync(caller) == PatchManager.Fleeto;
@@ -418,11 +426,44 @@
         }
     }
 
+    private async Task ConfirmMoveAsync(IntegrationOperationView operation)
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, $"Move {operation.Name} in Action1" },
+            {
+                d => d.Message,
+                $"{operation.LastError} After you confirm, Action1 moves the endpoint" +
+                (operation.FromClient is { } from ? $" from {from}" : string.Empty) + $" to {operation.ToClient ?? "its client"}: users of that client " +
+                "see its missing updates and can install updates on it."
+            },
+            { d => d.ConfirmText, "Move endpoint" },
+            { d => d.ConfirmColor, Color.Primary }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters);
+        if (await dialog.Result is not { Canceled: false } || operation.ConfirmFor is not { } endpointId)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await RunAsync(caller => IntegrationSvc.ConfirmMoveAsync(caller, operation.Id, endpointId), "The move was confirmed. Action1 makes it in a moment.");
+            await ReloadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
     private static string OperationText(IntegrationOperationView operation) => operation.Kind switch
     {
         IntegrationOperationKind.CreateTenant => $"Create the organization of client {operation.Name}",
         IntegrationOperationKind.DeleteTenant => $"Remove organization {operation.Name}",
-        IntegrationOperationKind.MoveEndpoint => $"Move endpoint {operation.Name} to the organization of its client",
+        IntegrationOperationKind.MoveEndpoint => $"Move endpoint {operation.Name}" + (operation.FromClient is { } from ? $" from {from}" : string.Empty) +
+                                                 $" to {operation.ToClient ?? "the organization of its client"}",
         IntegrationOperationKind.RemoveEndpoint => $"Remove endpoint {operation.Name} from Action1, which uninstalls its Action1 agent",
         _ => $"Remove the endpoint group of site {operation.Name}"
     };

@@ -318,8 +318,8 @@ Patching by Fleeto:
 Action1 (0.4.0 and later):
 
 - **Endpoints are matched only by the Action1 id the Fleeto agent reads** on the endpoint (`agent.guid`), never by host name: a wrong match
-  would show one machine's patch state on another. That id is only the word of an agent, so `Action1Claims` judges a move between
-  organizations.
+  would show one machine's patch state on another. That id is only the word of an agent, so every move to
+  the organization of another client waits for an admin's confirmation, for the endpoint that was shown (2026-12-25, `Action1Claims`).
 - One enterprise credential per instance, not per client. Use the EU region, so patch data stays in the EU.
 - **Starting a deployment is an ordinary privileged action**: the permission Deploy updates (admins and technicians by default), on managed
   endpoints, recorded in the audit log like a job. No second-admin approval, because Action1 installs only what is in its own catalog. A deployment installs what Fleeto showed: "every missing update"
@@ -480,8 +480,8 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
 
 - **Text that is stored is cut only with `SafeText.Cut`**, never `value[..max]` (a test enforces it), and a workers loop that saves rows of
   many endpoints together does it through `IsolatedBatch`: one endpoint never holds back the others (`MD-Files/ARCHITECTURE.md` §5).
-- **What one endpoint can make Fleeto store, or hold of something the endpoints share, has a limit per endpoint** in the gateway, also with a
-  valid certificate; reaching it is recorded once a day, never silent (`MD-Files/ARCHITECTURE.md` §5, Limits for one endpoint).
+- **What one endpoint can make Fleeto store, or hold of something the endpoints share, has a limit per endpoint** in the gateway and in
+  check evaluation (a new check type decides in `CheckTargets` whether it has one target), also with a valid certificate; reaching it is recorded once a day, never silent (`MD-Files/ARCHITECTURE.md` §5, Limits for one endpoint).
 - Idempotent job execution: re-delivered commands must not run twice (job IDs + agent-side dedupe).
 - **Acknowledge only after a durable write**: the gateway writes agent batches (check results) and job output chunks to Postgres and only then
   acks; the agent deletes data from its disk buffer only after the ack. Job output travels as numbered chunks per stream, stored idempotently,

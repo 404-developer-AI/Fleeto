@@ -534,6 +534,7 @@ public static class AuditActions
 
     /// <summary>An admin dismissed a change the product still had to make (0.6.0).</summary>
     public const string IntegrationOperationDismissed = "integration.operation_dismissed";
+    public const string IntegrationMoveConfirmed = "integration.move_confirmed";
 
     /// <summary>The Entra ID sign-in of the instance was configured, changed or turned off (0.5.0).</summary>
     public const string SignInConfigured = "sign_in.configured";
