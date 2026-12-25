@@ -213,12 +213,14 @@ func aptPackage(t Target) string {
 	return t.Name + ":" + t.Arch
 }
 
-// dnfCommand is the dnf command line of a selection: exactly the targets for SPECIFIED, otherwise an upgrade of everything (security
-// updates only on request) without the excluded names. Version locks are respected by dnf itself.
+// dnfCommand is the dnf command line of a selection: an upgrade of everything (security updates only on request) while nothing was left
+// out and the server made no list, otherwise exactly the targets, so dnf never picks an update the job leaves out. Excluded names are
+// passed on as well, so no dependency brings them in. Version locks are respected by dnf itself.
 func dnfCommand(job *agentv1.PatchInstallJob, sel Selection) []string {
 	args := []string{"-y", "-q", "upgrade"}
 	if job.GetScope() == agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING {
-		if job.GetFilter().GetSecurityOnly() {
+		all := !sel.Narrowed && !job.GetFilter().GetRestrictToIds()
+		if all && job.GetFilter().GetSecurityOnly() {
 			args = append(args, "--security")
 		}
 		for _, name := range job.GetFilter().GetExcludedNames() {
@@ -226,7 +228,9 @@ func dnfCommand(job *agentv1.PatchInstallJob, sel Selection) []string {
 				args = append(args, "--exclude="+name)
 			}
 		}
-		return args
+		if all {
+			return args
+		}
 	}
 	args = append(args, "--")
 	for _, t := range sel.Targets {

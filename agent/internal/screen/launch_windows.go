@@ -17,6 +17,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/404-developer-AI/Fleeto/agent/internal/winproc"
 )
 
 var (
@@ -150,39 +152,21 @@ func spawnChild(logger *slog.Logger, sessionID uint32, command, label string, to
 
 	// Only the three pipe ends are inherited, even when other code of the agent holds inheritable handles at this moment (a job's
 	// output pipes).
-	handles := []windows.Handle{stdinRead, stdoutWrite, stderrWrite}
-	attributes, err := windows.NewProcThreadAttributeList(1)
-	if err == nil {
-		err = attributes.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0]))
-	}
-	if err != nil {
-		if attributes != nil {
-			attributes.Delete()
-		}
-		closeAll()
-		for _, h := range []windows.Handle{stdinWrite, stdoutRead, stderrRead} {
-			_ = windows.CloseHandle(h)
-		}
-		return nil, fmt.Errorf("limit the handles of the %s: %w", label, err)
-	}
-	startup := windows.StartupInfoEx{
-		StartupInfo: windows.StartupInfo{
+	info, err := winproc.CreateAsUser(winproc.Process{
+		Token:       token,
+		Application: exe,
+		CommandLine: windows.ComposeCommandLine([]string{exe, command}),
+		Environment: environment,
+		Flags:       windows.CREATE_SUSPENDED,
+		Startup: windows.StartupInfo{
 			Desktop:    windows.StringToUTF16Ptr(helperDesktop),
-			Flags:      windows.STARTF_USESTDHANDLES | windows.STARTF_USESHOWWINDOW,
+			Flags:      windows.STARTF_USESHOWWINDOW,
 			ShowWindow: windows.SW_HIDE,
 			StdInput:   stdinRead,
 			StdOutput:  stdoutWrite,
 			StdErr:     stderrWrite,
 		},
-		ProcThreadAttributeList: attributes.List(),
-	}
-	startup.Cb = uint32(unsafe.Sizeof(startup))
-	commandLine := windows.ComposeCommandLine([]string{exe, command})
-	var info windows.ProcessInformation
-	err = windows.CreateProcessAsUser(token, windows.StringToUTF16Ptr(exe), windows.StringToUTF16Ptr(commandLine), nil, nil, true,
-		windows.CREATE_NO_WINDOW|windows.CREATE_SUSPENDED|windows.CREATE_UNICODE_ENVIRONMENT|windows.EXTENDED_STARTUPINFO_PRESENT,
-		environment, nil, &startup.StartupInfo, &info)
-	attributes.Delete()
+	})
 	closeAll()
 	if err != nil {
 		_ = windows.CloseHandle(stdinWrite)

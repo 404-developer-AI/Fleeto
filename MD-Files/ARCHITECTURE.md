@@ -2030,6 +2030,9 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   the agent; it captures and injects input, never terminals, files or the network. A remote
   control token is served by the agent only, a remote background token by the watchdog only,
   and each service refuses the other's kind (§4 Remote session).
+- Every process the agent or the watchdog creates with another token on Windows goes through `winproc.CreateAsUser` (a test enforces it): it
+  inherits its own three standard handles and nothing else, so a script of the signed-in user never holds a pipe of a script, check or
+  terminal that runs as SYSTEM.
 - Clipboard (0.3.0 step 4): text both ways and files to the endpoint, disabled per policy on every endpoint. It is served by a process with
   the token of the user signed in on the Windows session, which can do no more than that user and never touches the screen, the input or the
   network; the agent starts it only for a session a technician is allowed into. Pasted files are readable

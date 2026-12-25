@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/404-developer-AI/Fleeto/agent/internal/winproc"
 )
 
 // interactiveDesktop is the window station and desktop of a signed-in user. A service creating a process in a user's
@@ -21,7 +23,7 @@ import (
 const interactiveDesktop = `winsta0\default`
 
 // userProcess runs a script in the session of the signed-in user. os/exec cannot do this: it cannot name a desktop, so
-// the process is created with CreateProcessAsUser here, with pipes for the two output streams.
+// the process is created with winproc.CreateAsUser here, with pipes for the two output streams.
 type userProcess struct {
 	ctx  context.Context
 	run  interpreter
@@ -73,21 +75,14 @@ func (p *userProcess) Start() error {
 
 	startup := windows.StartupInfo{
 		Desktop:    windows.StringToUTF16Ptr(interactiveDesktop),
-		Flags:      windows.STARTF_USESTDHANDLES | windows.STARTF_USESHOWWINDOW,
+		Flags:      windows.STARTF_USESHOWWINDOW,
 		ShowWindow: windows.SW_HIDE,
 		StdInput:   stdin,
 		StdOutput:  stdout,
 		StdErr:     stderr,
 	}
-	startup.Cb = uint32(unsafe.Sizeof(startup))
-
-	var directory *uint16
-	if p.opts.dir != "" {
-		directory = windows.StringToUTF16Ptr(p.opts.dir)
-	}
-	var information windows.ProcessInformation
-	err = windows.CreateProcessAsUser(token, nil, windows.StringToUTF16Ptr(p.run.cmdLine), nil, nil, true,
-		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW, environment, directory, &startup, &information)
+	information, err := winproc.CreateAsUser(winproc.Process{Token: token, CommandLine: p.run.cmdLine, Environment: environment,
+		Dir: p.opts.dir, Startup: startup})
 	// The child owns its ends of the pipes now; keeping ours open would hide the end of the output.
 	p.closeHandles()
 	if err != nil {

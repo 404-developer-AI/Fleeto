@@ -213,8 +213,9 @@ The agent:
   selection (SPECIFIED, and ALL_MISSING with a filter), or `dist-upgrade` for ALL_MISSING without a filter (what Proxmox VE asks of
   its administrators; it also installs the new dependencies a kernel or pve-manager needs). Held packages are left alone and listed.
   No `autoremove` unless the policy asks (§6). The output of apt is the output of the job, so a technician reads what dpkg said.
-- **AlmaLinux**: `dnf -y -q upgrade name-version ...` for the selection, `dnf -y -q upgrade` or `upgrade --security` for ALL_MISSING;
-  excluded names as `--exclude=`; versionlock respected by dnf itself.
+- **AlmaLinux**: `dnf -y -q upgrade name-version ...` for the exact selection (SPECIFIED, and ALL_MISSING with a filter that left
+  something out or a list of the signer, `restrict_to_ids`), `dnf -y -q upgrade` or `upgrade --security` for ALL_MISSING otherwise;
+  excluded names as `--exclude=`; versionlock respected by dnf itself. A dependency of a selected update can still bring in another package.
 - **Restart**: when the result says a restart is required and the job says `IF_REQUIRED`, the agent restarts the endpoint the way the
   restart step of a task does (`internal/jobs/restart.go`): it records the boot time and the deadline next to the job, shows the
   notice to a signed-in user (the message of the policy, or `PatchRules.RebootMessage`), runs the fixed restart command after the

@@ -1,0 +1,76 @@
+//go:build windows
+
+package jobs
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
+)
+
+// TestAJobAsTheUserInheritsOnlyItsOwnPipes starts a job the way it runs as the signed-in user, here with the token of the test, while
+// another pipe of the service can be inherited. The job must not hold that pipe: its reader sees the end once the test closes its side.
+func TestAJobAsTheUserInheritsOnlyItsOwnPipes(t *testing.T) {
+	inherit := &windows.SecurityAttributes{InheritHandle: 1}
+	inherit.Length = uint32(unsafe.Sizeof(*inherit))
+	var read, write windows.Handle
+	if err := windows.CreatePipe(&read, &write, inherit, 0); err != nil {
+		t.Fatal(err)
+	}
+	reader := os.NewFile(uintptr(read), "other-output")
+	defer reader.Close()
+
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &token); err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "script.cmd")
+	body := "@echo off\r\necho out\r\necho err 1>&2\r\nset /p answer=\r\nping -n 9 127.0.0.1 >nul\r\nexit 5\r\n"
+	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	process, tree, err := command(t.Context(), commandOptions{language: agentv1.ScriptLanguage_SCRIPT_LANGUAGE_BATCH, scriptPath: script, dir: dir,
+		stdout: &stdout, stderr: &stderr, wait: time.Second, session: &signedInUser{token: token}})
+	if err != nil {
+		_ = windows.CloseHandle(write)
+		t.Fatal(err)
+	}
+	defer tree.close()
+	if err := process.Start(); err != nil {
+		_ = windows.CloseHandle(write)
+		t.Fatal(err)
+	}
+	tree.attach(process.Pid())
+	_ = windows.CloseHandle(write)
+
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, reader)
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("the job holds a pipe of another process")
+	}
+
+	// Its own streams and exit code work, and its input is empty.
+	if err := process.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if process.ExitCode() != 5 || strings.TrimSpace(stdout.String()) != "out" || strings.TrimSpace(stderr.String()) != "err" {
+		t.Fatalf("exit code %d, output %q, errors %q", process.ExitCode(), stdout.String(), stderr.String())
+	}
+}

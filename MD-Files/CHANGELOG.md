@@ -43,6 +43,10 @@ When a third released version is added, the oldest entry moves to the top of
 - One endpoint can no longer hold up the evaluation of the checks of other endpoints: many results of one endpoint are evaluated in turns
   with the others, and cleaning up old alerts happens in small steps that never stop the evaluation.
 - A Windows version Fleeto cannot read shows as not recognised in the End of life list and no longer stops the list for other endpoints.
+- A script that runs as the signed-in user on Windows gets only its own input and output from the agent and the watchdog, and nothing of
+  other scripts, checks or terminals that run at the same moment.
+- On AlmaLinux an installation with a filter or a wait after the release installs exactly the updates that were selected, as on Ubuntu and
+  Debian. It could install the updates that were held back too.
 - Certificate requests of agents that are too large are refused before they are stored, and old ones that wait for their turn no longer hold
   up the signing of other requests.
 

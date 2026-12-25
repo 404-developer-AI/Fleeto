@@ -5,13 +5,13 @@ package remote
 import (
 	"fmt"
 	"os"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/jobs"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
+	"github.com/404-developer-AI/Fleeto/agent/internal/winproc"
 )
 
 // OpenScript runs library scripts staged under dir (0.6.0). As SYSTEM a script gets a pseudo console like the terminal (redirected
@@ -35,7 +35,12 @@ func OpenScript(dir string, access platform.Access) ScriptOpener {
 		var terminal Terminal
 		switch {
 		case staged.Token() != 0:
-			terminal, err = openUserPipes(staged, cmdLine)
+			var environment *uint16
+			if environment, err = staged.Environment(); err != nil {
+				err = fmt.Errorf("read the environment of the signed-in user: %w", err)
+				break
+			}
+			terminal, err = openUserPipes(staged.Token(), environment, cmdLine, staged.Dir, staged.Account)
 		case PTYAvailable():
 			terminal, err = openConPTYIn(path, cmdLine, staged.Dir, cols, rows)
 		default:
@@ -51,54 +56,42 @@ func OpenScript(dir string, access platform.Access) ScriptOpener {
 
 // openUserPipes starts the staged script with the signed-in user's token in their session, with its input and output redirected to
 // pipes and in a job object, so closing the terminal ends everything it started.
-func openUserPipes(staged *jobs.Interactive, cmdLine string) (Terminal, error) {
-	environment, err := staged.Environment()
-	if err != nil {
-		return nil, fmt.Errorf("read the environment of the signed-in user: %w", err)
-	}
+func openUserPipes(token windows.Token, environment *uint16, cmdLine, dir, account string) (Terminal, error) {
 	job, err := jobObject()
 	if err != nil {
 		return nil, err
 	}
 
-	// No other process may be created while the child's ends are inheritable, or it would inherit them too and hold the output open.
-	syscall.ForkLock.Lock()
 	inherit := &windows.SecurityAttributes{InheritHandle: 1}
 	inherit.Length = uint32(unsafe.Sizeof(*inherit))
 	var inRead, inWrite, outRead, outWrite windows.Handle
 	if err := windows.CreatePipe(&inRead, &inWrite, inherit, 0); err != nil {
-		syscall.ForkLock.Unlock()
 		closeHandles(job)
 		return nil, fmt.Errorf("create the script input: %w", err)
 	}
 	if err := windows.CreatePipe(&outRead, &outWrite, inherit, 0); err != nil {
-		syscall.ForkLock.Unlock()
 		closeHandles(job, inRead, inWrite)
 		return nil, fmt.Errorf("create the script output: %w", err)
 	}
-	// Only the child's ends are inherited.
+	// The child inherits its own ends and nothing else (winproc).
 	_ = windows.SetHandleInformation(inWrite, windows.HANDLE_FLAG_INHERIT, 0)
 	_ = windows.SetHandleInformation(outRead, windows.HANDLE_FLAG_INHERIT, 0)
 
 	startup := windows.StartupInfo{
 		Desktop:    windows.StringToUTF16Ptr(jobs.InteractiveDesktop),
-		Flags:      windows.STARTF_USESTDHANDLES | windows.STARTF_USESHOWWINDOW,
+		Flags:      windows.STARTF_USESHOWWINDOW,
 		ShowWindow: windows.SW_HIDE,
 		StdInput:   inRead,
 		StdOutput:  outWrite,
 		StdErr:     outWrite,
 	}
-	startup.Cb = uint32(unsafe.Sizeof(startup))
-	var information windows.ProcessInformation
-	flags := uint32(windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NO_WINDOW | windows.CREATE_SUSPENDED)
-	err = windows.CreateProcessAsUser(staged.Token(), nil, windows.StringToUTF16Ptr(cmdLine), nil, nil, true, flags, environment,
-		windows.StringToUTF16Ptr(staged.Dir), &startup, &information)
+	information, err := winproc.CreateAsUser(winproc.Process{Token: token, CommandLine: cmdLine, Environment: environment, Dir: dir,
+		Flags: windows.CREATE_SUSPENDED, Startup: startup})
 	// The child owns its ends now; keeping ours open would hide the end of the output.
 	closeHandles(inRead, outWrite)
-	syscall.ForkLock.Unlock()
 	if err != nil {
 		closeHandles(job, inWrite, outRead)
-		return nil, fmt.Errorf("start the script as %s: %w", staged.Account, err)
+		return nil, fmt.Errorf("start the script as %s: %w", account, err)
 	}
 	// In the job before it runs, so nothing it starts escapes the job.
 	_ = windows.AssignProcessToJobObject(job, information.Process)
