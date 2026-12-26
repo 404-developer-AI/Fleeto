@@ -81,8 +81,28 @@ func (d *safeDir) names() ([]string, error) {
 }
 
 // mkdir creates a new folder in this folder and returns it opened.
-func (d *safeDir) mkdir(name string) (*safeDir, error) {
-	if err := unix.Mkdirat(d.fd, name, 0o755); err != nil {
+func (d *safeDir) mkdir(name string) (*safeDir, error) { return d.mkdirMode(name, 0o755) }
+
+// perm is the permission bits of the opened folder.
+func (d *safeDir) perm() (os.FileMode, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(d.fd, &st); err != nil {
+		return 0, &os.PathError{Op: "stat", Path: d.path, Err: err}
+	}
+	return os.FileMode(st.Mode) & os.ModePerm, nil
+}
+
+// setPerm sets the permission bits of the opened folder.
+func (d *safeDir) setPerm(perm os.FileMode) error {
+	if err := unix.Fchmod(d.fd, uint32(perm.Perm())); err != nil {
+		return &os.PathError{Op: "chmod", Path: d.path, Err: err}
+	}
+	return nil
+}
+
+// mkdirMode is mkdir with the permission bits of the new folder.
+func (d *safeDir) mkdirMode(name string, perm os.FileMode) (*safeDir, error) {
+	if err := unix.Mkdirat(d.fd, name, uint32(perm.Perm())); err != nil {
 		return nil, &os.PathError{Op: "mkdir", Path: d.child(name), Err: err}
 	}
 	return d.openChild(name)

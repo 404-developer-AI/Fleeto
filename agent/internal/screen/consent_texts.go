@@ -147,11 +147,13 @@ type consentChild interface {
 // gives it 10 seconds more before it gives up on it.
 func askConsentChild(ctx context.Context, child consentChild, ask ConsentAskBody, timeout time.Duration) (ConsentAnswer, error) {
 	data, _ := json.Marshal(ask)
-	if err := WriteFrame(child.In(), append([]byte{FrameConsentAsk}, data...)); err != nil {
-		return ConsentRefused, err
-	}
 	answers := make(chan ConsentAnswerBody, 1)
+	// The process runs as the person at the endpoint, who can suspend it: neither the question nor the answer holds up the time limit.
 	go func() {
+		if err := WriteFrame(child.In(), append([]byte{FrameConsentAsk}, data...)); err != nil {
+			answers <- ConsentAnswerBody{}
+			return
+		}
 		frame, err := ReadFrame(child.Out())
 		var answer ConsentAnswerBody
 		if err == nil && len(frame) > 0 && frame[0] == FrameConsentAnswer {

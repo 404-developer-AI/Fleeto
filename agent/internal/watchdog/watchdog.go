@@ -71,6 +71,9 @@ var errIdentityReplaced = errors.New("the agent gave the watchdog a new identity
 // errTooLarge means a message can never be sent; it is left out, so the session and what waits behind it go on.
 var errTooLarge = errors.New("the message exceeds the protocol limit")
 
+// errNotEncodable means the same for a message that does not fit the protocol, such as text that is not valid.
+var errNotEncodable = errors.New("the message cannot be encoded")
+
 // Options configures the watchdog. Zero values get production defaults.
 type Options struct {
 	Store         *state.Store
@@ -238,20 +241,13 @@ func New(opts Options) (*Watchdog, error) {
 // gateway can audit it. Never a file's content, only the action and its target.
 func (w *Watchdog) reportRemoteAction(participantID, action, target, detail string) {
 	report := &agentv1.RemoteSessionActionReport{
-		ParticipantId: participantID, Action: action, Target: clip(target, 1000), Detail: clip(detail, 1000), Time: timestamppb.New(w.opts.Now()),
+		ParticipantId: participantID, Action: action, Target: limits.Text(target, 1000), Detail: limits.Text(detail, 1000), Time: timestamppb.New(w.opts.Now()),
 	}
 	select {
 	case w.outbox <- &agentv1.AgentMessage{Body: &agentv1.AgentMessage_RemoteSessionAction{RemoteSessionAction: report}}:
 	default:
 		w.logger.Warn("could not report a remote session action for the audit log; the outbox is full", "action", action)
 	}
-}
-
-func clip(s string, max int) string {
-	if len(s) > max {
-		return s[:max]
-	}
-	return s
 }
 
 // trust is the instance trust the agent pinned at enrollment and gave to the watchdog.
@@ -285,9 +281,7 @@ func (w *Watchdog) remoteSession(ctx context.Context, offer *agentv1.RemoteSessi
 	if refusal == "" {
 		return
 	}
-	if len(refusal) > 500 {
-		refusal = refusal[:500]
-	}
+	refusal = limits.Text(refusal, 500)
 	select {
 	case w.outbox <- &agentv1.AgentMessage{Body: &agentv1.AgentMessage_RemoteSessionRefused{
 		RemoteSessionRefused: &agentv1.RemoteSessionRefused{ParticipantId: participantID, Error: refusal},
@@ -462,7 +456,7 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 	send := func(msg *agentv1.AgentMessage) error {
 		data, err := proto.Marshal(msg)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errNotEncodable, err)
 		}
 		if len(data) > maxMessageBytes {
 			return fmt.Errorf("%w: %d bytes", errTooLarge, len(data))
@@ -493,7 +487,7 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 			return nil
 		}
 		for _, message := range w.jobs.Pending(func(key string) bool { return jobsSent[key] }) {
-			if err := send(message.Msg); errors.Is(err, errTooLarge) {
+			if err := send(message.Msg); errors.Is(err, errTooLarge) || errors.Is(err, errNotEncodable) {
 				w.logger.Error("a job message cannot be sent; it is left out", "message", message.Key, "error", err)
 			} else if err != nil {
 				return err
@@ -528,7 +522,7 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 				return false, errors.New("the gateway did not answer Hello in time")
 			}
 		case msg := <-outbox:
-			if err := send(msg); errors.Is(err, errTooLarge) {
+			if err := send(msg); errors.Is(err, errTooLarge) || errors.Is(err, errNotEncodable) {
 				w.logger.Error("a message cannot be sent; it is left out", "error", err)
 			} else if err != nil {
 				return false, err

@@ -28,9 +28,10 @@ type Launcher func(ctx context.Context, sessionID uint32) (Helper, error)
 // ErrNotSupported is returned where remote control is not available on this platform.
 var ErrNotSupported = errors.New("remote control is not supported on this platform yet")
 
+// errHeld is returned where the screen may not be shown until the person who uses it now answered.
+var errHeld = errors.New("the screen waits for consent")
+
 const (
-	// consoleCheck is how often a console session is checked for a switch to another Windows session (fast user switching, a sign-in).
-	consoleCheck = 2 * time.Second
 	// maxRestarts is how many times a helper that stopped is started again within restartWindow.
 	maxRestarts   = 3
 	restartWindow = time.Minute
@@ -53,6 +54,10 @@ type ControllerOptions struct {
 	ConsoleSession func() uint32
 	// SessionExists reports whether a Windows session is still there; nil means it is assumed to be.
 	SessionExists func(session uint32) bool
+	// MayShow reports whether the technicians may see and use the screen of a Windows session with the person who uses it now. It is asked
+	// before every start of a helper and at every ConsoleCheck; when it says no the screen stops at once, and whoever says no sends a Start
+	// again once it is allowed. nil means always.
+	MayShow func(session uint32) bool
 	// SecureAttention sends Ctrl+Alt+Del, or says why it cannot.
 	SecureAttention func() error
 	Logger          *slog.Logger
@@ -67,9 +72,11 @@ type ControllerOptions struct {
 type Controller struct {
 	opts ControllerOptions
 
-	mu         sync.Mutex
-	helper     Helper
-	clipboard  Helper
+	mu        sync.Mutex
+	helper    *child
+	clipboard *child
+	// held: the screen stopped because MayShow said no; the clipboard is not served either.
+	held       bool
 	clipTries  []time.Time
 	current    uint32
 	lastStart  []byte
@@ -116,7 +123,9 @@ func (c *Controller) Handle(ctx context.Context, frame []byte) {
 		c.lastStart = append([]byte(nil), frame...)
 		c.mu.Unlock()
 		var err error
-		if started, err = c.ensure(ctx); err != nil {
+		if started, err = c.ensure(ctx); errors.Is(err, errHeld) {
+			return
+		} else if err != nil {
 			c.notice(err.Error())
 			return
 		}
@@ -132,11 +141,14 @@ func (c *Controller) Handle(ctx context.Context, frame []byte) {
 	case FrameClipboard, FramePlaceFiles:
 		// The clipboard belongs to the user signed in on the session, so it is served by their own process, not by the helper.
 		helper, err := c.ensureClipboard(ctx)
+		if errors.Is(err, errHeld) {
+			return
+		}
 		if err != nil {
 			c.notice(err.Error())
 			return
 		}
-		if err := WriteFrame(helper.In(), frame); err != nil {
+		if err := helper.send(frame); err != nil {
 			c.opts.Logger.Debug("could not pass a frame to the clipboard of the Windows session", "error", err)
 		}
 		return
@@ -147,20 +159,24 @@ func (c *Controller) Handle(ctx context.Context, frame []byte) {
 	if helper == nil {
 		return
 	}
-	if err := WriteFrame(helper.In(), frame); err != nil {
+	if err := helper.send(frame); err != nil {
 		c.opts.Logger.Debug("could not pass a frame to the remote control helper", "error", err)
 	}
 	if started && banner != nil {
-		_ = WriteFrame(helper.In(), banner)
+		_ = helper.send(banner)
 	}
 }
 
 // ensureClipboard starts the process that serves the clipboard of the session as its signed-in user, and returns it.
-func (c *Controller) ensureClipboard(ctx context.Context) (Helper, error) {
+func (c *Controller) ensureClipboard(ctx context.Context) (*child, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return nil, errors.New("the session is closing")
+	}
+	if c.held {
+		c.mu.Unlock()
+		return nil, errHeld
 	}
 	if c.clipboard != nil {
 		helper := c.clipboard
@@ -189,16 +205,26 @@ func (c *Controller) ensureClipboard(ctx context.Context) (Helper, error) {
 		return nil, errors.New(strings.TrimSuffix(noConsoleText(), ".") + ", so its clipboard cannot be used.")
 	}
 
-	helper, err := launch(ctx, c.opts.ClipboardLaunch, session)
+	started, err := launch(ctx, c.opts.ClipboardLaunch, session)
 	if err != nil {
 		c.opts.Logger.Info("could not start the clipboard of the Windows session", "session", session, "error", err)
 		return nil, errors.New("The clipboard of " + shownName(session) + " cannot be used: " + err.Error())
 	}
+	helper := newChild(started, clipboardFrames, c.opts.Logger, func() {
+		c.notice("The clipboard of " + shownName(session) + " does not respond and was stopped. Copy or paste again.")
+	})
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || c.held || c.sessionLocked() != session {
+		// The session ended, or the console moved to somebody else while the process started.
 		c.mu.Unlock()
 		_ = helper.Close()
-		return nil, errors.New("the session is closing")
+		return nil, errHeld
+	}
+	if c.clipboard != nil {
+		running := c.clipboard
+		c.mu.Unlock()
+		_ = helper.Close()
+		return running, nil
 	}
 	c.clipboard = helper
 	c.mu.Unlock()
@@ -208,7 +234,7 @@ func (c *Controller) ensureClipboard(ctx context.Context) (Helper, error) {
 }
 
 // pumpClipboard passes what the clipboard process sends (copied files, copied text, a notice) to the browser until it stops.
-func (c *Controller) pumpClipboard(helper Helper) {
+func (c *Controller) pumpClipboard(helper *child) {
 	for {
 		frame, err := ReadFrame(helper.Out())
 		if err != nil {
@@ -239,7 +265,7 @@ func fromClipboardProcess(kind byte) bool {
 func (c *Controller) closeClipboard() {
 	c.mu.Lock()
 	helper := c.clipboard
-	c.clipboard = nil
+	c.clipboard, c.clipTries = nil, nil
 	c.mu.Unlock()
 	if helper != nil {
 		_ = helper.Close()
@@ -285,7 +311,7 @@ func (c *Controller) ensure(ctx context.Context) (bool, error) {
 		watchCtx, cancel := context.WithCancel(ctx)
 		c.cancel = cancel
 		c.watching = true
-		if c.opts.Session == 0 {
+		if c.opts.Session == 0 || c.opts.MayShow != nil {
 			safego.Go(c.opts.Logger, "remote control console watch", func() { c.watchConsole(watchCtx) })
 		}
 	}
@@ -303,20 +329,26 @@ func (c *Controller) startLocked(ctx context.Context) error {
 			return errors.New(noConsoleText() + " Try again in a moment.")
 		}
 	}
-	helper, err := launch(ctx, c.opts.Launch, session)
+	if c.opts.MayShow != nil && !c.opts.MayShow(session) {
+		c.held = true
+		return errHeld
+	}
+	started, err := launch(ctx, c.opts.Launch, session)
 	if err != nil {
 		c.opts.Logger.Warn("could not start the remote control helper", "session", session, "error", err)
 		return errors.New("The endpoint could not show " + shownName(session) + ": " + err.Error())
 	}
+	helper := newChild(started, helperFrames, c.opts.Logger, nil)
 	c.helper = helper
 	c.current = session
+	c.held = false
 	c.opts.Logger.Info("remote control helper started", "session", session)
 	safego.Go(c.opts.Logger, "remote control helper output", func() { c.pump(ctx, helper) })
 	return nil
 }
 
 // pump passes the helper's frames to the browser until the helper stops, then starts it again when that was not asked for.
-func (c *Controller) pump(ctx context.Context, helper Helper) {
+func (c *Controller) pump(ctx context.Context, helper *child) {
 	// why the helper's frames ended: it stopped, or the session could not take them any more.
 	var why error
 	for {
@@ -383,7 +415,15 @@ func (c *Controller) pump(ctx context.Context, helper Helper) {
 	}
 	err := c.startLocked(ctx)
 	start, banner, helperNow := c.lastStart, c.lastBanner, c.helper
+	moved := err != nil || c.current != stopped
 	c.mu.Unlock()
+	if moved {
+		// The clipboard of the session that was left behind is not this session's any more.
+		c.closeClipboard()
+	}
+	if errors.Is(err, errHeld) {
+		return
+	}
 	if err != nil {
 		c.notice(err.Error())
 		return
@@ -392,18 +432,34 @@ func (c *Controller) pump(ctx context.Context, helper Helper) {
 }
 
 // replay gives a helper that started again the last Start and banner, so it shows the same monitor and banner as before.
-func replay(helper Helper, frames ...[]byte) {
+func replay(helper *child, frames ...[]byte) {
 	if helper == nil {
 		return
 	}
 	for _, frame := range frames {
 		if frame != nil {
-			_ = WriteFrame(helper.In(), frame)
+			_ = helper.send(frame)
 		}
 	}
 }
 
-// watchConsole restarts the helper in the new console session when the console switches to another Windows session.
+// hold stops the screen and the clipboard until the technicians may see the screen again.
+func (c *Controller) hold() {
+	c.mu.Lock()
+	helper, clipboard := c.helper, c.clipboard
+	c.helper, c.clipboard, c.clipTries, c.restarts = nil, nil, nil, nil
+	c.held = true
+	c.mu.Unlock()
+	if helper != nil {
+		_ = helper.Close()
+	}
+	if clipboard != nil {
+		_ = clipboard.Close()
+	}
+}
+
+// watchConsole restarts the helper in the new console session when the console switches to another Windows session, and stops the screen
+// when somebody else uses the shown session (MayShow): a sign-in does not need another session.
 func (c *Controller) watchConsole(ctx context.Context) {
 	ticker := time.NewTicker(c.opts.ConsoleCheck)
 	defer ticker.Stop()
@@ -413,9 +469,24 @@ func (c *Controller) watchConsole(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		now := c.opts.ConsoleSession()
+		now := c.opts.Session
+		if now == 0 {
+			now = c.opts.ConsoleSession()
+		}
 		c.mu.Lock()
-		if c.closed || c.helper == nil || now == c.current || now == 0 || now == 0xFFFFFFFF {
+		current, running := c.current, c.helper != nil && !c.closed
+		c.mu.Unlock()
+		if !running {
+			continue
+		}
+		if now == current || now == 0 || now == 0xFFFFFFFF {
+			if c.opts.MayShow != nil && !c.opts.MayShow(current) {
+				c.hold()
+			}
+			continue
+		}
+		c.mu.Lock()
+		if c.closed || c.helper == nil || c.current != current {
 			c.mu.Unlock()
 			continue
 		}
@@ -425,15 +496,17 @@ func (c *Controller) watchConsole(ctx context.Context) {
 		start, banner, helper := c.lastStart, c.lastBanner, c.helper
 		c.mu.Unlock()
 		_ = old.Close()
+		// The clipboard of the session that was left behind is not this session's any more.
+		c.closeClipboard()
+		if errors.Is(err, errHeld) {
+			continue
+		}
 		if err != nil {
 			c.notice(err.Error())
 			continue
 		}
 		c.notice(consoleSwitchedText(now))
 		replay(helper, start, banner)
-		// The clipboard of the session that was left behind is not this session's any more.
-		c.closeClipboard()
-		c.clipTries = nil
 	}
 }
 

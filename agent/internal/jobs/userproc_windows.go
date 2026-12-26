@@ -30,6 +30,9 @@ type userProcess struct {
 	opts commandOptions
 	tree *processTree
 
+	// mu guards handle, which the end of the job uses while Wait closes it.
+	mu      sync.Mutex
+	ended   chan struct{}
 	handle  windows.Handle
 	pid     int
 	exit    int
@@ -38,7 +41,7 @@ type userProcess struct {
 }
 
 func newUserProcess(ctx context.Context, run interpreter, opts commandOptions, tree *processTree) (*userProcess, error) {
-	return &userProcess{ctx: ctx, run: run, opts: opts, tree: tree, exit: -1}, nil
+	return &userProcess{ctx: ctx, run: run, opts: opts, tree: tree, exit: -1, ended: make(chan struct{})}, nil
 }
 
 func (p *userProcess) Pid() int { return p.pid }
@@ -82,22 +85,39 @@ func (p *userProcess) Start() error {
 		StdErr:     stderr,
 	}
 	information, err := winproc.CreateAsUser(winproc.Process{Token: token, CommandLine: p.run.cmdLine, Environment: environment,
-		Dir: p.opts.dir, Startup: startup})
+		Dir: p.opts.dir, Flags: windows.CREATE_SUSPENDED, Startup: startup})
 	// The child owns its ends of the pipes now; keeping ours open would hide the end of the output.
 	p.closeHandles()
+	if err == nil {
+		// In the job before it runs: the timeout ends the job, so a script outside it would run on for good.
+		err = winproc.StartContained(p.tree.job, information)
+	}
 	if err != nil {
 		p.copying.Wait()
 		return err
 	}
-	_ = windows.CloseHandle(information.Thread)
+	p.tree.contained = true
 	p.handle = information.Process
 	p.pid = int(information.ProcessId)
 
 	go func() {
-		<-p.ctx.Done()
-		_ = p.tree.kill()
+		select {
+		case <-p.ctx.Done():
+			p.kill()
+		case <-p.ended:
+		}
 	}()
 	return nil
+}
+
+// kill ends everything in the job, and the script itself whatever the job did.
+func (p *userProcess) kill() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle != 0 {
+		_ = p.tree.kill()
+		_ = windows.TerminateProcess(p.handle, 1)
+	}
 }
 
 // pipe makes one output pipe: the child writes into it, a goroutine copies what comes out to the job's stream.
@@ -134,6 +154,9 @@ func (p *userProcess) closeHandles() {
 
 func (p *userProcess) Wait() error {
 	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		close(p.ended)
 		if p.handle != 0 {
 			_ = windows.CloseHandle(p.handle)
 			p.handle = 0

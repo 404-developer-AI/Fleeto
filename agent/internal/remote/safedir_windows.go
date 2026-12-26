@@ -181,6 +181,13 @@ func (d *safeDir) mkdir(name string) (*safeDir, error) {
 	return &safeDir{f: os.NewFile(uintptr(h), d.child(name)), path: d.child(name)}, nil
 }
 
+// mkdirMode, perm and setPerm: on Windows a new folder takes the access list of the folder it is made in, as in Windows Explorer.
+func (d *safeDir) mkdirMode(name string, _ os.FileMode) (*safeDir, error) { return d.mkdir(name) }
+
+func (d *safeDir) perm() (os.FileMode, error) { return 0o755, nil }
+
+func (d *safeDir) setPerm(os.FileMode) error { return nil }
+
 // create creates a new file in this folder; an existing name, also a link, fails.
 func (d *safeDir) create(name string, _ os.FileMode) (*os.File, error) {
 	return d.createShared(name, shareAll)

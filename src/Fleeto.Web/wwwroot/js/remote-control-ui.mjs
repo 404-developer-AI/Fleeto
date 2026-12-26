@@ -374,6 +374,8 @@ export class Viewer {
         ? `Waiting for ${consent.user} to allow the session.`
         : "Waiting for the person at the endpoint to allow the session.";
       this.consentCard.style.display = "";
+      // Asked again when somebody else comes on the screen: what the one before showed is hidden too.
+      this.canvas.style.visibility = "hidden";
       const show = () => {
         this.status.textContent = left > 0 ? `${consent.message} ${left} s left.` : consent.message;
         this.consentLeft.textContent = left > 0 ? `${left} s left` : "";
@@ -394,6 +396,7 @@ export class Viewer {
       return;
     }
     this.consentCard.style.display = "none";
+    this.canvas.style.visibility = "";
     this.status.textContent = consent.message || "";
   }
 

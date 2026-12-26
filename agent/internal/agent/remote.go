@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/inventory"
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/remote"
@@ -108,20 +109,13 @@ func consentTimeout(seconds uint32) time.Duration {
 // reportRemoteAction sends an action of a remote control session (clipboard files, the consent answer) to the gateway for the audit log.
 func (a *Agent) reportRemoteAction(participantID, action, target, detail string) {
 	report := &agentv1.RemoteSessionActionReport{
-		ParticipantId: participantID, Action: action, Target: clipText(target, 1000), Detail: clipText(detail, 1000), Time: timestamppb.New(a.opts.Now()),
+		ParticipantId: participantID, Action: action, Target: limits.Text(target, 1000), Detail: limits.Text(detail, 1000), Time: timestamppb.New(a.opts.Now()),
 	}
 	select {
 	case a.outbox <- &agentv1.AgentMessage{Body: &agentv1.AgentMessage_RemoteSessionAction{RemoteSessionAction: report}}:
 	default:
 		a.logger.Warn("could not report a remote session action for the audit log; the outbox is full", "action", action)
 	}
-}
-
-func clipText(s string, limit int) string {
-	if len(s) > limit {
-		return s[:limit]
-	}
-	return s
 }
 
 // remoteSession starts a remote control session for an offer, or reports why it was refused. It runs with the agent's own context, so
@@ -137,9 +131,7 @@ func (a *Agent) remoteSession(offer *agentv1.RemoteSessionOffer) {
 	if refusal == "" {
 		return
 	}
-	if len(refusal) > 500 {
-		refusal = refusal[:500]
-	}
+	refusal = limits.Text(refusal, 500)
 	select {
 	case a.outbox <- &agentv1.AgentMessage{Body: &agentv1.AgentMessage_RemoteSessionRefused{
 		RemoteSessionRefused: &agentv1.RemoteSessionRefused{ParticipantId: participantID, Error: refusal},

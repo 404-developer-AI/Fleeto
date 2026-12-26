@@ -1357,7 +1357,8 @@ A job that is not signed within 15 minutes becomes `refused` (the signer did not
 cancelled while it waits for its signature or is queued and not yet delivered; delivery and cancel are
 atomic, so a delivered job cannot be cancelled. Scripts run at most 4 at a time per agent, with a timeout
 from 30 seconds to 24 hours set per version (default 10 minutes); the whole process tree ends at the timeout
-(a job object on Windows, a process group on Linux). A job that was running when the agent
+(a job object on Windows, a process group on Linux). A script as the signed-in user on Windows is in its job object before it runs, and
+does not run when that fails. A job that was running when the agent
 stopped is reported as `interrupted` after the restart and becomes `lost`: it is never started again, since
 running it twice could be worse than not knowing.
 
@@ -1748,6 +1749,12 @@ ignore consent and banner.
   access is granted at once; when the prompt cannot be shown the session ends, because the policy asked for consent. The outcome is
   reported for the audit log (`consent.granted`, `consent.refused`, `consent.timeout`, `consent.not_asked`, `consent.failed`, target the
   signed-in account). Everyone who joins a granted session sees the screen at once.
+- **Consent belongs to the person who gave it (0.9.1).** Where the policy requires it, the agent checks who uses the shown session before
+  every start of the helper and while it runs (every half second on Windows, every 2 seconds on Linux). When somebody else comes on the
+  screen, by a console switch or a sign-in on the same session, the helper and the clipboard process stop, input and files are
+  refused, and that person is asked with the same prompt, which names every technician in the session; a refusal ends the session, no
+  answer grants. The sign-in screen, and the same person coming back from it, need no new answer. A technician who signs in at the
+  sign-in screen is asked too, so they wait for the timeout. A session whose user cannot be read counts as somebody being there.
 - The **banner** (when the first technician's token says so) is a click-through, topmost window at the top of the primary monitor
   naming every technician in the session, in the brand's teal. The helper shows it on a desktop thread of its own (a thread that owns
   windows cannot follow the input desktop), so it is part of the captured screen too.
@@ -1760,6 +1767,8 @@ environment, the same pipes and job object as the helper). It does nothing but t
 the screen, mouse and keyboard stay with the helper that runs as SYSTEM, because those need the sign-in screen and UAC. Without a signed-in
 user (the sign-in screen) there is no clipboard, and the technician is told so when they use it. The clipboard process starts when the
 screen does, so a copy on the endpoint is offered without the technician asking, and it moves along when the console switches sessions.
+Its user can suspend it, as they can the consent prompt and the restart notice. So the agent never waits for a process that runs as the user:
+frames wait in a short queue, and a process that does not read for 15 seconds is ended (0.9.1).
 
 - **Text** both ways as UTF-8 (`FrameClipboard`, at most 512 KB). The clipboard process watches the clipboard of its window station with a
   clipboard format listener, and checks its sequence number every second so a notification that does not arrive costs a second instead
@@ -2104,6 +2113,9 @@ still write a wrong moment or outcome in the audit log for a remote session some
   upload writes its part file without following a link, in a folder that is not a link, and only replaces the destination when the whole
   file arrived. Files pasted into a session wait in folders the agent creates with their access list in one step (Windows: inside a base
   folder owned by Administrators; Linux: root-owned, in `/run`), so nobody can put a link in their place.
+  Every user a session shows gets a folder of their own there (0.9.1), readable by that user, SYSTEM and administrators only.
+  A folder copied on Linux is never more open than its source: it is made closed and gets the permissions of the source, without write
+  access for others, once it is filled (0.9.1).
 - **A script that runs as the signed-in user, accepted risk (0.2.1).** That user can read the script text while it runs:
   the interpreter has to open the file as them. The script is staged so that they can read it and not change it, and the
   run window says so before the run starts. A script that carries a secret must run as the agent's own account.

@@ -190,7 +190,8 @@ endpoints only, and only for users whose roles give that kind (admins and techni
 - Windows 10 and Server 2016 or newer, and Linux with X11. On Wayland, or without a graphical desktop, remote control is not offered or says
   so; remote background works. macOS is not supported for now (2026-09-15).
 - At most one remote control session per Windows session: opening another joins it. Remote background: up to 8 sessions per endpoint.
-- Of several technicians only the first is asked for consent. No answer grants access after the timeout, and so does nobody being signed in;
+- Of several technicians only the first is asked for consent. Consent belongs to the person who gave it: when somebody else comes on the
+  screen, they are asked again and nothing is shown until they answer (2026-12-26). No answer grants access after the timeout, and so does nobody being signed in;
   Deny stays the default button.
 - A session without input closes after the policy's idle timeout (default 30 minutes); there is no maximum duration. A file is at most 10 GB,
   by policy.

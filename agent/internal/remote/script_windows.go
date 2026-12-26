@@ -89,14 +89,14 @@ func openUserPipes(token windows.Token, environment *uint16, cmdLine, dir, accou
 		Flags: windows.CREATE_SUSPENDED, Startup: startup})
 	// The child owns its ends now; keeping ours open would hide the end of the output.
 	closeHandles(inRead, outWrite)
+	if err == nil {
+		// In the job before it runs, so nothing it starts escapes the job, and nothing runs that closing the terminal would not end.
+		err = winproc.StartContained(job, information)
+	}
 	if err != nil {
 		closeHandles(job, inWrite, outRead)
 		return nil, fmt.Errorf("start the script as %s: %w", account, err)
 	}
-	// In the job before it runs, so nothing it starts escapes the job.
-	_ = windows.AssignProcessToJobObject(job, information.Process)
-	_, _ = windows.ResumeThread(information.Thread)
-	closeHandles(information.Thread)
 
 	t := &pipeTerminal{job: job, stdin: os.NewFile(uintptr(inWrite), "script-input"), output: os.NewFile(uintptr(outRead), "script-output"),
 		done: make(chan struct{})}

@@ -37,6 +37,10 @@ const ClipboardCommand = "remote-clipboard"
 // on its default desktop, because the service in session 0 cannot draw there (consent_window_windows.go).
 const ConsentCommand = "remote-consent"
 
+// consoleCheck is how often the shown session is checked for a switch to another Windows session (fast user switching) and, where consent
+// is required, for another user on it. Both are cheap calls on Windows.
+const consoleCheck = 500 * time.Millisecond
+
 // batchMode is the mode of a folder of pasted files; on Windows the folder's access list decides who reads it.
 const batchMode = 0o700
 
@@ -235,7 +239,8 @@ func (h *windowsHelper) Out() io.Reader { return h.out }
 // Close closes the helper's input, which makes it release every key and button and exit, and ends it when it does not within 2 seconds.
 func (h *windowsHelper) Close() error {
 	h.once.Do(func() {
-		_ = h.in.Close()
+		// Not waited for: a user can suspend a process that runs with their token, and a write to it then holds the pipe until it is ended.
+		go func() { _ = h.in.Close() }()
 		if event, err := windows.WaitForSingleObject(h.process, uint32((2 * time.Second).Milliseconds())); err != nil || event != windows.WAIT_OBJECT_0 {
 			_ = windows.TerminateJobObject(h.job, 1)
 		}

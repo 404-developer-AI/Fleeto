@@ -36,27 +36,31 @@ const (
 	idTimeout       = 32000
 )
 
-// SessionUser is DOMAIN\user signed in on a Windows session, "" when nobody is (the sign-in screen).
+// SessionUser is DOMAIN\user signed in on a Windows session, "" only when Windows says nobody is (the sign-in screen). It fails closed: a
+// session that cannot be read counts as someone being there (UnknownUser).
 func SessionUser(session uint32) string {
-	user := querySessionString(session, wtsUserName)
+	user, ok := querySessionString(session, wtsUserName)
+	if !ok {
+		return UnknownUser
+	}
 	if user == "" {
 		return ""
 	}
-	if domain := querySessionString(session, wtsDomainName); domain != "" {
+	if domain, _ := querySessionString(session, wtsDomainName); domain != "" {
 		return domain + `\` + user
 	}
 	return user
 }
 
-func querySessionString(session uint32, class uintptr) string {
+func querySessionString(session uint32, class uintptr) (string, bool) {
 	var buffer *uint16
 	var bytes uint32
 	ok, _, _ := procWTSQuerySessionInformationW.Call(0, uintptr(session), class, uintptr(unsafe.Pointer(&buffer)), uintptr(unsafe.Pointer(&bytes)))
 	if ok == 0 || buffer == nil {
-		return ""
+		return "", false
 	}
 	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(buffer)))
-	return windows.UTF16PtrToString(buffer)
+	return windows.UTF16PtrToString(buffer), true
 }
 
 // AskConsent shows the consent prompt on a Windows session and waits for the answer or the timeout (0.8.0): the window of Fleeto, drawn

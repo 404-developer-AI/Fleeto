@@ -411,6 +411,9 @@ func (h *linuxHelper) Close() error {
 	return nil
 }
 
+// consoleCheck is how often the screen is checked for another session and, where consent is required, for another user on it.
+const consoleCheck = 2 * time.Second
+
 // ConsoleSession is a number for the session on the screen of seat0, so the hub notices when it changes (a user signs in or out).
 func ConsoleSession() uint32 {
 	session, err := activeSeatSession(context.Background())
@@ -438,10 +441,9 @@ func Supported() bool { return true }
 // the only case in which access is granted without consent. It fails closed (security review of 0.3.0 step 7): a screen locked by
 // switching to the greeter still has its user, and a session that cannot be read counts as someone being there.
 func SessionUser(uint32) string {
-	const somebody = "the person at the endpoint"
 	session, err := activeSeatSession(context.Background())
 	if err != nil {
-		return somebody
+		return UnknownUser
 	}
 	if session.uid != 0 && session.class != "greeter" && session.class != "lock-screen" {
 		return session.name
@@ -449,7 +451,7 @@ func SessionUser(uint32) string {
 	// The greeter (or a lock screen) shows: somebody may still be signed in behind it.
 	names, err := seatUsers(context.Background())
 	if err != nil {
-		return somebody
+		return UnknownUser
 	}
 	if len(names) > 0 {
 		return names[0]

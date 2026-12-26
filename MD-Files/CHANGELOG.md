@@ -37,6 +37,10 @@ When a third released version is added, the oldest entry moves to the top of
   says so and a technician changes the class by hand.
 - A certificate check of a folder with more than 2,000 certificate files, or more than 64 MB of them, reports an error; check a smaller folder.
 - A storage scan of a drive with more than 2 million folders stops there and says it is incomplete.
+- Where the policy asks for consent, remote control asks again when somebody else comes on the screen of the workstation, also after a sign-in
+  on the sign-in screen. The technician sees and controls nothing until that person answers or the time is over; a refusal ends the session.
+- The Proxmox and Synology web interfaces open only when the port belongs to the service itself. Otherwise the session ends and says which user
+  id uses the port.
 - Enrolling an endpoint again cancels its jobs that did not start yet. A planned restart that was cancelled that way stays marked with its reason.
 
 ### Security
@@ -72,6 +76,12 @@ When a third released version is added, the oldest entry moves to the top of
 - The agent no longer sends its enrollment token: it signs its own request with it, so the agent gateway cannot use a token for anything else.
 - The agent gateway can no longer change whether an endpoint counts as a server or a workstation.
 - An agent accepts only jobs and configurations signed after it enrolled, and never restarts a Proxmox VE host for a scheduled round.
+- Consent for remote control holds only for the person who gave it.
+- Files pasted in a remote control session are readable only by the user they were pasted for, also when the screen moves to another user.
+- A program of the user on an endpoint can no longer hold up a remote control session or the restart after updates.
+- A script as the signed-in user on Windows always ends at its timeout.
+- Every action in a remote session reaches the audit log, whatever the name of the file or process.
+- A folder copied in remote background on Linux is never readable by more users than the original.
 - The name of a file, certificate or process on an endpoint can no longer keep the results of its checks from arriving. A result that cannot
   be sent shows as an error of that check.
 - A certificate check reads only ordinary files, with a limit on their number, size and time, and never delays the stop of the agent.

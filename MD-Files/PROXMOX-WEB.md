@@ -107,6 +107,10 @@ remote sessions.
 - Same token, relay, end-to-end encryption, single use and tier checks in web, signer, gateway and agent as the remote sessions; a token of
   kind `PROXMOX_WEB` is served by the agent only and opens no terminal, file, screen or other frame.
 - The fixed target is enforced by the agent, not by anything it is told.
+- **The agent vouches only for the real service (0.9.1).** Ports 8006 and 5001 are open to every account of the endpoint while the service does
+  not listen there. Before it reads the certificate, the agent checks in the socket table of the kernel that every program that can answer
+  on the address runs as root, or for Proxmox VE as `www-data`, the account of `pveproxy`. Otherwise the session ends with the user id of
+  the program that listens there.
 - **Accepted risk, the claim link.** The secret travels in the `fleeto-connect:` link, which the operating system passes to Fleeto Connect
   on its command line; on Linux another local user can read a command line. Whoever claims it first within 50 seconds gets the tunnel for
   that technician. Mitigations: one use, 50 seconds, the audit entry with the claiming address, the 403 for other local users of the address,

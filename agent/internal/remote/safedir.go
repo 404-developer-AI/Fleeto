@@ -65,7 +65,12 @@ func copyEntry(ctx context.Context, src *safeDir, srcName string, dest *safeDir,
 	switch {
 	case err == nil:
 		defer sub.close()
-		made, err := dest.mkdir(destName)
+		// Closed while it is filled, then as open as its source at most: files inside may count on a closed folder.
+		perm, err := sub.perm()
+		if err != nil {
+			return err
+		}
+		made, err := dest.mkdirMode(destName, 0o700)
 		if err != nil {
 			return err
 		}
@@ -79,7 +84,7 @@ func copyEntry(ctx context.Context, src *safeDir, srcName string, dest *safeDir,
 				return err
 			}
 		}
-		return nil
+		return made.setPerm(perm & 0o755)
 	case errors.Is(err, errNotDir):
 		in, err := src.openRead(srcName)
 		if err != nil {

@@ -821,7 +821,8 @@ the same day (§17.7); it is built in a new alpha of 0.9.0, before the release.
 
 - The card runs as the user and can only ask for what the signed job allows: postpones from the fixed list, never past the latest restart
   that the signer and the agent both bound. A program running as that user can press Postpone just as the user can; it cannot put the
-  restart off past the limit, which is the same position as `shutdown /a` today.
+  restart off past the limit, which is the same position as `shutdown /a` today. The agent never waits for the card (0.9.1), so
+  suspending the program does not stop the countdown either.
 - No new input reaches a command: the restart command and its message in the final minute are fixed, the policy texts are drawn as plain
   text and cut, and the card answers with one of two words and a number from the list.
 - Servers keep their rule (the notice when the policy asks for it, and the policy decides whether it can be postponed); workstations keep

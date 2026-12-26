@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"runtime"
 
@@ -49,7 +50,7 @@ func proxmoxTunnel(ctx context.Context) (*remote.Tunnel, error) {
 	}
 	dial := fixedDialer(proxmoxTargets,
 		"pveproxy does not listen on 127.0.0.1:8006 or [::1]:8006 (check LISTEN_IP in /etc/default/pveproxy)")
-	certificate, err := targetCertificate(ctx, dial, "pveproxy", "8006")
+	certificate, err := targetCertificate(ctx, dial, "pveproxy", "8006", trustedListener("pveproxy", "www-data"))
 	if err != nil {
 		return nil, err
 	}
@@ -68,20 +69,29 @@ func synologyTunnel(ctx context.Context) (*remote.Tunnel, error) {
 	}
 	dial := fixedDialer(synologyTargets, "the Synology web interface only works on the default HTTPS port of DSM, 5001, and nothing "+
 		"answers on 127.0.0.1:5001 or [::1]:5001 (check Control Panel, Login Portal, DSM: HTTPS port 5001)")
-	certificate, err := targetCertificate(ctx, dial, "DSM", "5001")
+	certificate, err := targetCertificate(ctx, dial, "DSM", "5001", trustedListener("DSM"))
 	if err != nil {
 		return nil, err
 	}
 	return &remote.Tunnel{Dial: dial, Certificate: certificate}, nil
 }
 
-// targetCertificate reads the SHA-256 of the certificate the target serves right now from a TLS handshake with it.
-func targetCertificate(ctx context.Context, dial func(context.Context) (net.Conn, error), name, port string) (string, error) {
+// targetCertificate reads the SHA-256 of the certificate the target serves right now from a TLS handshake with it. trusted decides on the
+// address that answered whether the program that listens there is the web interface.
+func targetCertificate(ctx context.Context, dial func(context.Context) (net.Conn, error), name, port string,
+	trusted func(netip.AddrPort) error) (string, error) {
 	conn, err := dial(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer conn.Close()
+	address, err := netip.ParseAddrPort(conn.RemoteAddr().String())
+	if err != nil {
+		return "", err
+	}
+	if err := trusted(address); err != nil {
+		return "", err
+	}
 	// Only to read the certificate; Fleeto Connect verifies it against what this returns. Nothing is sent over this connection.
 	client := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}) //nolint:gosec // see above
 	if err := client.HandshakeContext(ctx); err != nil {
