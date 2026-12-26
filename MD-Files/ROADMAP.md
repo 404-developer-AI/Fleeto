@@ -59,6 +59,18 @@ What is explicitly out of scope for v1 is in `CLAUDE.md` (Product scope).
 Wanted, but not in a version yet: the version is chosen once the open questions are answered. These subjects stay part of
 the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0.
 
+- **The release date of Ubuntu updates is wrong** (found 2026-12-26, to pick up after the running security review): a new update can get a
+  date years in the past. Seen on three Ubuntu 24.04 servers: `libheif` 1.17.6-1ubuntu4.12, published on 2026-12-23, counted as released on
+  2024-03-05, so the "Missing updates" check went critical with "released 1025 days ago" days after a complete installation.
+  - **Cause**: `UbuntuOvalParser` stores the day the CVE became public, not the day of the advisory, and keeps only the first USN of a CVE,
+    also when a later one brought the fix (here USN-7952-1 instead of USN-9916-1). `PatchScanWriter.FindingsAsync` then takes the oldest
+    date of every CVE under that USN, also of CVEs the update does not fix on the endpoint.
+  - **Effect**: false alerts, the wrong advisory on the Patches tab, and a patch policy with a wait after the release (`InstallDelayDays`,
+    `PatchRounds.Allows`) can install a new update without that wait.
+  - **Direction**: count an Ubuntu update from the day Fleeto first saw it missing, until the real publication date of its advisory is
+    available; show the USN that brought the fixed version. Check whether Debian and AlmaLinux have the same problem, add tests with a CVE
+    that has two USNs, and correct `PATCHING.md` §4.
+
 - **Microsoft Defender next to another antivirus** (asked 2026-12-18, not in a version yet): on Windows Server, Defender does
   not step back by itself when another antivirus (such as Sophos) is installed, so both scan in real time. Found on a server
   where the download of a cumulative update stopped halfway and every retry failed with a sharing violation (0x80070020).
