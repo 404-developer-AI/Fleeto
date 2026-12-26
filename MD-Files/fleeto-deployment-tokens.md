@@ -19,7 +19,7 @@ Before this change that was not workable:
 
 ## 2. Goal
 
-- Build the Intune package **once per site** and never touch it again while the token is not revoked.
+- Build the Intune package **once per site** and never touch it again while the token is not revoked (one exception: section 4, Format).
 - Every endpoint that enrolls with such a token **waits for approval** and can do nothing privileged until a user with the right
   permission approves it in Fleeto.
 - A leaked token can at most add entries to the list of waiting endpoints. The technician rejects them and revokes the token.
@@ -39,6 +39,7 @@ Before this change that was not workable:
 |---|---|---|
 | `Kind` | `EnrollmentTokenKind` { `Standard`, `Deployment` }, stored by name | Default `Standard`: the behaviour of every token before. |
 | `ExpiresAt` | nullable | Null only for a deployment token without expiry. A standard token keeps its required lifetime. |
+| `PublicKey` | bytes? | The key the token signs with (second format, `fet2_`); null for a token of the first format. |
 | `MaxPending` | int? | Deployment tokens only: how many endpoints from the token may wait at the same time (default 25, 1 to 500). Null for a standard token. |
 
 The check constraint `CK_EnrollmentTokens_Kind` holds the rules: a standard token has an expiry and no `MaxPending`; a deployment
@@ -51,6 +52,9 @@ token has no `MaxUses`, is never bound to an endpoint (enroll again stays standa
   developer 2026-11-30).
 - The token list of a site shows the kind, "Never" as expiry, and how many endpoints wait of `MaxPending`.
 - Audit: `enrollment_token.created` holds `Kind`, `ExpiresAt`, `MaxUses` and `MaxPending`, never the token.
+- **Format** (decided 2026-12-26): the agent never sends a token of the second format, it signs its request with it (`ARCHITECTURE.md` §4,
+  Enrollment). A deployment token of the first format (`fet_`) works until 30 days after the update that brought the second. The token list
+  marks it "Replace", and Instance health names the day: create a new token, rebuild the package once and revoke the old token.
 - Retention deletes a revoked token after 30 days as before; a token without expiry that is not revoked is never deleted.
 
 ## 5. Endpoint: approval state

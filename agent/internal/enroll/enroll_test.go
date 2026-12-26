@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/testpki"
@@ -25,7 +26,7 @@ import (
 const (
 	testEndpoint = "0b6a4e2c-1d3f-4a5b-8c7d-9e0f1a2b3c4d"
 	testInstance = "6f1d3c1e-5a4b-4f7e-9a31-2b8f0c1d2e3f"
-	testToken    = "fet_abcdef_0123456789secret" // gitleaks:allow (test value, never a real token)
+	testToken    = "fet2_0123456789abcdef0123456789abcdef_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8" // gitleaks:allow (test value, never a real token)
 	testKeyID    = "a1b2c3d4e5f60718"
 )
 
@@ -37,7 +38,9 @@ type fakeGateway struct {
 	// servedCA is what GET /v1/ca returns; defaults to ca.
 	servedCA *testpki.CA
 	// respond overrides the response; nil issues a certificate from ca.
-	respond func(w http.ResponseWriter, req *agentv1.EnrollRequest)
+	// received is the last request as it came over the connection.
+	received []byte
+	respond  func(w http.ResponseWriter, req *agentv1.EnrollSignedRequest)
 }
 
 func newFakeGateway(t *testing.T, ca *testpki.CA, serverCert tls.Certificate) *fakeGateway {
@@ -56,32 +59,44 @@ func newFakeGateway(t *testing.T, ca *testpki.CA, serverCert tls.Certificate) *f
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		g.received = body
+		var signed agentv1.EnrollSignedRequest
+		_ = proto.Unmarshal(req.GetSignedRequest(), &signed)
 		if g.respond != nil {
-			g.respond(w, &req)
+			g.respond(w, &signed)
 			return
 		}
-		if req.GetToken() != testToken {
+		_, key, _ := tokenKey(testToken)
+		if !ed25519.Verify(key.Public().(ed25519.PublicKey), join(requestContext, req.GetSignedRequest()), req.GetTokenSignature()) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"title":"Unauthorized","status":401,"detail":"The enrollment token has expired. Create a new token for the site and run the install command again."}`))
 			return
 		}
-		certDER, err := ca.IssueAgent(req.GetCsrDer(), testEndpoint, testInstance, time.Now().Add(-time.Minute), 90*24*time.Hour)
+		certDER, err := ca.IssueAgent(signed.GetCsrDer(), testEndpoint, testInstance, time.Now().Add(-time.Minute), 90*24*time.Hour)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		signingKey := make([]byte, ed25519.PublicKeySize)
-		writeResponse(w, &agentv1.EnrollResponse{
+		writeResponse(w, bindEnrollment(ca, &agentv1.EnrollResponse{
 			EndpointId: testEndpoint, InstanceId: testInstance, CertificateDer: certDER, CaCertificateDer: ca.Cert.Raw,
 			InstanceSigningPublicKey: signingKey, InstanceSigningKeyId: testKeyID,
 			InstanceSigningKeyCaSignature: ca.SignMessage(SigningKeyMessage(testInstance, testKeyID, signingKey)),
-		})
+		}))
 	}))
 	g.server.TLS = &tls.Config{Certificates: []tls.Certificate{serverCert}}
 	g.server.StartTLS()
 	t.Cleanup(g.server.Close)
 	return g
+}
+
+// bindEnrollment adds what the instance CA signs about the enrollment itself.
+func bindEnrollment(ca *testpki.CA, resp *agentv1.EnrollResponse) *agentv1.EnrollResponse {
+	resp.EnrolledAt, resp.MinimumConfigVersion = timestamppb.New(time.Now()), 7
+	resp.EnrollmentCaSignature = ca.SignMessage(EnrollmentMessage(resp.GetInstanceId(), resp.GetEndpointId(), resp.GetCertificateDer(),
+		resp.GetEnrolledAt(), resp.GetMinimumConfigVersion()))
+	return resp
 }
 
 func writeResponse(w http.ResponseWriter, resp *agentv1.EnrollResponse) {
@@ -206,7 +221,7 @@ func TestProblemDetailIsShownToTheTechnician(t *testing.T) {
 	ca := mustCA(t)
 	g := newFakeGateway(t, ca, mustServerCert(t, ca, "127.0.0.1"))
 	req := newRequest(t, g.addr(), ca.Fingerprint())
-	req.Token = "fet_abcdef_wrongsecret"
+	req.Token = "fet2_0123456789abcdef0123456789abcdef_" + strings.Repeat("A", 43) // gitleaks:allow (test value, never a real token)
 	_, err := Enroll(context.Background(), req)
 	var enrollErr *Error
 	if err == nil || !asError(err, &enrollErr) || enrollErr.Status != 401 || !strings.Contains(enrollErr.Detail, "has expired") {
@@ -219,7 +234,7 @@ func TestResponseWithOtherCAOrForeignKeyIsRefused(t *testing.T) {
 	other := mustCA(t)
 	g := newFakeGateway(t, ca, mustServerCert(t, ca, "127.0.0.1"))
 
-	g.respond = func(w http.ResponseWriter, req *agentv1.EnrollRequest) {
+	g.respond = func(w http.ResponseWriter, req *agentv1.EnrollSignedRequest) {
 		certDER, _ := other.IssueAgent(req.GetCsrDer(), testEndpoint, testInstance, time.Now().Add(-time.Minute), time.Hour)
 		writeResponse(w, &agentv1.EnrollResponse{EndpointId: testEndpoint, InstanceId: testInstance, CertificateDer: certDER,
 			CaCertificateDer: other.Cert.Raw, InstanceSigningPublicKey: make([]byte, 32), InstanceSigningKeyId: "k"})
@@ -228,7 +243,7 @@ func TestResponseWithOtherCAOrForeignKeyIsRefused(t *testing.T) {
 		t.Fatal("expected refusal of a response with a different CA")
 	}
 
-	g.respond = func(w http.ResponseWriter, _ *agentv1.EnrollRequest) {
+	g.respond = func(w http.ResponseWriter, _ *agentv1.EnrollSignedRequest) {
 		foreign := newRequest(t, "x:1", "")
 		csr, _ := createCSRForTest(foreign)
 		certDER, _ := ca.IssueAgent(csr, testEndpoint, testInstance, time.Now().Add(-time.Minute), time.Hour)
@@ -250,7 +265,8 @@ func TestInputValidation(t *testing.T) {
 	if _, err := ValidateServer("localhost:7200"); err != nil {
 		t.Error(err)
 	}
-	for _, tok := range []string{"", "abc", "fet_", "fet_abc def12345", "flt_abcdefghijkl"} {
+	for _, tok := range []string{"", "abc", "fet_", "fet_abc def12345", "flt_abcdefghijkl", "fet2_", "fet2_abcdef_0123456789secret",
+		testToken[:len(testToken)-1], testToken + "A", testToken + " "} {
 		if ValidateToken(tok) == nil {
 			t.Errorf("token %q must be rejected", tok)
 		}

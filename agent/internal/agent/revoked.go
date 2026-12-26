@@ -73,6 +73,7 @@ func askAgain(ctx context.Context, opts Options) error {
 	}
 	a := &Agent{opts: opts, logger: opts.Logger, store: opts.Store, key: key, st: st, trust: signedconfig.Trust{
 		SigningKey: signingKey, KeyID: st.SigningKeyID, InstanceID: st.InstanceID, EndpointID: st.EndpointID,
+		Since: st.SignedSince, MinimumConfigVersion: st.MinimumConfigVersion,
 	}}
 	a.loadAppliedConfig()
 

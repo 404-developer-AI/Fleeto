@@ -7,6 +7,7 @@ using Fleeto.Protocol.Agent.V1;
 using Fleeto.Signer.Keys;
 using Fleeto.Signer.Processing;
 using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Endpoint = Fleeto.Core.Entities.Endpoint;
@@ -19,7 +20,7 @@ namespace Fleeto.Signer.Handlers;
 /// <para>
 /// With an "enroll again" token (0.2.0, bound to an endpoint) no endpoint is created: the agent takes over the existing endpoint,
 /// every earlier certificate of it is revoked (live sessions drop), its batch sequences are cleared because the new agent state
-/// counts from 1, and tier, site, checks, alerts, notes and history stay as they are.
+/// counts from 1, jobs that wait are cancelled, and tier, class, site, checks, alerts, notes and history stay as they are.
 /// </para>
 /// </summary>
 public sealed class AgentEnrollmentHandler : ISigningRequestHandler
@@ -36,6 +37,12 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
     public const string MissingHostnameReason = "The enrollment request has no host name. Check the host name of the endpoint and run the install command again.";
     public const string MissingEndpointReason =
         "The endpoint this install command was created for no longer exists. Create a new enrollment token for the site.";
+    public const string CancelledJobReason = "The agent was enrolled again before the job started.";
+
+    public const string FirstFormatReason =
+        "This enrollment token was made before an update of Fleeto and no longer enrolls an existing endpoint. Choose Enroll again on the endpoint and run the new install command.";
+    public const string KnownKeyReason =
+        "The key of this enrollment request already belongs to an endpoint. Run the install command again; the agent then makes a new key.";
 
     private readonly SignerKeyRing _keyRing;
     private readonly AgentConfigSigner _configSigner;
@@ -71,26 +78,27 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
             return SigningOutcome.Refused(MalformedReason);
         }
 
-        if (enroll.CsrDer.Length is 0 or > InputText.MaxCsrBytes)
+        // Token: shape, row (locked, so concurrent enrollments count uses correctly), proof that the agent holds it, client, usability.
+        if (EnrollmentAttempt.Read(enroll) is not { } attempt)
+        {
+            return SigningOutcome.Refused(InvalidTokenReason);
+        }
+
+        if (attempt.CsrDer.Length is 0 or > InputText.MaxCsrBytes)
         {
             return SigningOutcome.Refused(MalformedReason);
         }
 
-        // Token: shape, row (locked, so concurrent enrollments count uses correctly), secret, client, usability.
-        if (!OpaqueTokens.TryParse(enroll.Token, OpaqueTokens.EnrollmentPrefix, out var tokenId, out var secretHash))
-        {
-            return SigningOutcome.Refused(InvalidTokenReason);
-        }
+        var tokenId = attempt.TokenId;
 
         var tokens = await db.EnrollmentTokens.FromSql($"""
             SELECT * FROM "EnrollmentTokens" WHERE "Id" = {tokenId} FOR UPDATE
             """).IgnoreQueryFilters().ToListAsync(cancellationToken);
         var token = tokens.Count == 1 ? tokens[0] : null;
 
-        // Compare even when the row is missing, so the response time does not depend on which check failed.
-        var storedHash = token?.TokenHash ?? new string('0', secretHash.Length);
-        var secretMatches = SecureCompare.HexEquals(storedHash, secretHash);
-        if (token is null || !secretMatches || request.ClientId != token.ClientId)
+        // Checked even when the row is missing, so the response time does not depend on which check failed.
+        var proven = attempt.Proves(token);
+        if (token is null || !proven || request.ClientId != token.ClientId)
         {
             return SigningOutcome.Refused(InvalidTokenReason);
         }
@@ -102,27 +110,41 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
                 : UsedUpTokenReason);
         }
 
+        // An existing endpoint is taken over only by a request the holder of the token signed: whoever reads a token of the first format on
+        // the way could otherwise take the place of the endpoint.
+        if (token.EndpointId is not null && !attempt.IsSigned)
+        {
+            return SigningOutcome.Refused(FirstFormatReason);
+        }
+
         // CSR: proof of possession and P-256, checked before anything is written.
-        var csrDer = enroll.CsrDer.ToByteArray();
+        var csrDer = attempt.CsrDer;
+        string publicKeyFingerprint;
         try
         {
-            _ = InternalCertificateAuthority.CsrPublicKeyFingerprint(csrDer);
+            publicKeyFingerprint = InternalCertificateAuthority.CsrPublicKeyFingerprint(csrDer);
         }
         catch (InvalidOperationException)
         {
             return SigningOutcome.Refused(InvalidCsrReason);
         }
 
-        var hostname = InputText.Clean(enroll.Hostname, 255);
+        // The agent makes a new key for every enrollment, so a key that is known is a request sent a second time.
+        if (await db.AgentCertificates.IgnoreQueryFilters().AnyAsync(c => c.PublicKeyFingerprint == publicKeyFingerprint, cancellationToken))
+        {
+            return SigningOutcome.Refused(KnownKeyReason);
+        }
+
+        var hostname = InputText.Clean(attempt.Hostname, 255);
         if (hostname.Length == 0)
         {
             return SigningOutcome.Refused(MissingHostnameReason);
         }
 
-        var os = enroll.Os ?? new OsInfo();
+        var os = attempt.Os;
         if (token.EndpointId is { } existingEndpointId)
         {
-            return await EnrollAgainAsync(context, token, existingEndpointId, enroll, os, csrDer, hostname, cancellationToken);
+            return await EnrollAgainAsync(context, token, existingEndpointId, attempt, os, csrDer, hostname, cancellationToken);
         }
 
         // A deployment token (0.9.0): the endpoint waits for approval, and only so many may wait at once per token, so a leaked token
@@ -153,7 +175,7 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
             OsName = InputText.Clean(os.Name, 200),
             OsVersion = InputText.Clean(os.Version, 100),
             Architecture = InputText.Clean(os.Architecture, 20).ToLowerInvariant(),
-            AgentVersion = InputText.Clean(enroll.AgentVersion, 50),
+            AgentVersion = InputText.Clean(attempt.AgentVersion, 50),
             ApprovalState = pending ? EndpointApprovalState.Pending : EndpointApprovalState.Approved,
             EnrolledWithTokenId = pending ? token.Id : null,
             EnrolledAt = now,
@@ -221,6 +243,7 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
             InstanceSigningKeyId = _keyRing.SigningKeyId,
             InstanceSigningKeyCaSignature = ByteString.CopyFrom(_keyRing.SignSigningKeyWithCa())
         };
+        BindToEnrollment(response, endpoint.Id, now, config.Version);
 
         _logger.LogInformation("Enrolled endpoint {EndpointId} ({Hostname}) in site {SiteId} with token {TokenId}{Pending}",
             endpoint.Id, hostname, endpoint.SiteId, token.Id, pending ? "; it waits for approval" : string.Empty);
@@ -230,7 +253,16 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
             new PendingNotification(NotificationChannels.EndpointConfig, endpoint.Id.ToString()));
     }
 
-    private async Task<SigningOutcome> EnrollAgainAsync(SigningContext context, EnrollmentToken token, Guid endpointId, EnrollRequest enroll, OsInfo os,
+    /// <summary>From when signed work counts for this enrollment, vouched for by the instance CA.</summary>
+    private void BindToEnrollment(EnrollResponse response, Guid endpointId, DateTime now, long configVersion)
+    {
+        response.EnrolledAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc));
+        response.MinimumConfigVersion = (ulong)configVersion;
+        response.EnrollmentCaSignature = ByteString.CopyFrom(_keyRing.SignEnrollmentWithCa(endpointId, response.CertificateDer.ToByteArray(),
+            response.EnrolledAt, response.MinimumConfigVersion));
+    }
+
+    private async Task<SigningOutcome> EnrollAgainAsync(SigningContext context, EnrollmentToken token, Guid endpointId, EnrollmentAttempt attempt, OsInfo os,
         byte[] csrDer, string hostname, CancellationToken cancellationToken)
     {
         var db = context.Db;
@@ -252,16 +284,23 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
                 .SetProperty(c => c.RevokedAt, now)
                 .SetProperty(c => c.RevokedByUserId, token.CreatedByUserId)
                 .SetProperty(c => c.RevokedReason, "The agent was enrolled again."), cancellationToken);
+        // Jobs that were signed for the earlier enrollment; the agent refuses them, because they were issued before this one.
+        var cancelledJobs = await db.Jobs.IgnoreQueryFilters().Where(j => j.EndpointId == endpointId && j.State == JobState.Queued)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(j => j.State, JobState.Cancelled)
+                .SetProperty(j => j.CompletedAt, now)
+                .SetProperty(j => j.Error, CancelledJobReason), cancellationToken);
         await db.IngestBatches.IgnoreQueryFilters().Where(b => b.EndpointId == endpointId).ExecuteDeleteAsync(cancellationToken);
 
         var previousHostname = endpoint.Hostname;
         endpoint.Hostname = hostname;
-        endpoint.DetectedClass = os.IsServer ? EndpointClass.Server : EndpointClass.Workstation;
+        // The class stays: it decides which policy applies, and changing it needs more than adding endpoints (ScriptApprovalGuard in web).
+        endpoint.ReportedClass = os.IsServer ? EndpointClass.Server : EndpointClass.Workstation;
         endpoint.OsPlatform = InputText.Clean(os.Platform, 20).ToLowerInvariant();
         endpoint.OsName = InputText.Clean(os.Name, 200);
         endpoint.OsVersion = InputText.Clean(os.Version, 100);
         endpoint.Architecture = InputText.Clean(os.Architecture, 20).ToLowerInvariant();
-        endpoint.AgentVersion = InputText.Clean(enroll.AgentVersion, 50);
+        endpoint.AgentVersion = InputText.Clean(attempt.AgentVersion, 50);
         endpoint.AppliedConfigVersion = 0;
         endpoint.IsOnline = false;
         endpoint.EnrolledAt = now;
@@ -290,6 +329,7 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
                 PreviousHostname = previousHostname,
                 TokenId = token.Id,
                 RevokedCertificates = revoked,
+                CancelledJobs = cancelledJobs,
                 CertificateFingerprint = certificate.Fingerprint
             }, ipAddress), now, cancellationToken);
         await SignerAudit.WriteAsync(db, new AuditRecord(AuditActions.CertificateIssued, "Endpoint", endpoint.Id.ToString(),
@@ -306,9 +346,10 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
 
         await db.SaveChangesAsync(cancellationToken);
 
-        // The stored configuration stays valid for this endpoint; a new version is signed only when its content changed.
-        var config = await _configSigner.SignAsync(context, endpoint.Id, cancellationToken);
-        if (config.Status is not (ConfigSignStatus.Issued or ConfigSignStatus.Unchanged))
+        // Always a new version, also with the same content: the agent accepts no version below it, so no configuration of an earlier
+        // enrollment can come back.
+        var config = await _configSigner.SignAsync(context, endpoint.Id, cancellationToken, newVersion: true);
+        if (config.Status != ConfigSignStatus.Issued)
         {
             throw new InvalidOperationException($"The configuration of the endpoint that enrolled again was not signed ({config.Status}).");
         }
@@ -323,6 +364,7 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
             InstanceSigningKeyId = _keyRing.SigningKeyId,
             InstanceSigningKeyCaSignature = ByteString.CopyFrom(_keyRing.SignSigningKeyWithCa())
         };
+        BindToEnrollment(response, endpoint.Id, now, config.Version);
 
         _logger.LogInformation("Endpoint {EndpointId} ({Hostname}) enrolled again with token {TokenId}; {Revoked} earlier certificate(s) revoked",
             endpoint.Id, hostname, token.Id, revoked);

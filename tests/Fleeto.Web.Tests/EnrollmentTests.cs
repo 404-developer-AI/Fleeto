@@ -26,7 +26,7 @@ public class EnrollmentTests
     [Fact]
     public void Windows_install_command_contains_the_fingerprint_agent_address_and_token_in_single_quotes()
     {
-        var (token, _, _) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
+        var (token, _, _, _) = EnrollmentTokens.Create();
         var command = InstallCommand.Build("https://rmm.example.com/", "agents.rmm.example.com", 443, token, Fingerprint.ToUpperInvariant()).Windows;
 
         Assert.StartsWith("powershell -NoProfile -ExecutionPolicy Bypass -Command '", command);
@@ -58,7 +58,7 @@ public class EnrollmentTests
     [Fact]
     public void Linux_install_command_picks_the_architecture_and_runs_the_installer_outside_tmp()
     {
-        var (token, _, _) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
+        var (token, _, _, _) = EnrollmentTokens.Create();
         var command = InstallCommand.Build("https://rmm.example.com", "agents.rmm.example.com", 443, token, Fingerprint).Linux;
 
         // Through sudo where it exists, as is where it does not (Proxmox VE: root without sudo); not root without sudo is refused.
@@ -128,11 +128,12 @@ public class EnrollmentTests
             Assert.Contains(created.Token, command);
         }
 
-        Assert.True(OpaqueTokens.TryParse(created.Token, OpaqueTokens.EnrollmentPrefix, out var id, out var hash));
+        Assert.True(OpaqueTokens.TryParse(created.Token, OpaqueTokens.SignedEnrollmentPrefix, out var id, out var hash));
         await using var check = db.DbFactory.CreateSystem();
         var row = await check.EnrollmentTokens.SingleAsync(t => t.Id == id);
         Assert.Equal(hash, row.TokenHash);
         Assert.Null(row.MaxUses);
+        Assert.Equal(Ed25519.PublicKeySize, row.PublicKey!.Length);
 
         var secret = created.Token.Split('_', 3)[2];
         Assert.DoesNotContain(_fixture.Logs.Messages, m => m.Contains(secret, StringComparison.Ordinal));
@@ -144,6 +145,22 @@ public class EnrollmentTests
         var odd = await service.CreateAsync(WebFixtureBase.Technician(), site.Id, "Odd", TimeSpan.FromDays(365), 1);
         Assert.False(odd.Success);
     }
+    [Fact]
+    public async Task The_list_marks_the_deployment_tokens_that_have_to_be_replaced()
+    {
+        var db = _fixture.Database;
+        var client = await db.CreateClientAsync();
+        var site = await db.CreateSiteAsync(client.Id);
+        var old = (await db.CreateDeploymentTokenAsync(site, firstFormat: true)).Row.Id;
+        await db.CreateDeploymentTokenAsync(site);
+        await db.CreateEnrollmentTokenAsync(site, firstFormat: true);
+        var service = _fixture.Services.GetRequiredService<EnrollmentService>();
+
+        Assert.Equal(old, Assert.Single(await service.ListAsync(WebFixtureBase.Technician(), site.Id), t => t.NeedsReplacement).Id);
+        Assert.True((await service.RevokeAsync(WebFixtureBase.Technician(), old)).Success);
+        Assert.DoesNotContain(await service.ListAsync(WebFixtureBase.Technician(), site.Id), t => t.NeedsReplacement);
+    }
+
     [Fact]
     public async Task An_enroll_again_token_is_single_use_for_one_day_and_bound_to_its_endpoint()
     {

@@ -20,7 +20,8 @@ public sealed record EndpointDetail(
     string? PublicIpAddress, DateTime? PublicIpSeenAt, EffectiveMaintenance? Maintenance, bool OwnMaintenanceActive,
     bool WatchdogOnline = false, string WatchdogVersion = "", DateTime? WatchdogLastSeenAt = null,
     IReadOnlyList<EndpointComponentView>? Components = null, string? ReleaseVersion = null, ReleaseRingTiming? ReleaseRing = null,
-    string? Description = null, bool Pending = false, PlannedRestartView? PlannedRestart = null);
+    string? Description = null, bool Pending = false, PlannedRestartView? PlannedRestart = null,
+    EndpointClass? UnconfirmedClass = null);
 
 /// <summary>What the Edit dialog of an endpoint saves; each part only when it changed.</summary>
 public sealed record EndpointEdit(EndpointClass? ClassOverride, bool ClassChanged, Guid SiteId, bool SiteChanged, string? Description,
@@ -418,7 +419,7 @@ public sealed class EndpointService
             MaintenanceRules.Effective(e.Maintenance, endpoint.Site, endpoint.Client, now, MaintenanceWindowSchedule.PeriodFor(windows, e.Id, e.EffectiveClass)),
             e.Maintenance.IsActive(now), e.WatchdogOnline, e.WatchdogVersion, e.WatchdogLastSeenAt, components, release?.Version, releaseRing,
             e.Description, e.ApprovalState == EndpointApprovalState.Pending,
-            (await EndpointRestartService.OpenAsync(db, [e.Id], cancellationToken)).GetValueOrDefault(e.Id));
+            (await EndpointRestartService.OpenAsync(db, [e.Id], cancellationToken)).GetValueOrDefault(e.Id), e.UnconfirmedClass);
     }
 
     public async Task<InventoryView?> GetInventoryAsync(Caller caller, Guid endpointId, CancellationToken cancellationToken = default)

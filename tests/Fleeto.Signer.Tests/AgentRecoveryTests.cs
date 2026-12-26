@@ -121,6 +121,21 @@ public sealed class AgentRecoveryTests
             await db.SaveChangesAsync();
         }
 
+        var waiting = Guid.NewGuid();
+        long versionBefore;
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            versionBefore = await db.EndpointConfigs.Where(c => c.EndpointId == agent.EndpointId).Select(c => c.Version).SingleAsync();
+            db.Jobs.Add(new Job
+            {
+                Id = waiting, ClientId = agent.ClientId, EndpointId = agent.EndpointId, BatchId = Guid.NewGuid(), Type = Core.Entities.JobType.Restart,
+                ScriptName = "Restart", ScriptSha256 = string.Empty, TimeoutSeconds = 600, CreatedAt = _fixture.Now, ValidUntil = _fixture.Now.AddHours(1),
+                InitiatedByUserId = Guid.NewGuid(), InitiatedByName = "Tess", State = JobState.Queued, Payload = [1], Signature = new byte[64],
+                SigningKeyId = "key", SignedAt = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
         var (_, token, row) = await CreateEndpointTokenAsync(agent);
         using var newKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, agent.ClientId, null,
@@ -136,7 +151,18 @@ public sealed class AgentRecoveryTests
         var endpoint = await check.Endpoints.AsNoTracking().SingleAsync(e => e.Id == agent.EndpointId);
         Assert.Equal("WS-NEW", endpoint.Hostname);
         Assert.Equal(EndpointTier.Managed, endpoint.Tier);
-        Assert.Equal(EndpointClass.Server, endpoint.DetectedClass);
+        // The class stays, because it decides the policy; what the agent reports now is shown.
+        Assert.Equal(EndpointClass.Workstation, endpoint.DetectedClass);
+        Assert.Equal(EndpointClass.Server, endpoint.UnconfirmedClass);
+
+        // Work signed for the earlier enrollment no longer counts: a new configuration version is the lowest one, and the job is cancelled.
+        var version = await check.EndpointConfigs.Where(c => c.EndpointId == agent.EndpointId).Select(c => c.Version).SingleAsync();
+        Assert.True(version > versionBefore);
+        Assert.Equal((ulong)version, response.MinimumConfigVersion);
+        AgentEnrollmentTests.AssertEnrollmentIsBoundByTheCa(response);
+        var job = await check.Jobs.AsNoTracking().SingleAsync(j => j.Id == waiting);
+        Assert.Equal(JobState.Cancelled, job.State);
+        Assert.Equal(AgentEnrollmentHandler.CancelledJobReason, job.Error);
         var certificates = await check.AgentCertificates.AsNoTracking().Where(c => c.EndpointId == agent.EndpointId).ToListAsync();
         Assert.Equal(2, certificates.Count);
         Assert.Single(certificates, c => c.RevokedAt is not null && c.RevokedByUserId == row.CreatedByUserId);
@@ -153,11 +179,25 @@ public sealed class AgentRecoveryTests
         Assert.Equal(AgentEnrollmentHandler.UsedUpTokenReason, again.RefusalReason);
     }
 
-    private async Task<(Site Site, string Token, EnrollmentToken Row)> CreateEndpointTokenAsync(EnrolledAgent agent)
+    [Fact]
+    public async Task A_token_of_the_first_format_no_longer_takes_an_endpoint_over()
+    {
+        var agent = await _fixture.EnrollAsync("WS-KEEP");
+        var (_, token, _) = await CreateEndpointTokenAsync(agent, firstFormat: true);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, agent.ClientId, null,
+            SignerFixture.EnrollPayload(token, SignerFixture.Csr(key)));
+
+        Assert.Equal(AgentEnrollmentHandler.FirstFormatReason, request.RefusalReason);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.Null((await db.AgentCertificates.AsNoTracking().SingleAsync(c => c.EndpointId == agent.EndpointId)).RevokedAt);
+    }
+
+    private async Task<(Site Site, string Token, EnrollmentToken Row)> CreateEndpointTokenAsync(EnrolledAgent agent, bool firstFormat = false)
     {
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         var site = await db.Sites.AsNoTracking().SingleAsync(s => s.Id == db.Endpoints.Where(e => e.Id == agent.EndpointId).Select(e => e.SiteId).Single());
-        var (token, row) = await _fixture.Database.CreateEnrollmentTokenAsync(site);
+        var (token, row) = await _fixture.Database.CreateEnrollmentTokenAsync(site, firstFormat: firstFormat);
         await db.EnrollmentTokens.Where(t => t.Id == row.Id).ExecuteUpdateAsync(s => s
             .SetProperty(t => t.EndpointId, agent.EndpointId)
             .SetProperty(t => t.CreatedByUserId, Guid.NewGuid()));

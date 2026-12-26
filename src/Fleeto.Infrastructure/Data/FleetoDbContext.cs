@@ -400,6 +400,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(e => e.Architecture).HasMaxLength(20);
             entity.Property(e => e.AgentVersion).HasMaxLength(50);
             entity.Property(e => e.DetectedClass).HasConversion<string>().HasMaxLength(20);
+            entity.Property(e => e.ReportedClass).HasConversion<string>().HasMaxLength(20);
             entity.Property(e => e.ClassOverride).HasConversion<string>().HasMaxLength(20);
             entity.Property(e => e.Tier).HasConversion<string>().HasMaxLength(20);
             entity.Property(e => e.Source).HasConversion<string>().HasMaxLength(20);
@@ -415,6 +416,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             // A pending endpoint is never managed: whatever web, the API or a bug asks, it receives nothing that runs code.
             entity.ToTable(t => t.HasCheckConstraint("CK_Endpoints_PendingAgentOnly", "\"ApprovalState\" <> 'Pending' OR \"Tier\" = 'AgentOnly'"));
             entity.Ignore(e => e.EffectiveClass);
+            entity.Ignore(e => e.UnconfirmedClass);
             MaintenanceColumns(entity);
             entity.HasAlternateKey(e => new { e.Id, e.ClientId });
             entity.HasOne(e => e.Site).WithMany(s => s.Endpoints)
@@ -450,6 +452,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(t => t.Name).HasMaxLength(100);
             entity.Property(t => t.TokenHash).HasMaxLength(64);
             entity.HasIndex(t => t.TokenHash).IsUnique();
+            entity.Property(t => t.PublicKey).HasMaxLength(32);
             entity.Property(t => t.Kind).HasConversion<string>().HasMaxLength(20)
                 .HasDefaultValue(EnrollmentTokenKind.Standard).HasSentinel((EnrollmentTokenKind)(-1));
             // Deployment tokens (0.9.0): a standard token always expires and has no limit of waiting endpoints; a deployment token has

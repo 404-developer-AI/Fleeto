@@ -128,6 +128,15 @@ public static class SignatureContexts
     /// </summary>
     public const string InstanceSigningKey = "fleeto-instance-signing-key-v1";
 
+    /// <summary>
+    /// The instance CA's ECDSA signature over an enrollment: from when signed work counts for the agent. Not an Ed25519 context; must equal
+    /// the Go agent constant.
+    /// </summary>
+    public const string Enrollment = "fleeto-enrollment-v1";
+
+    /// <summary>What the holder of an enrollment token signs with the key of the token; must equal the Go agent constant.</summary>
+    public const string EnrollRequest = "fleeto-enroll-request-v1";
+
     /// <summary>Must equal ProtocolLimits.ConfigSignatureContext and the Go agent constant.</summary>
     public const string AgentConfig = "fleeto-agent-config-v1";
 

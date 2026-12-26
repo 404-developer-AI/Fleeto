@@ -87,6 +87,9 @@ func Enroll(ctx context.Context, p EnrollParams) (*state.State, error) {
 		CertificatePEM:   state.EncodeCertificatePEM(res.CertificateDER),
 		Key:              ref,
 		EnrolledAt:       time.Now().UTC(),
+
+		SignedSince:          res.EnrolledAt,
+		MinimumConfigVersion: res.MinimumConfigVersion,
 	}
 	// Jobs of a previous enrollment belong to that endpoint.
 	if err := os.RemoveAll(filepath.Join(p.StateDir, JobsDirName)); err != nil {

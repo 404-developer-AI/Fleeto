@@ -436,7 +436,9 @@ public sealed class AgentSessionTests
         Assert.Equal(string.Empty, Core.Domain.WindowsUpdateRules.NormalizeState("off; DROP TABLE"));
         var stored = await ReadEndpointAsync(endpoint.Id);
         Assert.Equal("SRV-NEW", stored.Hostname);
-        Assert.Equal(EndpointClass.Server, stored.DetectedClass);
+        // What the agent reports never changes the class that applies.
+        Assert.Equal(EndpointClass.Server, stored.ReportedClass);
+        Assert.Equal(EndpointClass.Workstation, stored.DetectedClass);
 
         // A reconnect with the same inventory hash is not asked for the inventory again.
         await harness.Manager.CloseAsync(session);

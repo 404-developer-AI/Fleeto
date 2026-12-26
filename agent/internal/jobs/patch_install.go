@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -477,6 +478,15 @@ func (m *Manager) endPatchEarly(id string, out *patchOutput, stdout *streamWrite
 	m.complete(id, completion)
 }
 
+// isProxmoxHost reports whether this endpoint is a Proxmox VE host, by a program of its package pve-manager. A variable for tests.
+var isProxmoxHost = func() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	_, err := os.Lstat("/usr/bin/pveproxy")
+	return err == nil
+}
+
 // finishPatchInstall writes the restart line and completes the job, or restarts the endpoint first. restarted: the job restarted the
 // endpoint already and needs no other restart, so its last restart line stays what is true.
 func (m *Manager) finishPatchInstall(id string, payload *agentv1.JobPayload, result patch.InstallResult, stdout *streamWriter, restarted bool,
@@ -486,8 +496,8 @@ func (m *Manager) finishPatchInstall(id string, payload *agentv1.JobPayload, res
 	case !result.RestartRequired && restarted:
 	case !result.RestartRequired:
 		_, _ = stdout.Write([]byte(patch.RestartLine(patch.RestartNotRequired)))
-	case job.GetRestart() != agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED || result.Installed == 0:
-		// Never, or nothing was installed by this job: the restart is left to a technician or a later round.
+	case job.GetRestart() != agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED || result.Installed == 0 || (job.GetRound() && isProxmoxHost()):
+		// Never, a round on a Proxmox VE host (whatever the server takes the endpoint for: the cluster could lose its quorum), or nothing was installed by this job: the restart is left to a technician or a later round.
 		_, _ = stdout.Write([]byte(patch.RestartLine(patch.RestartRequired)))
 	default:
 		restarting, reason := m.restartAfterPatch(id, payload, result, stdout, truncated)

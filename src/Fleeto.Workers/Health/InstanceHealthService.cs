@@ -258,6 +258,10 @@ public sealed class InstanceHealthService : WorkerLoop
         var webhooks = db.OutboxWebhooks.AsNoTracking().Where(w => w.SentAt == null && w.Attempts < OutboxWebhookService.MaxAttempts);
         var events = db.EndpointEvents.AsNoTracking().Where(e => e.ProcessedAt == null);
 
+        // Deployment tokens of the first format, also expired ones: the package that holds one has to be rebuilt until somebody revokes it.
+        var oldTokens = db.EnrollmentTokens.AsNoTracking()
+            .Where(t => t.Kind == EnrollmentTokenKind.Deployment && t.PublicKey == null && t.RevokedAt == null);
+
         return new FleetoHealth(
             _heartbeat.StaleLoops(),
             configured,
@@ -271,7 +275,9 @@ public sealed class InstanceHealthService : WorkerLoop
             await events.MinAsync(e => (DateTime?)e.Time, cancellationToken),
             await db.Endpoints.CountAsync(e => e.IsOnline, cancellationToken),
             await db.Endpoints.CountAsync(cancellationToken),
-            external);
+            external,
+            await oldTokens.CountAsync(cancellationToken),
+            await oldTokens.MaxAsync(t => t.ExpiresAt, cancellationToken));
     }
 
     private async Task ApplyAsync(FleetoDbContext db, IReadOnlyList<HealthFinding> findings, DateTime now, CancellationToken cancellationToken)

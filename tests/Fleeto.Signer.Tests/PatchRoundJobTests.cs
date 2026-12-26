@@ -135,6 +135,7 @@ public sealed class PatchRoundJobTests
         Assert.Equal(120u * 60, install.RestartPostponeLimitSeconds);
         Assert.Equal(("Updates", "Later", "Now"), (install.RestartTitle, install.RestartPostponeLabel, install.RestartNowLabel));
         Assert.False(install.RestartServer);
+        Assert.True(install.Round);
 
         var (server, silent) = await ScopeAsync(configure: p =>
         {

@@ -115,6 +115,21 @@ public sealed class InstanceHealthRuleTests
     }
 
     [Fact]
+    public void Old_deployment_tokens_are_named_with_the_day_they_stop_until_they_are_revoked()
+    {
+        Assert.DoesNotContain(Evaluate(Snapshot(fleeto: Healthy)), f => f.Key == "enrollment.tokens");
+
+        var works = Assert.Single(Evaluate(Snapshot(fleeto: Healthy with { OldDeploymentTokens = 2, OldDeploymentTokensEnd = Now.AddDays(3) })),
+            f => f.Key == "enrollment.tokens");
+        Assert.Equal(AlertSeverity.Warning, works.Severity);
+        Assert.Contains($"stop working on {Now.AddDays(3):yyyy-MM-dd}", works.Title);
+
+        var expired = Assert.Single(Evaluate(Snapshot(fleeto: Healthy with { OldDeploymentTokens = 1, OldDeploymentTokensEnd = Now.AddDays(-3) })),
+            f => f.Key == "enrollment.tokens");
+        Assert.Contains("It has expired", expired.Title);
+    }
+
+    [Fact]
     public void Backups_made_outside_Fleeto_are_healthy_without_a_destination_or_a_run()
     {
         var external = Healthy with { BackupConfigured = false, LastBackupAt = null, LastBackupFailed = true, ExternalBackups = "Veeam, daily image" };

@@ -1275,15 +1275,22 @@ func (DisconnectCode) EnumDescriptor() ([]byte, []int) {
 
 type EnrollRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The enrollment token from the install command: fet_<id>_<secret>.
+	// A token of the first format, fet_<id>_<secret>, sent as it is. Only deployment tokens made before the second format still work this
+	// way, for 30 days after the update; the signer refuses it for every other token that has a key.
 	Token string `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
 	// PKCS#10 certificate signing request, ECDSA P-256, DER.
-	CsrDer        []byte  `protobuf:"bytes,2,opt,name=csr_der,json=csrDer,proto3" json:"csr_der,omitempty"`
-	Hostname      string  `protobuf:"bytes,3,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	Os            *OsInfo `protobuf:"bytes,4,opt,name=os,proto3" json:"os,omitempty"`
-	AgentVersion  string  `protobuf:"bytes,5,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CsrDer       []byte  `protobuf:"bytes,2,opt,name=csr_der,json=csrDer,proto3" json:"csr_der,omitempty"`
+	Hostname     string  `protobuf:"bytes,3,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	Os           *OsInfo `protobuf:"bytes,4,opt,name=os,proto3" json:"os,omitempty"`
+	AgentVersion string  `protobuf:"bytes,5,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
+	// With a token of the second format, fet2_<id>_<secret>, the fields above stay empty: the agent sends the serialized
+	// EnrollSignedRequest and its signature, never the token. The signature is ed25519 over "fleeto-enroll-request-v1" || 0x00 ||
+	// signed_request, with the key whose 32-byte seed is SHA-256("fleeto-enrollment-key-v1" || 0x00 || the 32 bytes of the secret). The
+	// instance keeps only the public key, so nobody between the agent and fleeto-signer can enroll another key with the token.
+	SignedRequest  []byte `protobuf:"bytes,6,opt,name=signed_request,json=signedRequest,proto3" json:"signed_request,omitempty"`
+	TokenSignature []byte `protobuf:"bytes,7,opt,name=token_signature,json=tokenSignature,proto3" json:"token_signature,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *EnrollRequest) Reset() {
@@ -1351,6 +1358,99 @@ func (x *EnrollRequest) GetAgentVersion() string {
 	return ""
 }
 
+func (x *EnrollRequest) GetSignedRequest() []byte {
+	if x != nil {
+		return x.SignedRequest
+	}
+	return nil
+}
+
+func (x *EnrollRequest) GetTokenSignature() []byte {
+	if x != nil {
+		return x.TokenSignature
+	}
+	return nil
+}
+
+// What the holder of an enrollment token asks for. The receiver verifies the exact bytes and never serializes them again.
+type EnrollSignedRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The id in the token, 32 hexadecimal digits. Not a secret.
+	TokenId string `protobuf:"bytes,1,opt,name=token_id,json=tokenId,proto3" json:"token_id,omitempty"`
+	// PKCS#10 certificate signing request, ECDSA P-256, DER.
+	CsrDer        []byte  `protobuf:"bytes,2,opt,name=csr_der,json=csrDer,proto3" json:"csr_der,omitempty"`
+	Hostname      string  `protobuf:"bytes,3,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	Os            *OsInfo `protobuf:"bytes,4,opt,name=os,proto3" json:"os,omitempty"`
+	AgentVersion  string  `protobuf:"bytes,5,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnrollSignedRequest) Reset() {
+	*x = EnrollSignedRequest{}
+	mi := &file_agent_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnrollSignedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnrollSignedRequest) ProtoMessage() {}
+
+func (x *EnrollSignedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_agent_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnrollSignedRequest.ProtoReflect.Descriptor instead.
+func (*EnrollSignedRequest) Descriptor() ([]byte, []int) {
+	return file_agent_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *EnrollSignedRequest) GetTokenId() string {
+	if x != nil {
+		return x.TokenId
+	}
+	return ""
+}
+
+func (x *EnrollSignedRequest) GetCsrDer() []byte {
+	if x != nil {
+		return x.CsrDer
+	}
+	return nil
+}
+
+func (x *EnrollSignedRequest) GetHostname() string {
+	if x != nil {
+		return x.Hostname
+	}
+	return ""
+}
+
+func (x *EnrollSignedRequest) GetOs() *OsInfo {
+	if x != nil {
+		return x.Os
+	}
+	return nil
+}
+
+func (x *EnrollSignedRequest) GetAgentVersion() string {
+	if x != nil {
+		return x.AgentVersion
+	}
+	return ""
+}
+
 type EnrollResponse struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	EndpointId string                 `protobuf:"bytes,1,opt,name=endpoint_id,json=endpointId,proto3" json:"endpoint_id,omitempty"`
@@ -1367,13 +1467,21 @@ type EnrollResponse struct {
 	// review). The agent pins the signing key only when this verifies against the CA it pinned by fingerprint, so a gateway, which holds a
 	// certificate of the CA but never its key, cannot substitute a signing key of its own.
 	InstanceSigningKeyCaSignature []byte `protobuf:"bytes,7,opt,name=instance_signing_key_ca_signature,json=instanceSigningKeyCaSignature,proto3" json:"instance_signing_key_ca_signature,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// From when signed work counts for this enrollment: the agent refuses a job issued before enrolled_at and a configuration with a
+	// version below minimum_config_version, so work signed for an earlier enrollment of the same endpoint cannot run again.
+	EnrolledAt           *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=enrolled_at,json=enrolledAt,proto3" json:"enrolled_at,omitempty"`
+	MinimumConfigVersion uint64                 `protobuf:"varint,9,opt,name=minimum_config_version,json=minimumConfigVersion,proto3" json:"minimum_config_version,omitempty"`
+	// ECDSA P-256 signature (ASN.1 DER) with the key of the instance CA over SHA-256("fleeto-enrollment-v1" || 0x00 || instance_id ||
+	// 0x00 || endpoint_id || 0x00 || SHA-256(certificate_der) || seconds of enrolled_at || nanoseconds of enrolled_at ||
+	// minimum_config_version), the three numbers as 8 bytes big-endian. Required.
+	EnrollmentCaSignature []byte `protobuf:"bytes,10,opt,name=enrollment_ca_signature,json=enrollmentCaSignature,proto3" json:"enrollment_ca_signature,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *EnrollResponse) Reset() {
 	*x = EnrollResponse{}
-	mi := &file_agent_proto_msgTypes[1]
+	mi := &file_agent_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1385,7 +1493,7 @@ func (x *EnrollResponse) String() string {
 func (*EnrollResponse) ProtoMessage() {}
 
 func (x *EnrollResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[1]
+	mi := &file_agent_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1398,7 +1506,7 @@ func (x *EnrollResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollResponse.ProtoReflect.Descriptor instead.
 func (*EnrollResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{1}
+	return file_agent_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *EnrollResponse) GetEndpointId() string {
@@ -1450,6 +1558,27 @@ func (x *EnrollResponse) GetInstanceSigningKeyCaSignature() []byte {
 	return nil
 }
 
+func (x *EnrollResponse) GetEnrolledAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.EnrolledAt
+	}
+	return nil
+}
+
+func (x *EnrollResponse) GetMinimumConfigVersion() uint64 {
+	if x != nil {
+		return x.MinimumConfigVersion
+	}
+	return 0
+}
+
+func (x *EnrollResponse) GetEnrollmentCaSignature() []byte {
+	if x != nil {
+		return x.EnrollmentCaSignature
+	}
+	return nil
+}
+
 // Renewal of an expired certificate (0.2.0). The CSR must use the key of the expired certificate the TLS connection
 // authenticated with.
 type RecoverRequest struct {
@@ -1463,7 +1592,7 @@ type RecoverRequest struct {
 
 func (x *RecoverRequest) Reset() {
 	*x = RecoverRequest{}
-	mi := &file_agent_proto_msgTypes[2]
+	mi := &file_agent_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1475,7 +1604,7 @@ func (x *RecoverRequest) String() string {
 func (*RecoverRequest) ProtoMessage() {}
 
 func (x *RecoverRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[2]
+	mi := &file_agent_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1488,7 +1617,7 @@ func (x *RecoverRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoverRequest.ProtoReflect.Descriptor instead.
 func (*RecoverRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{2}
+	return file_agent_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *RecoverRequest) GetCsrDer() []byte {
@@ -1522,7 +1651,7 @@ type RecoverResponse struct {
 
 func (x *RecoverResponse) Reset() {
 	*x = RecoverResponse{}
-	mi := &file_agent_proto_msgTypes[3]
+	mi := &file_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1534,7 +1663,7 @@ func (x *RecoverResponse) String() string {
 func (*RecoverResponse) ProtoMessage() {}
 
 func (x *RecoverResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[3]
+	mi := &file_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1547,7 +1676,7 @@ func (x *RecoverResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoverResponse.ProtoReflect.Descriptor instead.
 func (*RecoverResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{3}
+	return file_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RecoverResponse) GetCertificateDer() []byte {
@@ -1575,7 +1704,7 @@ type OsInfo struct {
 
 func (x *OsInfo) Reset() {
 	*x = OsInfo{}
-	mi := &file_agent_proto_msgTypes[4]
+	mi := &file_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1587,7 +1716,7 @@ func (x *OsInfo) String() string {
 func (*OsInfo) ProtoMessage() {}
 
 func (x *OsInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[4]
+	mi := &file_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1600,7 +1729,7 @@ func (x *OsInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OsInfo.ProtoReflect.Descriptor instead.
 func (*OsInfo) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{4}
+	return file_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *OsInfo) GetPlatform() string {
@@ -1667,7 +1796,7 @@ type AgentMessage struct {
 
 func (x *AgentMessage) Reset() {
 	*x = AgentMessage{}
-	mi := &file_agent_proto_msgTypes[5]
+	mi := &file_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1679,7 +1808,7 @@ func (x *AgentMessage) String() string {
 func (*AgentMessage) ProtoMessage() {}
 
 func (x *AgentMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[5]
+	mi := &file_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1692,7 +1821,7 @@ func (x *AgentMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentMessage.ProtoReflect.Descriptor instead.
 func (*AgentMessage) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{5}
+	return file_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AgentMessage) GetBody() isAgentMessage_Body {
@@ -2009,7 +2138,7 @@ type ServerMessage struct {
 
 func (x *ServerMessage) Reset() {
 	*x = ServerMessage{}
-	mi := &file_agent_proto_msgTypes[6]
+	mi := &file_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2021,7 +2150,7 @@ func (x *ServerMessage) String() string {
 func (*ServerMessage) ProtoMessage() {}
 
 func (x *ServerMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[6]
+	mi := &file_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2034,7 +2163,7 @@ func (x *ServerMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerMessage.ProtoReflect.Descriptor instead.
 func (*ServerMessage) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{6}
+	return file_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ServerMessage) GetBody() isServerMessage_Body {
@@ -2340,7 +2469,7 @@ type Hello struct {
 
 func (x *Hello) Reset() {
 	*x = Hello{}
-	mi := &file_agent_proto_msgTypes[7]
+	mi := &file_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2352,7 +2481,7 @@ func (x *Hello) String() string {
 func (*Hello) ProtoMessage() {}
 
 func (x *Hello) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[7]
+	mi := &file_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2365,7 +2494,7 @@ func (x *Hello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hello.ProtoReflect.Descriptor instead.
 func (*Hello) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{7}
+	return file_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Hello) GetAgentVersion() string {
@@ -2422,7 +2551,7 @@ type HelloAck struct {
 
 func (x *HelloAck) Reset() {
 	*x = HelloAck{}
-	mi := &file_agent_proto_msgTypes[8]
+	mi := &file_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2434,7 +2563,7 @@ func (x *HelloAck) String() string {
 func (*HelloAck) ProtoMessage() {}
 
 func (x *HelloAck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[8]
+	mi := &file_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2447,7 +2576,7 @@ func (x *HelloAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HelloAck.ProtoReflect.Descriptor instead.
 func (*HelloAck) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{8}
+	return file_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *HelloAck) GetEndpointId() string {
@@ -2486,7 +2615,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_agent_proto_msgTypes[9]
+	mi := &file_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2498,7 +2627,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[9]
+	mi := &file_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2511,7 +2640,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{9}
+	return file_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Heartbeat) GetAgentTime() *timestamppb.Timestamp {
@@ -2544,7 +2673,7 @@ type SignedInUsers struct {
 
 func (x *SignedInUsers) Reset() {
 	*x = SignedInUsers{}
-	mi := &file_agent_proto_msgTypes[10]
+	mi := &file_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2556,7 +2685,7 @@ func (x *SignedInUsers) String() string {
 func (*SignedInUsers) ProtoMessage() {}
 
 func (x *SignedInUsers) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[10]
+	mi := &file_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2569,7 +2698,7 @@ func (x *SignedInUsers) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedInUsers.ProtoReflect.Descriptor instead.
 func (*SignedInUsers) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{10}
+	return file_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SignedInUsers) GetUsers() []*SignedInUser {
@@ -2593,7 +2722,7 @@ type SignedInUser struct {
 
 func (x *SignedInUser) Reset() {
 	*x = SignedInUser{}
-	mi := &file_agent_proto_msgTypes[11]
+	mi := &file_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2605,7 +2734,7 @@ func (x *SignedInUser) String() string {
 func (*SignedInUser) ProtoMessage() {}
 
 func (x *SignedInUser) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[11]
+	mi := &file_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2618,7 +2747,7 @@ func (x *SignedInUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedInUser.ProtoReflect.Descriptor instead.
 func (*SignedInUser) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{11}
+	return file_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *SignedInUser) GetId() string {
@@ -2654,7 +2783,7 @@ type UserSession struct {
 
 func (x *UserSession) Reset() {
 	*x = UserSession{}
-	mi := &file_agent_proto_msgTypes[12]
+	mi := &file_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2666,7 +2795,7 @@ func (x *UserSession) String() string {
 func (*UserSession) ProtoMessage() {}
 
 func (x *UserSession) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[12]
+	mi := &file_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2679,7 +2808,7 @@ func (x *UserSession) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserSession.ProtoReflect.Descriptor instead.
 func (*UserSession) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{12}
+	return file_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *UserSession) GetId() string {
@@ -2709,7 +2838,7 @@ type PeerStatus struct {
 
 func (x *PeerStatus) Reset() {
 	*x = PeerStatus{}
-	mi := &file_agent_proto_msgTypes[13]
+	mi := &file_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2721,7 +2850,7 @@ func (x *PeerStatus) String() string {
 func (*PeerStatus) ProtoMessage() {}
 
 func (x *PeerStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[13]
+	mi := &file_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2734,7 +2863,7 @@ func (x *PeerStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerStatus.ProtoReflect.Descriptor instead.
 func (*PeerStatus) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{13}
+	return file_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *PeerStatus) GetVersion() string {
@@ -2768,7 +2897,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_agent_proto_msgTypes[14]
+	mi := &file_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2780,7 +2909,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[14]
+	mi := &file_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2793,7 +2922,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{14}
+	return file_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Ping) GetNonce() uint64 {
@@ -2812,7 +2941,7 @@ type Pong struct {
 
 func (x *Pong) Reset() {
 	*x = Pong{}
-	mi := &file_agent_proto_msgTypes[15]
+	mi := &file_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2824,7 +2953,7 @@ func (x *Pong) String() string {
 func (*Pong) ProtoMessage() {}
 
 func (x *Pong) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[15]
+	mi := &file_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2837,7 +2966,7 @@ func (x *Pong) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Pong.ProtoReflect.Descriptor instead.
 func (*Pong) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{15}
+	return file_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Pong) GetNonce() uint64 {
@@ -2855,7 +2984,7 @@ type InventoryRequest struct {
 
 func (x *InventoryRequest) Reset() {
 	*x = InventoryRequest{}
-	mi := &file_agent_proto_msgTypes[16]
+	mi := &file_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2867,7 +2996,7 @@ func (x *InventoryRequest) String() string {
 func (*InventoryRequest) ProtoMessage() {}
 
 func (x *InventoryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[16]
+	mi := &file_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2880,7 +3009,7 @@ func (x *InventoryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InventoryRequest.ProtoReflect.Descriptor instead.
 func (*InventoryRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{16}
+	return file_agent_proto_rawDescGZIP(), []int{17}
 }
 
 // Asks the agent to run checks of its applied signed configuration now, outside their interval (a technician clicked
@@ -2899,7 +3028,7 @@ type RunChecksNow struct {
 
 func (x *RunChecksNow) Reset() {
 	*x = RunChecksNow{}
-	mi := &file_agent_proto_msgTypes[17]
+	mi := &file_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2911,7 +3040,7 @@ func (x *RunChecksNow) String() string {
 func (*RunChecksNow) ProtoMessage() {}
 
 func (x *RunChecksNow) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[17]
+	mi := &file_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2924,7 +3053,7 @@ func (x *RunChecksNow) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunChecksNow.ProtoReflect.Descriptor instead.
 func (*RunChecksNow) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{17}
+	return file_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *RunChecksNow) GetCheckIds() []string {
@@ -2952,7 +3081,7 @@ type InventoryReport struct {
 
 func (x *InventoryReport) Reset() {
 	*x = InventoryReport{}
-	mi := &file_agent_proto_msgTypes[18]
+	mi := &file_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2964,7 +3093,7 @@ func (x *InventoryReport) String() string {
 func (*InventoryReport) ProtoMessage() {}
 
 func (x *InventoryReport) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[18]
+	mi := &file_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2977,7 +3106,7 @@ func (x *InventoryReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InventoryReport.ProtoReflect.Descriptor instead.
 func (*InventoryReport) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{18}
+	return file_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *InventoryReport) GetHash() string {
@@ -3045,7 +3174,7 @@ type Inventory struct {
 
 func (x *Inventory) Reset() {
 	*x = Inventory{}
-	mi := &file_agent_proto_msgTypes[19]
+	mi := &file_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3057,7 +3186,7 @@ func (x *Inventory) String() string {
 func (*Inventory) ProtoMessage() {}
 
 func (x *Inventory) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[19]
+	mi := &file_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3070,7 +3199,7 @@ func (x *Inventory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Inventory.ProtoReflect.Descriptor instead.
 func (*Inventory) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{19}
+	return file_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Inventory) GetHostname() string {
@@ -3262,7 +3391,7 @@ type PackageInfo struct {
 
 func (x *PackageInfo) Reset() {
 	*x = PackageInfo{}
-	mi := &file_agent_proto_msgTypes[20]
+	mi := &file_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3274,7 +3403,7 @@ func (x *PackageInfo) String() string {
 func (*PackageInfo) ProtoMessage() {}
 
 func (x *PackageInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[20]
+	mi := &file_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3287,7 +3416,7 @@ func (x *PackageInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PackageInfo.ProtoReflect.Descriptor instead.
 func (*PackageInfo) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{20}
+	return file_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *PackageInfo) GetDistributionId() string {
@@ -3389,7 +3518,7 @@ type ServiceItem struct {
 
 func (x *ServiceItem) Reset() {
 	*x = ServiceItem{}
-	mi := &file_agent_proto_msgTypes[21]
+	mi := &file_agent_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3401,7 +3530,7 @@ func (x *ServiceItem) String() string {
 func (*ServiceItem) ProtoMessage() {}
 
 func (x *ServiceItem) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[21]
+	mi := &file_agent_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3414,7 +3543,7 @@ func (x *ServiceItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceItem.ProtoReflect.Descriptor instead.
 func (*ServiceItem) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{21}
+	return file_agent_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ServiceItem) GetName() string {
@@ -3457,7 +3586,7 @@ type Disk struct {
 
 func (x *Disk) Reset() {
 	*x = Disk{}
-	mi := &file_agent_proto_msgTypes[22]
+	mi := &file_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3469,7 +3598,7 @@ func (x *Disk) String() string {
 func (*Disk) ProtoMessage() {}
 
 func (x *Disk) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[22]
+	mi := &file_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3482,7 +3611,7 @@ func (x *Disk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Disk.ProtoReflect.Descriptor instead.
 func (*Disk) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{22}
+	return file_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *Disk) GetMount() string {
@@ -3524,7 +3653,7 @@ type NetworkInterface struct {
 
 func (x *NetworkInterface) Reset() {
 	*x = NetworkInterface{}
-	mi := &file_agent_proto_msgTypes[23]
+	mi := &file_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3536,7 +3665,7 @@ func (x *NetworkInterface) String() string {
 func (*NetworkInterface) ProtoMessage() {}
 
 func (x *NetworkInterface) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[23]
+	mi := &file_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3549,7 +3678,7 @@ func (x *NetworkInterface) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NetworkInterface.ProtoReflect.Descriptor instead.
 func (*NetworkInterface) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{23}
+	return file_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *NetworkInterface) GetName() string {
@@ -3600,7 +3729,7 @@ type SoftwareItem struct {
 
 func (x *SoftwareItem) Reset() {
 	*x = SoftwareItem{}
-	mi := &file_agent_proto_msgTypes[24]
+	mi := &file_agent_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3612,7 +3741,7 @@ func (x *SoftwareItem) String() string {
 func (*SoftwareItem) ProtoMessage() {}
 
 func (x *SoftwareItem) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[24]
+	mi := &file_agent_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3625,7 +3754,7 @@ func (x *SoftwareItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SoftwareItem.ProtoReflect.Descriptor instead.
 func (*SoftwareItem) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{24}
+	return file_agent_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *SoftwareItem) GetName() string {
@@ -3712,7 +3841,7 @@ type CheckResultBatch struct {
 
 func (x *CheckResultBatch) Reset() {
 	*x = CheckResultBatch{}
-	mi := &file_agent_proto_msgTypes[25]
+	mi := &file_agent_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3724,7 +3853,7 @@ func (x *CheckResultBatch) String() string {
 func (*CheckResultBatch) ProtoMessage() {}
 
 func (x *CheckResultBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[25]
+	mi := &file_agent_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3737,7 +3866,7 @@ func (x *CheckResultBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckResultBatch.ProtoReflect.Descriptor instead.
 func (*CheckResultBatch) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{25}
+	return file_agent_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *CheckResultBatch) GetSequence() uint64 {
@@ -3781,7 +3910,7 @@ type CheckResult struct {
 
 func (x *CheckResult) Reset() {
 	*x = CheckResult{}
-	mi := &file_agent_proto_msgTypes[26]
+	mi := &file_agent_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3793,7 +3922,7 @@ func (x *CheckResult) String() string {
 func (*CheckResult) ProtoMessage() {}
 
 func (x *CheckResult) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[26]
+	mi := &file_agent_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3806,7 +3935,7 @@ func (x *CheckResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckResult.ProtoReflect.Descriptor instead.
 func (*CheckResult) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{26}
+	return file_agent_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *CheckResult) GetCheckId() string {
@@ -3892,7 +4021,7 @@ type ScriptOutput struct {
 
 func (x *ScriptOutput) Reset() {
 	*x = ScriptOutput{}
-	mi := &file_agent_proto_msgTypes[27]
+	mi := &file_agent_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3904,7 +4033,7 @@ func (x *ScriptOutput) String() string {
 func (*ScriptOutput) ProtoMessage() {}
 
 func (x *ScriptOutput) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[27]
+	mi := &file_agent_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3917,7 +4046,7 @@ func (x *ScriptOutput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScriptOutput.ProtoReflect.Descriptor instead.
 func (*ScriptOutput) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{27}
+	return file_agent_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ScriptOutput) GetStdout() string {
@@ -3972,7 +4101,7 @@ type ProcessSample struct {
 
 func (x *ProcessSample) Reset() {
 	*x = ProcessSample{}
-	mi := &file_agent_proto_msgTypes[28]
+	mi := &file_agent_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3984,7 +4113,7 @@ func (x *ProcessSample) String() string {
 func (*ProcessSample) ProtoMessage() {}
 
 func (x *ProcessSample) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[28]
+	mi := &file_agent_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3997,7 +4126,7 @@ func (x *ProcessSample) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessSample.ProtoReflect.Descriptor instead.
 func (*ProcessSample) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{28}
+	return file_agent_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ProcessSample) GetPid() uint32 {
@@ -4045,7 +4174,7 @@ type BatchAck struct {
 
 func (x *BatchAck) Reset() {
 	*x = BatchAck{}
-	mi := &file_agent_proto_msgTypes[29]
+	mi := &file_agent_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4057,7 +4186,7 @@ func (x *BatchAck) String() string {
 func (*BatchAck) ProtoMessage() {}
 
 func (x *BatchAck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[29]
+	mi := &file_agent_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4070,7 +4199,7 @@ func (x *BatchAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchAck.ProtoReflect.Descriptor instead.
 func (*BatchAck) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{29}
+	return file_agent_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *BatchAck) GetSequence() uint64 {
@@ -4090,7 +4219,7 @@ type RenewCertificateRequest struct {
 
 func (x *RenewCertificateRequest) Reset() {
 	*x = RenewCertificateRequest{}
-	mi := &file_agent_proto_msgTypes[30]
+	mi := &file_agent_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4102,7 +4231,7 @@ func (x *RenewCertificateRequest) String() string {
 func (*RenewCertificateRequest) ProtoMessage() {}
 
 func (x *RenewCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[30]
+	mi := &file_agent_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4115,7 +4244,7 @@ func (x *RenewCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewCertificateRequest.ProtoReflect.Descriptor instead.
 func (*RenewCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{30}
+	return file_agent_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *RenewCertificateRequest) GetCsrDer() []byte {
@@ -4136,7 +4265,7 @@ type RenewCertificateResponse struct {
 
 func (x *RenewCertificateResponse) Reset() {
 	*x = RenewCertificateResponse{}
-	mi := &file_agent_proto_msgTypes[31]
+	mi := &file_agent_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4148,7 +4277,7 @@ func (x *RenewCertificateResponse) String() string {
 func (*RenewCertificateResponse) ProtoMessage() {}
 
 func (x *RenewCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[31]
+	mi := &file_agent_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4161,7 +4290,7 @@ func (x *RenewCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewCertificateResponse.ProtoReflect.Descriptor instead.
 func (*RenewCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{31}
+	return file_agent_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *RenewCertificateResponse) GetCertificateDer() []byte {
@@ -4192,7 +4321,7 @@ type StorageScanRequest struct {
 
 func (x *StorageScanRequest) Reset() {
 	*x = StorageScanRequest{}
-	mi := &file_agent_proto_msgTypes[32]
+	mi := &file_agent_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4204,7 +4333,7 @@ func (x *StorageScanRequest) String() string {
 func (*StorageScanRequest) ProtoMessage() {}
 
 func (x *StorageScanRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[32]
+	mi := &file_agent_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4217,7 +4346,7 @@ func (x *StorageScanRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageScanRequest.ProtoReflect.Descriptor instead.
 func (*StorageScanRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{32}
+	return file_agent_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *StorageScanRequest) GetRequestId() string {
@@ -4258,7 +4387,7 @@ type StorageScanReport struct {
 
 func (x *StorageScanReport) Reset() {
 	*x = StorageScanReport{}
-	mi := &file_agent_proto_msgTypes[33]
+	mi := &file_agent_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4270,7 +4399,7 @@ func (x *StorageScanReport) String() string {
 func (*StorageScanReport) ProtoMessage() {}
 
 func (x *StorageScanReport) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[33]
+	mi := &file_agent_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4283,7 +4412,7 @@ func (x *StorageScanReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageScanReport.ProtoReflect.Descriptor instead.
 func (*StorageScanReport) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{33}
+	return file_agent_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *StorageScanReport) GetScanId() string {
@@ -4406,7 +4535,7 @@ type StorageFolder struct {
 
 func (x *StorageFolder) Reset() {
 	*x = StorageFolder{}
-	mi := &file_agent_proto_msgTypes[34]
+	mi := &file_agent_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4418,7 +4547,7 @@ func (x *StorageFolder) String() string {
 func (*StorageFolder) ProtoMessage() {}
 
 func (x *StorageFolder) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[34]
+	mi := &file_agent_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4431,7 +4560,7 @@ func (x *StorageFolder) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageFolder.ProtoReflect.Descriptor instead.
 func (*StorageFolder) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{34}
+	return file_agent_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *StorageFolder) GetPath() string {
@@ -4474,7 +4603,7 @@ type StorageFile struct {
 
 func (x *StorageFile) Reset() {
 	*x = StorageFile{}
-	mi := &file_agent_proto_msgTypes[35]
+	mi := &file_agent_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4486,7 +4615,7 @@ func (x *StorageFile) String() string {
 func (*StorageFile) ProtoMessage() {}
 
 func (x *StorageFile) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[35]
+	mi := &file_agent_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4499,7 +4628,7 @@ func (x *StorageFile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageFile.ProtoReflect.Descriptor instead.
 func (*StorageFile) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{35}
+	return file_agent_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *StorageFile) GetPath() string {
@@ -4533,7 +4662,7 @@ type StorageScanAck struct {
 
 func (x *StorageScanAck) Reset() {
 	*x = StorageScanAck{}
-	mi := &file_agent_proto_msgTypes[36]
+	mi := &file_agent_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4545,7 +4674,7 @@ func (x *StorageScanAck) String() string {
 func (*StorageScanAck) ProtoMessage() {}
 
 func (x *StorageScanAck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[36]
+	mi := &file_agent_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4558,7 +4687,7 @@ func (x *StorageScanAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageScanAck.ProtoReflect.Descriptor instead.
 func (*StorageScanAck) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{36}
+	return file_agent_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *StorageScanAck) GetScanId() string {
@@ -4581,7 +4710,7 @@ type PatchScanRequest struct {
 
 func (x *PatchScanRequest) Reset() {
 	*x = PatchScanRequest{}
-	mi := &file_agent_proto_msgTypes[37]
+	mi := &file_agent_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4593,7 +4722,7 @@ func (x *PatchScanRequest) String() string {
 func (*PatchScanRequest) ProtoMessage() {}
 
 func (x *PatchScanRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[37]
+	mi := &file_agent_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4606,7 +4735,7 @@ func (x *PatchScanRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchScanRequest.ProtoReflect.Descriptor instead.
 func (*PatchScanRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{37}
+	return file_agent_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *PatchScanRequest) GetRequestId() string {
@@ -4633,7 +4762,7 @@ type PatchScanStatus struct {
 
 func (x *PatchScanStatus) Reset() {
 	*x = PatchScanStatus{}
-	mi := &file_agent_proto_msgTypes[38]
+	mi := &file_agent_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4645,7 +4774,7 @@ func (x *PatchScanStatus) String() string {
 func (*PatchScanStatus) ProtoMessage() {}
 
 func (x *PatchScanStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[38]
+	mi := &file_agent_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4658,7 +4787,7 @@ func (x *PatchScanStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchScanStatus.ProtoReflect.Descriptor instead.
 func (*PatchScanStatus) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{38}
+	return file_agent_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *PatchScanStatus) GetState() PatchScanState {
@@ -4720,7 +4849,7 @@ type PatchScanReport struct {
 
 func (x *PatchScanReport) Reset() {
 	*x = PatchScanReport{}
-	mi := &file_agent_proto_msgTypes[39]
+	mi := &file_agent_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4732,7 +4861,7 @@ func (x *PatchScanReport) String() string {
 func (*PatchScanReport) ProtoMessage() {}
 
 func (x *PatchScanReport) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[39]
+	mi := &file_agent_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4745,7 +4874,7 @@ func (x *PatchScanReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchScanReport.ProtoReflect.Descriptor instead.
 func (*PatchScanReport) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{39}
+	return file_agent_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *PatchScanReport) GetScanId() string {
@@ -4876,7 +5005,7 @@ type PatchUpdate struct {
 
 func (x *PatchUpdate) Reset() {
 	*x = PatchUpdate{}
-	mi := &file_agent_proto_msgTypes[40]
+	mi := &file_agent_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4888,7 +5017,7 @@ func (x *PatchUpdate) String() string {
 func (*PatchUpdate) ProtoMessage() {}
 
 func (x *PatchUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[40]
+	mi := &file_agent_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4901,7 +5030,7 @@ func (x *PatchUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchUpdate.ProtoReflect.Descriptor instead.
 func (*PatchUpdate) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{40}
+	return file_agent_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *PatchUpdate) GetId() string {
@@ -5047,7 +5176,7 @@ type PatchScanAck struct {
 
 func (x *PatchScanAck) Reset() {
 	*x = PatchScanAck{}
-	mi := &file_agent_proto_msgTypes[41]
+	mi := &file_agent_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5059,7 +5188,7 @@ func (x *PatchScanAck) String() string {
 func (*PatchScanAck) ProtoMessage() {}
 
 func (x *PatchScanAck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[41]
+	mi := &file_agent_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5072,7 +5201,7 @@ func (x *PatchScanAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchScanAck.ProtoReflect.Descriptor instead.
 func (*PatchScanAck) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{41}
+	return file_agent_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *PatchScanAck) GetScanId() string {
@@ -5095,7 +5224,7 @@ type SignedConfig struct {
 
 func (x *SignedConfig) Reset() {
 	*x = SignedConfig{}
-	mi := &file_agent_proto_msgTypes[42]
+	mi := &file_agent_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5107,7 +5236,7 @@ func (x *SignedConfig) String() string {
 func (*SignedConfig) ProtoMessage() {}
 
 func (x *SignedConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[42]
+	mi := &file_agent_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5120,7 +5249,7 @@ func (x *SignedConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedConfig.ProtoReflect.Descriptor instead.
 func (*SignedConfig) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{42}
+	return file_agent_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *SignedConfig) GetPayload() []byte {
@@ -5188,7 +5317,7 @@ type AgentConfig struct {
 
 func (x *AgentConfig) Reset() {
 	*x = AgentConfig{}
-	mi := &file_agent_proto_msgTypes[43]
+	mi := &file_agent_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5200,7 +5329,7 @@ func (x *AgentConfig) String() string {
 func (*AgentConfig) ProtoMessage() {}
 
 func (x *AgentConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[43]
+	mi := &file_agent_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5213,7 +5342,7 @@ func (x *AgentConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentConfig.ProtoReflect.Descriptor instead.
 func (*AgentConfig) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{43}
+	return file_agent_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *AgentConfig) GetInstanceId() string {
@@ -5351,7 +5480,7 @@ type CheckSpec struct {
 
 func (x *CheckSpec) Reset() {
 	*x = CheckSpec{}
-	mi := &file_agent_proto_msgTypes[44]
+	mi := &file_agent_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5363,7 +5492,7 @@ func (x *CheckSpec) String() string {
 func (*CheckSpec) ProtoMessage() {}
 
 func (x *CheckSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[44]
+	mi := &file_agent_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5376,7 +5505,7 @@ func (x *CheckSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckSpec.ProtoReflect.Descriptor instead.
 func (*CheckSpec) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{44}
+	return file_agent_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *CheckSpec) GetId() string {
@@ -5425,7 +5554,7 @@ type ConfigApplied struct {
 
 func (x *ConfigApplied) Reset() {
 	*x = ConfigApplied{}
-	mi := &file_agent_proto_msgTypes[45]
+	mi := &file_agent_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5437,7 +5566,7 @@ func (x *ConfigApplied) String() string {
 func (*ConfigApplied) ProtoMessage() {}
 
 func (x *ConfigApplied) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[45]
+	mi := &file_agent_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5450,7 +5579,7 @@ func (x *ConfigApplied) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigApplied.ProtoReflect.Descriptor instead.
 func (*ConfigApplied) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{45}
+	return file_agent_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ConfigApplied) GetConfigVersion() uint64 {
@@ -5482,7 +5611,7 @@ type SignedJob struct {
 
 func (x *SignedJob) Reset() {
 	*x = SignedJob{}
-	mi := &file_agent_proto_msgTypes[46]
+	mi := &file_agent_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5494,7 +5623,7 @@ func (x *SignedJob) String() string {
 func (*SignedJob) ProtoMessage() {}
 
 func (x *SignedJob) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[46]
+	mi := &file_agent_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5507,7 +5636,7 @@ func (x *SignedJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedJob.ProtoReflect.Descriptor instead.
 func (*SignedJob) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{46}
+	return file_agent_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *SignedJob) GetPayload() []byte {
@@ -5556,14 +5685,16 @@ type JobPayload struct {
 	// With JOB_TYPE_PATCH_INSTALL (0.9.0 step 3): install missing updates with the Windows Update Agent, apt or dnf of the endpoint.
 	PatchInstall *PatchInstallJob `protobuf:"bytes,13,opt,name=patch_install,json=patchInstall,proto3" json:"patch_install,omitempty"`
 	// With JOB_TYPE_RECOVER_AGENT or JOB_TYPE_RECOVER_WATCHDOG (0.9.0): restart the other Fleeto service.
-	Recover       *RecoverJob `protobuf:"bytes,14,opt,name=recover,proto3" json:"recover,omitempty"`
+	Recover *RecoverJob `protobuf:"bytes,14,opt,name=recover,proto3" json:"recover,omitempty"`
+	// When fleeto-signer signed the job. An agent that enrolled with enrolled_at refuses a job without it or issued before it.
+	IssuedAt      *timestamppb.Timestamp `protobuf:"bytes,15,opt,name=issued_at,json=issuedAt,proto3" json:"issued_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *JobPayload) Reset() {
 	*x = JobPayload{}
-	mi := &file_agent_proto_msgTypes[47]
+	mi := &file_agent_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5575,7 +5706,7 @@ func (x *JobPayload) String() string {
 func (*JobPayload) ProtoMessage() {}
 
 func (x *JobPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[47]
+	mi := &file_agent_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5588,7 +5719,7 @@ func (x *JobPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobPayload.ProtoReflect.Descriptor instead.
 func (*JobPayload) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{47}
+	return file_agent_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *JobPayload) GetJobId() string {
@@ -5689,6 +5820,13 @@ func (x *JobPayload) GetRecover() *RecoverJob {
 	return nil
 }
 
+func (x *JobPayload) GetIssuedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.IssuedAt
+	}
+	return nil
+}
+
 // A recovery has no input (0.9.0): the service that runs it stops the other Fleeto service, ends its process when it does not stop,
 // starts it and waits until it connected again. Everything it does is fixed in the agent and the watchdog.
 type RecoverJob struct {
@@ -5699,7 +5837,7 @@ type RecoverJob struct {
 
 func (x *RecoverJob) Reset() {
 	*x = RecoverJob{}
-	mi := &file_agent_proto_msgTypes[48]
+	mi := &file_agent_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5711,7 +5849,7 @@ func (x *RecoverJob) String() string {
 func (*RecoverJob) ProtoMessage() {}
 
 func (x *RecoverJob) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[48]
+	mi := &file_agent_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5724,7 +5862,7 @@ func (x *RecoverJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecoverJob.ProtoReflect.Descriptor instead.
 func (*RecoverJob) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{48}
+	return file_agent_proto_rawDescGZIP(), []int{49}
 }
 
 // A restart has no command in it: everything the agent does is fixed in the agent.
@@ -5739,7 +5877,7 @@ type RestartJob struct {
 
 func (x *RestartJob) Reset() {
 	*x = RestartJob{}
-	mi := &file_agent_proto_msgTypes[49]
+	mi := &file_agent_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5751,7 +5889,7 @@ func (x *RestartJob) String() string {
 func (*RestartJob) ProtoMessage() {}
 
 func (x *RestartJob) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[49]
+	mi := &file_agent_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5764,7 +5902,7 @@ func (x *RestartJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RestartJob.ProtoReflect.Descriptor instead.
 func (*RestartJob) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{49}
+	return file_agent_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *RestartJob) GetImmediate() bool {
@@ -5834,13 +5972,16 @@ type PatchInstallJob struct {
 	// until the final minute and restart_postpone_limit_seconds 0. An agent older than 0.9.0-alpha.25 ignores it and shows its notice
 	// without postponing.
 	RestartWarning bool `protobuf:"varint,15,opt,name=restart_warning,json=restartWarning,proto3" json:"restart_warning,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// True for a round of a patch policy: nobody chose this moment for this endpoint, so the agent never restarts a Proxmox VE host for it,
+	// whatever restart says, by what it finds on the endpoint itself (two nodes that restart together can cost a cluster its quorum).
+	Round         bool `protobuf:"varint,16,opt,name=round,proto3" json:"round,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *PatchInstallJob) Reset() {
 	*x = PatchInstallJob{}
-	mi := &file_agent_proto_msgTypes[50]
+	mi := &file_agent_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5852,7 +5993,7 @@ func (x *PatchInstallJob) String() string {
 func (*PatchInstallJob) ProtoMessage() {}
 
 func (x *PatchInstallJob) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[50]
+	mi := &file_agent_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5865,7 +6006,7 @@ func (x *PatchInstallJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchInstallJob.ProtoReflect.Descriptor instead.
 func (*PatchInstallJob) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{50}
+	return file_agent_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *PatchInstallJob) GetScope() PatchInstallScope {
@@ -5973,6 +6114,13 @@ func (x *PatchInstallJob) GetRestartWarning() bool {
 	return false
 }
 
+func (x *PatchInstallJob) GetRound() bool {
+	if x != nil {
+		return x.Round
+	}
+	return false
+}
+
 // One update a technician chose, as the last scan reported it.
 type PatchInstallUpdate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -5988,7 +6136,7 @@ type PatchInstallUpdate struct {
 
 func (x *PatchInstallUpdate) Reset() {
 	*x = PatchInstallUpdate{}
-	mi := &file_agent_proto_msgTypes[51]
+	mi := &file_agent_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6000,7 +6148,7 @@ func (x *PatchInstallUpdate) String() string {
 func (*PatchInstallUpdate) ProtoMessage() {}
 
 func (x *PatchInstallUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[51]
+	mi := &file_agent_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6013,7 +6161,7 @@ func (x *PatchInstallUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchInstallUpdate.ProtoReflect.Descriptor instead.
 func (*PatchInstallUpdate) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{51}
+	return file_agent_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *PatchInstallUpdate) GetId() string {
@@ -6066,7 +6214,7 @@ type PatchInstallFilter struct {
 
 func (x *PatchInstallFilter) Reset() {
 	*x = PatchInstallFilter{}
-	mi := &file_agent_proto_msgTypes[52]
+	mi := &file_agent_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6078,7 +6226,7 @@ func (x *PatchInstallFilter) String() string {
 func (*PatchInstallFilter) ProtoMessage() {}
 
 func (x *PatchInstallFilter) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[52]
+	mi := &file_agent_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6091,7 +6239,7 @@ func (x *PatchInstallFilter) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PatchInstallFilter.ProtoReflect.Descriptor instead.
 func (*PatchInstallFilter) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{52}
+	return file_agent_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *PatchInstallFilter) GetSecurityOnly() bool {
@@ -6172,7 +6320,7 @@ type ScriptJob struct {
 
 func (x *ScriptJob) Reset() {
 	*x = ScriptJob{}
-	mi := &file_agent_proto_msgTypes[53]
+	mi := &file_agent_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6184,7 +6332,7 @@ func (x *ScriptJob) String() string {
 func (*ScriptJob) ProtoMessage() {}
 
 func (x *ScriptJob) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[53]
+	mi := &file_agent_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6197,7 +6345,7 @@ func (x *ScriptJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScriptJob.ProtoReflect.Descriptor instead.
 func (*ScriptJob) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{53}
+	return file_agent_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ScriptJob) GetLanguage() ScriptLanguage {
@@ -6249,7 +6397,7 @@ type JobStarted struct {
 
 func (x *JobStarted) Reset() {
 	*x = JobStarted{}
-	mi := &file_agent_proto_msgTypes[54]
+	mi := &file_agent_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6261,7 +6409,7 @@ func (x *JobStarted) String() string {
 func (*JobStarted) ProtoMessage() {}
 
 func (x *JobStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[54]
+	mi := &file_agent_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6274,7 +6422,7 @@ func (x *JobStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobStarted.ProtoReflect.Descriptor instead.
 func (*JobStarted) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{54}
+	return file_agent_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *JobStarted) GetJobId() string {
@@ -6312,7 +6460,7 @@ type JobOutput struct {
 
 func (x *JobOutput) Reset() {
 	*x = JobOutput{}
-	mi := &file_agent_proto_msgTypes[55]
+	mi := &file_agent_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6324,7 +6472,7 @@ func (x *JobOutput) String() string {
 func (*JobOutput) ProtoMessage() {}
 
 func (x *JobOutput) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[55]
+	mi := &file_agent_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6337,7 +6485,7 @@ func (x *JobOutput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobOutput.ProtoReflect.Descriptor instead.
 func (*JobOutput) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{55}
+	return file_agent_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *JobOutput) GetJobId() string {
@@ -6381,7 +6529,7 @@ type JobStreamSummary struct {
 
 func (x *JobStreamSummary) Reset() {
 	*x = JobStreamSummary{}
-	mi := &file_agent_proto_msgTypes[56]
+	mi := &file_agent_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6393,7 +6541,7 @@ func (x *JobStreamSummary) String() string {
 func (*JobStreamSummary) ProtoMessage() {}
 
 func (x *JobStreamSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[56]
+	mi := &file_agent_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6406,7 +6554,7 @@ func (x *JobStreamSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobStreamSummary.ProtoReflect.Descriptor instead.
 func (*JobStreamSummary) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{56}
+	return file_agent_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *JobStreamSummary) GetChunks() uint64 {
@@ -6449,7 +6597,7 @@ type JobCompletion struct {
 
 func (x *JobCompletion) Reset() {
 	*x = JobCompletion{}
-	mi := &file_agent_proto_msgTypes[57]
+	mi := &file_agent_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6461,7 +6609,7 @@ func (x *JobCompletion) String() string {
 func (*JobCompletion) ProtoMessage() {}
 
 func (x *JobCompletion) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[57]
+	mi := &file_agent_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6474,7 +6622,7 @@ func (x *JobCompletion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobCompletion.ProtoReflect.Descriptor instead.
 func (*JobCompletion) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{57}
+	return file_agent_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *JobCompletion) GetJobId() string {
@@ -6553,7 +6701,7 @@ type JobAck struct {
 
 func (x *JobAck) Reset() {
 	*x = JobAck{}
-	mi := &file_agent_proto_msgTypes[58]
+	mi := &file_agent_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6565,7 +6713,7 @@ func (x *JobAck) String() string {
 func (*JobAck) ProtoMessage() {}
 
 func (x *JobAck) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[58]
+	mi := &file_agent_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6578,7 +6726,7 @@ func (x *JobAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JobAck.ProtoReflect.Descriptor instead.
 func (*JobAck) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{58}
+	return file_agent_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *JobAck) GetJobId() string {
@@ -6628,7 +6776,7 @@ type WatchdogCertificateRequest struct {
 
 func (x *WatchdogCertificateRequest) Reset() {
 	*x = WatchdogCertificateRequest{}
-	mi := &file_agent_proto_msgTypes[59]
+	mi := &file_agent_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6640,7 +6788,7 @@ func (x *WatchdogCertificateRequest) String() string {
 func (*WatchdogCertificateRequest) ProtoMessage() {}
 
 func (x *WatchdogCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[59]
+	mi := &file_agent_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6653,7 +6801,7 @@ func (x *WatchdogCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchdogCertificateRequest.ProtoReflect.Descriptor instead.
 func (*WatchdogCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{59}
+	return file_agent_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *WatchdogCertificateRequest) GetCsrDer() []byte {
@@ -6691,7 +6839,7 @@ type WatchdogCertificateResponse struct {
 
 func (x *WatchdogCertificateResponse) Reset() {
 	*x = WatchdogCertificateResponse{}
-	mi := &file_agent_proto_msgTypes[60]
+	mi := &file_agent_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6703,7 +6851,7 @@ func (x *WatchdogCertificateResponse) String() string {
 func (*WatchdogCertificateResponse) ProtoMessage() {}
 
 func (x *WatchdogCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[60]
+	mi := &file_agent_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6716,7 +6864,7 @@ func (x *WatchdogCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchdogCertificateResponse.ProtoReflect.Descriptor instead.
 func (*WatchdogCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{60}
+	return file_agent_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *WatchdogCertificateResponse) GetCertificateDer() []byte {
@@ -6760,7 +6908,7 @@ type UpdateOffer struct {
 
 func (x *UpdateOffer) Reset() {
 	*x = UpdateOffer{}
-	mi := &file_agent_proto_msgTypes[61]
+	mi := &file_agent_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6772,7 +6920,7 @@ func (x *UpdateOffer) String() string {
 func (*UpdateOffer) ProtoMessage() {}
 
 func (x *UpdateOffer) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[61]
+	mi := &file_agent_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6785,7 +6933,7 @@ func (x *UpdateOffer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateOffer.ProtoReflect.Descriptor instead.
 func (*UpdateOffer) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{61}
+	return file_agent_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *UpdateOffer) GetManifest() []byte {
@@ -6836,7 +6984,7 @@ type UpdateStatus struct {
 
 func (x *UpdateStatus) Reset() {
 	*x = UpdateStatus{}
-	mi := &file_agent_proto_msgTypes[62]
+	mi := &file_agent_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6848,7 +6996,7 @@ func (x *UpdateStatus) String() string {
 func (*UpdateStatus) ProtoMessage() {}
 
 func (x *UpdateStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[62]
+	mi := &file_agent_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6861,7 +7009,7 @@ func (x *UpdateStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateStatus.ProtoReflect.Descriptor instead.
 func (*UpdateStatus) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{62}
+	return file_agent_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *UpdateStatus) GetComponent() Component {
@@ -6920,7 +7068,7 @@ type SignedRemoteSession struct {
 
 func (x *SignedRemoteSession) Reset() {
 	*x = SignedRemoteSession{}
-	mi := &file_agent_proto_msgTypes[63]
+	mi := &file_agent_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6932,7 +7080,7 @@ func (x *SignedRemoteSession) String() string {
 func (*SignedRemoteSession) ProtoMessage() {}
 
 func (x *SignedRemoteSession) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[63]
+	mi := &file_agent_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6945,7 +7093,7 @@ func (x *SignedRemoteSession) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedRemoteSession.ProtoReflect.Descriptor instead.
 func (*SignedRemoteSession) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{63}
+	return file_agent_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *SignedRemoteSession) GetPayload() []byte {
@@ -7018,7 +7166,7 @@ type RemoteSessionToken struct {
 
 func (x *RemoteSessionToken) Reset() {
 	*x = RemoteSessionToken{}
-	mi := &file_agent_proto_msgTypes[64]
+	mi := &file_agent_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7030,7 +7178,7 @@ func (x *RemoteSessionToken) String() string {
 func (*RemoteSessionToken) ProtoMessage() {}
 
 func (x *RemoteSessionToken) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[64]
+	mi := &file_agent_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7043,7 +7191,7 @@ func (x *RemoteSessionToken) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoteSessionToken.ProtoReflect.Descriptor instead.
 func (*RemoteSessionToken) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{64}
+	return file_agent_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *RemoteSessionToken) GetParticipantId() string {
@@ -7210,7 +7358,7 @@ type RemoteSessionOffer struct {
 
 func (x *RemoteSessionOffer) Reset() {
 	*x = RemoteSessionOffer{}
-	mi := &file_agent_proto_msgTypes[65]
+	mi := &file_agent_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7222,7 +7370,7 @@ func (x *RemoteSessionOffer) String() string {
 func (*RemoteSessionOffer) ProtoMessage() {}
 
 func (x *RemoteSessionOffer) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[65]
+	mi := &file_agent_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7235,7 +7383,7 @@ func (x *RemoteSessionOffer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoteSessionOffer.ProtoReflect.Descriptor instead.
 func (*RemoteSessionOffer) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{65}
+	return file_agent_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *RemoteSessionOffer) GetSession() *SignedRemoteSession {
@@ -7257,7 +7405,7 @@ type RemoteSessionRefused struct {
 
 func (x *RemoteSessionRefused) Reset() {
 	*x = RemoteSessionRefused{}
-	mi := &file_agent_proto_msgTypes[66]
+	mi := &file_agent_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7269,7 +7417,7 @@ func (x *RemoteSessionRefused) String() string {
 func (*RemoteSessionRefused) ProtoMessage() {}
 
 func (x *RemoteSessionRefused) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[66]
+	mi := &file_agent_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7282,7 +7430,7 @@ func (x *RemoteSessionRefused) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoteSessionRefused.ProtoReflect.Descriptor instead.
 func (*RemoteSessionRefused) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{66}
+	return file_agent_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *RemoteSessionRefused) GetParticipantId() string {
@@ -7319,7 +7467,7 @@ type RemoteSessionActionReport struct {
 
 func (x *RemoteSessionActionReport) Reset() {
 	*x = RemoteSessionActionReport{}
-	mi := &file_agent_proto_msgTypes[67]
+	mi := &file_agent_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7331,7 +7479,7 @@ func (x *RemoteSessionActionReport) String() string {
 func (*RemoteSessionActionReport) ProtoMessage() {}
 
 func (x *RemoteSessionActionReport) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[67]
+	mi := &file_agent_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7344,7 +7492,7 @@ func (x *RemoteSessionActionReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoteSessionActionReport.ProtoReflect.Descriptor instead.
 func (*RemoteSessionActionReport) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{67}
+	return file_agent_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *RemoteSessionActionReport) GetParticipantId() string {
@@ -7400,7 +7548,7 @@ type RelayEndpointHello struct {
 
 func (x *RelayEndpointHello) Reset() {
 	*x = RelayEndpointHello{}
-	mi := &file_agent_proto_msgTypes[68]
+	mi := &file_agent_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7412,7 +7560,7 @@ func (x *RelayEndpointHello) String() string {
 func (*RelayEndpointHello) ProtoMessage() {}
 
 func (x *RelayEndpointHello) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[68]
+	mi := &file_agent_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7425,7 +7573,7 @@ func (x *RelayEndpointHello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayEndpointHello.ProtoReflect.Descriptor instead.
 func (*RelayEndpointHello) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{68}
+	return file_agent_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *RelayEndpointHello) GetParticipantId() string {
@@ -7470,7 +7618,7 @@ type SignedUninstall struct {
 
 func (x *SignedUninstall) Reset() {
 	*x = SignedUninstall{}
-	mi := &file_agent_proto_msgTypes[69]
+	mi := &file_agent_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7482,7 +7630,7 @@ func (x *SignedUninstall) String() string {
 func (*SignedUninstall) ProtoMessage() {}
 
 func (x *SignedUninstall) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[69]
+	mi := &file_agent_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7495,7 +7643,7 @@ func (x *SignedUninstall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignedUninstall.ProtoReflect.Descriptor instead.
 func (*SignedUninstall) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{69}
+	return file_agent_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *SignedUninstall) GetPayload() []byte {
@@ -7535,7 +7683,7 @@ type UninstallCommand struct {
 
 func (x *UninstallCommand) Reset() {
 	*x = UninstallCommand{}
-	mi := &file_agent_proto_msgTypes[70]
+	mi := &file_agent_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7547,7 +7695,7 @@ func (x *UninstallCommand) String() string {
 func (*UninstallCommand) ProtoMessage() {}
 
 func (x *UninstallCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[70]
+	mi := &file_agent_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7560,7 +7708,7 @@ func (x *UninstallCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UninstallCommand.ProtoReflect.Descriptor instead.
 func (*UninstallCommand) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{70}
+	return file_agent_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *UninstallCommand) GetUninstallId() string {
@@ -7608,7 +7756,7 @@ type UninstallAccepted struct {
 
 func (x *UninstallAccepted) Reset() {
 	*x = UninstallAccepted{}
-	mi := &file_agent_proto_msgTypes[71]
+	mi := &file_agent_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7620,7 +7768,7 @@ func (x *UninstallAccepted) String() string {
 func (*UninstallAccepted) ProtoMessage() {}
 
 func (x *UninstallAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[71]
+	mi := &file_agent_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7633,7 +7781,7 @@ func (x *UninstallAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UninstallAccepted.ProtoReflect.Descriptor instead.
 func (*UninstallAccepted) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{71}
+	return file_agent_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *UninstallAccepted) GetUninstallId() string {
@@ -7653,7 +7801,7 @@ type Disconnect struct {
 
 func (x *Disconnect) Reset() {
 	*x = Disconnect{}
-	mi := &file_agent_proto_msgTypes[72]
+	mi := &file_agent_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7665,7 +7813,7 @@ func (x *Disconnect) String() string {
 func (*Disconnect) ProtoMessage() {}
 
 func (x *Disconnect) ProtoReflect() protoreflect.Message {
-	mi := &file_agent_proto_msgTypes[72]
+	mi := &file_agent_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7678,7 +7826,7 @@ func (x *Disconnect) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Disconnect.ProtoReflect.Descriptor instead.
 func (*Disconnect) Descriptor() ([]byte, []int) {
-	return file_agent_proto_rawDescGZIP(), []int{72}
+	return file_agent_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *Disconnect) GetCode() DisconnectCode {
@@ -7699,13 +7847,21 @@ var File_agent_proto protoreflect.FileDescriptor
 
 const file_agent_proto_rawDesc = "" +
 	"\n" +
-	"\vagent.proto\x12\x0ffleeto.agent.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa8\x01\n" +
+	"\vagent.proto\x12\x0ffleeto.agent.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xf8\x01\n" +
 	"\rEnrollRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x17\n" +
 	"\acsr_der\x18\x02 \x01(\fR\x06csrDer\x12\x1a\n" +
 	"\bhostname\x18\x03 \x01(\tR\bhostname\x12'\n" +
 	"\x02os\x18\x04 \x01(\v2\x17.fleeto.agent.v1.OsInfoR\x02os\x12#\n" +
-	"\ragent_version\x18\x05 \x01(\tR\fagentVersion\"\xe9\x02\n" +
+	"\ragent_version\x18\x05 \x01(\tR\fagentVersion\x12%\n" +
+	"\x0esigned_request\x18\x06 \x01(\fR\rsignedRequest\x12'\n" +
+	"\x0ftoken_signature\x18\a \x01(\fR\x0etokenSignature\"\xb3\x01\n" +
+	"\x13EnrollSignedRequest\x12\x19\n" +
+	"\btoken_id\x18\x01 \x01(\tR\atokenId\x12\x17\n" +
+	"\acsr_der\x18\x02 \x01(\fR\x06csrDer\x12\x1a\n" +
+	"\bhostname\x18\x03 \x01(\tR\bhostname\x12'\n" +
+	"\x02os\x18\x04 \x01(\v2\x17.fleeto.agent.v1.OsInfoR\x02os\x12#\n" +
+	"\ragent_version\x18\x05 \x01(\tR\fagentVersion\"\x94\x04\n" +
 	"\x0eEnrollResponse\x12\x1f\n" +
 	"\vendpoint_id\x18\x01 \x01(\tR\n" +
 	"endpointId\x12\x1f\n" +
@@ -7715,7 +7871,12 @@ const file_agent_proto_rawDesc = "" +
 	"\x12ca_certificate_der\x18\x04 \x01(\fR\x10caCertificateDer\x12=\n" +
 	"\x1binstance_signing_public_key\x18\x05 \x01(\fR\x18instanceSigningPublicKey\x125\n" +
 	"\x17instance_signing_key_id\x18\x06 \x01(\tR\x14instanceSigningKeyId\x12H\n" +
-	"!instance_signing_key_ca_signature\x18\a \x01(\fR\x1dinstanceSigningKeyCaSignature\"j\n" +
+	"!instance_signing_key_ca_signature\x18\a \x01(\fR\x1dinstanceSigningKeyCaSignature\x12;\n" +
+	"\venrolled_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"enrolledAt\x124\n" +
+	"\x16minimum_config_version\x18\t \x01(\x04R\x14minimumConfigVersion\x126\n" +
+	"\x17enrollment_ca_signature\x18\n" +
+	" \x01(\fR\x15enrollmentCaSignature\"j\n" +
 	"\x0eRecoverRequest\x12\x17\n" +
 	"\acsr_der\x18\x01 \x01(\fR\x06csrDer\x12\x1a\n" +
 	"\bhostname\x18\x02 \x01(\tR\bhostname\x12#\n" +
@@ -8063,7 +8224,7 @@ const file_agent_proto_rawDesc = "" +
 	"\tSignedJob\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12\x15\n" +
-	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"\x86\x05\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"\xbf\x05\n" +
 	"\n" +
 	"JobPayload\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x1f\n" +
@@ -8083,12 +8244,13 @@ const file_agent_proto_rawDesc = "" +
 	"\x0erun_as_user_id\x18\v \x01(\tR\vrunAsUserId\x125\n" +
 	"\arestart\x18\f \x01(\v2\x1b.fleeto.agent.v1.RestartJobR\arestart\x12E\n" +
 	"\rpatch_install\x18\r \x01(\v2 .fleeto.agent.v1.PatchInstallJobR\fpatchInstall\x125\n" +
-	"\arecover\x18\x0e \x01(\v2\x1b.fleeto.agent.v1.RecoverJobR\arecover\"\f\n" +
+	"\arecover\x18\x0e \x01(\v2\x1b.fleeto.agent.v1.RecoverJobR\arecover\x127\n" +
+	"\tissued_at\x18\x0f \x01(\v2\x1a.google.protobuf.TimestampR\bissuedAt\"\f\n" +
 	"\n" +
 	"RecoverJob\"*\n" +
 	"\n" +
 	"RestartJob\x12\x1c\n" +
-	"\timmediate\x18\x01 \x01(\bR\timmediate\"\x8b\x06\n" +
+	"\timmediate\x18\x01 \x01(\bR\timmediate\"\xa1\x06\n" +
 	"\x0fPatchInstallJob\x128\n" +
 	"\x05scope\x18\x01 \x01(\x0e2\".fleeto.agent.v1.PatchInstallScopeR\x05scope\x12=\n" +
 	"\aupdates\x18\x02 \x03(\v2#.fleeto.agent.v1.PatchInstallUpdateR\aupdates\x12;\n" +
@@ -8106,7 +8268,8 @@ const file_agent_proto_rawDesc = "" +
 	"max_passes\x18\f \x01(\rR\tmaxPasses\x12H\n" +
 	"\rrepeat_filter\x18\r \x01(\v2#.fleeto.agent.v1.PatchInstallFilterR\frepeatFilter\x12%\n" +
 	"\x0efeature_update\x18\x0e \x01(\bR\rfeatureUpdate\x12'\n" +
-	"\x0frestart_warning\x18\x0f \x01(\bR\x0erestartWarning\"T\n" +
+	"\x0frestart_warning\x18\x0f \x01(\bR\x0erestartWarning\x12\x14\n" +
+	"\x05round\x18\x10 \x01(\bR\x05round\"T\n" +
 	"\x12PatchInstallUpdate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x18\n" +
@@ -8391,7 +8554,7 @@ func file_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 20)
-var file_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 74)
+var file_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 75)
 var file_agent_proto_goTypes = []any{
 	(Component)(0),                      // 0: fleeto.agent.v1.Component
 	(ServiceState)(0),                   // 1: fleeto.agent.v1.ServiceState
@@ -8414,196 +8577,200 @@ var file_agent_proto_goTypes = []any{
 	(RemoteSessionKind)(0),              // 18: fleeto.agent.v1.RemoteSessionKind
 	(DisconnectCode)(0),                 // 19: fleeto.agent.v1.DisconnectCode
 	(*EnrollRequest)(nil),               // 20: fleeto.agent.v1.EnrollRequest
-	(*EnrollResponse)(nil),              // 21: fleeto.agent.v1.EnrollResponse
-	(*RecoverRequest)(nil),              // 22: fleeto.agent.v1.RecoverRequest
-	(*RecoverResponse)(nil),             // 23: fleeto.agent.v1.RecoverResponse
-	(*OsInfo)(nil),                      // 24: fleeto.agent.v1.OsInfo
-	(*AgentMessage)(nil),                // 25: fleeto.agent.v1.AgentMessage
-	(*ServerMessage)(nil),               // 26: fleeto.agent.v1.ServerMessage
-	(*Hello)(nil),                       // 27: fleeto.agent.v1.Hello
-	(*HelloAck)(nil),                    // 28: fleeto.agent.v1.HelloAck
-	(*Heartbeat)(nil),                   // 29: fleeto.agent.v1.Heartbeat
-	(*SignedInUsers)(nil),               // 30: fleeto.agent.v1.SignedInUsers
-	(*SignedInUser)(nil),                // 31: fleeto.agent.v1.SignedInUser
-	(*UserSession)(nil),                 // 32: fleeto.agent.v1.UserSession
-	(*PeerStatus)(nil),                  // 33: fleeto.agent.v1.PeerStatus
-	(*Ping)(nil),                        // 34: fleeto.agent.v1.Ping
-	(*Pong)(nil),                        // 35: fleeto.agent.v1.Pong
-	(*InventoryRequest)(nil),            // 36: fleeto.agent.v1.InventoryRequest
-	(*RunChecksNow)(nil),                // 37: fleeto.agent.v1.RunChecksNow
-	(*InventoryReport)(nil),             // 38: fleeto.agent.v1.InventoryReport
-	(*Inventory)(nil),                   // 39: fleeto.agent.v1.Inventory
-	(*PackageInfo)(nil),                 // 40: fleeto.agent.v1.PackageInfo
-	(*ServiceItem)(nil),                 // 41: fleeto.agent.v1.ServiceItem
-	(*Disk)(nil),                        // 42: fleeto.agent.v1.Disk
-	(*NetworkInterface)(nil),            // 43: fleeto.agent.v1.NetworkInterface
-	(*SoftwareItem)(nil),                // 44: fleeto.agent.v1.SoftwareItem
-	(*CheckResultBatch)(nil),            // 45: fleeto.agent.v1.CheckResultBatch
-	(*CheckResult)(nil),                 // 46: fleeto.agent.v1.CheckResult
-	(*ScriptOutput)(nil),                // 47: fleeto.agent.v1.ScriptOutput
-	(*ProcessSample)(nil),               // 48: fleeto.agent.v1.ProcessSample
-	(*BatchAck)(nil),                    // 49: fleeto.agent.v1.BatchAck
-	(*RenewCertificateRequest)(nil),     // 50: fleeto.agent.v1.RenewCertificateRequest
-	(*RenewCertificateResponse)(nil),    // 51: fleeto.agent.v1.RenewCertificateResponse
-	(*StorageScanRequest)(nil),          // 52: fleeto.agent.v1.StorageScanRequest
-	(*StorageScanReport)(nil),           // 53: fleeto.agent.v1.StorageScanReport
-	(*StorageFolder)(nil),               // 54: fleeto.agent.v1.StorageFolder
-	(*StorageFile)(nil),                 // 55: fleeto.agent.v1.StorageFile
-	(*StorageScanAck)(nil),              // 56: fleeto.agent.v1.StorageScanAck
-	(*PatchScanRequest)(nil),            // 57: fleeto.agent.v1.PatchScanRequest
-	(*PatchScanStatus)(nil),             // 58: fleeto.agent.v1.PatchScanStatus
-	(*PatchScanReport)(nil),             // 59: fleeto.agent.v1.PatchScanReport
-	(*PatchUpdate)(nil),                 // 60: fleeto.agent.v1.PatchUpdate
-	(*PatchScanAck)(nil),                // 61: fleeto.agent.v1.PatchScanAck
-	(*SignedConfig)(nil),                // 62: fleeto.agent.v1.SignedConfig
-	(*AgentConfig)(nil),                 // 63: fleeto.agent.v1.AgentConfig
-	(*CheckSpec)(nil),                   // 64: fleeto.agent.v1.CheckSpec
-	(*ConfigApplied)(nil),               // 65: fleeto.agent.v1.ConfigApplied
-	(*SignedJob)(nil),                   // 66: fleeto.agent.v1.SignedJob
-	(*JobPayload)(nil),                  // 67: fleeto.agent.v1.JobPayload
-	(*RecoverJob)(nil),                  // 68: fleeto.agent.v1.RecoverJob
-	(*RestartJob)(nil),                  // 69: fleeto.agent.v1.RestartJob
-	(*PatchInstallJob)(nil),             // 70: fleeto.agent.v1.PatchInstallJob
-	(*PatchInstallUpdate)(nil),          // 71: fleeto.agent.v1.PatchInstallUpdate
-	(*PatchInstallFilter)(nil),          // 72: fleeto.agent.v1.PatchInstallFilter
-	(*ScriptJob)(nil),                   // 73: fleeto.agent.v1.ScriptJob
-	(*JobStarted)(nil),                  // 74: fleeto.agent.v1.JobStarted
-	(*JobOutput)(nil),                   // 75: fleeto.agent.v1.JobOutput
-	(*JobStreamSummary)(nil),            // 76: fleeto.agent.v1.JobStreamSummary
-	(*JobCompletion)(nil),               // 77: fleeto.agent.v1.JobCompletion
-	(*JobAck)(nil),                      // 78: fleeto.agent.v1.JobAck
-	(*WatchdogCertificateRequest)(nil),  // 79: fleeto.agent.v1.WatchdogCertificateRequest
-	(*WatchdogCertificateResponse)(nil), // 80: fleeto.agent.v1.WatchdogCertificateResponse
-	(*UpdateOffer)(nil),                 // 81: fleeto.agent.v1.UpdateOffer
-	(*UpdateStatus)(nil),                // 82: fleeto.agent.v1.UpdateStatus
-	(*SignedRemoteSession)(nil),         // 83: fleeto.agent.v1.SignedRemoteSession
-	(*RemoteSessionToken)(nil),          // 84: fleeto.agent.v1.RemoteSessionToken
-	(*RemoteSessionOffer)(nil),          // 85: fleeto.agent.v1.RemoteSessionOffer
-	(*RemoteSessionRefused)(nil),        // 86: fleeto.agent.v1.RemoteSessionRefused
-	(*RemoteSessionActionReport)(nil),   // 87: fleeto.agent.v1.RemoteSessionActionReport
-	(*RelayEndpointHello)(nil),          // 88: fleeto.agent.v1.RelayEndpointHello
-	(*SignedUninstall)(nil),             // 89: fleeto.agent.v1.SignedUninstall
-	(*UninstallCommand)(nil),            // 90: fleeto.agent.v1.UninstallCommand
-	(*UninstallAccepted)(nil),           // 91: fleeto.agent.v1.UninstallAccepted
-	(*Disconnect)(nil),                  // 92: fleeto.agent.v1.Disconnect
-	nil,                                 // 93: fleeto.agent.v1.CheckSpec.ParametersEntry
-	(*timestamppb.Timestamp)(nil),       // 94: google.protobuf.Timestamp
+	(*EnrollSignedRequest)(nil),         // 21: fleeto.agent.v1.EnrollSignedRequest
+	(*EnrollResponse)(nil),              // 22: fleeto.agent.v1.EnrollResponse
+	(*RecoverRequest)(nil),              // 23: fleeto.agent.v1.RecoverRequest
+	(*RecoverResponse)(nil),             // 24: fleeto.agent.v1.RecoverResponse
+	(*OsInfo)(nil),                      // 25: fleeto.agent.v1.OsInfo
+	(*AgentMessage)(nil),                // 26: fleeto.agent.v1.AgentMessage
+	(*ServerMessage)(nil),               // 27: fleeto.agent.v1.ServerMessage
+	(*Hello)(nil),                       // 28: fleeto.agent.v1.Hello
+	(*HelloAck)(nil),                    // 29: fleeto.agent.v1.HelloAck
+	(*Heartbeat)(nil),                   // 30: fleeto.agent.v1.Heartbeat
+	(*SignedInUsers)(nil),               // 31: fleeto.agent.v1.SignedInUsers
+	(*SignedInUser)(nil),                // 32: fleeto.agent.v1.SignedInUser
+	(*UserSession)(nil),                 // 33: fleeto.agent.v1.UserSession
+	(*PeerStatus)(nil),                  // 34: fleeto.agent.v1.PeerStatus
+	(*Ping)(nil),                        // 35: fleeto.agent.v1.Ping
+	(*Pong)(nil),                        // 36: fleeto.agent.v1.Pong
+	(*InventoryRequest)(nil),            // 37: fleeto.agent.v1.InventoryRequest
+	(*RunChecksNow)(nil),                // 38: fleeto.agent.v1.RunChecksNow
+	(*InventoryReport)(nil),             // 39: fleeto.agent.v1.InventoryReport
+	(*Inventory)(nil),                   // 40: fleeto.agent.v1.Inventory
+	(*PackageInfo)(nil),                 // 41: fleeto.agent.v1.PackageInfo
+	(*ServiceItem)(nil),                 // 42: fleeto.agent.v1.ServiceItem
+	(*Disk)(nil),                        // 43: fleeto.agent.v1.Disk
+	(*NetworkInterface)(nil),            // 44: fleeto.agent.v1.NetworkInterface
+	(*SoftwareItem)(nil),                // 45: fleeto.agent.v1.SoftwareItem
+	(*CheckResultBatch)(nil),            // 46: fleeto.agent.v1.CheckResultBatch
+	(*CheckResult)(nil),                 // 47: fleeto.agent.v1.CheckResult
+	(*ScriptOutput)(nil),                // 48: fleeto.agent.v1.ScriptOutput
+	(*ProcessSample)(nil),               // 49: fleeto.agent.v1.ProcessSample
+	(*BatchAck)(nil),                    // 50: fleeto.agent.v1.BatchAck
+	(*RenewCertificateRequest)(nil),     // 51: fleeto.agent.v1.RenewCertificateRequest
+	(*RenewCertificateResponse)(nil),    // 52: fleeto.agent.v1.RenewCertificateResponse
+	(*StorageScanRequest)(nil),          // 53: fleeto.agent.v1.StorageScanRequest
+	(*StorageScanReport)(nil),           // 54: fleeto.agent.v1.StorageScanReport
+	(*StorageFolder)(nil),               // 55: fleeto.agent.v1.StorageFolder
+	(*StorageFile)(nil),                 // 56: fleeto.agent.v1.StorageFile
+	(*StorageScanAck)(nil),              // 57: fleeto.agent.v1.StorageScanAck
+	(*PatchScanRequest)(nil),            // 58: fleeto.agent.v1.PatchScanRequest
+	(*PatchScanStatus)(nil),             // 59: fleeto.agent.v1.PatchScanStatus
+	(*PatchScanReport)(nil),             // 60: fleeto.agent.v1.PatchScanReport
+	(*PatchUpdate)(nil),                 // 61: fleeto.agent.v1.PatchUpdate
+	(*PatchScanAck)(nil),                // 62: fleeto.agent.v1.PatchScanAck
+	(*SignedConfig)(nil),                // 63: fleeto.agent.v1.SignedConfig
+	(*AgentConfig)(nil),                 // 64: fleeto.agent.v1.AgentConfig
+	(*CheckSpec)(nil),                   // 65: fleeto.agent.v1.CheckSpec
+	(*ConfigApplied)(nil),               // 66: fleeto.agent.v1.ConfigApplied
+	(*SignedJob)(nil),                   // 67: fleeto.agent.v1.SignedJob
+	(*JobPayload)(nil),                  // 68: fleeto.agent.v1.JobPayload
+	(*RecoverJob)(nil),                  // 69: fleeto.agent.v1.RecoverJob
+	(*RestartJob)(nil),                  // 70: fleeto.agent.v1.RestartJob
+	(*PatchInstallJob)(nil),             // 71: fleeto.agent.v1.PatchInstallJob
+	(*PatchInstallUpdate)(nil),          // 72: fleeto.agent.v1.PatchInstallUpdate
+	(*PatchInstallFilter)(nil),          // 73: fleeto.agent.v1.PatchInstallFilter
+	(*ScriptJob)(nil),                   // 74: fleeto.agent.v1.ScriptJob
+	(*JobStarted)(nil),                  // 75: fleeto.agent.v1.JobStarted
+	(*JobOutput)(nil),                   // 76: fleeto.agent.v1.JobOutput
+	(*JobStreamSummary)(nil),            // 77: fleeto.agent.v1.JobStreamSummary
+	(*JobCompletion)(nil),               // 78: fleeto.agent.v1.JobCompletion
+	(*JobAck)(nil),                      // 79: fleeto.agent.v1.JobAck
+	(*WatchdogCertificateRequest)(nil),  // 80: fleeto.agent.v1.WatchdogCertificateRequest
+	(*WatchdogCertificateResponse)(nil), // 81: fleeto.agent.v1.WatchdogCertificateResponse
+	(*UpdateOffer)(nil),                 // 82: fleeto.agent.v1.UpdateOffer
+	(*UpdateStatus)(nil),                // 83: fleeto.agent.v1.UpdateStatus
+	(*SignedRemoteSession)(nil),         // 84: fleeto.agent.v1.SignedRemoteSession
+	(*RemoteSessionToken)(nil),          // 85: fleeto.agent.v1.RemoteSessionToken
+	(*RemoteSessionOffer)(nil),          // 86: fleeto.agent.v1.RemoteSessionOffer
+	(*RemoteSessionRefused)(nil),        // 87: fleeto.agent.v1.RemoteSessionRefused
+	(*RemoteSessionActionReport)(nil),   // 88: fleeto.agent.v1.RemoteSessionActionReport
+	(*RelayEndpointHello)(nil),          // 89: fleeto.agent.v1.RelayEndpointHello
+	(*SignedUninstall)(nil),             // 90: fleeto.agent.v1.SignedUninstall
+	(*UninstallCommand)(nil),            // 91: fleeto.agent.v1.UninstallCommand
+	(*UninstallAccepted)(nil),           // 92: fleeto.agent.v1.UninstallAccepted
+	(*Disconnect)(nil),                  // 93: fleeto.agent.v1.Disconnect
+	nil,                                 // 94: fleeto.agent.v1.CheckSpec.ParametersEntry
+	(*timestamppb.Timestamp)(nil),       // 95: google.protobuf.Timestamp
 }
 var file_agent_proto_depIdxs = []int32{
-	24,  // 0: fleeto.agent.v1.EnrollRequest.os:type_name -> fleeto.agent.v1.OsInfo
-	27,  // 1: fleeto.agent.v1.AgentMessage.hello:type_name -> fleeto.agent.v1.Hello
-	29,  // 2: fleeto.agent.v1.AgentMessage.heartbeat:type_name -> fleeto.agent.v1.Heartbeat
-	38,  // 3: fleeto.agent.v1.AgentMessage.inventory:type_name -> fleeto.agent.v1.InventoryReport
-	45,  // 4: fleeto.agent.v1.AgentMessage.check_results:type_name -> fleeto.agent.v1.CheckResultBatch
-	50,  // 5: fleeto.agent.v1.AgentMessage.renew_certificate:type_name -> fleeto.agent.v1.RenewCertificateRequest
-	65,  // 6: fleeto.agent.v1.AgentMessage.config_applied:type_name -> fleeto.agent.v1.ConfigApplied
-	35,  // 7: fleeto.agent.v1.AgentMessage.pong:type_name -> fleeto.agent.v1.Pong
-	74,  // 8: fleeto.agent.v1.AgentMessage.job_started:type_name -> fleeto.agent.v1.JobStarted
-	75,  // 9: fleeto.agent.v1.AgentMessage.job_output:type_name -> fleeto.agent.v1.JobOutput
-	77,  // 10: fleeto.agent.v1.AgentMessage.job_completion:type_name -> fleeto.agent.v1.JobCompletion
-	79,  // 11: fleeto.agent.v1.AgentMessage.watchdog_certificate:type_name -> fleeto.agent.v1.WatchdogCertificateRequest
-	82,  // 12: fleeto.agent.v1.AgentMessage.update_status:type_name -> fleeto.agent.v1.UpdateStatus
-	86,  // 13: fleeto.agent.v1.AgentMessage.remote_session_refused:type_name -> fleeto.agent.v1.RemoteSessionRefused
-	87,  // 14: fleeto.agent.v1.AgentMessage.remote_session_action:type_name -> fleeto.agent.v1.RemoteSessionActionReport
-	53,  // 15: fleeto.agent.v1.AgentMessage.storage_scan:type_name -> fleeto.agent.v1.StorageScanReport
-	91,  // 16: fleeto.agent.v1.AgentMessage.uninstall_accepted:type_name -> fleeto.agent.v1.UninstallAccepted
-	59,  // 17: fleeto.agent.v1.AgentMessage.patch_scan:type_name -> fleeto.agent.v1.PatchScanReport
-	58,  // 18: fleeto.agent.v1.AgentMessage.patch_scan_status:type_name -> fleeto.agent.v1.PatchScanStatus
-	28,  // 19: fleeto.agent.v1.ServerMessage.hello_ack:type_name -> fleeto.agent.v1.HelloAck
-	49,  // 20: fleeto.agent.v1.ServerMessage.batch_ack:type_name -> fleeto.agent.v1.BatchAck
-	62,  // 21: fleeto.agent.v1.ServerMessage.config:type_name -> fleeto.agent.v1.SignedConfig
-	51,  // 22: fleeto.agent.v1.ServerMessage.renew_certificate:type_name -> fleeto.agent.v1.RenewCertificateResponse
-	34,  // 23: fleeto.agent.v1.ServerMessage.ping:type_name -> fleeto.agent.v1.Ping
-	92,  // 24: fleeto.agent.v1.ServerMessage.disconnect:type_name -> fleeto.agent.v1.Disconnect
-	36,  // 25: fleeto.agent.v1.ServerMessage.inventory_request:type_name -> fleeto.agent.v1.InventoryRequest
-	37,  // 26: fleeto.agent.v1.ServerMessage.run_checks_now:type_name -> fleeto.agent.v1.RunChecksNow
-	66,  // 27: fleeto.agent.v1.ServerMessage.job:type_name -> fleeto.agent.v1.SignedJob
-	78,  // 28: fleeto.agent.v1.ServerMessage.job_ack:type_name -> fleeto.agent.v1.JobAck
-	81,  // 29: fleeto.agent.v1.ServerMessage.update_offer:type_name -> fleeto.agent.v1.UpdateOffer
-	80,  // 30: fleeto.agent.v1.ServerMessage.watchdog_certificate:type_name -> fleeto.agent.v1.WatchdogCertificateResponse
-	85,  // 31: fleeto.agent.v1.ServerMessage.remote_session_offer:type_name -> fleeto.agent.v1.RemoteSessionOffer
-	52,  // 32: fleeto.agent.v1.ServerMessage.storage_scan_request:type_name -> fleeto.agent.v1.StorageScanRequest
-	56,  // 33: fleeto.agent.v1.ServerMessage.storage_scan_ack:type_name -> fleeto.agent.v1.StorageScanAck
-	89,  // 34: fleeto.agent.v1.ServerMessage.uninstall:type_name -> fleeto.agent.v1.SignedUninstall
-	57,  // 35: fleeto.agent.v1.ServerMessage.patch_scan_request:type_name -> fleeto.agent.v1.PatchScanRequest
-	61,  // 36: fleeto.agent.v1.ServerMessage.patch_scan_ack:type_name -> fleeto.agent.v1.PatchScanAck
-	24,  // 37: fleeto.agent.v1.Hello.os:type_name -> fleeto.agent.v1.OsInfo
-	0,   // 38: fleeto.agent.v1.Hello.component:type_name -> fleeto.agent.v1.Component
-	94,  // 39: fleeto.agent.v1.HelloAck.server_time:type_name -> google.protobuf.Timestamp
-	94,  // 40: fleeto.agent.v1.Heartbeat.agent_time:type_name -> google.protobuf.Timestamp
-	33,  // 41: fleeto.agent.v1.Heartbeat.peer:type_name -> fleeto.agent.v1.PeerStatus
-	30,  // 42: fleeto.agent.v1.Heartbeat.signed_in_users:type_name -> fleeto.agent.v1.SignedInUsers
-	31,  // 43: fleeto.agent.v1.SignedInUsers.users:type_name -> fleeto.agent.v1.SignedInUser
-	32,  // 44: fleeto.agent.v1.SignedInUser.sessions:type_name -> fleeto.agent.v1.UserSession
-	1,   // 45: fleeto.agent.v1.PeerStatus.state:type_name -> fleeto.agent.v1.ServiceState
-	39,  // 46: fleeto.agent.v1.InventoryReport.inventory:type_name -> fleeto.agent.v1.Inventory
-	24,  // 47: fleeto.agent.v1.Inventory.os:type_name -> fleeto.agent.v1.OsInfo
-	42,  // 48: fleeto.agent.v1.Inventory.disks:type_name -> fleeto.agent.v1.Disk
-	43,  // 49: fleeto.agent.v1.Inventory.network_interfaces:type_name -> fleeto.agent.v1.NetworkInterface
-	44,  // 50: fleeto.agent.v1.Inventory.software:type_name -> fleeto.agent.v1.SoftwareItem
-	94,  // 51: fleeto.agent.v1.Inventory.boot_time:type_name -> google.protobuf.Timestamp
-	41,  // 52: fleeto.agent.v1.Inventory.services:type_name -> fleeto.agent.v1.ServiceItem
-	40,  // 53: fleeto.agent.v1.Inventory.packages:type_name -> fleeto.agent.v1.PackageInfo
-	94,  // 54: fleeto.agent.v1.PackageInfo.package_lists_updated_at:type_name -> google.protobuf.Timestamp
-	46,  // 55: fleeto.agent.v1.CheckResultBatch.results:type_name -> fleeto.agent.v1.CheckResult
-	94,  // 56: fleeto.agent.v1.CheckResult.collected_at:type_name -> google.protobuf.Timestamp
-	48,  // 57: fleeto.agent.v1.CheckResult.processes:type_name -> fleeto.agent.v1.ProcessSample
-	47,  // 58: fleeto.agent.v1.CheckResult.script_output:type_name -> fleeto.agent.v1.ScriptOutput
-	94,  // 59: fleeto.agent.v1.StorageScanReport.started_at:type_name -> google.protobuf.Timestamp
-	2,   // 60: fleeto.agent.v1.StorageScanReport.method:type_name -> fleeto.agent.v1.StorageScanMethod
-	54,  // 61: fleeto.agent.v1.StorageScanReport.folders:type_name -> fleeto.agent.v1.StorageFolder
-	55,  // 62: fleeto.agent.v1.StorageScanReport.files:type_name -> fleeto.agent.v1.StorageFile
-	94,  // 63: fleeto.agent.v1.StorageFile.modified_at:type_name -> google.protobuf.Timestamp
-	3,   // 64: fleeto.agent.v1.PatchScanStatus.state:type_name -> fleeto.agent.v1.PatchScanState
-	4,   // 65: fleeto.agent.v1.PatchScanStatus.reason:type_name -> fleeto.agent.v1.PatchScanReason
-	94,  // 66: fleeto.agent.v1.PatchScanReport.started_at:type_name -> google.protobuf.Timestamp
-	60,  // 67: fleeto.agent.v1.PatchScanReport.updates:type_name -> fleeto.agent.v1.PatchUpdate
-	94,  // 68: fleeto.agent.v1.PatchUpdate.released_at:type_name -> google.protobuf.Timestamp
-	94,  // 69: fleeto.agent.v1.AgentConfig.issued_at:type_name -> google.protobuf.Timestamp
-	5,   // 70: fleeto.agent.v1.AgentConfig.tier:type_name -> fleeto.agent.v1.Tier
-	64,  // 71: fleeto.agent.v1.AgentConfig.checks:type_name -> fleeto.agent.v1.CheckSpec
-	6,   // 72: fleeto.agent.v1.CheckSpec.type:type_name -> fleeto.agent.v1.CheckType
-	93,  // 73: fleeto.agent.v1.CheckSpec.parameters:type_name -> fleeto.agent.v1.CheckSpec.ParametersEntry
-	73,  // 74: fleeto.agent.v1.CheckSpec.script:type_name -> fleeto.agent.v1.ScriptJob
-	10,  // 75: fleeto.agent.v1.JobPayload.type:type_name -> fleeto.agent.v1.JobType
-	94,  // 76: fleeto.agent.v1.JobPayload.valid_until:type_name -> google.protobuf.Timestamp
-	73,  // 77: fleeto.agent.v1.JobPayload.script:type_name -> fleeto.agent.v1.ScriptJob
-	9,   // 78: fleeto.agent.v1.JobPayload.run_as:type_name -> fleeto.agent.v1.JobRunAs
-	69,  // 79: fleeto.agent.v1.JobPayload.restart:type_name -> fleeto.agent.v1.RestartJob
-	70,  // 80: fleeto.agent.v1.JobPayload.patch_install:type_name -> fleeto.agent.v1.PatchInstallJob
-	68,  // 81: fleeto.agent.v1.JobPayload.recover:type_name -> fleeto.agent.v1.RecoverJob
-	7,   // 82: fleeto.agent.v1.PatchInstallJob.scope:type_name -> fleeto.agent.v1.PatchInstallScope
-	71,  // 83: fleeto.agent.v1.PatchInstallJob.updates:type_name -> fleeto.agent.v1.PatchInstallUpdate
-	72,  // 84: fleeto.agent.v1.PatchInstallJob.filter:type_name -> fleeto.agent.v1.PatchInstallFilter
-	8,   // 85: fleeto.agent.v1.PatchInstallJob.restart:type_name -> fleeto.agent.v1.PatchRestart
-	72,  // 86: fleeto.agent.v1.PatchInstallJob.repeat_filter:type_name -> fleeto.agent.v1.PatchInstallFilter
-	94,  // 87: fleeto.agent.v1.PatchInstallFilter.released_before:type_name -> google.protobuf.Timestamp
-	11,  // 88: fleeto.agent.v1.ScriptJob.language:type_name -> fleeto.agent.v1.ScriptLanguage
-	94,  // 89: fleeto.agent.v1.JobStarted.started_at:type_name -> google.protobuf.Timestamp
-	12,  // 90: fleeto.agent.v1.JobOutput.stream:type_name -> fleeto.agent.v1.JobStream
-	13,  // 91: fleeto.agent.v1.JobCompletion.result:type_name -> fleeto.agent.v1.JobResult
-	76,  // 92: fleeto.agent.v1.JobCompletion.stdout:type_name -> fleeto.agent.v1.JobStreamSummary
-	76,  // 93: fleeto.agent.v1.JobCompletion.stderr:type_name -> fleeto.agent.v1.JobStreamSummary
-	94,  // 94: fleeto.agent.v1.JobCompletion.finished_at:type_name -> google.protobuf.Timestamp
-	14,  // 95: fleeto.agent.v1.JobCompletion.interruption:type_name -> fleeto.agent.v1.JobInterruption
-	15,  // 96: fleeto.agent.v1.JobAck.kind:type_name -> fleeto.agent.v1.JobAckKind
-	12,  // 97: fleeto.agent.v1.JobAck.stream:type_name -> fleeto.agent.v1.JobStream
-	0,   // 98: fleeto.agent.v1.UpdateStatus.component:type_name -> fleeto.agent.v1.Component
-	16,  // 99: fleeto.agent.v1.UpdateStatus.state:type_name -> fleeto.agent.v1.UpdateState
-	17,  // 100: fleeto.agent.v1.UpdateStatus.wait_reason:type_name -> fleeto.agent.v1.UpdateWaitReason
-	18,  // 101: fleeto.agent.v1.RemoteSessionToken.kind:type_name -> fleeto.agent.v1.RemoteSessionKind
-	0,   // 102: fleeto.agent.v1.RemoteSessionToken.component:type_name -> fleeto.agent.v1.Component
-	94,  // 103: fleeto.agent.v1.RemoteSessionToken.issued_at:type_name -> google.protobuf.Timestamp
-	94,  // 104: fleeto.agent.v1.RemoteSessionToken.valid_until:type_name -> google.protobuf.Timestamp
-	83,  // 105: fleeto.agent.v1.RemoteSessionOffer.session:type_name -> fleeto.agent.v1.SignedRemoteSession
-	94,  // 106: fleeto.agent.v1.RemoteSessionActionReport.time:type_name -> google.protobuf.Timestamp
-	94,  // 107: fleeto.agent.v1.UninstallCommand.valid_until:type_name -> google.protobuf.Timestamp
-	19,  // 108: fleeto.agent.v1.Disconnect.code:type_name -> fleeto.agent.v1.DisconnectCode
-	109, // [109:109] is the sub-list for method output_type
-	109, // [109:109] is the sub-list for method input_type
-	109, // [109:109] is the sub-list for extension type_name
-	109, // [109:109] is the sub-list for extension extendee
-	0,   // [0:109] is the sub-list for field type_name
+	25,  // 0: fleeto.agent.v1.EnrollRequest.os:type_name -> fleeto.agent.v1.OsInfo
+	25,  // 1: fleeto.agent.v1.EnrollSignedRequest.os:type_name -> fleeto.agent.v1.OsInfo
+	95,  // 2: fleeto.agent.v1.EnrollResponse.enrolled_at:type_name -> google.protobuf.Timestamp
+	28,  // 3: fleeto.agent.v1.AgentMessage.hello:type_name -> fleeto.agent.v1.Hello
+	30,  // 4: fleeto.agent.v1.AgentMessage.heartbeat:type_name -> fleeto.agent.v1.Heartbeat
+	39,  // 5: fleeto.agent.v1.AgentMessage.inventory:type_name -> fleeto.agent.v1.InventoryReport
+	46,  // 6: fleeto.agent.v1.AgentMessage.check_results:type_name -> fleeto.agent.v1.CheckResultBatch
+	51,  // 7: fleeto.agent.v1.AgentMessage.renew_certificate:type_name -> fleeto.agent.v1.RenewCertificateRequest
+	66,  // 8: fleeto.agent.v1.AgentMessage.config_applied:type_name -> fleeto.agent.v1.ConfigApplied
+	36,  // 9: fleeto.agent.v1.AgentMessage.pong:type_name -> fleeto.agent.v1.Pong
+	75,  // 10: fleeto.agent.v1.AgentMessage.job_started:type_name -> fleeto.agent.v1.JobStarted
+	76,  // 11: fleeto.agent.v1.AgentMessage.job_output:type_name -> fleeto.agent.v1.JobOutput
+	78,  // 12: fleeto.agent.v1.AgentMessage.job_completion:type_name -> fleeto.agent.v1.JobCompletion
+	80,  // 13: fleeto.agent.v1.AgentMessage.watchdog_certificate:type_name -> fleeto.agent.v1.WatchdogCertificateRequest
+	83,  // 14: fleeto.agent.v1.AgentMessage.update_status:type_name -> fleeto.agent.v1.UpdateStatus
+	87,  // 15: fleeto.agent.v1.AgentMessage.remote_session_refused:type_name -> fleeto.agent.v1.RemoteSessionRefused
+	88,  // 16: fleeto.agent.v1.AgentMessage.remote_session_action:type_name -> fleeto.agent.v1.RemoteSessionActionReport
+	54,  // 17: fleeto.agent.v1.AgentMessage.storage_scan:type_name -> fleeto.agent.v1.StorageScanReport
+	92,  // 18: fleeto.agent.v1.AgentMessage.uninstall_accepted:type_name -> fleeto.agent.v1.UninstallAccepted
+	60,  // 19: fleeto.agent.v1.AgentMessage.patch_scan:type_name -> fleeto.agent.v1.PatchScanReport
+	59,  // 20: fleeto.agent.v1.AgentMessage.patch_scan_status:type_name -> fleeto.agent.v1.PatchScanStatus
+	29,  // 21: fleeto.agent.v1.ServerMessage.hello_ack:type_name -> fleeto.agent.v1.HelloAck
+	50,  // 22: fleeto.agent.v1.ServerMessage.batch_ack:type_name -> fleeto.agent.v1.BatchAck
+	63,  // 23: fleeto.agent.v1.ServerMessage.config:type_name -> fleeto.agent.v1.SignedConfig
+	52,  // 24: fleeto.agent.v1.ServerMessage.renew_certificate:type_name -> fleeto.agent.v1.RenewCertificateResponse
+	35,  // 25: fleeto.agent.v1.ServerMessage.ping:type_name -> fleeto.agent.v1.Ping
+	93,  // 26: fleeto.agent.v1.ServerMessage.disconnect:type_name -> fleeto.agent.v1.Disconnect
+	37,  // 27: fleeto.agent.v1.ServerMessage.inventory_request:type_name -> fleeto.agent.v1.InventoryRequest
+	38,  // 28: fleeto.agent.v1.ServerMessage.run_checks_now:type_name -> fleeto.agent.v1.RunChecksNow
+	67,  // 29: fleeto.agent.v1.ServerMessage.job:type_name -> fleeto.agent.v1.SignedJob
+	79,  // 30: fleeto.agent.v1.ServerMessage.job_ack:type_name -> fleeto.agent.v1.JobAck
+	82,  // 31: fleeto.agent.v1.ServerMessage.update_offer:type_name -> fleeto.agent.v1.UpdateOffer
+	81,  // 32: fleeto.agent.v1.ServerMessage.watchdog_certificate:type_name -> fleeto.agent.v1.WatchdogCertificateResponse
+	86,  // 33: fleeto.agent.v1.ServerMessage.remote_session_offer:type_name -> fleeto.agent.v1.RemoteSessionOffer
+	53,  // 34: fleeto.agent.v1.ServerMessage.storage_scan_request:type_name -> fleeto.agent.v1.StorageScanRequest
+	57,  // 35: fleeto.agent.v1.ServerMessage.storage_scan_ack:type_name -> fleeto.agent.v1.StorageScanAck
+	90,  // 36: fleeto.agent.v1.ServerMessage.uninstall:type_name -> fleeto.agent.v1.SignedUninstall
+	58,  // 37: fleeto.agent.v1.ServerMessage.patch_scan_request:type_name -> fleeto.agent.v1.PatchScanRequest
+	62,  // 38: fleeto.agent.v1.ServerMessage.patch_scan_ack:type_name -> fleeto.agent.v1.PatchScanAck
+	25,  // 39: fleeto.agent.v1.Hello.os:type_name -> fleeto.agent.v1.OsInfo
+	0,   // 40: fleeto.agent.v1.Hello.component:type_name -> fleeto.agent.v1.Component
+	95,  // 41: fleeto.agent.v1.HelloAck.server_time:type_name -> google.protobuf.Timestamp
+	95,  // 42: fleeto.agent.v1.Heartbeat.agent_time:type_name -> google.protobuf.Timestamp
+	34,  // 43: fleeto.agent.v1.Heartbeat.peer:type_name -> fleeto.agent.v1.PeerStatus
+	31,  // 44: fleeto.agent.v1.Heartbeat.signed_in_users:type_name -> fleeto.agent.v1.SignedInUsers
+	32,  // 45: fleeto.agent.v1.SignedInUsers.users:type_name -> fleeto.agent.v1.SignedInUser
+	33,  // 46: fleeto.agent.v1.SignedInUser.sessions:type_name -> fleeto.agent.v1.UserSession
+	1,   // 47: fleeto.agent.v1.PeerStatus.state:type_name -> fleeto.agent.v1.ServiceState
+	40,  // 48: fleeto.agent.v1.InventoryReport.inventory:type_name -> fleeto.agent.v1.Inventory
+	25,  // 49: fleeto.agent.v1.Inventory.os:type_name -> fleeto.agent.v1.OsInfo
+	43,  // 50: fleeto.agent.v1.Inventory.disks:type_name -> fleeto.agent.v1.Disk
+	44,  // 51: fleeto.agent.v1.Inventory.network_interfaces:type_name -> fleeto.agent.v1.NetworkInterface
+	45,  // 52: fleeto.agent.v1.Inventory.software:type_name -> fleeto.agent.v1.SoftwareItem
+	95,  // 53: fleeto.agent.v1.Inventory.boot_time:type_name -> google.protobuf.Timestamp
+	42,  // 54: fleeto.agent.v1.Inventory.services:type_name -> fleeto.agent.v1.ServiceItem
+	41,  // 55: fleeto.agent.v1.Inventory.packages:type_name -> fleeto.agent.v1.PackageInfo
+	95,  // 56: fleeto.agent.v1.PackageInfo.package_lists_updated_at:type_name -> google.protobuf.Timestamp
+	47,  // 57: fleeto.agent.v1.CheckResultBatch.results:type_name -> fleeto.agent.v1.CheckResult
+	95,  // 58: fleeto.agent.v1.CheckResult.collected_at:type_name -> google.protobuf.Timestamp
+	49,  // 59: fleeto.agent.v1.CheckResult.processes:type_name -> fleeto.agent.v1.ProcessSample
+	48,  // 60: fleeto.agent.v1.CheckResult.script_output:type_name -> fleeto.agent.v1.ScriptOutput
+	95,  // 61: fleeto.agent.v1.StorageScanReport.started_at:type_name -> google.protobuf.Timestamp
+	2,   // 62: fleeto.agent.v1.StorageScanReport.method:type_name -> fleeto.agent.v1.StorageScanMethod
+	55,  // 63: fleeto.agent.v1.StorageScanReport.folders:type_name -> fleeto.agent.v1.StorageFolder
+	56,  // 64: fleeto.agent.v1.StorageScanReport.files:type_name -> fleeto.agent.v1.StorageFile
+	95,  // 65: fleeto.agent.v1.StorageFile.modified_at:type_name -> google.protobuf.Timestamp
+	3,   // 66: fleeto.agent.v1.PatchScanStatus.state:type_name -> fleeto.agent.v1.PatchScanState
+	4,   // 67: fleeto.agent.v1.PatchScanStatus.reason:type_name -> fleeto.agent.v1.PatchScanReason
+	95,  // 68: fleeto.agent.v1.PatchScanReport.started_at:type_name -> google.protobuf.Timestamp
+	61,  // 69: fleeto.agent.v1.PatchScanReport.updates:type_name -> fleeto.agent.v1.PatchUpdate
+	95,  // 70: fleeto.agent.v1.PatchUpdate.released_at:type_name -> google.protobuf.Timestamp
+	95,  // 71: fleeto.agent.v1.AgentConfig.issued_at:type_name -> google.protobuf.Timestamp
+	5,   // 72: fleeto.agent.v1.AgentConfig.tier:type_name -> fleeto.agent.v1.Tier
+	65,  // 73: fleeto.agent.v1.AgentConfig.checks:type_name -> fleeto.agent.v1.CheckSpec
+	6,   // 74: fleeto.agent.v1.CheckSpec.type:type_name -> fleeto.agent.v1.CheckType
+	94,  // 75: fleeto.agent.v1.CheckSpec.parameters:type_name -> fleeto.agent.v1.CheckSpec.ParametersEntry
+	74,  // 76: fleeto.agent.v1.CheckSpec.script:type_name -> fleeto.agent.v1.ScriptJob
+	10,  // 77: fleeto.agent.v1.JobPayload.type:type_name -> fleeto.agent.v1.JobType
+	95,  // 78: fleeto.agent.v1.JobPayload.valid_until:type_name -> google.protobuf.Timestamp
+	74,  // 79: fleeto.agent.v1.JobPayload.script:type_name -> fleeto.agent.v1.ScriptJob
+	9,   // 80: fleeto.agent.v1.JobPayload.run_as:type_name -> fleeto.agent.v1.JobRunAs
+	70,  // 81: fleeto.agent.v1.JobPayload.restart:type_name -> fleeto.agent.v1.RestartJob
+	71,  // 82: fleeto.agent.v1.JobPayload.patch_install:type_name -> fleeto.agent.v1.PatchInstallJob
+	69,  // 83: fleeto.agent.v1.JobPayload.recover:type_name -> fleeto.agent.v1.RecoverJob
+	95,  // 84: fleeto.agent.v1.JobPayload.issued_at:type_name -> google.protobuf.Timestamp
+	7,   // 85: fleeto.agent.v1.PatchInstallJob.scope:type_name -> fleeto.agent.v1.PatchInstallScope
+	72,  // 86: fleeto.agent.v1.PatchInstallJob.updates:type_name -> fleeto.agent.v1.PatchInstallUpdate
+	73,  // 87: fleeto.agent.v1.PatchInstallJob.filter:type_name -> fleeto.agent.v1.PatchInstallFilter
+	8,   // 88: fleeto.agent.v1.PatchInstallJob.restart:type_name -> fleeto.agent.v1.PatchRestart
+	73,  // 89: fleeto.agent.v1.PatchInstallJob.repeat_filter:type_name -> fleeto.agent.v1.PatchInstallFilter
+	95,  // 90: fleeto.agent.v1.PatchInstallFilter.released_before:type_name -> google.protobuf.Timestamp
+	11,  // 91: fleeto.agent.v1.ScriptJob.language:type_name -> fleeto.agent.v1.ScriptLanguage
+	95,  // 92: fleeto.agent.v1.JobStarted.started_at:type_name -> google.protobuf.Timestamp
+	12,  // 93: fleeto.agent.v1.JobOutput.stream:type_name -> fleeto.agent.v1.JobStream
+	13,  // 94: fleeto.agent.v1.JobCompletion.result:type_name -> fleeto.agent.v1.JobResult
+	77,  // 95: fleeto.agent.v1.JobCompletion.stdout:type_name -> fleeto.agent.v1.JobStreamSummary
+	77,  // 96: fleeto.agent.v1.JobCompletion.stderr:type_name -> fleeto.agent.v1.JobStreamSummary
+	95,  // 97: fleeto.agent.v1.JobCompletion.finished_at:type_name -> google.protobuf.Timestamp
+	14,  // 98: fleeto.agent.v1.JobCompletion.interruption:type_name -> fleeto.agent.v1.JobInterruption
+	15,  // 99: fleeto.agent.v1.JobAck.kind:type_name -> fleeto.agent.v1.JobAckKind
+	12,  // 100: fleeto.agent.v1.JobAck.stream:type_name -> fleeto.agent.v1.JobStream
+	0,   // 101: fleeto.agent.v1.UpdateStatus.component:type_name -> fleeto.agent.v1.Component
+	16,  // 102: fleeto.agent.v1.UpdateStatus.state:type_name -> fleeto.agent.v1.UpdateState
+	17,  // 103: fleeto.agent.v1.UpdateStatus.wait_reason:type_name -> fleeto.agent.v1.UpdateWaitReason
+	18,  // 104: fleeto.agent.v1.RemoteSessionToken.kind:type_name -> fleeto.agent.v1.RemoteSessionKind
+	0,   // 105: fleeto.agent.v1.RemoteSessionToken.component:type_name -> fleeto.agent.v1.Component
+	95,  // 106: fleeto.agent.v1.RemoteSessionToken.issued_at:type_name -> google.protobuf.Timestamp
+	95,  // 107: fleeto.agent.v1.RemoteSessionToken.valid_until:type_name -> google.protobuf.Timestamp
+	84,  // 108: fleeto.agent.v1.RemoteSessionOffer.session:type_name -> fleeto.agent.v1.SignedRemoteSession
+	95,  // 109: fleeto.agent.v1.RemoteSessionActionReport.time:type_name -> google.protobuf.Timestamp
+	95,  // 110: fleeto.agent.v1.UninstallCommand.valid_until:type_name -> google.protobuf.Timestamp
+	19,  // 111: fleeto.agent.v1.Disconnect.code:type_name -> fleeto.agent.v1.DisconnectCode
+	112, // [112:112] is the sub-list for method output_type
+	112, // [112:112] is the sub-list for method input_type
+	112, // [112:112] is the sub-list for extension type_name
+	112, // [112:112] is the sub-list for extension extendee
+	0,   // [0:112] is the sub-list for field type_name
 }
 
 func init() { file_agent_proto_init() }
@@ -8611,7 +8778,7 @@ func file_agent_proto_init() {
 	if File_agent_proto != nil {
 		return
 	}
-	file_agent_proto_msgTypes[5].OneofWrappers = []any{
+	file_agent_proto_msgTypes[6].OneofWrappers = []any{
 		(*AgentMessage_Hello)(nil),
 		(*AgentMessage_Heartbeat)(nil),
 		(*AgentMessage_Inventory)(nil),
@@ -8631,7 +8798,7 @@ func file_agent_proto_init() {
 		(*AgentMessage_PatchScan)(nil),
 		(*AgentMessage_PatchScanStatus)(nil),
 	}
-	file_agent_proto_msgTypes[6].OneofWrappers = []any{
+	file_agent_proto_msgTypes[7].OneofWrappers = []any{
 		(*ServerMessage_HelloAck)(nil),
 		(*ServerMessage_BatchAck)(nil),
 		(*ServerMessage_Config)(nil),
@@ -8657,7 +8824,7 @@ func file_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agent_proto_rawDesc), len(file_agent_proto_rawDesc)),
 			NumEnums:      20,
-			NumMessages:   74,
+			NumMessages:   75,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

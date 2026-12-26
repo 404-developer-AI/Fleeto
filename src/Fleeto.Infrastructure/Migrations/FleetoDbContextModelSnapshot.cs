@@ -2493,6 +2493,10 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<DateTime?>("PublicIpSeenAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("ReportedClass")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<DateTime?>("SignedInUsersAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3399,6 +3403,10 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<byte[]>("PublicKey")
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
 
                     b.Property<DateTime?>("RevokedAt")
                         .HasColumnType("timestamp with time zone");

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -30,6 +31,10 @@ type Trust struct {
 	KeyID      string
 	InstanceID string
 	EndpointID string
+	// Since and MinimumConfigVersion belong to the enrollment of this agent: a job issued before Since and a configuration with a lower
+	// version were signed for an earlier enrollment of the same endpoint. Zero for an agent that enrolled before they existed.
+	Since                time.Time
+	MinimumConfigVersion uint64
 }
 
 // ErrAlreadyApplied means the configuration is byte-for-byte the one already applied. It is not a refusal.
@@ -93,6 +98,9 @@ func VerifySignature(sc *agentv1.SignedConfig, trust Trust) (*agentv1.AgentConfi
 	}
 	if cfg.GetVersion() == 0 {
 		return nil, errors.New("the configuration has no version")
+	}
+	if cfg.GetVersion() < trust.MinimumConfigVersion {
+		return nil, fmt.Errorf("configuration version %d is from before this agent enrolled (version %d)", cfg.GetVersion(), trust.MinimumConfigVersion)
 	}
 	return &cfg, nil
 }

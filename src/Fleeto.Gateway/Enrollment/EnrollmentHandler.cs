@@ -82,10 +82,11 @@ public sealed class EnrollmentHandler : IDisposable
             return;
         }
 
+        var attempt = EnrollmentAttempt.Read(request);
         UsableEnrollmentToken? token;
         try
         {
-            token = await _tokens.ValidateAsync(request.Token, cancellationToken);
+            token = await _tokens.ValidateAsync(attempt, cancellationToken);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException)
         {
@@ -94,7 +95,7 @@ public sealed class EnrollmentHandler : IDisposable
             return;
         }
 
-        if (token is null)
+        if (token is null || attempt is null)
         {
             _metrics.EnrollmentRefused();
             _logger.LogInformation("Enrollment from {RemoteAddress} refused: token not usable", remoteAddress);
@@ -115,7 +116,7 @@ public sealed class EnrollmentHandler : IDisposable
             return;
         }
 
-        if (InputText.Clean(request.Hostname, 255).Length == 0)
+        if (InputText.Clean(attempt.Hostname, 255).Length == 0)
         {
             await Problems.WriteAsync(context, StatusCodes.Status400BadRequest, "Invalid enrollment request",
                 "The enrollment request has no host name. Check the host name of the endpoint and run the install command again.");
@@ -124,13 +125,13 @@ public sealed class EnrollmentHandler : IDisposable
 
         try
         {
-            if (request.CsrDer.Length > InputText.MaxCsrBytes)
+            if (attempt.CsrDer.Length > InputText.MaxCsrBytes)
             {
                 throw new InvalidOperationException("The certificate signing request is too large.");
             }
 
             // Proof of possession and key type, before the signer spends work on it.
-            InternalCertificateAuthority.CsrPublicKeyFingerprint(request.CsrDer.ToByteArray());
+            InternalCertificateAuthority.CsrPublicKeyFingerprint(attempt.CsrDer);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Security.Cryptography.CryptographicException)
         {

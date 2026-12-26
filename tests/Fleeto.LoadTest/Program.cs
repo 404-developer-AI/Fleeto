@@ -3,7 +3,7 @@
 // =====================================================================================================================
 //
 // Usage
-//   dotnet run -c Release --project tests/Fleeto.LoadTest -- --server localhost:7200 --token fet_... \
+//   dotnet run -c Release --project tests/Fleeto.LoadTest -- --server localhost:7200 --token fet2_... \
 //     --ca-fingerprint <hex> --agents 1000 --ramp-seconds 60 --duration-minutes 10 --results-per-minute 20 \
 //     [--identity-cache <dir>]
 //
@@ -55,6 +55,7 @@ using System.Net.Security;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Fleeto.Infrastructure.Security;
 using Fleeto.Protocol;
 using Fleeto.Protocol.Agent.V1;
 using Google.Protobuf;
@@ -186,7 +187,7 @@ public static class Program
 internal sealed class LoadTestOptions
 {
     public const string Usage =
-        "Usage: --server host:port --token fet_... --ca-fingerprint <hex> [--agents 1000] [--ramp-seconds 60] " +
+        "Usage: --server host:port --token fet2_... --ca-fingerprint <hex> [--agents 1000] [--ramp-seconds 60] " +
         "[--duration-minutes 10] [--results-per-minute 20] [--identity-cache <dir>] [--patch-scans-per-hour 0] [--patch-updates 100]";
 
     public string Server { get; private set; } = string.Empty;
@@ -469,14 +470,13 @@ internal sealed class SimulatedAgent
         var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         try
         {
-            var request = new EnrollRequest
+            var request = EnrollmentTokens.Sign(_options.Token, new EnrollSignedRequest
             {
-                Token = _options.Token,
                 CsrDer = ByteString.CopyFrom(new CertificateRequest("CN=loadtest", key, HashAlgorithmName.SHA256).CreateSigningRequest()),
                 Hostname = $"LOADTEST-{_index:D5}",
                 AgentVersion = "0.1.0-loadtest",
                 Os = OsInfo()
-            };
+            });
             using var content = new ByteArrayContent(request.ToByteArray());
             content.Headers.ContentType = new MediaTypeHeaderValue(ProtocolLimits.ProtobufContentType);
             using var response = await _enrollClient.PostAsync($"https://{_options.Server}{ProtocolLimits.EnrollPath}", content, cancellationToken);

@@ -14,7 +14,11 @@ namespace Fleeto.Web.Services;
 /// <param name="Pending">Deployment tokens: how many endpoints from it wait for approval now, of <paramref name="MaxPending"/>.</param>
 public sealed record EnrollmentTokenListItem(Guid Id, string Name, DateTime CreatedAt, DateTime? ExpiresAt, int? MaxUses, int UseCount,
     DateTime? RevokedAt, string Status, string? EndpointHostname = null, EnrollmentTokenKind Kind = EnrollmentTokenKind.Standard,
-    int? MaxPending = null, int Pending = 0);
+    int? MaxPending = null, int Pending = 0, bool FirstFormat = false)
+{
+    /// <summary>A deployment token whose package has to be rebuilt with a new token: the agent still sends it as it is.</summary>
+    public bool NeedsReplacement => FirstFormat && Kind == EnrollmentTokenKind.Deployment && RevokedAt is null;
+}
 
 /// <summary>The one-line install command per platform, shown once with a new token.</summary>
 public sealed record InstallCommands(string Windows, string Linux);
@@ -78,7 +82,7 @@ public sealed class EnrollmentService
             x.Token.RevokedAt is not null ? "Revoked"
             : x.Token.IsExpired(now) ? "Expired"
             : x.Token.MaxUses is not null && x.Token.UseCount >= x.Token.MaxUses ? "Used"
-            : "Active", x.Hostname, x.Token.Kind, x.Token.MaxPending, x.Pending)).ToList();
+            : "Active", x.Hostname, x.Token.Kind, x.Token.MaxPending, x.Pending, x.Token.PublicKey is null)).ToList();
     }
 
     /// <summary>
@@ -123,7 +127,7 @@ public sealed class EnrollmentService
     }
 
     /// <summary>
-    /// Creates a token and returns its plaintext with the install command. Only the SHA-256 of the secret is stored; the
+    /// Creates a token and returns its plaintext with the install command. Only the SHA-256 of the secret and the public key that belongs to it are stored; the
     /// token is never logged or written to the audit trail.
     /// </summary>
     /// <param name="maxUses">1 for single use, null for unlimited until expiry, or a number.</param>
@@ -202,7 +206,7 @@ public sealed class EnrollmentService
         EnrollmentTokenKind kind = EnrollmentTokenKind.Standard, int? maxPending = null)
     {
         var now = _time.GetUtcNow().UtcDateTime;
-        var (token, id, hash) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
+        var (token, id, hash, publicKey) = EnrollmentTokens.Create();
         var row = new EnrollmentToken
         {
             Id = id,
@@ -211,6 +215,7 @@ public sealed class EnrollmentService
             EndpointId = endpointId,
             Name = SafeText.Cut(name, 100),
             TokenHash = hash,
+            PublicKey = publicKey,
             Kind = kind,
             ExpiresAt = lifetime is { } span ? now + span : null,
             MaxUses = maxUses,
@@ -407,7 +412,7 @@ public static partial class InstallCommand
     public static DeploymentPackage BuildDeploymentPackage(string webBaseUrl, string agentHostName, int agentPort, string caFingerprint)
     {
         // Validates every part as for a one-line command; the token is a placeholder that is never used.
-        Build(webBaseUrl, agentHostName, agentPort, "fet_placeholder_placeholder", caFingerprint);
+        Build(webBaseUrl, agentHostName, agentPort, "fet2_placeholder_placeholder", caFingerprint);
         var downloadBase = webBaseUrl.TrimEnd('/') + "/agent/download/windows-";
         var script = string.Join("\r\n",
             "# Fleeto agent installation for Intune (Win32 app). Keep token.txt with the deployment token next to this script.",

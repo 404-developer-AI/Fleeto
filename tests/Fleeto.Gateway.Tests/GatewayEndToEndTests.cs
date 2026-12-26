@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Fleeto.Infrastructure.Security;
 using Fleeto.Protocol.Agent.V1;
+using Fleeto.Testing;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.AspNetCore.Builder;
@@ -68,14 +69,13 @@ public sealed class GatewayEndToEndTests
         using var bootstrap = new HttpClient(bootstrapHandler);
         var pinnedFromBundle = PinnedCa(await bootstrap.GetStringAsync($"https://localhost:{agentPort}/v1/ca"), _fixture.Ca.Fingerprint);
         using var agentKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var enroll = new EnrollRequest
+        var enroll = TestDatabase.EnrollRequest(token, new EnrollSignedRequest
         {
-            Token = token,
             CsrDer = ByteString.CopyFrom(new CertificateRequest("CN=agent", agentKey, HashAlgorithmName.SHA256).CreateSigningRequest()),
             Hostname = "WS-E2E",
             AgentVersion = "0.1.0",
             Os = new OsInfo { Platform = "windows", Name = "Windows 11 Pro", Version = "10.0.26200", Architecture = "amd64" }
-        };
+        });
         using var enrollHandler = new SocketsHttpHandler();
         enrollHandler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) => ChainsTo(certificate, pinnedFromBundle);
         using var https = new HttpClient(enrollHandler);

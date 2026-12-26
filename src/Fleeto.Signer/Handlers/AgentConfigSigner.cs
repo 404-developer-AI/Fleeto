@@ -45,7 +45,8 @@ public sealed class AgentConfigSigner
         _logger = logger;
     }
 
-    public async Task<ConfigSignResult> SignAsync(SigningContext context, Guid endpointId, CancellationToken cancellationToken)
+    /// <param name="newVersion">Signs a new version also when the content did not change.</param>
+    public async Task<ConfigSignResult> SignAsync(SigningContext context, Guid endpointId, CancellationToken cancellationToken, bool newVersion = false)
     {
         var db = context.Db;
 
@@ -86,7 +87,7 @@ public sealed class AgentConfigSigner
         }
 
         var existing = await db.EndpointConfigs.IgnoreQueryFilters().SingleOrDefaultAsync(c => c.EndpointId == endpointId, cancellationToken);
-        if (existing is not null && existing.ContentHash == built.ContentHash && existing.KeyId == _keyRing.SigningKeyId)
+        if (!newVersion && existing is not null && existing.ContentHash == built.ContentHash && existing.KeyId == _keyRing.SigningKeyId)
         {
             return new ConfigSignResult(ConfigSignStatus.Unchanged, existing.Version);
         }

@@ -119,7 +119,7 @@ AuditEntry (append-only)
 | **Client** | `Id`, `Code` (unique, uppercase), `Name`, `CreatedAt`, `Maintenance` | Tenant boundary inside the instance. Every client-owned table carries its own `ClientId`, denormalized on purpose (see the rule below the table), and every query filters on it. |
 | **Tag**, **ClientTag** | Tag: `Id`, `Name`, `NormalizedName` (unique), `Color` (`Red`, `Orange`, `Amber`, `Lime`, `Green`, `Teal`, `Cyan`, `Blue`, `Pink`, `Brown`, `Gray`), `CreatedAt`, `UpdatedAt`. ClientTag: `ClientId`, `TagId`, `CreatedAt` | Tags on clients (0.6.0), in the way of Proxmox. A tag is created the first time an admin or technician types it on a client, with the color its name points at (a stable hash over the palette without gray); a name is unique regardless of case, at most 32 characters of letters, digits and `-` `_` `.` `+`, and a client carries at most 10. The tag itself is instance-wide, so one name has one color on every client; **ClientTag** is client-owned and deleted with either side. Renaming, recoloring and deleting a tag is for admins who see every client (Settings, Tags), with colors from a fixed palette; a caller limited to clients only sees the tags of those clients. The clients panel shows the tags and filters on them (decided 2026-09-25). Web only (grants). |
 | **Site** | `Id`, `ClientId`, `Name`, `Description`, `Maintenance` | A group of endpoints within a client (example names: "Monitoring", "Agent Only", "XDR Only" for endpoints that also run an XDR agent). A client has at least one site. Holds the link to at most one policy and one patch policy, and to any number of monitoring templates (see *Links on three levels* below the table). Enrollment tokens belong to a site. |
-| **Endpoint** | `Id`, `ClientId`, `SiteId`, `Hostname`, `Description?`, `Class` (`workstation`/`server`), `ClassOverride`, `Tier` (`agent_only`/`managed`), `Os`, `AgentVersion`, `LastSeenAt`, `Source` (`agent`/`integration`), `Maintenance`, `PublicIpAddress?`, `PublicIpSeenAt?`, `WatchdogOnline`, `WatchdogVersion`, `WatchdogLastSeenAt?`, `SignedInUsersJson?`, `SignedInUsersAt?`, `InventoryRequestedAt?`, `ApprovalState` (`Approved`/`Pending`, 0.9.0), `EnrolledWithTokenId?`, `ApprovedAt?`, `ApprovedByUserId?`, `ApprovedByName?`, `ApprovalNotifiedAt?` | Endpoints without an agent exist only for hypervisor inventory (ESXi hosts and VMs from vCenter or Proxmox). `Tier` gates every feature server-side. `IsOnline` and the watchdog columns (0.2.1) are maintained separately for the agent and the watchdog session. `PublicIpAddress` is the address the gateway saw for the latest agent connection (personal data: only the latest value is kept, deleted with the endpoint). `SignedInUsersJson` (0.2.2) is the latest list of signed-in users the agent reported: per user the SID or uid, the account name and the sessions (personal data: only the latest list is kept, deleted with the endpoint). `InventoryRequestedAt` (0.6.0): the last Refresh that asked the agent for its inventory (§3, Refresh). `Description` (0.8.0): free text of at most 200 characters on one line, set in Edit by a user with `endpoints.edit` and never by the agent; shown in the endpoint list, searched by it and shown on the Summary tab; audited with its length only, never its text (decided 2026-11-04). `EndOfLifeExtensionRelease?` (0.8.0): the release for which a user with `endpoints.edit` marked that the client bought a paid extension (§5, End of life). |
+| **Endpoint** | `Id`, `ClientId`, `SiteId`, `Hostname`, `Description?`, `Class` (`workstation`/`server`), `ReportedClass?`, `ClassOverride`, `Tier` (`agent_only`/`managed`), `Os`, `AgentVersion`, `LastSeenAt`, `Source` (`agent`/`integration`), `Maintenance`, `PublicIpAddress?`, `PublicIpSeenAt?`, `WatchdogOnline`, `WatchdogVersion`, `WatchdogLastSeenAt?`, `SignedInUsersJson?`, `SignedInUsersAt?`, `InventoryRequestedAt?`, `ApprovalState` (`Approved`/`Pending`, 0.9.0), `EnrolledWithTokenId?`, `ApprovedAt?`, `ApprovedByUserId?`, `ApprovedByName?`, `ApprovalNotifiedAt?` | Endpoints without an agent exist only for hypervisor inventory (ESXi hosts and VMs from vCenter or Proxmox). `Tier` gates every feature server-side. `IsOnline` and the watchdog columns (0.2.1) are maintained separately for the agent and the watchdog session. `PublicIpAddress` is the address the gateway saw for the latest agent connection (personal data: only the latest value is kept, deleted with the endpoint). `SignedInUsersJson` (0.2.2) is the latest list of signed-in users the agent reported: per user the SID or uid, the account name and the sessions (personal data: only the latest list is kept, deleted with the endpoint). `InventoryRequestedAt` (0.6.0): the last Refresh that asked the agent for its inventory (§3, Refresh). `Description` (0.8.0): free text of at most 200 characters on one line, set in Edit by a user with `endpoints.edit` and never by the agent; shown in the endpoint list, searched by it and shown on the Summary tab; audited with its length only, never its text (decided 2026-11-04). `EndOfLifeExtensionRelease?` (0.8.0): the release for which a user with `endpoints.edit` marked that the client bought a paid extension (§5, End of life). |
 | `Maintenance` (on Client, Site, Endpoint) | `MaintenanceStartedAt?`, `MaintenanceEndsAt?`, `MaintenanceStartedByUserId?`, `MaintenanceStartedByName?`, `MaintenanceReason?` | Maintenance mode (0.2.0), stored as nullable columns on each of the three tables; the history of its periods is `MaintenanceRecord` (0.6.0). Active while `MaintenanceStartedAt` is set and not in the future and `MaintenanceEndsAt` is null or in the future; ending by hand clears the columns, an end time that passes is left in place and every query compares with the current time. The reason is free text and personal data may appear in it: it is never copied into the audit log. See *Maintenance mode* in §4. |
 | **AgentCertificate** | `Id`, `ClientId`, `EndpointId`, `Role` (`agent`/`watchdog`), `Fingerprint`, `IssuedAt`, `ExpiresAt`, `RevokedAt?`, `RevokedBy?`, `RevokedReason?` | One row per issued certificate, renewals included. The gateway refuses every certificate with `RevokedAt` set. `Role` (0.2.1) decides which session the certificate may open; a renewal keeps it. |
 | **EndpointComponentState** | `EndpointId`, `Component` (`agent`/`watchdog`), `ClientId`, `InstalledVersion`, `ServiceState`, `ServiceDetail`, `ServiceStateAt?`, `UpdateVersion`, `UpdateState?`, `UpdateDetail`, `UpdateAt?`, `WaitVersion?`, `WaitReason?`, `WaitUntil?`, `WaitAt?` | Per endpoint and component (0.2.1): the service state its peer reports and the latest update report (`downloading`, `installing`, `installed`, `failed`, `rolled_back`). From 0.2.2 also the offered release the installer holds back and why (`UpdateRing`, `NextAttempt`, `RandomDelay`, `InstallerUpdate`, `RolledBack`), cleared by the next update report that is not a wait. Written by the gateway, deleted with the endpoint. |
@@ -534,7 +534,9 @@ Three kinds of tables:
   the length prefix), results batched. Never one HTTP request per check result. Contract:
   `src/Fleeto.Protocol/Protos/agent.proto`.
 - Endpoint class detection: Windows Server / Linux without a desktop session (no display manager unit and no graphical
-  default target) / ESXi guests flagged as servers → `server`; everything else → `workstation`. The technician can override.
+  default target) / ESXi guests flagged as servers → `server`; everything else → `workstation`. fleeto-signer fixes it when the agent
+  enrolls (`DetectedClass`). What the agent reports later goes to `ReportedClass` and changes nothing: the endpoint shows that it differs, and
+  the technician overrides the class by hand.
 
 ## 4. Key flows
 
@@ -551,8 +553,8 @@ sign-in, rate limited. The agent installs and generates its key pair → fetches
 equals the install fingerprint (TLS stacks leave a self-signed root out of the handshake, so the
 CA cannot come from the chain) → opens a new connection verified normally against that CA as
 the only root and for the agent host name, and refuses to continue otherwise
-→ sends a certificate signing request with the token → gateway checks the token hash and
-writes a `SigningRequest` → signer checks the token again, issues a 90-day certificate from
+→ sends a certificate signing request, signed with the token (see The token is never sent) → gateway checks that signature and
+writes a `SigningRequest` → signer checks it again, issues a 90-day certificate from
 the internal CA and records an `AgentCertificate` → the gateway returns the certificate, the
 instance CA certificate and the instance signing public key over the same TLS connection,
 with a signature of the instance CA key over the instance id, the key id and the signing public key
@@ -564,6 +566,25 @@ compromised gateway could hand new agents a signing key of its own. The token
 is marked used; the endpoint appears in the site as **agent-only**. The only first-use
 trust is the install command itself, which the technician copies from the web UI over
 HTTPS; tokens expire and are single-use by default to limit a leaked command.
+
+**The token is never sent.** A token of the second format, `fet2_<id>_<secret>`, is the seed of an ed25519 key (SHA-256 over the context
+`fleeto-enrollment-key-v1`, a zero byte and the 32 random bytes of the secret). Fleeto stores the public key with the hash (`EnrollmentTokens.PublicKey`), and the agent sends the id with
+a signature (`fleeto-enroll-request-v1`) over its whole request: the certificate signing request, host name, operating system and version
+(`EnrollSignedRequest`). The gateway therefore never holds something that enrolls another machine, and fleeto-signer refuses a request
+that changed on the way, one for a key that already has a certificate, and the first format for a token that has a public key. .NET
+(`EnrollmentTokens`) and Go (`enroll/request.go`) are kept equal by the same test values on both sides.
+Tokens of the first format, `fet_<id>_<secret>`, were stored as a hash only, so they are sent as they are, as before. They cannot be converted.
+Standard ones end by themselves within 30 days; an Enroll again token of the first format is refused, because it takes over an existing endpoint;
+deployment tokens end 30 days after the first start on the new version (`InstanceInitializer.LimitFirstFormatTokensAsync`, which never makes
+an expiry later). Until then Instance health (`enrollment.tokens`) and the token list ask for a new token and a rebuilt package. During
+those 30 days the gateway still sees the secret of a deployment token when a device enrolls with it, which can only add waiting endpoints.
+
+**Signed work of an earlier enrollment.** The signer returns the moment of the enrollment and the lowest configuration version that counts,
+signed by the instance CA together with the instance, endpoint and certificate (`fleeto-enrollment-v1`). An agent refuses to enroll without
+it, stores both, hands them to the watchdog, and from then on refuses a job without an issue time or issued before that moment
+(`JobPayload.issued_at`, set by the signer) and a configuration with a lower version. An agent that enrolled before this existed has no such
+moment and works as before. After a rollback to a release that writes no issue time, agents that enrolled in between refuse jobs until the
+update runs again; monitoring and configurations keep working.
 
 **Limits on enrollment (0.9.1).** The gateway stores no signing request that fleeto-signer would refuse: after the token was verified it
 refuses a request without a host name, one that is too large (20 KB, a certificate signing request 16 KB) and one with a deployment token that
@@ -613,7 +634,8 @@ true across agent updates, so Intune never installs again. This is a compatibili
 platform names, the shape of `install.ps1` that older dialogs produced (32-bit PowerShell, `$PSScriptRoot\token.txt`, the exit code of
 the agent), and the gateway's `/v1/ca` and `/v1/enroll`. Breaking one is a breaking change that needs a decision in `CLAUDE.md`. A
 package has to be rebuilt only when its token is revoked or expires, the FQDN of the instance changes, or the instance CA is replaced
-(`InternalCertificateAuthority.CaLifetime`, 10 years).
+(`InternalCertificateAuthority.CaLifetime`, 10 years). One exception (decided 2026-12-26): packages with a deployment token of the first format
+are rebuilt once, within 30 days after the update that brought the second (Enrollment, above).
 
 **Certificate renewal.** When two thirds of its lifetime has passed, the agent sends a new
 CSR over its existing mTLS connection → signer issues a new certificate only if the current
@@ -640,8 +662,8 @@ the agent enrolls with it (in foreground mode an agent whose certificate expired
 again as it is; the installed service has to be uninstalled first, `fleeto-agent uninstall`, and installed with
 the new command) → the signer takes over the existing endpoint instead of creating one: every earlier
 certificate is revoked (live sessions drop), the batch sequences are cleared because the new agent state
-counts from 1, host name and OS facts are refreshed, and tier, site, checks, alerts, notes and history
-stay → `endpoint.enrolled_again` in the audit log. Decided while building: the technician chooses the
+counts from 1, host name and OS facts are refreshed, jobs that were signed but not started are cancelled, the configuration gets a new
+version, and tier, site, class, checks, alerts, notes and history stay → `endpoint.enrolled_again` in the audit log. Decided while building: the technician chooses the
 endpoint; matching an unknown agent to an endpoint by key or state was left out, because an explicit,
 audited choice cannot attach a machine to the wrong endpoint.
 
@@ -1914,16 +1936,19 @@ each is now closed:
 - **The gateway cannot change what an endpoint is.** A trigger refuses a change of tier, client, site or class by the gateway role, so the
   tier the signer and web check cannot be raised from the connection side. Since 0.9.0 (security review, migration `EndpointColumnsPerRole`)
   the trigger is an allow list: the gateway may change only the online state and what the agent reports (`IsOnline`, `LastSeenAt`, the
-  watchdog columns, `AgentVersion`, `Hostname`, the OS columns, `Architecture`, `DetectedClass`, the public address, the signed-in users,
+  watchdog columns, `AgentVersion`, `Hostname`, the OS columns, `Architecture`, `ReportedClass`, the public address, the signed-in users,
   `AppliedConfigVersion`, `UpdatedAt`); every other column, and every column a later migration adds, is refused, so it can no longer write
   `ManagedSince` (which starts the tasks for an endpoint that becomes managed) or fake maintenance. A test makes every new column of
-  `Endpoints` a decision. The workers cannot change the tier or `ManagedSince` either. **Accepted risk:** `DetectedClass` stays writable
-  because the gateway stores the class the agent detects, so a compromised gateway could make a workstation count as a server, which skips
-  the consent prompt and banner of remote control; a class set by hand wins over it.
+  `Endpoints` a decision. The workers cannot change the tier or `ManagedSince` either. The class decides policies and the consent prompt of
+  remote control, so the gateway stores only what the agent reports (`ReportedClass`, migration `EnrollmentProof`): the trigger moves a change
+  of `DetectedClass` there, which also lets the gateway of the previous release run after a rollback.
+- **The gateway cannot use an enrollment token it sees, nor work from before an enrollment** (§4, Enrollment): the token signs one request
+  and is not in it, and the instance CA signs from when signed jobs and configurations count. The endpoint also decides itself that a round
+  (`PatchInstallJob.round`) never restarts a Proxmox VE host, whatever operating system the gateway reported.
 - **The gateway cannot hand new agents its own signing key** (security review of 0.9.0). The enrollment response carries a signature of
   the instance CA key, which only the signer holds, over the instance id, key id and signing public key, and the agent pins the key only
-  when it verifies against its pinned CA (§4, Enrollment). The CA key signs this one message besides certificates; the ASCII context at
-  its start keeps it apart from a certificate.
+  when it verifies against its pinned CA (§4, Enrollment). The CA key signs this message and the one about the enrollment besides
+  certificates; the ASCII context at their start keeps them apart.
 - **The gateway cannot write another audit entry than its own** (security review of 0.9.0, migration `GatewayWriteLimits`). The audit log
   cannot be corrected, so a trigger lets the gateway role insert only the actions it performs: the start, join, leave, refusal and end of
   a remote session, an accepted uninstall, the daily storage limit and an installed agent release. It writes them in its own name, or for a

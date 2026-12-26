@@ -95,6 +95,7 @@ public sealed class PlannedRestartServiceTests : IAsyncLifetime
     [InlineData(JobState.Expired, null, PlannedRestartService.OfflineReason)]
     [InlineData(JobState.Failed, "The endpoint could not be restarted.", "The endpoint could not be restarted.")]
     [InlineData(JobState.Lost, null, PlannedRestartService.UnknownReason)]
+    [InlineData(JobState.Cancelled, "The endpoint enrolled again.", "The endpoint enrolled again.")]
     public async Task A_restart_that_did_not_happen_stays_visible_with_its_reason(JobState state, string? error, string reason)
     {
         var restart = await PlanAsync(TimeSpan.FromMinutes(1));

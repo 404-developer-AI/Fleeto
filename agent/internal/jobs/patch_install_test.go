@@ -246,6 +246,26 @@ func TestAPatchJobReportsItsLinesAndTheRestartState(t *testing.T) {
 	}
 }
 
+func TestARoundNeverRestartsAProxmoxHost(t *testing.T) {
+	previous := isProxmoxHost
+	isProxmoxHost = func() bool { return true }
+	t.Cleanup(func() { isProxmoxHost = previous })
+	f := newFixture(t)
+	useFakeRestart(t, time.Now().Add(-time.Hour))
+	fake := useFakePatch(t, patch.EngineApt)
+	fake.result = patch.InstallResult{Installed: 1, RestartRequired: true}
+	m := f.patchManager(t.TempDir(), fake, true)
+
+	const id = "11111111-1111-1111-1111-111111111111"
+	payload := f.patchPayload(id, 600, agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED)
+	payload.GetPatchInstall().Round = true
+	m.Accept(f.sign(payload))
+	_, messages := completionOf(t, m, id, 10*time.Second)
+	if output := outputOf(messages, id); !strings.Contains(output, "fleeto-patch: restart required\n") || len(fake.restarts) != 0 {
+		t.Fatalf("output %q, restarts %d", output, len(fake.restarts))
+	}
+}
+
 func TestATimedOutInstallationIsNeverStoppedAndBlocksTheNextUntilItEnds(t *testing.T) {
 	fake := useFakePatch(t, patch.EngineApt)
 	fake.block = make(chan struct{})

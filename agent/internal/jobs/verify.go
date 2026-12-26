@@ -123,6 +123,9 @@ func VerifyApplied(sj *agentv1.SignedJob, trust signedconfig.Trust, applied Appl
 	if !strings.EqualFold(payload.GetEndpointId(), trust.EndpointID) {
 		return nil, fmt.Errorf("the job is for endpoint %q, not this endpoint", payload.GetEndpointId())
 	}
+	if !trust.Since.IsZero() && (payload.GetIssuedAt() == nil || payload.GetIssuedAt().AsTime().Before(trust.Since)) {
+		return nil, errors.New("the job was signed before this agent enrolled")
+	}
 	if payload.GetValidUntil() == nil || now.After(payload.GetValidUntil().AsTime().Add(ClockTolerance)) {
 		return nil, errors.New("the job expired before it could start")
 	}

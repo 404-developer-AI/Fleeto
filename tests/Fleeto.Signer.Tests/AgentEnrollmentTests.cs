@@ -78,6 +78,11 @@ public sealed class AgentEnrollmentTests
         Assert.Equal(_fixture.Database.InstanceId.ToString("D"), response.InstanceId);
         AssertSigningKeyIsBoundByTheCa(response, ca.CertificateDer);
 
+        // From when signed work counts, vouched for by the CA over this certificate.
+        Assert.Equal(_fixture.Now, response.EnrolledAt.ToDateTime(), TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1UL, response.MinimumConfigVersion);
+        AssertEnrollmentIsBoundByTheCa(response);
+
         // First configuration: version 1, agent-only, signed with the instance key over the stored bytes.
         var config = await db.EndpointConfigs.AsNoTracking().SingleAsync(c => c.EndpointId == endpointId);
         Assert.Equal(1, config.Version);
@@ -105,12 +110,51 @@ public sealed class AgentEnrollmentTests
         Assert.Contains(endpointId.ToString(), _fixture.Database.Bus.PayloadsFor(NotificationChannels.EndpointConfig));
     }
 
+    internal static void AssertEnrollmentIsBoundByTheCa(EnrollResponse response)
+    {
+        using var ca = X509CertificateLoader.LoadCertificate(response.CaCertificateDer.ToByteArray());
+        using var key = ca.GetECDsaPublicKey()!;
+        var message = InternalCertificateAuthority.EnrollmentMessage(Guid.Parse(response.InstanceId), Guid.Parse(response.EndpointId),
+            response.CertificateDer.ToByteArray(), response.EnrolledAt, response.MinimumConfigVersion);
+        Assert.True(key.VerifyData(message, response.EnrollmentCaSignature.ToByteArray(), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence));
+    }
+
+    [Fact]
+    public async Task A_token_of_the_second_format_enrolls_only_the_request_its_holder_signed()
+    {
+        var (site, token, tokenRow) = await _fixture.CreateSiteWithTokenAsync(maxUses: null);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var payload = SignerFixture.EnrollPayload(token, SignerFixture.Csr(key), "WS-SIGNED");
+        var genuine = EnrollRequest.Parser.ParseFrom(payload);
+
+        // Another key with the signature of the agent.
+        var signed = EnrollSignedRequest.Parser.ParseFrom(genuine.SignedRequest);
+        signed.CsrDer = Google.Protobuf.ByteString.CopyFrom(SignerFixture.Csr(other));
+        var changed = new EnrollRequest { SignedRequest = Google.Protobuf.MessageExtensions.ToByteString(signed), TokenSignature = genuine.TokenSignature };
+        // The secret itself, in the first format.
+        var downgraded = SignerFixture.EnrollPayload($"fet_{tokenRow.Id:N}_{token.Split('_', 3)[2]}", SignerFixture.Csr(other));
+        foreach (var refused in new[] { Google.Protobuf.MessageExtensions.ToByteArray(changed), downgraded })
+        {
+            var request = await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, site.ClientId, null, refused);
+            Assert.Equal(AgentEnrollmentHandler.InvalidTokenReason, request.RefusalReason);
+        }
+
+        Assert.Equal(SigningRequestState.Completed, (await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, site.ClientId, null, payload)).State);
+
+        // The same request a second time makes no second endpoint.
+        var again = await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, site.ClientId, null, payload);
+        Assert.Equal(AgentEnrollmentHandler.KnownKeyReason, again.RefusalReason);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.Equal(1, await db.Endpoints.CountAsync(e => e.SiteId == site.Id));
+    }
+
     [Fact]
     public async Task Enrollment_with_a_wrong_token_secret_is_refused()
     {
         var (site, _, tokenRow) = await _fixture.CreateSiteWithTokenAsync();
-        var otherSecret = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix).Token.Split('_', 3)[2];
-        var forged = $"fet_{tokenRow.Id:N}_{otherSecret}";
+        var otherSecret = EnrollmentTokens.Create().Token.Split('_', 3)[2];
+        var forged = $"fet2_{tokenRow.Id:N}_{otherSecret}";
 
         await AssertRefusedAsync(site, tokenRow, forged, AgentEnrollmentHandler.InvalidTokenReason);
     }

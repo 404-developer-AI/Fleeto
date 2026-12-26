@@ -227,7 +227,7 @@ The agent:
   the message off (`RebootMessage` off only silences servers and workstations nobody is signed in to). There is no consent prompt: the
   owner of the patch policy decides, as with a deployment through Action1, and `CLAUDE.md` records it. The user can postpone
   the restart within a limit of the policy (§17, decided 2026-11-30).
-- **A Proxmox VE host is never restarted by a round** (decided 2026-11-04, §14 decision 11): a round sends `NEVER` to a Proxmox VE host
+- **A Proxmox VE host is never restarted by a round** (decided 2026-11-04, §14 decision 11): the agent refuses it by itself for a round (`PatchInstallJob.round`), and a round sends `NEVER` to a Proxmox VE host
   whatever the policy says, because two nodes of one cluster restarting in the same round lose the quorum of the cluster. The host
   installs and its tab says "Restart required"; a technician restarts it, or starts a deployment by hand with the restart on, which is
   a choice for that one host.

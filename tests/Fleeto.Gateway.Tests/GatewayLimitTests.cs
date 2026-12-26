@@ -58,11 +58,11 @@ public sealed class GatewayLimitTests
     private static async Task<int> EnrollAsync(EnrollmentHandler handler, string token, string hostname = "WS-LIMIT", int padding = 0)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var body = new EnrollRequest
+        var body = TestDatabase.EnrollRequest(token, new EnrollSignedRequest
         {
-            Token = token, Hostname = hostname, AgentVersion = "0.9.1" + new string(' ', padding), Os = new OsInfo { Platform = "windows" },
+            Hostname = hostname, AgentVersion = "0.9.1" + new string(' ', padding), Os = new OsInfo { Platform = "windows" },
             CsrDer = ByteString.CopyFrom(new CertificateRequest("CN=agent", key, HashAlgorithmName.SHA256).CreateSigningRequest())
-        }.ToByteArray();
+        }).ToByteArray();
         var context = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
         context.Request.ContentType = "application/x-protobuf";
         context.Request.ContentLength = body.Length;

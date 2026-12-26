@@ -185,6 +185,33 @@ public static class InternalCertificateAuthority
         }
     }
 
+    /// <summary>
+    /// The message the instance CA signs for an enrollment: <c>SignatureContexts.Enrollment || 0x00 || instance id || 0x00 || endpoint id
+    /// || 0x00 || SHA-256 of the agent certificate || seconds || nanoseconds || configuration version</c>, the numbers as 8 bytes
+    /// big-endian. The certificate is for a key the agent made for this enrollment, so the statement counts for no other one.
+    /// </summary>
+    public static byte[] EnrollmentMessage(Guid instanceId, Guid endpointId, byte[] certificateDer, Google.Protobuf.WellKnownTypes.Timestamp enrolledAt,
+        ulong minimumConfigVersion)
+    {
+        var head = System.Text.Encoding.ASCII.GetBytes($"{SignatureContexts.Enrollment}\0{instanceId:D}\0{endpointId:D}\0");
+        var message = new byte[head.Length + 32 + 24];
+        head.CopyTo(message, 0);
+        SHA256.HashData(certificateDer, message.AsSpan(head.Length, 32));
+        var numbers = message.AsSpan(head.Length + 32);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(numbers, enrolledAt.Seconds);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(numbers[8..], enrolledAt.Nanos);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(numbers[16..], minimumConfigVersion);
+        return message;
+    }
+
+    /// <summary>ECDSA P-256 signature (SHA-256, ASN.1 DER) with the instance CA key over <see cref="EnrollmentMessage"/>.</summary>
+    public static byte[] SignEnrollment(byte[] caPrivateKeyPkcs8, byte[] message)
+    {
+        using var caKey = ECDsa.Create();
+        caKey.ImportPkcs8PrivateKey(caPrivateKeyPkcs8, out _);
+        return caKey.SignData(message, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+    }
+
     /// <summary>SHA-256 hex of the public key in a CSR (after verifying the CSR signature).</summary>
     public static string CsrPublicKeyFingerprint(byte[] csrDer) =>
         KeyIds.Sha256Hex(LoadCsr(csrDer).PublicKey.ExportSubjectPublicKeyInfo());

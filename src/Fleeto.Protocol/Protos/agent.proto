@@ -67,8 +67,26 @@ import "google/protobuf/timestamp.proto";
 // ---------------------------------------------------------------------------------------------------------------
 
 message EnrollRequest {
-  // The enrollment token from the install command: fet_<id>_<secret>.
+  // A token of the first format, fet_<id>_<secret>, sent as it is. Only deployment tokens made before the second format still work this
+  // way, for 30 days after the update; the signer refuses it for every other token that has a key.
   string token = 1;
+  // PKCS#10 certificate signing request, ECDSA P-256, DER.
+  bytes csr_der = 2;
+  string hostname = 3;
+  OsInfo os = 4;
+  string agent_version = 5;
+  // With a token of the second format, fet2_<id>_<secret>, the fields above stay empty: the agent sends the serialized
+  // EnrollSignedRequest and its signature, never the token. The signature is ed25519 over "fleeto-enroll-request-v1" || 0x00 ||
+  // signed_request, with the key whose 32-byte seed is SHA-256("fleeto-enrollment-key-v1" || 0x00 || the 32 bytes of the secret). The
+  // instance keeps only the public key, so nobody between the agent and fleeto-signer can enroll another key with the token.
+  bytes signed_request = 6;
+  bytes token_signature = 7;
+}
+
+// What the holder of an enrollment token asks for. The receiver verifies the exact bytes and never serializes them again.
+message EnrollSignedRequest {
+  // The id in the token, 32 hexadecimal digits. Not a secret.
+  string token_id = 1;
   // PKCS#10 certificate signing request, ECDSA P-256, DER.
   bytes csr_der = 2;
   string hostname = 3;
@@ -91,6 +109,14 @@ message EnrollResponse {
   // review). The agent pins the signing key only when this verifies against the CA it pinned by fingerprint, so a gateway, which holds a
   // certificate of the CA but never its key, cannot substitute a signing key of its own.
   bytes instance_signing_key_ca_signature = 7;
+  // From when signed work counts for this enrollment: the agent refuses a job issued before enrolled_at and a configuration with a
+  // version below minimum_config_version, so work signed for an earlier enrollment of the same endpoint cannot run again.
+  google.protobuf.Timestamp enrolled_at = 8;
+  uint64 minimum_config_version = 9;
+  // ECDSA P-256 signature (ASN.1 DER) with the key of the instance CA over SHA-256("fleeto-enrollment-v1" || 0x00 || instance_id ||
+  // 0x00 || endpoint_id || 0x00 || SHA-256(certificate_der) || seconds of enrolled_at || nanoseconds of enrolled_at ||
+  // minimum_config_version), the three numbers as 8 bytes big-endian. Required.
+  bytes enrollment_ca_signature = 10;
 }
 
 // Renewal of an expired certificate (0.2.0). The CSR must use the key of the expired certificate the TLS connection
@@ -877,6 +903,8 @@ message JobPayload {
   PatchInstallJob patch_install = 13;
   // With JOB_TYPE_RECOVER_AGENT or JOB_TYPE_RECOVER_WATCHDOG (0.9.0): restart the other Fleeto service.
   RecoverJob recover = 14;
+  // When fleeto-signer signed the job. An agent that enrolled with enrolled_at refuses a job without it or issued before it.
+  google.protobuf.Timestamp issued_at = 15;
 }
 
 // A recovery has no input (0.9.0): the service that runs it stops the other Fleeto service, ends its process when it does not stop,
@@ -947,6 +975,9 @@ message PatchInstallJob {
   // until the final minute and restart_postpone_limit_seconds 0. An agent older than 0.9.0-alpha.25 ignores it and shows its notice
   // without postponing.
   bool restart_warning = 15;
+  // True for a round of a patch policy: nobody chose this moment for this endpoint, so the agent never restarts a Proxmox VE host for it,
+  // whatever restart says, by what it finds on the endpoint itself (two nodes that restart together can cost a cluster its quorum).
+  bool round = 16;
 }
 
 enum PatchInstallScope {

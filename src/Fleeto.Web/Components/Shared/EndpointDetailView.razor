@@ -50,6 +50,13 @@
                     <div class="muted endpoint-detail-subtitle">
                         @e.OsName · @Ui.ClassLabel(e.ClassOverride ?? e.DetectedClass) · [@e.ClientCode] @e.ClientName › @e.SiteName
                     </div>
+                    @if (e.UnconfirmedClass is { } reported)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">
+                            The agent now reports a @(Ui.ClassLabel(reported).ToLowerInvariant()). Fleeto keeps treating this endpoint as a
+                            @(Ui.ClassLabel(e.DetectedClass).ToLowerInvariant()) until somebody sets the class with Edit endpoint.
+                        </MudAlert>
+                    }
                 </div>
                 <div class="endpoint-detail-actions">
                     @* Remote control and remote background open from the right-click menu of the endpoint list only (0.6.0). *@

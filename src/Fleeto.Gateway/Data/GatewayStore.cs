@@ -217,7 +217,7 @@ public sealed partial class GatewayStore
             UPDATE "Endpoints" e SET
               "IsOnline" = true, "LastSeenAt" = @now, "AgentVersion" = @agentVersion, "Hostname" = @hostname,
               "OsPlatform" = @osPlatform, "OsName" = @osName, "OsVersion" = @osVersion, "Architecture" = @architecture,
-              "DetectedClass" = @detectedClass, "UpdatedAt" = @now,
+              "ReportedClass" = @reportedClass, "UpdatedAt" = @now,
               "PublicIpAddress" = COALESCE(@publicIp, "PublicIpAddress"),
               "PublicIpSeenAt" = CASE WHEN @publicIp IS NULL THEN "PublicIpSeenAt" ELSE @now END
             WHERE "Id" = @id
@@ -585,7 +585,7 @@ public sealed partial class GatewayStore
         // Batch commands take positional parameters only.
         var update = new NpgsqlBatchCommand("""
             UPDATE "Endpoints" SET "Hostname" = $3, "OsPlatform" = $4, "OsName" = $5, "OsVersion" = $6,
-              "Architecture" = $7, "DetectedClass" = $8, "UpdatedAt" = $2
+              "Architecture" = $7, "ReportedClass" = $8, "UpdatedAt" = $2
             WHERE "Id" = $1
             """);
         update.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
@@ -595,7 +595,7 @@ public sealed partial class GatewayStore
         update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Name, 200) });
         update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Version, 100) });
         update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Architecture, 20) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DetectedClass(os) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ReportedClass(os) });
         batch.BatchCommands.Add(update);
 
         await batch.ExecuteNonQueryAsync(cancellationToken);
@@ -732,10 +732,10 @@ public sealed partial class GatewayStore
         command.Parameters.Add(new NpgsqlParameter<string>("osName", DbText.Clean(os.Name, 200)));
         command.Parameters.Add(new NpgsqlParameter<string>("osVersion", DbText.Clean(os.Version, 100)));
         command.Parameters.Add(new NpgsqlParameter<string>("architecture", DbText.Clean(os.Architecture, 20)));
-        command.Parameters.Add(new NpgsqlParameter<string>("detectedClass", DetectedClass(os)));
+        command.Parameters.Add(new NpgsqlParameter<string>("reportedClass", ReportedClass(os)));
     }
 
-    private static string DetectedClass(OsInfo os) => (os.IsServer ? EndpointClass.Server : EndpointClass.Workstation).ToString();
+    private static string ReportedClass(OsInfo os) => (os.IsServer ? EndpointClass.Server : EndpointClass.Workstation).ToString();
 
     private static DateTime SafeToDateTime(Google.Protobuf.WellKnownTypes.Timestamp timestamp, DateTime fallback)
     {

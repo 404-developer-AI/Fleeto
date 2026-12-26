@@ -102,6 +102,28 @@ func completionOf(t *testing.T, m *Manager, id string, timeout time.Duration) (*
 	return nil, nil
 }
 
+func TestWorkSignedForAnEarlierEnrollmentIsRefused(t *testing.T) {
+	f := newFixture(t)
+	language, body := nativeScript(false)
+	now := time.Now()
+	f.trust.Since = now.Add(-time.Minute)
+	for name, c := range map[string]struct {
+		issued *timestamppb.Timestamp
+		ok     bool
+	}{
+		"no moment": {nil, false},
+		"before":    {timestamppb.New(f.trust.Since.Add(-time.Microsecond)), false},
+		"at":        {timestamppb.New(f.trust.Since), true},
+		"after":     {timestamppb.New(now), true},
+	} {
+		p := f.payload("11111111-1111-1111-1111-111111111111", language, body)
+		p.IssuedAt = c.issued
+		if _, err := Verify(f.sign(p), f.trust, true, now); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestVerifyRefusesEverythingThatIsNotThisEndpointsValidSignedJob(t *testing.T) {
 	f := newFixture(t)
 	language, body := nativeScript(false)

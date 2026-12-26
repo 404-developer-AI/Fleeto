@@ -37,7 +37,9 @@ public sealed record FleetoHealth(
     DateTime? OldestUnprocessedEvent,
     int EndpointsOnline,
     int Endpoints,
-    string? ExternalBackups = null)
+    string? ExternalBackups = null,
+    int OldDeploymentTokens = 0,
+    DateTime? OldDeploymentTokensEnd = null)
 {
     public static readonly FleetoHealth Empty = new([], false, null, false, 0, null, 0, null, 0, null, 0, 0);
 }
@@ -338,6 +340,18 @@ public static class InstanceHealthRules
             findings.Add(new HealthFinding("notifications.webhooks", HealthComponent.Notifications, AlertSeverity.Warning,
                 $"{fleeto.OutboxWebhooks} webhook notifications wait longer than {(int)OutboxWarningAge.TotalMinutes} minutes to be delivered.",
                 "Slack, Teams or webhook channels do not get their alerts. Send a test message from Settings, Notification channels to see the error."));
+        }
+
+        if (fleeto.OldDeploymentTokens > 0)
+        {
+            // Of the gateway: a component of its own could not be read by the previous release after a rollback.
+            var one = fleeto.OldDeploymentTokens == 1;
+            var end = fleeto.OldDeploymentTokensEnd is { } last && last > now.Time
+                ? $"{(one ? "It stops" : "They stop")} working on {last.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} at the latest."
+                : $"{(one ? "It has" : "They have")} expired, so new devices can no longer enroll with {(one ? "it" : "them")}.";
+            findings.Add(new HealthFinding("enrollment.tokens", HealthComponent.Gateway, AlertSeverity.Warning,
+                $"{fleeto.OldDeploymentTokens} deployment token{(one ? " is" : "s are")} from before the update that made enrollment safer. {end}",
+                "Open Enrollment tokens in the menu of each site, create a new deployment token, rebuild the Intune package with it, then revoke the old token. Endpoints that are already enrolled are not affected."));
         }
 
         return findings;

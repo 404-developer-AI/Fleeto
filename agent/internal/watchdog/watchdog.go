@@ -261,7 +261,8 @@ func (w *Watchdog) trust() (signedconfig.Trust, error) {
 	if err != nil {
 		return signedconfig.Trust{}, err
 	}
-	return signedconfig.Trust{SigningKey: signingKey, KeyID: st.SigningKeyID, InstanceID: st.InstanceID, EndpointID: st.EndpointID}, nil
+	return signedconfig.Trust{SigningKey: signingKey, KeyID: st.SigningKeyID, InstanceID: st.InstanceID, EndpointID: st.EndpointID,
+		Since: st.SignedSince, MinimumConfigVersion: st.MinimumConfigVersion}, nil
 }
 
 // agentManaged reports whether the signed configuration the agent applied verifies and is managed. The watchdog has no configuration of

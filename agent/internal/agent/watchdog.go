@@ -270,6 +270,9 @@ func (m *watchdogManager) identityProblem() (problem error, unreadable bool) {
 	if st.EndpointID != agentState.EndpointID || st.InstanceID != agentState.InstanceID {
 		return errors.New("the watchdog identity is of another endpoint or instance"), false
 	}
+	if !st.SignedSince.Equal(agentState.SignedSince) || st.MinimumConfigVersion != agentState.MinimumConfigVersion {
+		return errors.New("the watchdog identity is of an earlier enrollment"), false
+	}
 	cert, err := st.Certificate()
 	if err != nil {
 		return err, false
@@ -391,6 +394,7 @@ func (m *watchdogManager) issueIdentity(ctx context.Context, problem error) (*st
 		Server: agentState.Server, EndpointID: agentState.EndpointID, InstanceID: agentState.InstanceID,
 		CACertificatePEM: agentState.CACertificatePEM, SigningPublicKey: agentState.SigningPublicKey, SigningKeyID: agentState.SigningKeyID,
 		CertificatePEM: state.EncodeCertificatePEM(cert.Raw), Key: ref, EnrolledAt: m.a.opts.Now().UTC(),
+		SignedSince: agentState.SignedSince, MinimumConfigVersion: agentState.MinimumConfigVersion,
 	}
 	if err := state.NewStore(m.opts.StateDir, access).Save(watchdogState); err != nil {
 		return nil, fmt.Errorf("save the watchdog state: %w", err)

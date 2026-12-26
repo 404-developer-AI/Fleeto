@@ -11,8 +11,14 @@ namespace Fleeto.Infrastructure.Security;
 /// </summary>
 public static class OpaqueTokens
 {
-    /// <summary>Agent enrollment tokens.</summary>
+    /// <summary>
+    /// Agent enrollment tokens of the first format, which the agent sends as they are. None are made any more; see
+    /// <see cref="EnrollmentTokens"/>.
+    /// </summary>
     public const string EnrollmentPrefix = "fet";
+
+    /// <summary>Agent enrollment tokens the agent signs with and never sends.</summary>
+    public const string SignedEnrollmentPrefix = "fet2";
 
     /// <summary>First-admin setup links.</summary>
     public const string SetupPrefix = "fsu";

@@ -15,9 +15,6 @@ public sealed record UsableEnrollmentToken(Guid Id, Guid ClientId, int? MaxPendi
 /// </summary>
 public sealed class EnrollmentTokenValidator
 {
-    // Compared against when the token id is unknown, so a miss costs about the same as a wrong secret.
-    private static readonly string DummyHash = new('0', 64);
-
     private readonly NpgsqlDataSource _dataSource;
     private readonly TimeProvider _time;
 
@@ -28,38 +25,38 @@ public sealed class EnrollmentTokenValidator
     }
 
     /// <summary>Returns the token when it is usable, otherwise null.</summary>
-    public async Task<UsableEnrollmentToken?> ValidateAsync(string? token, CancellationToken cancellationToken)
+    public async Task<UsableEnrollmentToken?> ValidateAsync(EnrollmentAttempt? attempt, CancellationToken cancellationToken)
     {
-        if (!OpaqueTokens.TryParse(token, OpaqueTokens.EnrollmentPrefix, out var id, out var secretHash))
+        if (attempt is null)
         {
             return null;
         }
 
         await using var command = _dataSource.CreateCommand("""
-            SELECT "ClientId", "TokenHash", "ExpiresAt", "MaxUses", "UseCount", "RevokedAt", "Kind", "MaxPending" FROM "EnrollmentTokens" WHERE "Id" = $1
+            SELECT "ClientId", "TokenHash", "ExpiresAt", "MaxUses", "UseCount", "RevokedAt", "Kind", "MaxPending", "PublicKey" FROM "EnrollmentTokens" WHERE "Id" = $1
             """);
-        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = id });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = attempt.TokenId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
-            SecureCompare.HexEquals(secretHash, DummyHash);
+            attempt.Proves(null);
             return null;
         }
 
         var row = new EnrollmentToken
         {
-            Id = id,
+            Id = attempt.TokenId,
             ClientId = reader.GetGuid(0),
             TokenHash = reader.GetString(1),
             // Null for a deployment token without expiry (0.9.0).
             ExpiresAt = reader.IsDBNull(2) ? null : reader.GetDateTime(2),
             MaxUses = reader.IsDBNull(3) ? null : reader.GetInt32(3),
             UseCount = reader.GetInt32(4),
-            RevokedAt = reader.IsDBNull(5) ? null : reader.GetDateTime(5)
+            RevokedAt = reader.IsDBNull(5) ? null : reader.GetDateTime(5),
+            PublicKey = reader.IsDBNull(8) ? null : reader.GetFieldValue<byte[]>(8)
         };
 
-        var hashMatches = SecureCompare.HexEquals(secretHash, row.TokenHash);
-        if (!hashMatches || !row.IsUsable(_time.GetUtcNow().UtcDateTime))
+        if (!attempt.Proves(row) || !row.IsUsable(_time.GetUtcNow().UtcDateTime))
         {
             return null;
         }
@@ -67,7 +64,7 @@ public sealed class EnrollmentTokenValidator
         int? maxPending = reader.GetString(6) == nameof(EnrollmentTokenKind.Deployment)
             ? reader.IsDBNull(7) ? EndpointApprovalRules.DefaultMaxPending : reader.GetInt32(7)
             : null;
-        return new UsableEnrollmentToken(id, row.ClientId, maxPending);
+        return new UsableEnrollmentToken(attempt.TokenId, row.ClientId, maxPending);
     }
 
     /// <summary>

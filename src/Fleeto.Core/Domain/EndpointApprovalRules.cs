@@ -20,6 +20,12 @@ public static class EndpointApprovalRules
     /// <summary>The expiry a deployment token can have instead of none.</summary>
     public static readonly TimeSpan DeploymentLifetime = TimeSpan.FromDays(365);
 
+    /// <summary>
+    /// How long a deployment token of the first format, which the agent sends to the gateway as it is, keeps working after the update that
+    /// brought the second format (decided 2026-12-26). The Intune package is rebuilt once with a new token in that time.
+    /// </summary>
+    public static readonly TimeSpan FirstFormatLifetime = TimeSpan.FromDays(30);
+
     public const string PendingTierReason =
         "This endpoint waits for approval. Approve it first; it can be switched to managed in the same step.";
 

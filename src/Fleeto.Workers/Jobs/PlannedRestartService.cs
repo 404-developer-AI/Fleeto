@@ -128,8 +128,8 @@ public sealed class PlannedRestartService : WorkerLoop
                         restart.State = EndpointRestartState.Completed;
                         restart.ClosedAt = now;
                         break;
-                    case JobState.Cancelled:
-                        // Somebody cancelled its job on the Jobs tab, which is audited there.
+                    case JobState.Cancelled when string.IsNullOrEmpty(job.Error):
+                        // Somebody cancelled its job on the Jobs tab, which is audited there. With an error it was the endpoint enrolling again.
                         restart.State = EndpointRestartState.Cancelled;
                         restart.ClosedAt = now;
                         break;

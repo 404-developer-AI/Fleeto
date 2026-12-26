@@ -6,8 +6,8 @@
 //  1. GET /v1/ca without verification and without sending anything secret. The response is a PEM bundle; the agent
 //     keeps only the CA certificate whose SHA-256 equals the fingerprint and refuses to continue if there is none.
 //     (TLS stacks leave a self-signed root out of the handshake, so the CA cannot be taken from the chain.)
-//  2. POST /v1/enroll with the token over a new connection verified normally against that CA as the only root and for
-//     the server host name. A gateway that cannot prove it holds a certificate from the pinned CA never sees the token.
+//  2. POST /v1/enroll with a request signed with the token (request.go) over a new connection verified normally against that CA as the only root and for
+//     the server host name. A gateway that cannot prove it holds a certificate from the pinned CA never sees the request.
 package enroll
 
 import (
@@ -49,8 +49,10 @@ const (
 	ContentType = "application/x-protobuf"
 	// MaxResponseBytes bounds the response the agent reads.
 	MaxResponseBytes = 1 << 20
-	// TokenPrefix is the prefix of enrollment tokens.
-	TokenPrefix = "fet_"
+	// TokenPrefix is the prefix of enrollment tokens. The agent signs with the secret in one and never sends it.
+	TokenPrefix = "fet2_"
+	// FirstFormatPrefix is the prefix of deployment tokens made before the second format, which the agent sends as they are.
+	FirstFormatPrefix = "fet_"
 )
 
 // Request holds everything needed to enroll.
@@ -76,6 +78,9 @@ type Result struct {
 	CACertificate    *x509.Certificate
 	SigningKey       ed25519.PublicKey
 	SigningKeyID     string
+	// EnrolledAt and MinimumConfigVersion say from when signed work counts for this enrollment, vouched for by the instance CA.
+	EnrolledAt           time.Time
+	MinimumConfigVersion uint64
 }
 
 // Error is an enrollment failure with a message for the technician.
@@ -108,8 +113,14 @@ func ValidateServer(server string) (host string, err error) {
 
 // ValidateToken checks the shape of an enrollment token without revealing it in the error.
 func ValidateToken(token string) error {
-	if !strings.HasPrefix(token, TokenPrefix) || len(token) < len(TokenPrefix)+8 || len(token) > 512 {
-		return errors.New("--token must be an enrollment token starting with fet_; copy the install command from the site page again")
+	if strings.HasPrefix(token, TokenPrefix) {
+		if _, _, err := tokenKey(token); err != nil {
+			return err
+		}
+		return nil
+	}
+	if !strings.HasPrefix(token, FirstFormatPrefix) || len(token) < len(FirstFormatPrefix)+8 || len(token) > 512 {
+		return errors.New("--token must be an enrollment token starting with fet2_; copy the install command from the site page again")
 	}
 	for _, r := range token {
 		if r > unicode.MaxASCII || unicode.IsSpace(r) || unicode.IsControl(r) {
@@ -169,8 +180,8 @@ func fetchPinnedCA(ctx context.Context, server, host string, fingerprint []byte)
 		TLSClientConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			ServerName: host,
-			// No trust anchor exists yet. The response is only used after its fingerprint matches, and the token is
-			// sent later over a connection verified against that CA.
+			// No trust anchor exists yet. The response is only used after its fingerprint matches, and the request
+			// is sent later over a connection verified against that CA.
 			InsecureSkipVerify: true, //nolint:gosec // see comment above
 		},
 		TLSHandshakeTimeout: 15 * time.Second,
@@ -222,9 +233,11 @@ func Enroll(ctx context.Context, req Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, err := proto.Marshal(&agentv1.EnrollRequest{
-		Token: req.Token, CsrDer: csr, Hostname: req.Hostname, Os: req.OS, AgentVersion: req.AgentVersion,
-	})
+	message, err := buildRequest(req, csr)
+	if err != nil {
+		return nil, err
+	}
+	body, err := proto.Marshal(message)
 	if err != nil {
 		return nil, fmt.Errorf("encode enrollment request: %w", err)
 	}
@@ -326,7 +339,17 @@ func verifyResponse(out *agentv1.EnrollResponse, fingerprint []byte, key crypto.
 		return nil, errors.New("the instance signing public key in the enrollment response is not signed by the instance CA from " +
 			"--ca-fingerprint: check that --server points at this instance and that the server runs the same Fleeto version as this agent")
 	}
+	enrolledAt := out.GetEnrolledAt()
+	if enrolledAt.CheckValid() != nil || out.GetMinimumConfigVersion() == 0 ||
+		!verifyCA(ca, EnrollmentMessage(out.GetInstanceId(), out.GetEndpointId(), out.GetCertificateDer(), enrolledAt, out.GetMinimumConfigVersion()),
+			out.GetEnrollmentCaSignature()) {
+		return nil, errors.New("the instance CA does not vouch for when this enrollment took place: check that --server points at this " +
+			"instance and that the server runs the same Fleeto version as this agent")
+	}
 	return &Result{
+		EnrolledAt:           enrolledAt.AsTime(),
+		MinimumConfigVersion: out.GetMinimumConfigVersion(),
+
 		EndpointID:       out.GetEndpointId(),
 		InstanceID:       out.GetInstanceId(),
 		CertificateDER:   out.GetCertificateDer(),
@@ -361,14 +384,19 @@ func SigningKeyMessage(instanceID, keyID string, publicKey []byte) []byte {
 // Why: the TLS connection only proves the gateway holds a certificate of the CA. fleeto-signer is the only holder of the CA key,
 // so this signature is what stops a compromised gateway from making new agents pin a signing key of its own.
 func VerifySigningKeyBinding(ca *x509.Certificate, instanceID, keyID string, publicKey, signature []byte) bool {
-	if len(publicKey) != ed25519.PublicKeySize || len(signature) == 0 || len(signature) > 256 {
+	return len(publicKey) == ed25519.PublicKeySize && verifyCA(ca, SigningKeyMessage(instanceID, keyID, publicKey), signature)
+}
+
+// verifyCA reports whether signature is the pinned CA's ECDSA P-256 signature over message.
+func verifyCA(ca *x509.Certificate, message, signature []byte) bool {
+	if len(signature) == 0 || len(signature) > 256 {
 		return false
 	}
 	pub, ok := ca.PublicKey.(*ecdsa.PublicKey)
 	if !ok || pub.Curve != elliptic.P256() {
 		return false
 	}
-	digest := sha256.Sum256(SigningKeyMessage(instanceID, keyID, publicKey))
+	digest := sha256.Sum256(message)
 	return ecdsa.VerifyASN1(pub, digest[:], signature)
 }
 

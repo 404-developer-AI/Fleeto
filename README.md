@@ -82,7 +82,7 @@ Then:
 
    ```powershell
    agent\dist\windows-amd64\fleeto-agent.exe run --foreground --state-dir .\agent-dev --key-store file `
-       --server localhost:7200 --token fet_... --ca-fingerprint <fingerprint from the install command>
+       --server localhost:7200 --token fet2_... --ca-fingerprint <fingerprint from the install command>
    ```
 
    `fleeto-agent.exe status --state-dir .\agent-dev` shows the enrollment state. Remove the service again with

@@ -938,7 +938,7 @@ maintenance window of its policy) the one that lasts longest is shown.
 | `siteId` | UUID | |
 | `hostname` | string | |
 | `class` | [endpoint class](#endpoint-class) | The class that applies: `detectedClass`, unless a technician overrode it. |
-| `detectedClass` | [endpoint class](#endpoint-class) | Derived from the operating system edition. |
+| `detectedClass` | [endpoint class](#endpoint-class) | Derived from the operating system edition when the agent enrolled. |
 | `classOverridden` | boolean | `true` when a technician set the class by hand. |
 | `tier` | [tier](#tier) | The stored license tier. |
 | `effectiveTier` | [tier](#tier) | The tier the endpoint behaves as: `agent_only` for every endpoint once the license has expired past its grace period. |

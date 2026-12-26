@@ -312,6 +312,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpoint.Id.ToString("D"),
             Type = Protocol.Agent.V1.JobType.Script,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = (uint)timeout,
             MaxOutputBytes = (ulong)maxOutput,
@@ -649,6 +650,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpointId.ToString("D"),
             Type = Protocol.Agent.V1.JobType.Restart,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = (uint)timeout,
             MaxOutputBytes = (ulong)RestartRules.MaxOutputBytes,
@@ -721,6 +723,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpointId.ToString("D"),
             Type = job.Type == JobType.RecoverAgent ? Protocol.Agent.V1.JobType.RecoverAgent : Protocol.Agent.V1.JobType.RecoverWatchdog,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = AgentRecoveryRules.TimeoutSeconds,
             MaxOutputBytes = (ulong)AgentRecoveryRules.MaxOutputBytes,
@@ -909,6 +912,7 @@ public sealed class JobHandler : ISigningRequestHandler
         var install = new PatchInstallJob
         {
             Scope = PatchInstallScope.AllMissing,
+            Round = true,
             Filter = new PatchInstallFilter
             {
                 SecurityOnly = linux && policy.LinuxSecurityOnly,
@@ -978,6 +982,7 @@ public sealed class JobHandler : ISigningRequestHandler
             Scope = PatchInstallScope.Specified,
             Filter = new PatchInstallFilter(),
             FeatureUpdate = true,
+            Round = true,
             Restart = PatchRounds.Restarts(policy, endpoint.OsPlatform, endpoint.OsName) ? PatchRestart.IfRequired : PatchRestart.Never
         };
         install.Updates.Add(new PatchInstallUpdate { Id = update.ExternalUpdateId, Title = update.Name, Version = update.Version });
@@ -1058,6 +1063,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpoint.Id.ToString("D"),
             Type = Protocol.Agent.V1.JobType.PatchInstall,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = (uint)timeoutSeconds,
             MaxOutputBytes = (ulong)PatchRules.InstallMaxOutputBytes,
@@ -1134,6 +1140,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpointId.ToString("D"),
             Type = Protocol.Agent.V1.JobType.Script,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = (uint)timeoutSeconds,
             MaxOutputBytes = (ulong)maxOutputBytes,

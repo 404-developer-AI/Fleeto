@@ -86,8 +86,9 @@ The hierarchy inside an instance is **Client → Site → Endpoint**. Everything
 the tenant boundary inside an instance: every query is scoped by client, and deleting a client removes all of its data.
 
 - **Client**: a client code (short, unique, uppercase, e.g. `ACME`) and a name; it has at least one **site**.
-- **Endpoint**: a machine with a Fleeto agent, with a **class** `workstation` or `server` (from the OS edition, overridable by hand) and a
-  **license tier** (see Licensing).
+- **Endpoint**: a machine with a Fleeto agent, with a **class** `workstation` or `server` (from the OS edition, fixed by fleeto-signer
+  when the agent enrolls; what the agent reports later is only shown, and a technician overrides it by hand, 2026-12-26) and a **license tier**
+  (see Licensing).
 - **Links on three levels** (0.6.0): a **policy**, **patch policy** and **monitoring templates** are linked to a client, a site or one
   endpoint. For the policy and patch policy the most specific link wins (endpoint over site over client); without any, the default policy
   applies and no patch policy. Monitoring templates add up; each says where it can be linked. One rule decides it, in C#, SQL and EF Core kept equal by a test
@@ -387,7 +388,9 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
 ## Security requirements (non-negotiable)
 
 - **Enrollment**: one-time enrollment token (per site, expiring, revocable, stored hashed) exchanged for a unique per-agent certificate (90
-  days, auto-renewed, TPM-backed key where available). All agent traffic is mTLS. No shared API keys across agents.
+  days, auto-renewed, TPM-backed key where available). All agent traffic is mTLS. No shared API keys across agents. The agent never sends the
+  token: it signs its request with a key derived from it, for its own certificate key alone, so the gateway never holds a token
+  (2026-12-26). An agent accepts no job or configuration signed before its own enrollment, the moment of which the instance CA signs.
 - **Deployment tokens** (2026-11-30, 0.9.0, `MD-Files/fleeto-deployment-tokens.md`): for Intune and Autopilot a site can have an enrollment
   token without a limit on uses that never expires (or after one year), created with Add endpoints and the whole site, no fresh TOTP. Every
   endpoint that enrolls with it **waits for approval**: agent-only (a check constraint), so it gets nothing that runs code, until a user with
@@ -400,7 +403,10 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
   `fleeto-agent install --server --token --token-file --ca-fingerprint` with the same meaning, the download path
   `/agent/download/<platform>-<architecture>` and the enrollment endpoints of the gateway (`/v1/ca`, `/v1/enroll`) working; a change that
   breaks one of them is a breaking change and needs a decision recorded here. The package is rebuilt only when the token is revoked or
-  expires, the FQDN changes, or the instance CA is replaced (it lasts 10 years).
+  expires, the FQDN changes, or the instance CA is replaced (it lasts 10 years). **One exception** (decided 2026-12-26): a deployment token
+  of the first format (`fet_`) has to be sent as it is, so it works for 30 days after the update that brought the second (`fet2_`), at most
+  until its own expiry; Instance health and the token list say so, and its package is rebuilt once. Every other token of the first format
+  keeps its own, short lifetime, except for Enroll again, which refuses it.
 - **Revocation**: the gateway accepts a client certificate only when it is on the allow list in the database (issued, not revoked, not
   expired) and drops live connections the moment a certificate is revoked. Deleting an endpoint removes its certificates. A certificate
   connecting twice at once is refused and raises an alert (cloned VM).

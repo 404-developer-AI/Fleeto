@@ -29,6 +29,13 @@ When a third released version is added, the oldest entry moves to the top of
 - An agent that was revoked while it was connected still stops all work, but asks the instance every hour whether it may connect. The
   instance keeps refusing a revoked agent, and Settings, Security shows a revoked certificate that is still in use until the agent is uninstalled.
 - The agent and the watchdog each log at most 20 MB a day; the log says so when it is full.
+- **Rebuild your Intune packages within 30 days after this update.** New enrollment tokens have another format. A deployment token made before
+  the update stops working 30 days after it; Settings, Instance health and the token list say which day. Create a new deployment token, rebuild
+  the package with it and revoke the old token. Endpoints that are already in Fleeto are not affected.
+- An Enroll again command made before the update no longer works; choose Enroll again once more.
+- Whether an endpoint is a server or a workstation is decided when its agent enrolls. When the agent later reports something else, the endpoint
+  says so and a technician changes the class by hand.
+- Enrolling an endpoint again cancels its jobs that did not start yet. A planned restart that was cancelled that way stays marked with its reason.
 
 ### Security
 
@@ -60,6 +67,9 @@ When a third released version is added, the oldest entry moves to the top of
 - The agent gateway can change nothing of a request to run a check but its delivery.
 - A message of the agent gateway can no longer stop an agent or the watchdog for good, and an agent whose certificate expires while it is
   connected renews it instead of stopping.
+- The agent no longer sends its enrollment token: it signs its own request with it, so the agent gateway cannot use a token for anything else.
+- The agent gateway can no longer change whether an endpoint counts as a server or a workstation.
+- An agent accepts only jobs and configurations signed after it enrolled, and never restarts a Proxmox VE host for a scheduled round.
 - An unreadable or very long message of the agent gateway no longer holds up the results of other jobs, and cannot fill the disk of an
   endpoint with refusals or log lines.
 

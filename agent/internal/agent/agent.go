@@ -247,6 +247,7 @@ func New(opts Options) (*Agent, error) {
 		st:           st,
 		trust: signedconfig.Trust{
 			SigningKey: signingKey, KeyID: st.SigningKeyID, InstanceID: st.InstanceID, EndpointID: st.EndpointID,
+			Since: st.SignedSince, MinimumConfigVersion: st.MinimumConfigVersion,
 		},
 	}
 	a.scheduler = checks.NewScheduler(opts.Collector, a.storeResults, opts.Logger)
