@@ -18,6 +18,7 @@ import (
 	bolt "go.etcd.io/bbolt"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 )
 
@@ -29,8 +30,10 @@ const (
 	// DefaultMaxBytes bounds the bytes of results kept on disk.
 	DefaultMaxBytes = 256 * 1024 * 1024
 	// MaxBatchBytes bounds the encoded results of one batch, well below the 4 MiB protocol limit of a message; a batch always
-	// holds at least one result, and one result is at most a few hundred KiB.
+	// holds at least one result.
 	MaxBatchBytes = 2 * 1024 * 1024
+	// MaxResultBytes bounds one encoded result, so a batch of one always fits in a message. A real result is at most a few hundred KiB.
+	MaxResultBytes = MaxBatchBytes
 )
 
 var (
@@ -116,8 +119,12 @@ func (b *Buffer) Add(results ...*agentv1.CheckResult) error {
 	encoded := make([][]byte, 0, len(results))
 	for _, r := range results {
 		data, err := proto.Marshal(r)
-		if err != nil {
-			return fmt.Errorf("store check results: %w", err)
+		if err != nil || len(data) > MaxResultBytes {
+			// Left out alone, never with the results next to it, and the check says so instead of keeping its last state.
+			b.logger.Error("a check result cannot be sent; an error takes its place", "checkId", limits.Text(r.GetCheckId(), 100), "bytes", len(data), "error", err)
+			if data, err = proto.Marshal(replacement(r)); err != nil {
+				return fmt.Errorf("store check results: %w", err)
+			}
 		}
 		encoded = append(encoded, data)
 	}
@@ -179,6 +186,14 @@ func (b *Buffer) Add(results ...*agentv1.CheckResult) error {
 		b.logger.Warn("result buffer is full; evicted the oldest check results", "evicted", evicted, "evictedTotal", b.evicted, "max", b.max)
 	}
 	return nil
+}
+
+// replacement is the error result in the place of a result that cannot be sent.
+func replacement(r *agentv1.CheckResult) *agentv1.CheckResult {
+	return &agentv1.CheckResult{
+		CheckId: limits.Text(r.GetCheckId(), 100), ConfigVersion: r.GetConfigVersion(), CollectedAt: r.GetCollectedAt(),
+		Target: limits.Text(r.GetTarget(), 1024), Error: "the result of this check could not be sent; see the agent log",
+	}
 }
 
 var errDropped = errors.New("dropped")

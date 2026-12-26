@@ -1,30 +1,48 @@
 package checks
 
 import (
+	"context"
 	"crypto/sha1" // #nosec G505 -- the thumbprint only identifies a certificate for people, as Windows shows it.
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 )
 
-// maxCertificates bounds the results of one certificate check.
-const maxCertificates = 100
+const (
+	// maxCertificates bounds the results of one certificate check.
+	maxCertificates = 100
+	// maxCertificateName is the longest name of a certificate in a result, in bytes; the server keeps less.
+	maxCertificateName = 1000
+	// A folder can be writable for an account that the agent must not trust, so what one check reads is bounded.
+	maxCertificateFiles     = 2000
+	maxCertificateFileBytes = 4 << 20
+	maxCertificateBytes     = 64 << 20
+	maxCertificateRead      = 30 * time.Second
+)
+
+var errNotRegular = errors.New("not a regular file")
 
 var storePattern = regexp.MustCompile(`^LocalMachine\\[A-Za-z0-9 _\-]{1,64}$`)
 
-func certificateCheck(params map[string]string, now time.Time) []Measurement {
+func certificateCheck(ctx context.Context, params map[string]string, now time.Time) []Measurement {
 	subject := strings.TrimSpace(params["subject"])
 	if hasControlChars(subject) || len(subject) > 200 {
 		return []Measurement{{Error: "the certificate check has an invalid subject parameter"}}
 	}
-	var certs []*x509.Certificate
+	found := newCertificateSet(subject)
 	var err error
 	switch params["location"] {
 	case "path":
@@ -32,7 +50,7 @@ func certificateCheck(params map[string]string, now time.Time) []Measurement {
 		if !absolutePath(path) {
 			return []Measurement{{Error: "the certificate check needs a full path"}}
 		}
-		certs, err = certificatesFromPath(path)
+		err = certificatesFromPath(ctx, path, found)
 	case "store", "":
 		store := strings.TrimSpace(params["store"])
 		if store == "" {
@@ -41,24 +59,24 @@ func certificateCheck(params map[string]string, now time.Time) []Measurement {
 		if !storePattern.MatchString(store) {
 			return []Measurement{{Error: `the certificate check needs a store such as LocalMachine\My`}}
 		}
-		certs, err = certificatesFromStore(strings.TrimPrefix(store, `LocalMachine\`))
+		err = certificatesFromStore(strings.TrimPrefix(store, `LocalMachine\`), found)
 	default:
 		return []Measurement{{Error: fmt.Sprintf("the certificate check has an unknown location %q", params["location"])}}
 	}
 	if err != nil {
 		return []Measurement{{Error: err.Error()}}
 	}
-	selected := SelectCertificates(certs, subject)
+	selected := found.selected()
 	if len(selected) == 0 {
 		return []Measurement{{Error: "no certificates found" + subjectSuffix(subject)}}
 	}
 	out := make([]Measurement, 0, len(selected))
 	for _, cert := range selected {
-		days := cert.NotAfter.Sub(now).Hours() / 24
+		days := cert.notAfter.Sub(now).Hours() / 24
 		out = append(out, Measurement{
-			Target: CertificateName(cert),
+			Target: cert.name,
 			Value:  round(days, 1),
-			Detail: fmt.Sprintf("Expires %s, issued by %s", cert.NotAfter.UTC().Format("2006-01-02"), displayName(cert.Issuer.CommonName, cert.Issuer.String())),
+			Detail: fmt.Sprintf("Expires %s, issued by %s", cert.notAfter.UTC().Format("2006-01-02"), cert.issuer),
 		})
 	}
 	return out
@@ -71,24 +89,50 @@ func subjectSuffix(subject string) string {
 	return fmt.Sprintf(" with %q in the subject", subject)
 }
 
-// SelectCertificates filters on the subject and leaves out a certificate that was replaced by a newer one with the same subject
-// (an auto-renewed certificate often stays in the store). The result is sorted by expiry and bounded.
-func SelectCertificates(certs []*x509.Certificate, subject string) []*x509.Certificate {
-	latest := map[string]*x509.Certificate{}
-	for _, cert := range certs {
-		if cert == nil || (subject != "" && !strings.Contains(strings.ToLower(cert.Subject.String()), strings.ToLower(subject))) {
-			continue
-		}
-		key := cert.Subject.String()
-		if current, ok := latest[key]; !ok || cert.NotAfter.After(current.NotAfter) {
-			latest[key] = cert
-		}
+// foundCertificate is what a result needs from a certificate. The certificate itself is not kept: a folder can hold very many.
+type foundCertificate struct {
+	name     string
+	issuer   string
+	notAfter time.Time
+}
+
+// certificateSet collects certificates. It filters on the subject and leaves out a certificate that was replaced by a newer one with
+// the same subject (an auto-renewed certificate often stays in the store).
+type certificateSet struct {
+	subject string
+	latest  map[[sha256.Size]byte]foundCertificate
+}
+
+func newCertificateSet(subject string) *certificateSet {
+	return &certificateSet{subject: strings.ToLower(subject), latest: map[[sha256.Size]byte]foundCertificate{}}
+}
+
+func (s *certificateSet) add(cert *x509.Certificate) {
+	if cert == nil {
+		return
 	}
-	out := make([]*x509.Certificate, 0, len(latest))
-	for _, cert := range latest {
+	subject := cert.Subject.String()
+	if s.subject != "" && !strings.Contains(strings.ToLower(subject), s.subject) {
+		return
+	}
+	key := sha256.Sum256([]byte(subject))
+	if current, ok := s.latest[key]; ok && !cert.NotAfter.After(current.notAfter) {
+		return
+	}
+	s.latest[key] = foundCertificate{
+		name:     CertificateName(cert),
+		issuer:   displayName(cert.Issuer.CommonName, cert.Issuer.String()),
+		notAfter: cert.NotAfter,
+	}
+}
+
+// selected returns the certificates sorted by expiry, at most maxCertificates.
+func (s *certificateSet) selected() []foundCertificate {
+	out := make([]foundCertificate, 0, len(s.latest))
+	for _, cert := range s.latest {
 		out = append(out, cert)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].NotAfter.Before(out[j].NotAfter) })
+	sort.Slice(out, func(i, j int) bool { return out[i].notAfter.Before(out[j].notAfter) })
 	if len(out) > maxCertificates {
 		out = out[:maxCertificates]
 	}
@@ -102,29 +146,108 @@ func CertificateName(cert *x509.Certificate) string {
 	return fmt.Sprintf("%s (%s)", displayName(cert.Subject.CommonName, cert.Subject.String()), thumb)
 }
 
+// displayName is the common name, or the full name without one, at most maxCertificateName bytes: a certificate sets no limit itself.
 func displayName(commonName, full string) string {
 	if commonName != "" {
-		return commonName
+		return limits.Text(commonName, maxCertificateName)
 	}
 	if full != "" {
-		return full
+		return limits.Text(full, maxCertificateName)
 	}
 	return "unnamed"
 }
 
-// certificatesFromPath reads PEM or DER certificates from a file, or from the certificate files in a folder (not recursive).
-func certificatesFromPath(path string) ([]*x509.Certificate, error) {
+// certificateReads holds the paths that are being read, so a read that hangs (a network mount that is gone) is never started again
+// next to it.
+var certificateReads sync.Map
+
+// certificatesFromPath reads PEM or DER certificates from a file, or from the certificate files in a folder (not recursive), into
+// found. The read runs apart from the check, so a file system that does not answer never holds the check or the stop of the agent.
+func certificatesFromPath(ctx context.Context, path string, found *certificateSet) error {
+	if _, busy := certificateReads.LoadOrStore(path, true); busy {
+		return fmt.Errorf("%s is still being read by an earlier run of a certificate check", path)
+	}
+	ctx, cancel := context.WithTimeout(ctx, maxCertificateRead)
+	defer cancel()
+	done := make(chan error, 1)
+	// Its own set: a read that is given up may still write to it.
+	read := newCertificateSet(found.subject)
+	go func() {
+		defer certificateReads.Delete(path)
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("%s could not be read: a certificate in it is not usable", path)
+			}
+		}()
+		done <- readCertificates(ctx, path, read)
+	}()
+	tooSlow := fmt.Errorf("%s could not be read within %d seconds; check a smaller folder", path, int(maxCertificateRead/time.Second))
+	select {
+	case err := <-done:
+		if errors.Is(err, context.DeadlineExceeded) {
+			return tooSlow
+		}
+		if err == nil {
+			found.latest = read.latest
+		}
+		return err
+	case <-ctx.Done():
+		return tooSlow
+	}
+}
+
+func readCertificates(ctx context.Context, path string, found *certificateSet) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("%s could not be read: %v", path, err)
+		return fmt.Errorf("%s could not be read: %v", path, err)
 	}
-	files := []string{path}
-	if info.IsDir() {
-		entries, err := os.ReadDir(path)
+	if !info.IsDir() {
+		data, err := readLimited(path, maxCertificateFileBytes)
 		if err != nil {
-			return nil, fmt.Errorf("%s could not be listed: %v", path, err)
+			return fmt.Errorf("%s could not be read: %v", path, err)
 		}
-		files = files[:0]
+		for _, cert := range ParseCertificates(data) {
+			found.add(cert)
+		}
+		return nil
+	}
+	files, err := certificateFiles(ctx, path)
+	if err != nil {
+		return err
+	}
+	total := 0
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data, err := readLimited(file, maxCertificateFileBytes)
+		if err != nil {
+			continue
+		}
+		if total += len(data); total > maxCertificateBytes {
+			return fmt.Errorf("the certificate files in %s are larger than %d MB together; check a smaller folder", path, maxCertificateBytes>>20)
+		}
+		for _, cert := range ParseCertificates(data) {
+			found.add(cert)
+		}
+	}
+	return nil
+}
+
+// certificateFiles lists the certificate files of a folder. A folder with more than the limits is refused as a whole: leaving files
+// out in silence would hide an expired certificate.
+func certificateFiles(ctx context.Context, path string) ([]string, error) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s could not be listed: %v", path, err)
+	}
+	defer dir.Close()
+	var files []string
+	for seen := 0; ; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		entries, err := dir.ReadDir(1000)
 		for _, e := range entries {
 			switch strings.ToLower(filepath.Ext(e.Name())) {
 			case ".pem", ".crt", ".cer", ".der":
@@ -133,30 +256,29 @@ func certificatesFromPath(path string) ([]*x509.Certificate, error) {
 				}
 			}
 		}
-	}
-	var certs []*x509.Certificate
-	for _, file := range files {
-		data, err := readLimited(file, 4<<20)
-		if err != nil {
-			continue
+		if errors.Is(err, io.EOF) {
+			sort.Strings(files)
+			return files, nil
 		}
-		certs = append(certs, ParseCertificates(data)...)
+		if err != nil {
+			return nil, fmt.Errorf("%s could not be listed: %v", path, err)
+		}
+		if len(files) > maxCertificateFiles {
+			return nil, fmt.Errorf("%s holds more than %d certificate files; check a smaller folder", path, maxCertificateFiles)
+		}
+		if seen += len(entries); seen > maxWalkEntries {
+			return nil, fmt.Errorf("%s holds more than %d files; check a smaller folder", path, maxWalkEntries)
+		}
 	}
-	return certs, nil
 }
 
 func readLimited(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openRegular(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	buf := make([]byte, limit)
-	n, err := f.Read(buf)
-	if n == 0 && err != nil {
-		return nil, err
-	}
-	return buf[:n], nil
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 // ParseCertificates reads every PEM CERTIFICATE block, or a single DER certificate when the data is not PEM.

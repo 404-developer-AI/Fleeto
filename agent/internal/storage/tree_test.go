@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -168,7 +169,7 @@ func TestWalkStopsOnTheDeadline(t *testing.T) {
 	tr := newTree("/", "/")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := walk(ctx, tr, func(string) ([]entry, error) { return nil, nil })
+	_, err := walk(ctx, tr, func(string, func(entry) error) error { return nil })
 	if err == nil {
 		t.Fatal("a cancelled walk must return the context error")
 	}
@@ -176,14 +177,15 @@ func TestWalkStopsOnTheDeadline(t *testing.T) {
 
 func TestWalkNotesUnreadableFolders(t *testing.T) {
 	tr := newTree("/", "/")
-	list := func(path string) ([]entry, error) {
-		if path == "/" {
-			return []entry{{name: "locked", dir: true}, {name: "ok", dir: true}, {name: "mnt", dir: true, skip: true}}, nil
+	list := func(path string, each func(entry) error) error {
+		switch path {
+		case "/":
+			return errors.Join(each(entry{name: "locked", dir: true}), each(entry{name: "ok", dir: true}), each(entry{name: "mnt", dir: true, skip: true}))
+		case "/locked":
+			return os.ErrPermission
+		default:
+			return each(entry{name: "f", size: 7})
 		}
-		if path == "/locked" {
-			return nil, os.ErrPermission
-		}
-		return []entry{{name: "f", size: 7}}, nil
 	}
 	incomplete, err := walk(context.Background(), tr, list)
 	if err != nil || incomplete != errUnreadable {

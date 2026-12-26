@@ -65,19 +65,18 @@ func computerNames() (string, string) {
 // Certificate store
 // ---------------------------------------------------------------------------------------------------------------------
 
-func certificatesFromStore(name string) ([]*x509.Certificate, error) {
+func certificatesFromStore(name string, found *certificateSet) error {
 	storeName, err := windows.UTF16PtrFromString(name)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	store, err := windows.CertOpenStore(windows.CERT_STORE_PROV_SYSTEM, 0, 0,
 		windows.CERT_SYSTEM_STORE_LOCAL_MACHINE|windows.CERT_STORE_READONLY_FLAG|windows.CERT_STORE_OPEN_EXISTING_FLAG,
 		uintptr(unsafe.Pointer(storeName)))
 	if err != nil {
-		return nil, fmt.Errorf(`certificate store LocalMachine\%s could not be opened: %v`, name, err)
+		return fmt.Errorf(`certificate store LocalMachine\%s could not be opened: %v`, name, err)
 	}
 	defer windows.CertCloseStore(store, 0)
-	var certs []*x509.Certificate
 	var ctx *windows.CertContext
 	for {
 		ctx, err = windows.CertEnumCertificatesInStore(store, ctx)
@@ -86,10 +85,10 @@ func certificatesFromStore(name string) ([]*x509.Certificate, error) {
 		}
 		der := unsafe.Slice(ctx.EncodedCert, ctx.Length)
 		if cert, err := x509.ParseCertificate(append([]byte(nil), der...)); err == nil {
-			certs = append(certs, cert)
+			found.add(cert)
 		}
 	}
-	return certs, nil
+	return nil
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

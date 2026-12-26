@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
 	"github.com/404-developer-AI/Fleeto/agent/internal/signedconfig"
@@ -49,6 +50,13 @@ type Measurement struct {
 // ScriptOutputResend is how long the scheduler leaves out unchanged script output: after it the full output is sent again, so
 // the server always holds it within the retention of check results.
 const ScriptOutputResend = 24 * time.Hour
+
+// Text in a result can come from what a local user controls: the name of a file, a certificate or a process. It is made valid
+// UTF-8 and cut here, above what the server keeps, so it can never make a result impossible to encode or to send.
+const (
+	maxTargetBytes = 1024
+	maxTextBytes   = 4096
+)
 
 type manualRunKey struct{}
 
@@ -283,7 +291,8 @@ func (s *Scheduler) runOnce(ctx context.Context, r *runner) {
 	for _, m := range measurements {
 		results = append(results, &agentv1.CheckResult{
 			CheckId: r.spec.GetId(), ConfigVersion: version, CollectedAt: collected,
-			Value: m.Value, Target: m.Target, Detail: m.Detail, Error: m.Error, Processes: m.Processes,
+			Value: m.Value, Target: limits.Text(m.Target, maxTargetBytes), Detail: limits.Text(m.Detail, maxTextBytes),
+			Error: limits.Text(m.Error, maxTextBytes), Processes: m.Processes,
 			ScriptOutput: r.dedupeOutput(m.ScriptOutput, now),
 		})
 	}

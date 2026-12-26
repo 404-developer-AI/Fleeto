@@ -5,6 +5,7 @@ package storage
 
 import (
 	"container/heap"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -20,7 +21,14 @@ const (
 	MaxPathLength = 1024
 	// fileCandidates is how many files the scan keeps before the ones that are never listed (NTFS metadata) are left out.
 	fileCandidates = MaxFiles * 2
+	// maxTreeFolders and maxTreeNameBytes bound the memory of a scan: any user of the endpoint can make folders, and the agent has no
+	// memory limit of its own. A scan that reaches one stops and says it is incomplete.
+	maxTreeFolders   = 2_000_000
+	maxTreeNameBytes = 128 << 20
 )
+
+// errTooManyFolders stops a scan at the bounds of the tree.
+var errTooManyFolders = errors.New("stopped because the volume holds more folders than one scan can keep")
 
 // Folder is one folder of a report: its path and everything below it.
 type Folder struct {
@@ -85,15 +93,30 @@ type tree struct {
 	dirs      []dir
 	files     fileHeap
 	keepFiles int
+	// nameBytes is the size of the folder names; maxDirs and maxNameBytes are the bounds.
+	nameBytes    int
+	maxDirs      int
+	maxNameBytes int
 }
 
 func newTree(root, separator string) *tree {
-	return &tree{root: root, separator: separator, dirs: []dir{{parent: -1}}, keepFiles: fileCandidates}
+	return &tree{root: root, separator: separator, dirs: []dir{{parent: -1}}, keepFiles: fileCandidates,
+		maxDirs: maxTreeFolders, maxNameBytes: maxTreeNameBytes}
+}
+
+// full reports whether the tree may not take another folder.
+func (t *tree) full() bool { return len(t.dirs) > t.maxDirs || t.nameBytes > t.maxNameBytes }
+
+// setName names a folder that was added without a name.
+func (t *tree) setName(i int32, name string) {
+	t.nameBytes += len(name) - len(t.dirs[i].name)
+	t.dirs[i].name = name
 }
 
 // addDir adds a folder below parent and returns its index.
 func (t *tree) addDir(parent int32, name string) int32 {
 	t.dirs = append(t.dirs, dir{parent: parent, name: name})
+	t.nameBytes += len(name)
 	return int32(len(t.dirs) - 1)
 }
 
@@ -192,11 +215,10 @@ func (t *tree) result() Result {
 	if len(candidates) > MaxFolders {
 		candidates = candidates[:MaxFolders]
 	}
-	paths := map[int32]string{}
 	res := Result{FileCount: t.dirs[0].files, FolderCount: t.dirs[0].folders}
 	for _, i := range candidates {
 		d := t.dirs[i]
-		res.Folders = append(res.Folders, Folder{Path: t.path(i, paths), SizeBytes: d.size, FileCount: d.files, FolderCount: d.folders})
+		res.Folders = append(res.Folders, Folder{Path: t.path(i), SizeBytes: d.size, FileCount: d.files, FolderCount: d.folders})
 	}
 
 	files := make([]fileEntry, len(t.files))
@@ -214,7 +236,7 @@ func (t *tree) result() Result {
 		if hidden[f.parent] {
 			continue
 		}
-		res.Files = append(res.Files, File{Path: cleanPath(join(t.path(f.parent, paths), f.name, t.separator)), SizeBytes: f.size, ModifiedAt: f.modified})
+		res.Files = append(res.Files, File{Path: cleanPath(join(t.fullPath(f.parent, MaxPathLength), f.name, t.separator)), SizeBytes: f.size, ModifiedAt: f.modified})
 	}
 	return res
 }
@@ -247,19 +269,26 @@ func (t *tree) hiddenMask() []bool {
 	return hidden
 }
 
-// path builds the full path of a folder, remembering the ones it built.
-func (t *tree) path(i int32, cache map[int32]string) string {
-	if p, ok := cache[i]; ok {
-		return p
+// path is the path of a folder as a report lists it.
+func (t *tree) path(i int32) string { return cleanPath(t.fullPath(i, MaxPathLength)) }
+
+// fullPath builds the path of a folder from its parents. With a limit it stops once the path is longer: the rest is cut off anyway.
+func (t *tree) fullPath(i int32, limit int) string {
+	var chain []int32
+	for ; i > 0; i = t.dirs[i].parent {
+		chain = append(chain, i)
 	}
-	var p string
-	if i == 0 {
-		p = t.root
-	} else {
-		p = join(t.path(t.dirs[i].parent, cache), t.dirs[i].name, t.separator)
+	var b strings.Builder
+	b.WriteString(t.root)
+	ends := strings.HasSuffix(t.root, t.separator)
+	for k := len(chain) - 1; k >= 0 && (limit == 0 || b.Len() <= limit); k-- {
+		if !ends {
+			b.WriteString(t.separator)
+		}
+		b.WriteString(t.dirs[chain[k]].name)
+		ends = false
 	}
-	cache[i] = cleanPath(p)
-	return cache[i]
+	return b.String()
 }
 
 func join(parent, name, separator string) string {

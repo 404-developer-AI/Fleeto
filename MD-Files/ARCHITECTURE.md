@@ -363,6 +363,11 @@ Three kinds of tables:
   them again. Network checks report -1 for no answer, which the server treats as critical; the agent never
   sends a status. Event log checks count events and never send messages (personal data). A check of a type
   an older agent does not know reports an error, shown as "could not run".
+  A certificate check reads regular files only, never a named pipe or a device, for at most 30 seconds, and refuses a folder with more
+  than 2,000 certificate files or more than 64 MB of them with an error: leaving some out in silence would hide an expired one.
+- **Text in a result can come from a local user** (the name of a file, certificate or process). The agent makes it valid UTF-8 and cuts
+  it above what the server keeps before the result is stored. A result that still cannot be sent is replaced by an error result of that
+  check alone, so a check never keeps its last state in silence, and a stored batch that is too large for a message is dropped and logged.
 - **Script check (0.2.0).** A check that runs a library script; the exit code is the value (judged by the workers by the exit
   codes of the script, 0.6.0: success and info OK, warning a warning, error critical; a code the script does not list: 0 OK,
   1 warning, any other code critical) and the first line of output, at most 200 characters, the
@@ -1121,7 +1126,9 @@ Fleeto `PERFORMANCE.md`.
   walk takes minutes and touches no file; elsewhere, or when the table cannot be read, it walks the folders without
   following links or reparse points and without leaving the volume. Sizes are size on disk. The whole tree is added up in
   memory (folders only, plus a heap of the 50 largest files), and the report holds the 300 largest folders, root first:
-  a folder is never smaller than one inside it, so every listed folder's parent is listed. A request within 15 minutes of
+  a folder is never smaller than one inside it, so every listed folder's parent is listed. Any user can make folders and files, so a
+  scan never holds a whole folder or the full paths of waiting folders, and stops as incomplete above 2 million folders or 128 MB of
+  folder names. A request within 15 minutes of
   the previous scan is ignored. Logs hold counts and durations, never paths.
 - *To the server.* One `StorageScanReport` per drive, spooled on the agent's disk (at most 20, 7 days) until the gateway
   acknowledges its `scan_id` after the commit, as for check results. The gateway stores it once per scan id, cleans and

@@ -11,6 +11,7 @@ import (
 
 	"github.com/shirou/gopsutil/v4/process"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 )
 
@@ -26,6 +27,8 @@ const (
 	MaxListedProcesses = 10
 	// maxScannedProcesses bounds the work on an endpoint with a runaway number of processes.
 	maxScannedProcesses = 4000
+	// maxProcessTextBytes bounds the name and user of a listed process, which the user who started it can choose.
+	maxProcessTextBytes = 1024
 )
 
 // processListAt returns the value from which a result carries its process list, and false when the check has none.
@@ -169,9 +172,9 @@ func describe(ctx context.Context, ranked []share, procs []*process.Process, set
 		if err != nil || name == "" {
 			continue
 		}
-		sample := &agentv1.ProcessSample{Pid: uint32(r.pid), Name: name}
+		sample := &agentv1.ProcessSample{Pid: uint32(r.pid), Name: limits.Text(name, maxProcessTextBytes)}
 		if user, err := p.UsernameWithContext(ctx); err == nil {
-			sample.User = user
+			sample.User = limits.Text(user, maxProcessTextBytes)
 		}
 		if m, err := p.MemoryInfoWithContext(ctx); err == nil && m != nil {
 			sample.MemoryBytes = m.RSS

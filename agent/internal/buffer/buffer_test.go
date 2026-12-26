@@ -212,3 +212,26 @@ func TestOldestResultsAreEvictedWhenTheByteLimitIsReached(t *testing.T) {
 		t.Fatalf("the byte count must survive a restart: %d, want %d", reopened.Bytes(), want)
 	}
 }
+
+func TestAResultThatCannotBeSentIsReplacedAlone(t *testing.T) {
+	for name, bad := range map[string]*agentv1.CheckResult{
+		"too large":      {CheckId: "bad", ConfigVersion: 3, Target: strings.Repeat("x", MaxResultBytes)},
+		"not valid text": {CheckId: "bad", ConfigVersion: 3, Target: "a\xff"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := open(t, filepath.Join(t.TempDir(), "results.db"), 100)
+			defer b.Close()
+			if err := b.Add(result(1), bad, result(2)); err != nil {
+				t.Fatal(err)
+			}
+			batch, err := b.NextBatch(0)
+			if err != nil || len(batch.GetResults()) != 3 {
+				t.Fatalf("batch of %d results: %v", len(batch.GetResults()), err)
+			}
+			r := batch.GetResults()[1]
+			if r.GetCheckId() != "bad" || r.GetConfigVersion() != 3 || r.GetError() == "" || proto.Size(r) > 2000 {
+				t.Fatalf("the check must say that its result is missing: %d bytes, error %q", proto.Size(r), r.GetError())
+			}
+		})
+	}
+}

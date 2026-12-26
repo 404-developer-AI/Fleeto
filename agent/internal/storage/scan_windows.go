@@ -4,6 +4,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,14 +17,15 @@ const separator = `\`
 func volumeRoot(volume string) string { return strings.TrimRight(volume, `\`) + `\` }
 
 // scanPlatform reads an NTFS volume from its master file table and walks any other; when the table cannot be read (no
-// administrator rights, for example) the folders are walked instead and note says why.
+// administrator rights, for example) the folders are walked instead and note says why. A table with more folders than a scan can
+// keep is not a reason to walk: the walk would stop at the same bound.
 func scanPlatform(ctx context.Context, volume, filesystem string, t **tree) (agentv1.StorageScanMethod, string, error) {
 	if strings.EqualFold(filesystem, "NTFS") {
 		incomplete, err := scanMFT(ctx, volume, *t)
 		if err == nil {
 			return agentv1.StorageScanMethod_STORAGE_SCAN_METHOD_MFT, incomplete, nil
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, errTooManyFolders) {
 			return agentv1.StorageScanMethod_STORAGE_SCAN_METHOD_MFT, "", err
 		}
 		fresh := newTree((*t).root, separator)

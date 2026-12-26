@@ -763,7 +763,14 @@ func (s *session) maybeSendBatch() error {
 	if batch == nil {
 		return nil
 	}
-	if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_CheckResults{CheckResults: batch}}); err != nil {
+	if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_CheckResults{CheckResults: batch}}); errors.Is(err, errTooLarge) {
+		// Only a batch an older agent stored; kept, it would hold back every later result.
+		a.logger.Error("dropped a check result batch that cannot be sent", "sequence", batch.GetSequence(), "results", len(batch.GetResults()), "error", err)
+		if _, err := a.buffer.Ack(batch.GetSequence()); err != nil {
+			a.logger.Error("could not remove a check result batch that cannot be sent", "sequence", batch.GetSequence(), "error", err)
+		}
+		return nil
+	} else if err != nil {
 		return err
 	}
 	s.inflight = batch.GetSequence()

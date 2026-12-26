@@ -35,6 +35,8 @@ When a third released version is added, the oldest entry moves to the top of
 - An Enroll again command made before the update no longer works; choose Enroll again once more.
 - Whether an endpoint is a server or a workstation is decided when its agent enrolls. When the agent later reports something else, the endpoint
   says so and a technician changes the class by hand.
+- A certificate check of a folder with more than 2,000 certificate files, or more than 64 MB of them, reports an error; check a smaller folder.
+- A storage scan of a drive with more than 2 million folders stops there and says it is incomplete.
 - Enrolling an endpoint again cancels its jobs that did not start yet. A planned restart that was cancelled that way stays marked with its reason.
 
 ### Security
@@ -70,6 +72,10 @@ When a third released version is added, the oldest entry moves to the top of
 - The agent no longer sends its enrollment token: it signs its own request with it, so the agent gateway cannot use a token for anything else.
 - The agent gateway can no longer change whether an endpoint counts as a server or a workstation.
 - An agent accepts only jobs and configurations signed after it enrolled, and never restarts a Proxmox VE host for a scheduled round.
+- The name of a file, certificate or process on an endpoint can no longer keep the results of its checks from arriving. A result that cannot
+  be sent shows as an error of that check.
+- A certificate check reads only ordinary files, with a limit on their number, size and time, and never delays the stop of the agent.
+- A storage scan uses a limited amount of memory, whatever the users of the endpoint put on its drives.
 - An unreadable or very long message of the agent gateway no longer holds up the results of other jobs, and cannot fill the disk of an
   endpoint with refusals or log lines.
 
