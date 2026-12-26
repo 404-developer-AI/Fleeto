@@ -444,7 +444,9 @@ Three kinds of tables:
   in the protected state directory (`jobs/<id>`) holding the signed job, a started marker, the
   output chunks and the completion; files are removed as their acks arrive, the directory when the
   completion is acknowledged. Leftovers older than 7 days are removed, and at most 1,000 job
-  directories exist, so a flood of refused jobs cannot fill the disk. Scripts are written next to
+  directories exist, with a refusal text of at most 2,000 bytes, so a flood of refused jobs cannot fill the disk. The key id of a message
+  is not signed, so a refusal repeats at most 128 characters of it, and the list of seen jobs takes at most 10,000 jobs without a valid
+  signature. A message that is larger than the protocol allows is left out, so it never holds up what waits behind it. Scripts are written next to
   the job (PowerShell with a UTF-8 byte order mark, Batch as `.cmd`) and run with
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`, `cmd.exe /d /s /c`,
   `/bin/sh` or `/bin/bash`. Enrolling again removes the jobs of the previous enrollment.
@@ -649,8 +651,13 @@ decommissioned machine) → the endpoint and its certificate rows are removed �
 entry is written, the change is published as a database notification and the gateway closes the live
 connection at once → every new connection checks the allow list: a certificate is accepted only when
 it was issued, is not revoked and has not expired, so a deleted endpoint can never reconnect. An agent
-that receives the Revoked disconnect stays idle; one that was offline only ever gets 401 and keeps
-retrying with backoff (at most every 5 minutes).
+that receives the Revoked disconnect stops all work: no checks, jobs, scans or remote sessions. The message is not signed, so it never
+ends an agent for good: the agent, and the watchdog likewise, asks the gateway again every hour (plus up to 10 minutes by chance)
+with a session in which it follows nothing but the acceptance, a disconnect and a verified uninstall command. A revoked certificate gets
+401 every time, which the security monitor shows as a revoked certificate that is still in use; one that is valid is accepted, and the
+agent starts again. An agent that was offline when it was revoked only ever gets 401 and keeps
+retrying with backoff (at most every 5 minutes). A certificate that expires during a session closes it with `DISCONNECT_CODE_RECONNECT`,
+and the agent recovers the certificate when it connects again.
 
 **Uninstalling the agent of a deleted endpoint (0.6.0, decided 2026-10-13).** Deleting an endpoint, or a client, offers "Also
 uninstall the Fleeto agent", checked by default. In the transaction that deletes the endpoint, web writes
@@ -1923,6 +1930,12 @@ each is now closed:
   remote session in the name of a technician who takes part in that session, and the database sets the time. A test compares the
   list with the source of the gateway. The security monitor skips an entry with a time in the future, and one it cannot read stops nothing.
 - **Of a request to run a check the gateway changes only `DeliveredAt`** (column grant), so it cannot turn one into a reset.
+
+- **The gateway cannot stop agents for good or fill their disk** (security review of 0.9.0). An agent or watchdog that is told it is revoked
+  asks again every hour (§4), so it returns by itself once the gateway is in order. Text from messages that are not verified is cut before
+  it is stored, sent back or logged: a value in the log is at most 4 KiB, and each service logs at most 20 MB a day, with a last line that
+  says so. **Accepted remainder:** a flood of messages can use up the log of that day, so what the service does afterwards is not in its
+  own log; the audit log on the server does not depend on it.
 
 Remaining by design: the gateway relays session traffic it cannot read, it can refuse or drop sessions, and it sees which technician works
 on which endpoint. A compromised gateway that keeps a valid relay open is still a denial of service, never a way into a session. It can

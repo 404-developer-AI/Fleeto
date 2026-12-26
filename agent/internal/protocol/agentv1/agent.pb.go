@@ -1214,7 +1214,7 @@ type DisconnectCode int32
 
 const (
 	DisconnectCode_DISCONNECT_CODE_UNSPECIFIED DisconnectCode = 0
-	// Certificate revoked or endpoint deleted. The agent stops reconnecting and reports that it needs enrollment.
+	// Certificate revoked or endpoint deleted. The agent stops its work and asks again every hour, because this message is not signed.
 	DisconnectCode_DISCONNECT_CODE_REVOKED DisconnectCode = 1
 	// Another live connection uses the same certificate.
 	DisconnectCode_DISCONNECT_CODE_DUPLICATE_IDENTITY DisconnectCode = 2

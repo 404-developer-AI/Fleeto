@@ -24,9 +24,11 @@ When a third released version is added, the oldest entry moves to the top of
 - A check keeps at most 100 targets (drives, disks, arrays, certificates) per endpoint, and a check of one thing keeps one. At 100, a
   target that was not reported for two days makes room for a new one; otherwise the results of new targets are left out and the audit log
   says so once a day. When a check of one thing is changed to another host, service or file, the alert of the old one is resolved.
-
 - Plan on the Database tab of Settings, Performance and the plans in the ZIP export are there for statements of the web component only.
   After the update, Plan returns under Statement statistics with the next snapshot, within 15 minutes.
+- An agent that was revoked while it was connected still stops all work, but asks the instance every hour whether it may connect. The
+  instance keeps refusing a revoked agent, and Settings, Security shows a revoked certificate that is still in use until the agent is uninstalled.
+- The agent and the watchdog each log at most 20 MB a day; the log says so when it is full.
 
 ### Security
 
@@ -56,6 +58,10 @@ When a third released version is added, the oldest entry moves to the top of
   takes part in the remote session. An audit entry the security monitor cannot read no longer stops it.
 - The name of the technician in a job or a remote session cannot change after it was requested.
 - The agent gateway can change nothing of a request to run a check but its delivery.
+- A message of the agent gateway can no longer stop an agent or the watchdog for good, and an agent whose certificate expires while it is
+  connected renews it instead of stopping.
+- An unreadable or very long message of the agent gateway no longer holds up the results of other jobs, and cannot fill the disk of an
+  endpoint with refusals or log lines.
 
 ## [0.9.1] — 2026-12-22
 

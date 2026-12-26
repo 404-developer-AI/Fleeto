@@ -1072,6 +1072,8 @@ public sealed partial class AgentSessionManager : BackgroundService
 
     public const string ReconnectForClientReason = "The endpoint moved to another client. Connect again.";
 
+    public const string ExpiredReason = "The agent certificate has expired. Connect again to renew it.";
+
     public const string ReconnectForUninstallReason = "The endpoint was deleted. Connect again to receive the uninstall command.";
 
     /// <summary>Closes sessions whose certificate expired, whose agent went silent or who stopped reading.</summary>
@@ -1087,7 +1089,8 @@ public sealed partial class AgentSessionManager : BackgroundService
 
             if (session.Identity.ExpiresAt <= now)
             {
-                session.Close(DisconnectCode.Revoked, "The agent certificate has expired. Enroll the agent again with a new token.");
+                // Not Revoked: an expired certificate is recovered when the agent connects again.
+                session.Close(DisconnectCode.Reconnect, ExpiredReason);
             }
             else if (session.SendStartedAt is { } started && now - started > StuckSendLimit)
             {

@@ -331,6 +331,23 @@ public sealed class AgentSessionTests
         Assert.Equal(DisconnectCode.Revoked, disconnect.Disconnect.Code);
     }
 
+    /// <summary>An expired certificate can be recovered, so the agent is told to connect again and never that it is revoked.</summary>
+    [Fact]
+    public async Task A_certificate_that_expires_during_the_session_asks_the_agent_to_connect_again()
+    {
+        using var harness = _fixture.CreateHarness();
+        var endpoint = await _fixture.CreateEndpointAsync();
+        var credential = await _fixture.IssueAsync(endpoint);
+        var identity = credential.Identity(endpoint.Id) with { ExpiresAt = _fixture.Database.Time.GetUtcNow().UtcDateTime.AddSeconds(-1) };
+        using var session = harness.NewSession(identity);
+        Assert.True(await harness.Manager.OpenAsync(session, GatewayHarness.Hello(), CancellationToken.None));
+
+        harness.Manager.Sweep();
+
+        var disconnect = await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.Disconnect);
+        Assert.Equal(DisconnectCode.Reconnect, disconnect.Disconnect.Code);
+    }
+
     [Fact]
     public async Task Moving_the_endpoint_to_another_client_lets_the_agent_reconnect_and_loses_no_batch()
     {

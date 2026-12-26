@@ -17,6 +17,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/signedconfig"
 	"github.com/404-developer-AI/Fleeto/agent/internal/update"
@@ -42,7 +43,7 @@ func Verify(signed *agentv1.SignedUninstall, trust signedconfig.Trust, now time.
 		return nil, errors.New("there is no pinned instance signing key to check the uninstall command against")
 	}
 	if signed.GetKeyId() != trust.KeyID {
-		return nil, fmt.Errorf("the uninstall command is signed with key %q, but the pinned instance signing key is %q", signed.GetKeyId(), trust.KeyID)
+		return nil, limits.KeyMismatch("the uninstall command", signed.GetKeyId(), trust.KeyID)
 	}
 	if len(signed.GetSignature()) != ed25519.SignatureSize {
 		return nil, errors.New("the uninstall command signature is invalid")

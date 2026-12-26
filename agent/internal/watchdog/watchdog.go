@@ -33,6 +33,7 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/inventory"
 	"github.com/404-developer-AI/Fleeto/agent/internal/jobs"
 	"github.com/404-developer-AI/Fleeto/agent/internal/keystore"
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/release"
@@ -67,6 +68,9 @@ var ErrNotProvisioned = errors.New("the watchdog has no identity yet; the agent 
 // errIdentityReplaced means the agent gave the watchdog another identity than the one it runs with.
 var errIdentityReplaced = errors.New("the agent gave the watchdog a new identity")
 
+// errTooLarge means a message can never be sent; it is left out, so the session and what waits behind it go on.
+var errTooLarge = errors.New("the message exceeds the protocol limit")
+
 // Options configures the watchdog. Zero values get production defaults.
 type Options struct {
 	Store         *state.Store
@@ -83,6 +87,8 @@ type Options struct {
 	Uninstall func() error
 	// IdentityCheckInterval is how often a revoked watchdog looks for a new identity; default 1 minute (tests shorten it).
 	IdentityCheckInterval time.Duration
+	// RevokedRetry is how long a revoked watchdog waits before it asks the gateway again; default 1 hour (tests shorten it).
+	RevokedRetry time.Duration
 }
 
 // Watchdog is a provisioned watchdog.
@@ -112,6 +118,9 @@ func New(opts Options) (*Watchdog, error) {
 	}
 	if opts.IdentityCheckInterval <= 0 {
 		opts.IdentityCheckInterval = time.Minute
+	}
+	if opts.RevokedRetry <= 0 {
+		opts.RevokedRetry = state.RevokedRetry
 	}
 	if opts.HandshakeTimeout <= 0 {
 		opts.HandshakeTimeout = 30 * time.Second
@@ -293,7 +302,8 @@ func (w *Watchdog) Close() error {
 }
 
 // Run supervises the agent and keeps the gateway session until ctx is cancelled. A revoked or expired certificate stops the session
-// but not the supervision: the agent gives the watchdog a new identity and restarts it.
+// but not the supervision: the agent gives the watchdog a new identity and restarts it. The word of the gateway that it is revoked is not
+// signed, so the watchdog also asks again every hour.
 func (w *Watchdog) Run(ctx context.Context) error {
 	update.Recover(w.store.Dir(), filepath.Join(w.opts.ProgramDir, platform.BinaryName), w.logger)
 	update.CancelPendingUninstall(w.logger)
@@ -306,12 +316,23 @@ func (w *Watchdog) Run(ctx context.Context) error {
 	defer w.writeHealth(false)
 
 	bo := backoff.New(time.Second, 5*time.Minute)
+	retryMinimum := time.Duration(0)
 	for ctx.Err() == nil {
 		st := w.st.Load()
 		if st.Revoked {
-			w.logger.Error("the watchdog certificate was revoked; waiting for the agent to provision a new identity")
-			if !w.waitForNewIdentity(ctx) {
+			wait := st.RevokedWait(w.opts.Now(), w.opts.RevokedRetry, retryMinimum)
+			w.logger.Error("the gateway says the watchdog certificate was revoked; waiting for a new identity from the agent, and asking again later",
+				"nextAttemptIn", wait.Round(time.Second).String())
+			replaced := w.waitForNewIdentity(ctx, wait)
+			if ctx.Err() != nil {
 				return nil
+			}
+			if !replaced {
+				retryMinimum = w.opts.RevokedRetry
+				if _, err := w.session(ctx); err != nil && ctx.Err() == nil {
+					w.logger.Warn("gateway session ended", "error", err)
+				}
+				continue
 			}
 			// The caller starts a watchdog with the new identity. The updater and the supervisor of this one end first, so the two never
 			// act on the agent together.
@@ -319,6 +340,7 @@ func (w *Watchdog) Run(ctx context.Context) error {
 			running.Wait()
 			return errIdentityReplaced
 		}
+		retryMinimum = 0
 		started := w.opts.Now()
 		renewed, err := w.session(ctx)
 		if ctx.Err() != nil {
@@ -441,6 +463,9 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 		if err != nil {
 			return err
 		}
+		if len(data) > maxMessageBytes {
+			return fmt.Errorf("%w: %d bytes", errTooLarge, len(data))
+		}
 		writeCtx, cancel := context.WithTimeout(sessCtx, 30*time.Second)
 		defer cancel()
 		return conn.Write(writeCtx, websocket.MessageBinary, data)
@@ -467,7 +492,9 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 			return nil
 		}
 		for _, message := range w.jobs.Pending(func(key string) bool { return jobsSent[key] }) {
-			if err := send(message.Msg); err != nil {
+			if err := send(message.Msg); errors.Is(err, errTooLarge) {
+				w.logger.Error("a job message cannot be sent; it is left out", "message", message.Key, "error", err)
+			} else if err != nil {
 				return err
 			}
 			jobsSent[message.Key] = true
@@ -500,7 +527,9 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 				return false, errors.New("the gateway did not answer Hello in time")
 			}
 		case msg := <-outbox:
-			if err := send(msg); err != nil {
+			if err := send(msg); errors.Is(err, errTooLarge) {
+				w.logger.Error("a message cannot be sent; it is left out", "error", err)
+			} else if err != nil {
 				return false, err
 			}
 		case <-w.jobs.Notify():
@@ -530,6 +559,19 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 			renewalSentAt = w.opts.Now()
 			w.logger.Info("requested renewal of the watchdog certificate", "expires", cert.NotAfter.UTC().Format(time.RFC3339))
 		case msg := <-incoming:
+			if w.st.Load().Revoked {
+				// Nothing else is followed until the gateway accepted the watchdog again.
+				switch msg.GetBody().(type) {
+				case *agentv1.ServerMessage_HelloAck:
+					if err := w.clearRevoked(); err != nil {
+						return false, err
+					}
+					w.logger.Info("the gateway accepts the watchdog again")
+				case *agentv1.ServerMessage_Disconnect, *agentv1.ServerMessage_Uninstall:
+				default:
+					continue
+				}
+			}
 			switch body := msg.GetBody().(type) {
 			case *agentv1.ServerMessage_HelloAck:
 				acked = true
@@ -653,10 +695,10 @@ func (w *Watchdog) storeRenewal(resp *agentv1.RenewCertificateResponse) bool {
 
 // markRevoked records that the certificate of this watchdog was revoked. Issuing a new watchdog certificate revokes the one before, so
 // the agent may already have stored the new identity when the gateway says so: that one is never marked (0.9.0). This process stops
-// connecting in every case, because it still holds the revoked certificate.
+// connecting in every case, because it still holds the revoked certificate, and asks again every hour.
 func (w *Watchdog) markRevoked(reason string) {
 	own := *w.st.Load()
-	own.Revoked, own.RevokedReason, own.RevokedAt = true, reason, w.opts.Now().UTC()
+	own.Revoked, own.RevokedReason, own.RevokedAt = true, limits.Text(reason, state.MaxRevokedReasonBytes), w.opts.Now().UTC()
 	w.st.Store(&own)
 	_, err := w.store.Update(func(s *state.State) error {
 		if s.CertificatePEM != own.CertificatePEM {
@@ -673,16 +715,37 @@ func (w *Watchdog) markRevoked(reason string) {
 	}
 }
 
-// waitForNewIdentity waits until the stored identity is another one than this watchdog runs with, and reports false when ctx ends
-// first. The agent restarts the watchdog after it stored a new identity; this covers a restart that failed, so it has to see the new
+// clearRevoked forgets the revocation of the certificate this watchdog connected with.
+func (w *Watchdog) clearRevoked() error {
+	own := *w.st.Load()
+	own.Revoked, own.RevokedReason, own.RevokedAt = false, "", time.Time{}
+	if _, err := w.store.Update(func(s *state.State) error {
+		if s.CertificatePEM != own.CertificatePEM {
+			return errIdentityReplaced
+		}
+		s.Revoked, s.RevokedReason, s.RevokedAt = false, "", time.Time{}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("store that the watchdog is accepted again: %w", err)
+	}
+	w.st.Store(&own)
+	return nil
+}
+
+// waitForNewIdentity waits until the stored identity is another one than this watchdog runs with, and reports false when the time is up or
+// ctx ends first. The agent restarts the watchdog after it stored a new identity; this covers a restart that failed, so it has to see the new
 // identity twice.
-func (w *Watchdog) waitForNewIdentity(ctx context.Context) bool {
+func (w *Watchdog) waitForNewIdentity(ctx context.Context, limit time.Duration) bool {
+	timeout := time.NewTimer(limit)
+	defer timeout.Stop()
 	ticker := time.NewTicker(w.opts.IdentityCheckInterval)
 	defer ticker.Stop()
 	seen := false
 	for {
 		select {
 		case <-ctx.Done():
+			return false
+		case <-timeout.C:
 			return false
 		case <-ticker.C:
 		}

@@ -42,8 +42,8 @@ const retryDelay = 30 * time.Second
 const uninstallAnswerDelay = 3 * time.Second
 
 // RunAgent runs the enrolled agent from stateDir until ctx is cancelled. Start failures (a key store that is not
-// ready yet during boot, a damaged state file) are logged and retried; a revoked agent stays idle so the service
-// does not restart in a loop.
+// ready yet during boot, a damaged state file) are logged and retried; an agent that was told it is revoked does no work and
+// asks the gateway again every hour.
 func RunAgent(ctx context.Context, stateDir string, access platform.Access, logger *slog.Logger, watchdog *agent.WatchdogOptions) {
 	store := state.NewStore(stateDir, access)
 	// The Ctrl+Alt+Del button of remote control (0.3.0) needs Windows to accept a Secure Attention Sequence from a service. Set once when
@@ -54,7 +54,18 @@ func RunAgent(ctx context.Context, stateDir string, access platform.Access, logg
 		logger.Info("allowed services to send Ctrl+Alt+Del for remote control (SoftwareSASGeneration = 1)")
 	}
 	for ctx.Err() == nil {
-		a, err := agent.New(agent.Options{Store: store, Logger: logger, Watchdog: watchdog, Uninstall: startUninstall})
+		opts := agent.Options{Store: store, Logger: logger, Watchdog: watchdog, Uninstall: startUninstall}
+		// A state that cannot be read is reported by New.
+		if st, err := store.Load(); err == nil && st.Revoked {
+			if err := agent.WaitUntilAccepted(ctx, opts); err != nil {
+				if ctx.Err() == nil {
+					logger.Error("the revoked agent could not ask the gateway again; retrying", "error", err, "retryIn", retryDelay.String())
+					wait(ctx, retryDelay)
+				}
+				continue
+			}
+		}
+		a, err := agent.New(opts)
 		if err != nil {
 			if errors.Is(err, state.ErrNotEnrolled) {
 				logger.Error("the agent is not enrolled; run the install command from the site page again")
@@ -69,9 +80,11 @@ func RunAgent(ctx context.Context, stateDir string, access platform.Access, logg
 		err = a.Run(ctx)
 		_ = a.Close()
 		if errors.Is(err, agent.ErrRevoked) {
-			logger.Error("the agent is revoked and stays idle; uninstall it and run the install command from the site page again")
-			<-ctx.Done()
-			return
+			// Without the revocation in the state file (a full disk) the wait is here, so the agent never connects in a tight loop.
+			if st, err := store.Load(); err != nil || !st.Revoked {
+				wait(ctx, state.RevokedRetry)
+			}
+			continue
 		}
 		if err != nil {
 			logger.Error("the agent stopped unexpectedly; restarting", "error", err)

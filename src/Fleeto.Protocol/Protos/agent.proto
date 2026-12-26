@@ -1357,7 +1357,7 @@ message Disconnect {
 
 enum DisconnectCode {
   DISCONNECT_CODE_UNSPECIFIED = 0;
-  // Certificate revoked or endpoint deleted. The agent stops reconnecting and reports that it needs enrollment.
+  // Certificate revoked or endpoint deleted. The agent stops its work and asks again every hour, because this message is not signed.
   DISCONNECT_CODE_REVOKED = 1;
   // Another live connection uses the same certificate.
   DISCONNECT_CODE_DUPLICATE_IDENTITY = 2;

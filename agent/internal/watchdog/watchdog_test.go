@@ -188,6 +188,53 @@ func TestTheWatchdogReportsTheAgentAndStopsConnectingWhenRevoked(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the watchdog did not stop")
 	}
+
+	// The word of the gateway is not signed: a watchdog that starts with a revoked identity asks again, and works once it is accepted.
+	again, err := New(Options{Store: store, AgentStateDir: t.TempDir(), ProgramDir: t.TempDir(), Controller: agent,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), UpdateMaxDelay: -1, RevokedRetry: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- again.Run(ctx) }()
+	next := func() {
+		t.Helper()
+		select {
+		case conn = <-conns:
+		case <-time.After(15 * time.Second):
+			t.Fatal("the revoked watchdog did not ask again")
+		}
+		read("the watchdog Hello", func(m *agentv1.AgentMessage) bool { return m.GetHello() != nil })
+	}
+	next()
+	send(&agentv1.ServerMessage{Body: &agentv1.ServerMessage_Disconnect{Disconnect: &agentv1.Disconnect{Code: agentv1.DisconnectCode_DISCONNECT_CODE_REVOKED}}})
+	next()
+	if st, err := store.Load(); err != nil || !st.Revoked {
+		t.Fatalf("a refused watchdog is not revoked any more: %v", err)
+	}
+	send(&agentv1.ServerMessage{Body: &agentv1.ServerMessage_HelloAck{HelloAck: &agentv1.HelloAck{EndpointId: testEndpoint, HeartbeatIntervalSeconds: 1}}})
+	read("a heartbeat after it was accepted", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat() != nil })
+	if st, err := store.Load(); err != nil || st.Revoked {
+		t.Fatalf("an accepted watchdog is still revoked: %v", err)
+	}
+
+	// A refusal of a job with a very long key id reaches the gateway and leaves the session as it is.
+	payload, _ := proto.Marshal(&agentv1.JobPayload{JobId: "11111111-1111-1111-1111-111111111111"})
+	conn.SetReadLimit(maxMessageBytes)
+	send(&agentv1.ServerMessage{Body: &agentv1.ServerMessage_Job{Job: &agentv1.SignedJob{Payload: payload, KeyId: strings.Repeat("\x01", 1_200_000)}}})
+	read("the refusal", func(m *agentv1.AgentMessage) bool {
+		return m.GetJobCompletion().GetResult() == agentv1.JobResult_JOB_RESULT_REFUSED && len(m.GetJobCompletion().GetError()) < 4096
+	})
+	read("a heartbeat on the same session", func(m *agentv1.AgentMessage) bool { return m.GetHeartbeat() != nil })
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watchdog did not stop")
+	}
 }
 
 // Issuing a new watchdog certificate revokes the one before. A revocation that arrives after the agent stored the new identity is about

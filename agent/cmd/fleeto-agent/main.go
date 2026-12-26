@@ -211,7 +211,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if st.Revoked {
-		row(stdout, "Enrollment", "revoked: enroll again")
+		row(stdout, "Enrollment", "revoked: the agent does no work and asks again every hour; enroll again when that stays so")
 		if st.RevokedReason != "" {
 			row(stdout, "Revocation reason", st.RevokedReason)
 		}

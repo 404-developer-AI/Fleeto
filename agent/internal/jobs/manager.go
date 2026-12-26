@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
@@ -36,6 +37,10 @@ const (
 	keepFor = 7 * 24 * time.Hour
 	// maxJobDirs bounds the spool, so a flood of refused jobs cannot fill the disk.
 	maxJobDirs = 1000
+	// maxErrorBytes bounds the text of a completion, so it always fits in one message.
+	maxErrorBytes = 2000
+	// maxSeenUnsigned bounds the list of seen jobs for jobs without a valid signature; a signed job is always remembered.
+	maxSeenUnsigned = 10_000
 )
 
 // Options configures a Manager.
@@ -168,7 +173,10 @@ func (m *Manager) Accept(sj *agentv1.SignedJob) {
 	payload, err := VerifyApplied(sj, m.opts.Trust(), m.applied(), m.opts.Now())
 	if err != nil {
 		m.opts.Logger.Warn("refused a job", "jobId", id, "reason", err)
-		m.remember(id, m.opts.Now())
+		// A job without a valid signature may be refused twice without harm, so those never make the list grow past its limit.
+		if verifySignature(sj, m.opts.Trust()) == nil || !m.seenFull() {
+			m.remember(id, m.opts.Now())
+		}
 		m.complete(id, &agentv1.JobCompletion{JobId: id, Result: agentv1.JobResult_JOB_RESULT_REFUSED, Error: err.Error()})
 		return
 	}
@@ -192,6 +200,13 @@ func (m *Manager) Accept(sj *agentv1.SignedJob) {
 // applied is what the applied configuration allows.
 func (m *Manager) applied() Applied {
 	return Applied{Managed: m.opts.Managed(), PatchScanning: m.opts.PatchScanning(), Watchdog: m.opts.Watchdog, Recover: m.opts.Recover != nil}
+}
+
+// seenFull reports whether the list of seen jobs takes no more jobs without a valid signature.
+func (m *Manager) seenFull() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.seen) >= maxSeenUnsigned
 }
 
 // remember records a job id until a moment; ids are kept a week past it, longer than any job can be delivered again.
@@ -259,6 +274,7 @@ func (m *Manager) complete(id string, completion *agentv1.JobCompletion) {
 	if completion.Stderr == nil {
 		completion.Stderr = &agentv1.JobStreamSummary{}
 	}
+	completion.Error = limits.Text(completion.GetError(), maxErrorBytes)
 	if err := m.ensureDir(id); err != nil {
 		m.opts.Logger.Error("could not store a job result", "jobId", id, "error", err)
 		return
@@ -409,6 +425,8 @@ func (m *Manager) Pending(skip func(key string) bool) []Message {
 			if err != nil || proto.Unmarshal(data, &completion) != nil {
 				continue
 			}
+			// An earlier version stored the text of a refusal at any length.
+			completion.Error = limits.Text(completion.GetError(), maxErrorBytes)
 			messages = append(messages, Message{key, &agentv1.AgentMessage{Body: &agentv1.AgentMessage_JobCompletion{JobCompletion: &completion}}})
 		}
 	}

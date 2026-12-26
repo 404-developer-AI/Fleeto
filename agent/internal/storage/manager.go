@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
@@ -87,7 +88,9 @@ func NewManager(opts Options) (*Manager, error) {
 	}
 	if opts.Scan == nil {
 		logger := opts.Logger
-		opts.Scan = func(ctx context.Context, requestID string) []*agentv1.StorageScanReport { return ScanAll(ctx, requestID, logger) }
+		opts.Scan = func(ctx context.Context, requestID string) []*agentv1.StorageScanReport {
+			return ScanAll(ctx, requestID, logger)
+		}
 	}
 	if opts.MaxSpooled <= 0 {
 		opts.MaxSpooled = DefaultMaxSpooled
@@ -213,6 +216,9 @@ func (m *Manager) dueLocked(now time.Time) bool {
 	return !now.Before(m.firstDue)
 }
 
+// maxRequestIDBytes bounds the id of a request, which goes back in the report.
+const maxRequestIDBytes = 200
+
 // Request starts a scan for a StorageScanRequest. It returns false with the reason when the request is ignored.
 func (m *Manager) Request(requestID string) (bool, string) {
 	now := m.opts.Now()
@@ -229,7 +235,7 @@ func (m *Manager) Request(requestID string) (bool, string) {
 		return false, "a storage scan started less than 15 minutes ago"
 	}
 	m.mu.Unlock()
-	return m.start(requestID), ""
+	return m.start(limits.Text(requestID, maxRequestIDBytes)), ""
 }
 
 // start runs a scan in the background, unless one runs already.

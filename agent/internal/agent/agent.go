@@ -46,8 +46,8 @@ const PatchScansDirName = "patch-scans"
 // CheckScriptsDirName holds the scripts of script checks while they run.
 const CheckScriptsDirName = "check-scripts"
 
-// ErrRevoked is returned by Run when the gateway revoked the agent. The agent must be enrolled again.
-var ErrRevoked = errors.New("the agent certificate was revoked: enroll the agent again")
+// ErrRevoked is returned by Run when the gateway says the agent is revoked. WaitUntilAccepted then asks again later.
+var ErrRevoked = errors.New("the gateway says the agent certificate was revoked")
 
 // Options configures the runtime. Zero values get production defaults.
 type Options struct {
@@ -86,10 +86,12 @@ type Options struct {
 	HealthyAfter             time.Duration
 	DefaultInventoryInterval time.Duration
 	RenewalRetry             time.Duration
-	RenewalCheckInterval     time.Duration
-	HandshakeTimeout         time.Duration
-	WriteTimeout             time.Duration
-	Now                      func() time.Time
+	// RevokedRetry is how long an agent that was told it is revoked waits before it asks again; default 1 hour (tests shorten it).
+	RevokedRetry         time.Duration
+	RenewalCheckInterval time.Duration
+	HandshakeTimeout     time.Duration
+	WriteTimeout         time.Duration
+	Now                  func() time.Time
 
 	// Watchdog makes the agent install, supervise and update the watchdog (0.2.1). Nil in foreground development mode.
 	Watchdog *WatchdogOptions
@@ -149,6 +151,7 @@ func (o *Options) setDefaults() {
 	setDefault(&o.HealthyAfter, 30*time.Second)
 	setDefault(&o.DefaultInventoryInterval, time.Hour)
 	setDefault(&o.RenewalRetry, time.Hour)
+	setDefault(&o.RevokedRetry, state.RevokedRetry)
 	setDefault(&o.RenewalCheckInterval, time.Minute)
 	setDefault(&o.HandshakeTimeout, 30*time.Second)
 	setDefault(&o.WriteTimeout, 30*time.Second)
@@ -404,7 +407,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	cfg := a.config
 	a.mu.Unlock()
 	if revoked {
-		a.logger.Error("the agent is revoked and does not connect; enroll the agent again")
 		return ErrRevoked
 	}
 	if cfg != nil {
