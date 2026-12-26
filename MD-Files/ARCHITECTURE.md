@@ -1074,7 +1074,9 @@ Fleeto `PERFORMANCE.md`.
   with a `schemaVersion`, and the ZIP with both and the generic plans of the top statements, everything through
   `PerfRedactor`: SQL normalized, values, addresses, tokens and host names masked, and the client codes and endpoint host
   names of the instance masked wherever they slip in. A plan is the generic plan of a statement the monitor stored, looked up
-  by its id, never text from the browser, checked to read only (`PerformancePlanner`) and made through the database function
+  by its id, never text from the browser, and only of a statement web sent itself (`WebMayPlan`, or its own fingerprint): planning can
+  already evaluate a function, so the text of a component with fewer rights is never planned with the rights of web. It is checked to
+  read only (`PerformancePlanner`) and made through the database function
   `fleeto_perf_explain` with web's own rights in a read-only transaction of 5 seconds (Npgsql binds every `$1`, which a
   generic plan must leave open); ANALYZE goes through `fleeto_perf_analyze`, owned by the migrator, which takes a table name
   of the public schema and does nothing else. Both are granted to web only (`DatabaseGrants.FunctionGrants`). The nightly
@@ -1889,7 +1891,8 @@ each is now closed:
 - **What the signer signs cannot change after it was asked for.** The gateway updates jobs, remote sessions and participants (delivery,
   state, the join, the end), and the signer builds what it signs from those rows. Database triggers (migration `ImmutableSigningBindings`)
   now keep the binding columns as they were inserted, for every role: a job's endpoint, script, version, run-as and validity; a session's
-  endpoint, kind, component and Windows session; a participant's session, endpoint, user and browser key. A signed payload or token cannot
+  endpoint, kind, component and Windows session; a participant's session, endpoint, user and browser key; and in all three the name of
+  the technician, which the person at the endpoint reads in the consent prompt and the banner (migration `GatewayWriteLimits`). A signed payload or token cannot
   be replaced, and nothing goes back to waiting for a signature. Web also writes what it asked for into the signing request, which only web
   may create and nobody may update, and the signer refuses when the rows differ from it.
 - **A watchdog certificate needs the agent.** A watchdog certificate is requested by the gateway over the agent's session. The agent now
@@ -1914,9 +1917,16 @@ each is now closed:
   the instance CA key, which only the signer holds, over the instance id, key id and signing public key, and the agent pins the key only
   when it verifies against its pinned CA (§4, Enrollment). The CA key signs this one message besides certificates; the ASCII context at
   its start keeps it apart from a certificate.
+- **The gateway cannot write another audit entry than its own** (security review of 0.9.0, migration `GatewayWriteLimits`). The audit log
+  cannot be corrected, so a trigger lets the gateway role insert only the actions it performs: the start, join, leave, refusal and end of
+  a remote session, an accepted uninstall, the daily storage limit and an installed agent release. It writes them in its own name, or for a
+  remote session in the name of a technician who takes part in that session, and the database sets the time. A test compares the
+  list with the source of the gateway. The security monitor skips an entry with a time in the future, and one it cannot read stops nothing.
+- **Of a request to run a check the gateway changes only `DeliveredAt`** (column grant), so it cannot turn one into a reset.
 
 Remaining by design: the gateway relays session traffic it cannot read, it can refuse or drop sessions, and it sees which technician works
-on which endpoint. A compromised gateway that keeps a valid relay open is still a denial of service, never a way into a session.
+on which endpoint. A compromised gateway that keeps a valid relay open is still a denial of service, never a way into a session. It can
+still write a wrong moment or outcome in the audit log for a remote session somebody asked for, because only the gateway sees it happen.
 
 ### Agent identity and revocation
 

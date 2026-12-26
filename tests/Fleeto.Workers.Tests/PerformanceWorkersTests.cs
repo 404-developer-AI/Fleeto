@@ -243,4 +243,32 @@ public sealed class PerformanceWorkersTests
             return false;
         }
     }
+
+    [Fact]
+    public async Task A_statement_only_another_component_sent_is_not_planned_and_a_shared_one_keeps_the_text_of_web()
+    {
+        // The library of pg_stat_statements is not loaded for tests; a temporary table of the same name takes its place in this session.
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("""
+            DO $$ DECLARE r text; BEGIN
+              FOREACH r IN ARRAY ARRAY['fleeto_web', 'fleeto_gateway', 'fleeto_signer', 'fleeto_workers'] LOOP
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r) THEN EXECUTE format('CREATE ROLE %I NOLOGIN', r); END IF;
+              END LOOP;
+            END $$;
+            CREATE TEMPORARY TABLE pg_stat_statements ON COMMIT DROP AS
+              SELECT s.id::bigint AS queryid, s.query, 10::bigint AS calls, 100::float8 AS total_exec_time, 1::bigint AS rows, 1::bigint AS shared_blks_hit,
+                     1::bigint AS shared_blks_read, 0::bigint AS temp_blks_written, d.oid AS dbid, COALESCE(r.oid, 1) AS userid
+              FROM (VALUES (1, 'SELECT web', 'fleeto_web'), (2, 'SELECT gateway', 'fleeto_gateway'), (3, 'SELECT web', 'fleeto_web'),
+                           (3, 'SELECT a_gateway', 'fleeto_gateway'), (4, 'SELECT signer', 'fleeto_signer'), (5, 'SELECT workers', 'fleeto_workers'),
+                           (6, 'SELECT gone', 'no such role')) AS s(id, query, role)
+              JOIN pg_database d ON d.datname = current_database() LEFT JOIN pg_roles r ON r.rolname = s.role;
+            """);
+
+        var rows = (await StatementStatisticsReader.ReadStatementsAsync(db, CancellationToken.None)).ToDictionary(r => r.QueryId);
+        Assert.Equal([1, 3], rows.Values.Where(r => r.WebMayPlan).Select(r => r.QueryId).Order());
+        Assert.Equal(6, rows.Count);
+        Assert.Equal((20L, "SELECT web"), (rows[3].Calls, rows[3].Query));
+        await transaction.RollbackAsync();
+    }
 }

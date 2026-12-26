@@ -525,12 +525,13 @@ public sealed class PerformanceService
         return ServiceResult<PerfExport>.Ok(export);
     }
 
-    /// <summary>The generic plans of the costliest statements of the period, within <see cref="PlanBudget"/>; a plan that fails says why.</summary>
+    /// <summary>The generic plans of the costliest statements of web in the period, within <see cref="PlanBudget"/>; a plan that fails says why.</summary>
     private async Task<IReadOnlyList<PerformanceReport.PlanFile>> TopPlansAsync(PerformanceDataset data, PerfRedactor redactor, CancellationToken cancellationToken)
     {
-        var targets = data.Statements.Take(10).Select(s => ($"statement-{s.QueryId.ToString(CultureInfo.InvariantCulture)}", s.Query))
-            .Concat(data.Of(PerfKind.Statement).GroupBy(s => s.Key).OrderByDescending(g => g.Sum(s => s.Sum)).Take(5)
-                .Select(g => (Name: $"fingerprint-{g.Key}", Sql: data.Fingerprint(g.Key)?.Sql)).Where(t => t.Sql is not null).Select(t => (t.Name, t.Sql!)))
+        var targets = data.Statements.Where(s => s.WebMayPlan).Take(10).Select(s => ($"statement-{s.QueryId.ToString(CultureInfo.InvariantCulture)}", s.Query))
+            .Concat(data.Of(PerfKind.Statement).GroupBy(s => s.Key).OrderByDescending(g => g.Sum(s => s.Sum))
+                .Select(g => data.Fingerprint(g.Key)).OfType<PerfFingerprintView>().Where(f => f.WebMayPlan).Take(5)
+                .Select(f => ($"fingerprint-{f.Hash}", f.Sql)))
             .ToList();
         var plans = new List<PerformanceReport.PlanFile>();
         var started = _time.GetUtcNow();
@@ -550,18 +551,22 @@ public sealed class PerformanceService
         return plans;
     }
 
+    /// <summary>
+    /// The stored text of a statement web sent itself, or null. Every component stores its own statements, and a plan is made with the
+    /// rights of web: planning can already evaluate a function, so the text of a component with fewer rights is never planned.
+    /// </summary>
     private static async Task<string?> StoredSqlAsync(FleetoDbContext db, PerfPlanTarget target, string id, CancellationToken cancellationToken)
     {
         if (target == PerfPlanTarget.Statement)
         {
             return long.TryParse(id, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var queryId)
-                ? await db.PerfStatementSnapshots.AsNoTracking().Where(s => s.QueryId == queryId).OrderByDescending(s => s.Time).Select(s => s.Query)
+                ? await db.PerfStatementSnapshots.AsNoTracking().Where(s => s.QueryId == queryId && s.WebMayPlan).OrderByDescending(s => s.Time).Select(s => s.Query)
                     .FirstOrDefaultAsync(cancellationToken)
                 : null;
         }
 
         return id.Length == 16
-            ? await db.PerfFingerprints.AsNoTracking().Where(f => f.Hash == id).OrderByDescending(f => f.LastSeen).Select(f => f.Sql).FirstOrDefaultAsync(cancellationToken)
+            ? await db.PerfFingerprints.AsNoTracking().Where(f => f.Hash == id && f.Component == "web").Select(f => f.Sql).FirstOrDefaultAsync(cancellationToken)
             : null;
     }
 

@@ -441,4 +441,36 @@ public sealed class SecurityMonitorTests
 
         Assert.Equal(1, await EmailsAsync(recipient, SecurityMonitorService.CategoryOpened));
     }
+
+    [Fact]
+    public async Task One_unreadable_or_future_audit_entry_never_stops_the_monitor()
+    {
+        await ResetAsync();
+        AuditEntry Entry(string action, string details, DateTime time, string name) => new()
+        {
+            Time = time, ActorType = AuditActorType.User, ActorId = Guid.NewGuid().ToString(), ActorName = name, Action = action, TargetType = "X",
+            TargetId = Guid.NewGuid().ToString(), DetailsJson = details, IpAddress = "81.2.69.7"
+        };
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            foreach (var details in new[] { """{"Endpoints":"x"}""", """{"Endpoints":1.5}""", """{"Endpoints":null}""", "[1]", "1", "null" })
+            {
+                db.AuditEntries.Add(Entry(AuditActions.JobBatchStarted, details, _fixture.Now.AddMinutes(-3), "Tess"));
+            }
+
+            db.AuditEntries.Add(Entry(AuditActions.ApiKeyCreated, "{}", _fixture.Now.AddMinutes(90), "Future"));
+            db.AuditEntries.Add(Entry(AuditActions.ApiKeyCreated, "{}", _fixture.Now.AddMinutes(-2), "Sam"));
+            await db.SaveChangesAsync();
+        }
+
+        await Service().EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var incident = await db.SecurityIncidents.SingleAsync(i => i.Kind == SecurityIncidentKind.PrivilegeChange);
+            Assert.Equal("Sam created an API key", incident.Title);
+        }
+
+        // Leaves nothing behind for the next test: the clock passes the entry of the future too.
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(1));
+    }
 }

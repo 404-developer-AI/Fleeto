@@ -168,7 +168,8 @@ public sealed class PerfSnapshotService : WorkerLoop
             Rows = s.Rows,
             SharedBlocksHit = s.SharedBlocksHit,
             SharedBlocksRead = s.SharedBlocksRead,
-            TempBlocksWritten = s.TempBlocksWritten
+            TempBlocksWritten = s.TempBlocksWritten,
+            WebMayPlan = s.WebMayPlan
         }));
         await db.SaveChangesAsync(cancellationToken);
     }

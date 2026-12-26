@@ -58,10 +58,12 @@ public class SigningBindingTests
     /// <summary>Runs one statement as the gateway with the grants of production; returns the error, or null when it was allowed.</summary>
     private Task<PostgresException?> AsGatewayAsync(string sql, params object[] values) => AsRoleAsync(Hosting.DatabaseRoles.Gateway, sql, values);
 
+    private Task<PostgresException?> AsRoleAsync(string databaseRole, string sql, params object[] values) => AsRoleAsync(_db, databaseRole, sql, values);
+
     /// <summary>Runs one statement as a role with the grants of production, rolled back; returns the error, or null when it was allowed.</summary>
-    private async Task<PostgresException?> AsRoleAsync(string databaseRole, string sql, params object[] values)
+    internal static async Task<PostgresException?> AsRoleAsync(TestDatabase database, string databaseRole, string sql, params object[] values)
     {
-        await using var connection = await _db.DataSource.OpenConnectionAsync();
+        await using var connection = await database.DataSource.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await using (var roles = new NpgsqlCommand(string.Join('\n', Hosting.DatabaseRoles.Application.Select(r =>
                          $"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{r}') THEN CREATE ROLE {r} NOLOGIN; END IF; END $$;")),
@@ -120,6 +122,22 @@ public class SigningBindingTests
         // What the gateway does with a participant stays allowed.
         Assert.Null(await AsGatewayAsync("""UPDATE "RemoteSessionParticipants" SET "State" = 'Connecting', "ConnectingAt" = now() WHERE "Id" = $1""",
             participantId));
+    }
+
+    [Fact]
+    public async Task Nobody_changes_the_name_of_the_technician_after_the_request()
+    {
+        // The signer puts these names in what it signs, and the person at the endpoint sees them in the consent prompt and the banner.
+        var (_, sessionId, participantId, jobId) = await RowsAsync();
+        foreach (var role in new[] { Hosting.DatabaseRoles.Gateway, Hosting.DatabaseRoles.Workers })
+        {
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,
+                (await AsRoleAsync(role, """UPDATE "RemoteSessionParticipants" SET "UserName" = 'Somebody else' WHERE "Id" = $1""", participantId))?.SqlState);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,
+                (await AsRoleAsync(role, """UPDATE "RemoteSessions" SET "StartedByName" = 'Somebody else' WHERE "Id" = $1""", sessionId))?.SqlState);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,
+                (await AsRoleAsync(role, """UPDATE "Jobs" SET "InitiatedByName" = 'Somebody else' WHERE "Id" = $1""", jobId))?.SqlState);
+        }
     }
 
     [Fact]

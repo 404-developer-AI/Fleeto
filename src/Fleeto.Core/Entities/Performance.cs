@@ -174,6 +174,12 @@ public class PerfStatementSnapshot
     public long SharedBlocksHit { get; set; }
     public long SharedBlocksRead { get; set; }
     public long TempBlocksWritten { get; set; }
+
+    /// <summary>
+    /// Whether web may plan <see cref="Query"/>: false when only the role of another component sent it, because a plan is made with
+    /// the rights of web. False in snapshots from before this column.
+    /// </summary>
+    public bool WebMayPlan { get; set; }
 }
 
 /// <summary>The database as a whole at one time. Counters are cumulative since their reset.</summary>

@@ -105,8 +105,8 @@ public static class DatabaseGrants
             // one that changes them); the workers apply retention.
             ["MaintenanceRecords"] = Grants(web: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
             ["EndpointEvents"] = Grants(web: Read, gateway: "INSERT", workers: "SELECT, UPDATE, DELETE"),
-            // Web asks, the workers apply a reset, the gateway delivers; nobody else can change a request.
-            ["CheckRunRequests"] = Grants(web: "SELECT, INSERT", gateway: "SELECT, UPDATE", workers: "SELECT, UPDATE, DELETE"),
+            // Web asks, the workers apply a reset, the gateway delivers and changes nothing else of a request.
+            ["CheckRunRequests"] = Grants(web: "SELECT, INSERT", gateway: """SELECT, UPDATE ("DeliveredAt")""", workers: "SELECT, UPDATE, DELETE"),
             // Deleted with their endpoint through the foreign key cascade.
             ["Notes"] = Grants(web: ReadWrite),
             // Storage analysis (0.6.0): the gateway stores what the agent reports, web reads it, the workers evaluate folder growth

@@ -146,7 +146,7 @@ public sealed class SecurityMonitorService : WorkerLoop
             .ToList();
 
         var failed = (await db.AuditEntries.AsNoTracking()
-                .Where(a => a.Action == AuditActions.LoginFailed && a.Time >= hourAgo && a.IpAddress != null)
+                .Where(a => a.Action == AuditActions.LoginFailed && a.Time >= hourAgo && a.Time <= now && a.IpAddress != null)
                 .OrderByDescending(a => a.Time).Take(20_000)
                 .Select(a => new { a.Time, a.ActorId, a.ActorName, a.IpAddress })
                 .ToListAsync(cancellationToken))
@@ -156,8 +156,9 @@ public sealed class SecurityMonitorService : WorkerLoop
             .OfType<FailedSignIn>()
             .ToList();
 
+        // An entry with a time in the future would be read on every pass until then; it counts once its time has come.
         var entries = await db.AuditEntries.AsNoTracking()
-            .Where(a => EventActions.Contains(a.Action) && a.Time >= hourAgo)
+            .Where(a => EventActions.Contains(a.Action) && a.Time >= hourAgo && a.Time <= now)
             .OrderBy(a => a.Id).Take(5_000)
             .ToListAsync(cancellationToken);
         var admins = entries.Any(e => e.Action == AuditActions.LockedOut)
@@ -619,12 +620,14 @@ public sealed class SecurityMonitorService : WorkerLoop
     private static string? Network(string? address) =>
         IPAddress.TryParse(address, out var parsed) ? IpNetworks.Format(IpNetworks.AttackerNetwork(parsed)) : null;
 
+    /// <summary>The number of endpoints of a batch of jobs, or null when the details hold none: one odd entry never stops a pass.</summary>
     private static int? EndpointsOf(string detailsJson)
     {
         try
         {
             using var document = JsonDocument.Parse(detailsJson);
-            return document.RootElement.TryGetProperty("Endpoints", out var value) && value.TryGetInt32(out var count) ? count : null;
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("Endpoints", out var value) &&
+                   value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) ? count : null;
         }
         catch (JsonException)
         {

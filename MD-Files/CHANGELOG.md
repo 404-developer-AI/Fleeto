@@ -25,6 +25,9 @@ When a third released version is added, the oldest entry moves to the top of
   target that was not reported for two days makes room for a new one; otherwise the results of new targets are left out and the audit log
   says so once a day. When a check of one thing is changed to another host, service or file, the alert of the old one is resolved.
 
+- Plan on the Database tab of Settings, Performance and the plans in the ZIP export are there for statements of the web component only.
+  After the update, Plan returns under Statement statistics with the next snapshot, within 15 minutes.
+
 ### Security
 
 - An installation on Windows uses nothing that another account put in the data folder of Fleeto before it, and that account keeps no access
@@ -49,6 +52,10 @@ When a third released version is added, the oldest entry moves to the top of
   Debian. It could install the updates that were held back too.
 - Certificate requests of agents that are too large are refused before they are stored, and old ones that wait for their turn no longer hold
   up the signing of other requests.
+- The agent gateway can write only the audit entries of what it does itself, with the time of the database, and only for a technician who
+  takes part in the remote session. An audit entry the security monitor cannot read no longer stops it.
+- The name of the technician in a job or a remote session cannot change after it was requested.
+- The agent gateway can change nothing of a request to run a check but its delivery.
 
 ## [0.9.1] — 2026-12-22
 

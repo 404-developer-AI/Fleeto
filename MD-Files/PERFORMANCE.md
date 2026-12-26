@@ -260,7 +260,8 @@ Where the build differs from the plan, decided while building:
 - Generic plans run through the database function `fleeto_perf_explain`, with web's own rights (SECURITY INVOKER) in a
   read-only transaction of 5 seconds: a generic plan needs its `$1` left unbound, and Npgsql's extended protocol binds every
   parameter (with nulls the planner folds them into a constant). The statement is the monitor's own stored text with its `?`
-  turned into parameters, checked to read only. ANALYZE runs through `fleeto_perf_analyze`, owned by the migrator (SECURITY
+  turned into parameters, checked to read only, and only one web sent itself: planning can already evaluate a function, so a statement
+  only the gateway, the signer or the workers sent has no plan. ANALYZE runs through `fleeto_perf_analyze`, owned by the migrator (SECURITY
   DEFINER), which takes a table name and accepts only a table of the public schema. Both are granted to web only
   (`DatabaseGrants.FunctionGrants`).
 - Sessions and lock waits come from the database snapshot of the workers instead of a live view in web: web may not see the

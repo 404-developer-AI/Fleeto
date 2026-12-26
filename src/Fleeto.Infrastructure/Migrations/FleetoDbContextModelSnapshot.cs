@@ -6361,6 +6361,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<double>("TotalMs")
                         .HasColumnType("double precision");
 
+                    b.Property<bool>("WebMayPlan")
+                        .HasColumnType("boolean");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Time", "QueryId");
