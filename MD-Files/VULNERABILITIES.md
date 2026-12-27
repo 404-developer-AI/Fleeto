@@ -244,7 +244,7 @@ The inventory of 0.1.0 reads dpkg and rpm but sends only name, version and publi
 - **Index**: per ecosystem and release, per package, the affected ranges and the fixed version of every advisory.
 - **An endpoint is matched** when its inventory changes (the hash changes) and when a feed changes a package it has. A
   feed update recomputes only the endpoints that have a changed package, found through an index of `(release, package)` to
-  endpoints that the workers keep from the stored inventory.
+  endpoints that the workers keep from the stored inventory. The same endpoint is matched again after 10 minutes at the earliest.
 - **A finding is one CVE on one source package of one endpoint**, so KEV and EPSS (per CVE) apply directly and the overview
   counts the same unit on Ubuntu, Debian and AlmaLinux. It holds the installed version, the fixed version (or "no fix yet" when
   the distribution lists it as affected without a fix, or "fix only in Ubuntu Pro"), the advisory that fixes it (USN, DSA,
@@ -299,7 +299,7 @@ New tables in the naming of the existing ones, each client-owned table with its 
 - `VulnerabilityFeeds`: per source last fetched, last changed, record count, last error.
 
 Retention: open findings are current state; ended findings are kept 13 months for the History tab and the overview, under a
-retention setting of their own. Deleting an endpoint or client removes its findings with it.
+retention setting of their own, at most 10,000 per endpoint (the newest; recorded in the audit log when older ones are removed). Deleting an endpoint or client removes its findings with it.
 
 ## 9. UI
 

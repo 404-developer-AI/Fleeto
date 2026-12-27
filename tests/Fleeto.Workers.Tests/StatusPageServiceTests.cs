@@ -361,4 +361,77 @@ public sealed class StatusPageServiceTests : IAsyncLifetime
         Assert.NotNull(Assert.Single(await PeriodsAsync(agentOnly)).EndedAt);
         Assert.NotNull(Assert.Single(await PeriodsAsync(removed)).EndedAt);
     }
+
+    [Fact]
+    public async Task The_status_is_stored_also_when_settling_the_history_fails()
+    {
+        var setup = await ComponentAsync();
+        await RunAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            // Settling ends with removing periods past their retention.
+            await db.StatusPeriods.Where(p => p.StatusComponentId == setup.Component.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(p => p.StartedAt, _fixture.Now.AddDays(-20)).SetProperty(p => p.EndedAt, _fixture.Now.AddDays(-19)));
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION test_refuse_settle() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'refused'; END $f$;
+                CREATE TRIGGER test_refuse_settle BEFORE DELETE ON "StatusPeriods" FOR EACH ROW EXECUTE FUNCTION test_refuse_settle();
+                """);
+        }
+
+        try
+        {
+            Pass(TimeSpan.FromMinutes(1));
+            var at = _fixture.Now;
+            await RunAsync();
+            for (var i = 0; i < 6; i++)
+            {
+                Pass(TimeSpan.FromMinutes(1));
+                await RunAsync();
+            }
+
+            var periods = await PeriodsAsync(setup);
+            Assert.Equal(2, periods.Count);
+            Same(at, periods[1].StartedAt);
+            Assert.Null(periods[1].EndedAt);
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            Assert.True(await db.StatusComponentDays.Where(d => d.StatusComponentId == setup.Component.Id).SumAsync(d => d.Working) >= 240);
+        }
+        finally
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.Database.ExecuteSqlRawAsync("""DROP TRIGGER test_refuse_settle ON "StatusPeriods"; DROP FUNCTION test_refuse_settle();""");
+        }
+
+        Pass(TimeSpan.FromMinutes(5));
+        await RunAsync();
+        // Now the settling runs again: the old period is removed.
+        Assert.DoesNotContain(await PeriodsAsync(setup), p => p.EndedAt < _fixture.Now.AddDays(-10));
+    }
+
+    [Fact]
+    public async Task Late_results_are_read_as_the_first_and_last_of_every_minute_per_endpoint()
+    {
+        var setup = await ComponentAsync();
+        var start = new DateTime(_fixture.Now.AddHours(-2).Ticks / TimeSpan.TicksPerHour * TimeSpan.TicksPerHour, DateTimeKind.Utc);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            // Two stretches with a gap of more than ten minutes between them, many results a minute.
+            foreach (var second in Enumerable.Range(0, 300).Concat(Enumerable.Range(1200, 100)))
+            {
+                db.CheckResults.Add(new CheckResult
+                {
+                    Time = _fixture.Now, ClientId = setup.Endpoint.ClientId, EndpointId = setup.Endpoint.Id, CheckDefinitionId = Guid.NewGuid(),
+                    AgentTime = start.AddSeconds(second)
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var late = await StatusSettlement.LateAsync(_fixture.Db.DbFactory, [setup.Endpoint.Id, Guid.NewGuid()], _fixture.Now,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, CancellationToken.None);
+
+        var stretches = Assert.Single(late).Value;
+        Assert.Equal([(start, start.AddSeconds(299)), (start.AddSeconds(1200), start.AddSeconds(1299))], stretches);
+    }
 }

@@ -4,6 +4,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.StatusPages;
 using Fleeto.StatusPages;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace Fleeto.Workers.StatusPages;
@@ -21,18 +22,73 @@ public static class StatusSettlement
     private static readonly TimeSpan ResultGap = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// Endpoints behind a component that delivered results more than 5 minutes after they were collected, in the last 15 minutes. The time of
-    /// the agent is used as the check history does: at most 7 days back.
+    /// The results of one endpoint that arrived in the last 15 minutes, more than 5 minutes after they were collected: the first and the last
+    /// of every minute, which is all a stretch needs. The time of the agent is used as the check history does: at most 7 days back.
     /// </summary>
     private static readonly string LateResultsSql = $"""
-        SELECT DISTINCT r."EndpointId" AS "EndpointId", {CheckHistoryRules.EffectiveTimeSql} AS "At"
-        FROM "CheckResults" r
-        WHERE r."Time" >= @since AND r."EndpointId" = ANY (@endpoints) AND {CheckHistoryRules.EffectiveTimeSql} < r."Time" - interval '5 minutes'
+        SELECT min(l."At") AS "First", max(l."At") AS "Last"
+        FROM (SELECT {CheckHistoryRules.EffectiveTimeSql} AS "At" FROM "CheckResults" r
+              WHERE r."Time" >= @since AND r."EndpointId" = @endpoint AND {CheckHistoryRules.EffectiveTimeSql} < r."Time" - interval '5 minutes') l
+        GROUP BY date_trunc('minute', l."At")
         """;
+
+    /// <summary>Reading the late results of one endpoint, and of all of them together, takes at most this long.</summary>
+    private static readonly TimeSpan LateQueryTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LateBudget = TimeSpan.FromSeconds(45);
+
+    /// <summary>
+    /// When each endpoint ran according to results that arrived late, read per endpoint and outside the transaction: an endpoint with too
+    /// many of them is left out alone, and never holds up the status of the others. The order changes, so the same ones are not always last.
+    /// </summary>
+    internal static async Task<IReadOnlyDictionary<Guid, List<(DateTime Start, DateTime End)>>> LateAsync(IFleetoDbContextFactory dbFactory,
+        IReadOnlyList<Guid> endpointIds, DateTime now, ILogger logger, CancellationToken cancellationToken)
+    {
+        var late = new Dictionary<Guid, List<(DateTime Start, DateTime End)>>();
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        var order = endpointIds.ToArray();
+        Random.Shared.Shuffle(order);
+        await using var db = dbFactory.CreateSystem();
+        db.Database.SetCommandTimeout(LateQueryTimeout);
+        for (var i = 0; i < order.Length; i++)
+        {
+            if (elapsed.Elapsed > LateBudget)
+            {
+                logger.LogWarning("Reading late results took too long; {Count} endpoints on status pages are left out this time", order.Length - i);
+                break;
+            }
+
+            try
+            {
+                var minutes = await db.Database.SqlQueryRaw<LateResults>(LateResultsSql, new NpgsqlParameter("since", now.AddMinutes(-15)),
+                    new NpgsqlParameter("endpoint", order[i])).ToListAsync(cancellationToken);
+                if (minutes.Count > 0)
+                {
+                    late[order[i]] = Stretches(minutes.SelectMany(m => new[] { Utc(m.First), Utc(m.Last) }));
+                }
+            }
+            catch (NpgsqlException ex) when (ex.InnerException is TimeoutException)
+            {
+                logger.LogWarning("Endpoint {EndpointId} delivered too many late results to settle its status page with; they are left out", order[i]);
+            }
+        }
+
+        return late;
+    }
+
+    /// <summary>The endpoints of components that have no other source: only those are settled with late results.</summary>
+    internal static async Task<IReadOnlyList<Guid>> EndpointsToSettleAsync(FleetoDbContext db, IReadOnlyCollection<Guid> componentIds,
+        CancellationToken cancellationToken)
+    {
+        var ids = componentIds.ToList();
+        return await db.StatusComponentEndpoints.AsNoTracking()
+            .Where(s => ids.Contains(s.StatusComponentId) && !db.StatusTargets.Any(t => t.StatusComponentId == s.StatusComponentId))
+            .Select(s => s.EndpointId).Distinct().ToListAsync(cancellationToken);
+    }
 
     /// <summary>Settles the components and returns, per changed component, the first moment that changed. The caller writes the days and commits.</summary>
     public static async Task<IReadOnlyDictionary<Guid, DateTime>> RunAsync(FleetoDbContext db,
-        IReadOnlyDictionary<Guid, (StatusComponent Component, StatusPageLanguage Language)> components, DateTime now, CancellationToken cancellationToken)
+        IReadOnlyDictionary<Guid, (StatusComponent Component, StatusPageLanguage Language)> components,
+        IReadOnlyDictionary<Guid, List<(DateTime Start, DateTime End)>> late, DateTime now, CancellationToken cancellationToken)
     {
         var changed = new Dictionary<Guid, DateTime>();
         if (components.Count == 0)
@@ -47,7 +103,7 @@ public static class StatusSettlement
             .ToLookup(t => t.StatusComponentId);
 
         await TargetsAsync(db, components, [.. ids.Where(id => targets[id].Any() && !endpoints[id].Any())], targets, now, changed, cancellationToken);
-        await EndpointsAsync(db, [.. ids.Where(id => endpoints[id].Any() && !targets[id].Any())], endpoints, now, changed, cancellationToken);
+        await EndpointsAsync(db, [.. ids.Where(id => endpoints[id].Any() && !targets[id].Any())], endpoints, late, now, changed, cancellationToken);
         return changed;
     }
 
@@ -162,18 +218,10 @@ public static class StatusSettlement
     /// A component of endpoints only: while every endpoint behind it delivers results, being offline was not downtime. An endpoint as a whole
     /// then worked; of a check nobody judged those results as alerts, so that time is not measured.
     /// </summary>
-    private static async Task EndpointsAsync(FleetoDbContext db, List<Guid> ids, ILookup<Guid, StatusComponentEndpoint> endpoints, DateTime now,
-        Dictionary<Guid, DateTime> changed, CancellationToken cancellationToken)
+    private static async Task EndpointsAsync(FleetoDbContext db, List<Guid> ids, ILookup<Guid, StatusComponentEndpoint> endpoints,
+        IReadOnlyDictionary<Guid, List<(DateTime Start, DateTime End)>> late, DateTime now, Dictionary<Guid, DateTime> changed,
+        CancellationToken cancellationToken)
     {
-        var endpointIds = ids.SelectMany(id => endpoints[id]).Select(s => s.EndpointId).Distinct().ToArray();
-        if (endpointIds.Length == 0)
-        {
-            return;
-        }
-
-        var late = (await db.Database.SqlQueryRaw<LateResult>(LateResultsSql, new NpgsqlParameter("since", now.AddMinutes(-15)),
-                new NpgsqlParameter("endpoints", endpointIds)).ToListAsync(cancellationToken))
-            .GroupBy(r => r.EndpointId).ToDictionary(g => g.Key, g => Stretches(g.Select(r => Utc(r.At))));
         foreach (var id in ids.Where(id => endpoints[id].All(s => late.ContainsKey(s.EndpointId))))
         {
             var ran = endpoints[id].Select(s => s.EndpointId).Distinct().Select(e => late[e]).Aggregate(Intersect);
@@ -321,9 +369,9 @@ public static class StatusSettlement
     private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
     /// <summary>Row of <see cref="LateResultsSql"/>.</summary>
-    public sealed class LateResult
+    public sealed class LateResults
     {
-        public Guid EndpointId { get; set; }
-        public DateTime At { get; set; }
+        public DateTime First { get; set; }
+        public DateTime Last { get; set; }
     }
 }

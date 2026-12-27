@@ -175,4 +175,71 @@ public sealed class NotificationDigestTests
         Assert.Contains("Acme &amp; Co", email.HtmlBody);
         Assert.Contains("https://rmm.test.example/alerts", email.HtmlBody);
     }
+
+    [Fact]
+    public async Task A_flood_to_one_address_never_holds_up_another_and_becomes_one_digest_with_the_severest_of_every_endpoint()
+    {
+        const int many = 6000;
+        await _fixture.ClearOutboxAsync();
+        var flooded = $"flood-{Guid.NewGuid():N}@test.example";
+        var other = $"other-{Guid.NewGuid():N}@test.example";
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var noisy = NotificationDigest.Serialize(new DigestLine(NotificationEvent.Opened, AlertSeverity.Critical, "Noise", "WS-NOISY", "ACME", "Acme Ltd",
+                "Main office", _fixture.Now, "https://rmm.test.example/endpoints/noisy"));
+            // Older than the flood, so the newest alone would leave it out.
+            var quiet = NotificationDigest.Serialize(new DigestLine(NotificationEvent.Opened, AlertSeverity.Critical, "Database is down", "SRV-QUIET", "ACME",
+                "Acme Ltd", "Main office", _fixture.Now.AddMinutes(-9), "https://rmm.test.example/endpoints/quiet"));
+            var template = OutboxEmails.Create(flooded, new EmailContent("Alert", "<p>x</p>", "x"), "alert.opened", _fixture.Now.AddMinutes(-9));
+            template.DigestLine = noisy;
+            db.OutboxEmails.Add(template);
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TEMP TABLE copy AS SELECT o.* FROM "OutboxEmails" o, generate_series(1, {0}) WHERE o."Id" = {1};
+                UPDATE copy SET "Id" = gen_random_uuid();
+                INSERT INTO "OutboxEmails" SELECT * FROM copy;
+                DROP TABLE copy;
+                """, many - 1, template.Id);
+            var late = OutboxEmails.Create(flooded, new EmailContent("Alert", "<p>x</p>", "x"), "alert.opened", _fixture.Now.AddMinutes(-8));
+            late.DigestLine = quiet;
+            db.OutboxEmails.Add(late);
+            await db.SaveChangesAsync();
+        }
+
+        await QueueEmailsAsync(other, 12);
+
+        await _fixture.Bundler().BundleEmailsAsync(10, CancellationToken.None);
+
+        var emails = await EmailsToAsync(flooded);
+        var digest = Assert.Single(emails, e => e.Category == NotificationDigest.Category);
+        Assert.Equal(many + 1 - 5, emails.Count(e => e.BundledInto == digest.Id));
+        Assert.StartsWith($"{many - 4} alert notifications from ", digest.Subject);
+        Assert.Contains($"And {many - 4 - EmailTemplates.DigestMaxLines} more.", digest.TextBody);
+        Assert.Contains("Database is down", digest.TextBody);
+        Assert.Single(await EmailsToAsync(other), e => e.Category == NotificationDigest.Category);
+        await _fixture.ClearOutboxAsync();
+    }
+
+    [Fact]
+    public void A_digest_shows_the_severest_first_spread_over_the_endpoints_whatever_the_order()
+    {
+        var at = new DateTime(2026, 9, 24, 12, 0, 0, DateTimeKind.Utc);
+        DigestLine Of(string endpoint, AlertSeverity severity, int minute, NotificationEvent kind = NotificationEvent.Opened) =>
+            new(kind, severity, $"{endpoint} {minute}", endpoint, "ACME", "Acme", "Main", at.AddMinutes(minute), "https://rmm.test.example/" + endpoint);
+        var lines = Enumerable.Range(0, 400).Select(i => Of("noisy", AlertSeverity.Critical, i))
+            .Append(Of("a", AlertSeverity.Critical, -50)).Append(Of("b", AlertSeverity.Critical, -60)).Append(Of("c", AlertSeverity.Warning, 500))
+            .Append(Of("d", AlertSeverity.Critical, 501, NotificationEvent.Resolved)).ToList();
+        for (var seed = 0; seed < 5; seed++)
+        {
+            var order = lines.ToArray();
+            new Random(seed).Shuffle(order);
+            var selection = new DigestSelection(5);
+            foreach (var line in order)
+            {
+                selection.Add(line);
+            }
+
+            Assert.Equal(["a -50", "b -60", "noisy 397", "noisy 398", "noisy 399"], selection.Lines().Select(l => l.Title).Order(StringComparer.Ordinal));
+        }
+    }
 }

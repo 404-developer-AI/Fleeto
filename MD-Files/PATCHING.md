@@ -305,7 +305,8 @@ client-owned row with its own `ClientId` and composite foreign keys.
 
 ## 7. Workers
 
-- **`PatchScanWriter`** (woken on `fleeto_patch_scans`, every minute as a sweep): per unprocessed scan, on Linux joins the findings
+- **`PatchScanWriter`** (woken on `fleeto_patch_scans`, every minute as a sweep): per endpoint with unprocessed scans, in a transaction of
+  its own and for the newest scan only (the older ones are marked as processed unread), on Linux joins the findings
   of the endpoint for severity, CVEs and advisory (§4), writes `EndpointPatchStates` and replaces `EndpointMissingUpdates`, keeps
   `FirstSeenAt`, evaluates the "Missing updates" checks with the existing `MissingUpdateAge` (the check loses its "Windows only"
   platform in `CheckCatalog`; its minimum severity and release date rules apply as they are), rebuilds the compliance counts the

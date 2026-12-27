@@ -661,4 +661,57 @@ public sealed class PatchScanWriterTests
         await using var read = _fixture.Db.DbFactory.CreateSystem();
         Assert.Equal(0, (await read.CheckResults.AsNoTracking().SingleAsync(r => r.EndpointId == endpoint.Id && r.CheckDefinitionId == check.Id)).Value);
     }
+
+    [Fact]
+    public async Task Many_waiting_scans_of_one_endpoint_are_done_in_one_pass_and_one_that_cannot_be_stored_holds_back_no_other()
+    {
+        var busy = await LinuxEndpointAsync();
+        var broken = await LinuxEndpointAsync();
+        var other = await LinuxEndpointAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.PatchScans.Where(s => s.ProcessedAt == null).ExecuteUpdateAsync(s => s.SetProperty(x => x.ProcessedAt, _fixture.Now));
+            for (var i = 0; i < PatchScanWriter.BatchSize + 20; i++)
+            {
+                db.PatchScans.Add(new PatchScan
+                {
+                    Id = Guid.CreateVersion7(), ClientId = busy.ClientId, EndpointId = busy.Id, AgentScanId = Guid.NewGuid(),
+                    ReceivedAt = _fixture.Now.AddMinutes(-60).AddSeconds(i), Tool = "apt", UpdatesJson = "[]", AgentVersion = PatchScanRules.MinimumAgentVersion
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        await ScanAsync(busy, [Update("newest", "2.0")]);
+        await ScanAsync(broken, [Update("refused", "2.0")]);
+        await ScanAsync(other, [Update("tzdata", "2024a")]);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+#pragma warning disable EF1002 // The id of this test.
+            await db.Database.ExecuteSqlRawAsync($"""
+                CREATE FUNCTION test_refuse_scan() RETURNS trigger LANGUAGE plpgsql AS $f$
+                BEGIN IF NEW."EndpointId" = '{broken.Id}' THEN RAISE EXCEPTION 'refused' USING ERRCODE = '22001'; END IF; RETURN NEW; END $f$;
+                CREATE TRIGGER test_refuse_scan BEFORE INSERT ON "EndpointMissingUpdates" FOR EACH ROW EXECUTE FUNCTION test_refuse_scan();
+                """);
+#pragma warning restore EF1002
+        }
+
+        try
+        {
+            Assert.Equal(3, await _fixture.PatchScans().ProcessAsync(CancellationToken.None));
+        }
+        finally
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.Database.ExecuteSqlRawAsync("""DROP TRIGGER test_refuse_scan ON "EndpointMissingUpdates"; DROP FUNCTION test_refuse_scan();""");
+        }
+
+        Assert.Equal("newest", Assert.Single((await StateAsync(busy.Id)).Missing).Name);
+        Assert.Null((await StateAsync(broken.Id)).State);
+        Assert.Equal("tzdata", Assert.Single((await StateAsync(other.Id)).Missing).Name);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.False(await read.PatchScans.AnyAsync(s => s.ProcessedAt == null));
+        Assert.Equal(0, await _fixture.PatchScans().ProcessAsync(CancellationToken.None));
+    }
 }

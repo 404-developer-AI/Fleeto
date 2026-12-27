@@ -3,12 +3,12 @@ using System.Collections.Concurrent;
 namespace Fleeto.Gateway.Sessions;
 
 /// <summary>
-/// What one endpoint may use of something in a day. Kept in memory per endpoint, so it holds over reconnects and starts again only with the
+/// What one endpoint may use of something in a day, or in the period given. Kept in memory per endpoint, so it holds over reconnects and starts again only with the
 /// gateway, which an endpoint cannot restart. A day starts with the first use after the day before it ended.
 /// </summary>
 internal sealed class DailyLimit
 {
-    private static readonly TimeSpan Day = TimeSpan.FromHours(24);
+    private readonly TimeSpan _day;
     private const int PruneAbove = 20_000;
 
     private sealed class Use
@@ -23,8 +23,9 @@ internal sealed class DailyLimit
     private readonly long _max;
     private long _prunedTicks;
 
-    public DailyLimit(TimeProvider time, long max)
+    public DailyLimit(TimeProvider time, long max, TimeSpan? period = null)
     {
+        _day = period ?? TimeSpan.FromHours(24);
         _time = time;
         _max = max;
     }
@@ -91,7 +92,7 @@ internal sealed class DailyLimit
     }
 
     // A clock that was set back starts a new day instead of a day that never ends.
-    private static bool Ended(Use use, DateTime now) => now - use.Start >= Day || now < use.Start;
+    private bool Ended(Use use, DateTime now) => now - use.Start >= _day || now < use.Start;
 
     /// <summary>Forgets endpoints whose day ended, at most once an hour.</summary>
     private void Prune()

@@ -429,6 +429,17 @@ public sealed partial class AgentSessionManager
             return WatchdogCertificateError("The watchdog needs its own key, not the key of the agent.");
         }
 
+        if (!_watchdogCertificateLimit.TryTake(session.EndpointId, 1))
+        {
+            if (_watchdogCertificateLimit.FirstReport(session.EndpointId))
+            {
+                _logger.LogWarning("Endpoint {EndpointId}: more than {Limit} watchdog certificate requests in an hour; the rest is refused",
+                    session.EndpointId, _options.MaxCertificateRequestsPerEndpointPerHour);
+            }
+
+            return WatchdogCertificateError("This endpoint asked for too many watchdog certificates. The agent retries later.", temporary: true);
+        }
+
         // The signer checks the agent's signature against the key of this connection's agent certificate, which the gateway passes on as the
         // agent sent it (0.3.0 step 7): the gateway alone can never obtain a watchdog certificate.
         var payload = new WatchdogCertificateRequest

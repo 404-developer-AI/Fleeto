@@ -194,6 +194,34 @@ public sealed class SigningProcessorTests
         Assert.False(limiter.TryAcquire(SigningRequestKind.AgentConfig, start));
     }
 
+    [Theory]
+    [InlineData(SigningRequestKind.AgentRenewal)]
+    [InlineData(SigningRequestKind.WatchdogCertificate)]
+    public async Task One_endpoint_never_uses_up_the_certificate_requests_of_the_others(SigningRequestKind kind)
+    {
+        var busy = await _fixture.EnrollAsync("WS-RATE-BUSY");
+        var other = await _fixture.EnrollAsync("WS-RATE-QUIET");
+        // Room for the share of one endpoint and one request more.
+        var limiter = new SigningRateLimiter(new Dictionary<SigningRequestKind, int> { [kind] = SigningRateLimiter.EndpointLimit + 1 });
+        var processor = _fixture.CreateProcessor(limiter);
+        SigningRequest? last = null;
+        for (var i = 0; i < SigningRateLimiter.EndpointLimit + 5; i++)
+        {
+            last = await _fixture.InsertRequestAsync(kind, busy.ClientId, busy.EndpointId, [], "gateway");
+            Assert.Equal(ProcessStatus.Refused, (await processor.ProcessRequestAsync(last.Id)).Status);
+        }
+
+        // Refused at once, not left waiting, and the slot of the other endpoint is still there.
+        Assert.Equal(SigningRequestProcessor.TooManyRequestsReason, (await _fixture.LoadRequestAsync(last!.Id)).RefusalReason);
+        var request = await _fixture.InsertRequestAsync(kind, other.ClientId, other.EndpointId, [], "gateway");
+        await processor.ProcessRequestAsync(request.Id);
+        var answered = await _fixture.LoadRequestAsync(request.Id);
+        Assert.Equal(SigningRequestState.Refused, answered.State);
+        Assert.NotEqual(SigningRequestProcessor.TooManyRequestsReason, answered.RefusalReason);
+
+        Assert.True(limiter.HasRoomFor(kind, busy.EndpointId, _fixture.Now + SigningRateLimiter.EndpointWindow));
+    }
+
     [Fact]
     public async Task Gateway_certificate_is_issued_for_the_agent_host_name_with_a_24_hour_lifetime()
     {

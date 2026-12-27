@@ -325,6 +325,55 @@ public sealed class EndpointTextTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Only_the_newest_ended_findings_of_an_endpoint_are_kept_and_that_is_recorded_once()
+    {
+        var (first, other) = await VulnerableAsync("3.0.1");
+        var matcher = new VulnerabilityMatchService(_fixture.Db.DbFactory, _fixture.Heartbeat(), _fixture.Db.Time,
+            NullLogger<VulnerabilityMatchService>.Instance) { MaxEndedFindings = 3 };
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            foreach (var endpoint in new[] { first, other })
+            {
+                for (var i = 0; i < 3; i++)
+                {
+                    db.EndpointVulnerabilities.Add(new EndpointVulnerability
+                    {
+                        ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Cve = $"CVE-2020-000{i}", Package = "old", InstalledVersion = "1",
+                        FirstSeenAt = Now.AddDays(-9), EndedAt = Now.AddDays(-5 + i), EndReason = VulnerabilityEndReason.Fixed
+                    });
+                }
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        for (var round = 0; round < 3; round++)
+        {
+            // openssl comes and goes on the first endpoint.
+            Assert.True(await matcher.MatchDueAsync(CancellationToken.None) > 0);
+            _fixture.Db.Time.Advance(VulnerabilityMatchService.RematchGap);
+            await using (var db = _fixture.Db.DbFactory.CreateSystem())
+            {
+                var installed = await db.InventorySnapshots.Where(i => i.EndpointId == first.Id).Select(i => i.SoftwareJson).SingleAsync();
+                await db.InventorySnapshots.Where(i => i.EndpointId == first.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(i => i.Hash, "gone" + round).SetProperty(i => i.SoftwareJson, "[]"));
+                Assert.Equal(1, await matcher.MatchDueAsync(CancellationToken.None));
+                await db.InventorySnapshots.Where(i => i.EndpointId == first.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(i => i.Hash, "back" + round).SetProperty(i => i.SoftwareJson, installed));
+            }
+
+            _fixture.Db.Time.Advance(VulnerabilityMatchService.RematchGap);
+        }
+
+        var kept = await FindingsAsync(first);
+        Assert.Equal(3, kept.Count);
+        Assert.All(kept, v => Assert.Equal("CVE-2026-0001", v.Cve));
+        Assert.Equal(3, (await FindingsAsync(other)).Count(v => v.EndedAt is not null));
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Single(await read.AuditEntries.Where(a => a.Action == "endpoint.storage_limit" && a.TargetId == first.Id.ToString()).ToListAsync());
+    }
+
+    [Fact]
     public async Task An_endpoint_whose_findings_cannot_be_stored_is_put_off_and_the_others_are_matched()
     {
         var (first, other) = await VulnerableAsync("3.0.1");

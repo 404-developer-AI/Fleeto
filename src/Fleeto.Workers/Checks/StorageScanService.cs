@@ -61,8 +61,8 @@ public sealed class StorageScanService : WorkerLoop
     }
 
     /// <summary>
-    /// Writes folder growth results for the scans stored since the previous pass, each scan once. Returns the number of scans
-    /// looked at.
+    /// Writes folder growth results for the scans stored since the previous pass, each scan once. Returns the number of new
+    /// scans.
     /// </summary>
     public async Task<int> EvaluateNewScansAsync(CancellationToken cancellationToken)
     {
@@ -73,14 +73,15 @@ public sealed class StorageScanService : WorkerLoop
             _evaluated.Remove(old);
         }
 
+        // The scans already looked at are left out here and not afterwards, so a full page always holds new ones and the next pass goes on.
+        var evaluated = _evaluated.Keys.ToList();
         await using var db = _dbFactory.CreateSystem();
-        var scans = await db.StorageScans.AsNoTracking()
-            .Where(s => s.ReceivedAt > since)
-            .OrderBy(s => s.ReceivedAt)
+        var fresh = await db.StorageScans.AsNoTracking()
+            .Where(s => s.ReceivedAt > since && !evaluated.Contains(s.Id))
+            .OrderBy(s => s.ReceivedAt).ThenBy(s => s.Id)
             .Select(s => new { s.Id, s.EndpointId, s.Volume, s.ReceivedAt })
             .Take(BatchSize)
             .ToListAsync(cancellationToken);
-        var fresh = scans.Where(s => !_evaluated.ContainsKey(s.Id)).ToList();
         if (fresh.Count > 0)
         {
             await IsolatedBatch.RunAsync(fresh.Select(s => (s.EndpointId, s.Volume)).Distinct().ToList(),
@@ -106,8 +107,10 @@ public sealed class StorageScanService : WorkerLoop
             }
         }
 
-        _watermark = scans.Count >= BatchSize ? scans[^1].ReceivedAt : now;
-        return scans.Count;
+        // Never back: what was looked at before the overlap is no longer remembered.
+        var seen = fresh.Count >= BatchSize ? fresh[^1].ReceivedAt : now;
+        _watermark = _watermark is { } last && last > seen ? last : seen;
+        return fresh.Count;
     }
 
     /// <summary>

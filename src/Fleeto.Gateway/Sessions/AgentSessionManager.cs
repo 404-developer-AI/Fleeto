@@ -61,6 +61,8 @@ public sealed partial class AgentSessionManager : BackgroundService
     private readonly DailyLimit _remoteActionLimit;
     private readonly DailyLimit _connectionEventLimit;
     private readonly DailyLimit _duplicateEventLimit;
+    private readonly DailyLimit _renewalLimit;
+    private readonly DailyLimit _watchdogCertificateLimit;
     private volatile bool _ready;
     private volatile bool _stopping;
 
@@ -91,6 +93,8 @@ public sealed partial class AgentSessionManager : BackgroundService
         _remoteActionLimit = new DailyLimit(time, _options.MaxRemoteActionsPerEndpointPerDay);
         _connectionEventLimit = new DailyLimit(time, _options.MaxConnectionEventsPerEndpointPerDay);
         _duplicateEventLimit = new DailyLimit(time, _options.MaxConnectionEventsPerEndpointPerDay);
+        _renewalLimit = new DailyLimit(time, _options.MaxCertificateRequestsPerEndpointPerHour, TimeSpan.FromHours(1));
+        _watchdogCertificateLimit = new DailyLimit(time, _options.MaxCertificateRequestsPerEndpointPerHour, TimeSpan.FromHours(1));
 
         _allowList.Reloaded += OnAllowListReloaded;
         if (_releases is not null)
@@ -625,6 +629,18 @@ public sealed partial class AgentSessionManager : BackgroundService
             return RenewalError("The certificate signing request must use the same key as the current agent certificate.");
         }
 
+        // Refused before it is stored: the signer handles the requests of every endpoint.
+        if (!_renewalLimit.TryTake(session.EndpointId, 1))
+        {
+            if (_renewalLimit.FirstReport(session.EndpointId))
+            {
+                _logger.LogWarning("Endpoint {EndpointId}: more than {Limit} certificate renewals in an hour; the rest is refused",
+                    session.EndpointId, _options.MaxCertificateRequestsPerEndpointPerHour);
+            }
+
+            return RenewalError("This endpoint asked for too many certificate renewals. The agent keeps its current certificate and retries later.");
+        }
+
         var outcome = await _signing.RequestAsync(SigningRequestKind.AgentRenewal, session.ClientId, session.EndpointId, csrDer, "gateway",
             cancellationToken);
         switch (outcome.State)
@@ -955,7 +971,8 @@ public sealed partial class AgentSessionManager : BackgroundService
             {
                 JobAck = new JobAck { JobId = output.JobId, Kind = JobAckKind.Output, Stream = output.Stream, Sequence = output.Sequence }
             });
-            if (update == JobUpdate.Changed || output.Sequence % 16 == 0)
+            // A chunk that was stored before, or belongs to no job of this endpoint, wakes nobody.
+            if (update == JobUpdate.Changed || (update == JobUpdate.Stored && output.Sequence % 16 == 0))
             {
                 await PublishAsync(NotificationChannels.Jobs, session.EndpointId);
             }

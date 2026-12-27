@@ -19,6 +19,9 @@ public enum JobUpdate
 {
     /// <summary>Nothing changed (a resend, or a job that is not this endpoint's).</summary>
     None,
+
+    /// <summary>A chunk of output was stored and nothing else changed.</summary>
+    Stored,
     Changed
 }
 
@@ -155,7 +158,7 @@ public sealed partial class GatewayStore
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return completed && await TryCompleteOutputAsync(jobId, cancellationToken) ? JobUpdate.Changed : JobUpdate.None;
+        return completed && await TryCompleteOutputAsync(jobId, cancellationToken) ? JobUpdate.Changed : JobUpdate.Stored;
     }
 
     /// <summary>

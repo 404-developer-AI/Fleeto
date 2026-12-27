@@ -4,7 +4,8 @@ namespace Fleeto.Signer.Processing;
 
 /// <summary>
 /// In-memory sliding one-minute rate limits per request kind. A last line of defence against a compromised or
-/// misbehaving requester flooding the signer; per process, so two signers together allow twice the rate.
+/// misbehaving requester flooding the signer; per process, so two signers together allow twice the rate. Certificates for the agent and
+/// watchdog of one endpoint also have a limit per endpoint and hour, so one endpoint never uses up what they all share.
 /// </summary>
 public sealed class SigningRateLimiter
 {
@@ -25,7 +26,16 @@ public sealed class SigningRateLimiter
         [SigningRequestKind.AgentConfig] = 20_000
     };
 
+    /// <summary>Requests of one endpoint per kind and <see cref="EndpointWindow"/>. Above what the gateway lets through.</summary>
+    public const int EndpointLimit = 20;
+
+    public static readonly TimeSpan EndpointWindow = TimeSpan.FromHours(1);
+
+    private const int PruneAbove = 10_000;
+
     private readonly IReadOnlyDictionary<SigningRequestKind, int> _limits;
+    private readonly Dictionary<(SigningRequestKind Kind, Guid EndpointId), Queue<DateTime>> _perEndpoint = [];
+    private DateTime _prunedAt = DateTime.MinValue;
     private readonly Dictionary<SigningRequestKind, Queue<DateTime>> _events = [];
     private readonly Lock _lock = new();
 
@@ -67,6 +77,60 @@ public sealed class SigningRateLimiter
 
             queue.Enqueue(now);
             return true;
+        }
+    }
+
+    private static bool HasEndpointLimit(SigningRequestKind kind) => kind is SigningRequestKind.AgentRenewal or SigningRequestKind.WatchdogCertificate;
+
+    /// <summary>False when the endpoint used its own share of this kind. Takes nothing.</summary>
+    public bool HasRoomFor(SigningRequestKind kind, Guid? endpointId, DateTime now)
+    {
+        if (endpointId is not { } id || !HasEndpointLimit(kind))
+        {
+            return true;
+        }
+
+        lock (_lock)
+        {
+            if (!_perEndpoint.TryGetValue((kind, id), out var queue))
+            {
+                return true;
+            }
+
+            while (queue.Count > 0 && now - queue.Peek() >= EndpointWindow)
+            {
+                queue.Dequeue();
+            }
+
+            return queue.Count < EndpointLimit;
+        }
+    }
+
+    /// <summary>Counts a request that got a slot for its endpoint.</summary>
+    public void Count(SigningRequestKind kind, Guid? endpointId, DateTime now)
+    {
+        if (endpointId is not { } id || !HasEndpointLimit(kind))
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (_perEndpoint.Count > PruneAbove && now - _prunedAt >= Window)
+            {
+                _prunedAt = now;
+                foreach (var key in _perEndpoint.Where(e => e.Value.All(at => now - at >= EndpointWindow)).Select(e => e.Key).ToList())
+                {
+                    _perEndpoint.Remove(key);
+                }
+            }
+
+            if (!_perEndpoint.TryGetValue((kind, id), out var queue))
+            {
+                _perEndpoint[(kind, id)] = queue = new Queue<DateTime>();
+            }
+
+            queue.Enqueue(now);
         }
     }
 }

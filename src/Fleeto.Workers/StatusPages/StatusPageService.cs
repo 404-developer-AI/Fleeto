@@ -84,7 +84,9 @@ public sealed class StatusPageService : WorkerLoop
         return false;
     }
 
-    /// <summary>One pass over every component, in one transaction with the time it was made.</summary>
+    /// <summary>
+    /// One pass over every component, in one transaction with the time it was made. The history is settled after it, in a transaction of its own.
+    /// </summary>
     public async Task UpdateAsync(CancellationToken cancellationToken)
     {
         var license = await _licenses.GetStatusAsync(cancellationToken);
@@ -234,29 +236,53 @@ public sealed class StatusPageService : WorkerLoop
         db.StatusPeriods.AddRange(started);
         await db.SaveChangesAsync(cancellationToken);
 
-        // Measurements and results that arrived later change what was recorded before.
-        var settled = writeDays
-            ? await StatusSettlement.RunAsync(db, active.ToDictionary(a => a.Key, a => (a.Value.Component, a.Value.Language)), now, cancellationToken)
-            : new Dictionary<Guid, DateTime>();
-        await db.SaveChangesAsync(cancellationToken);
-
         foreach (var (id, entry) in active)
         {
             if (writeDays || changed.Contains(id))
             {
-                await WriteDaysAsync(db, entry.Component, TimeZoneInfo.FindSystemTimeZoneById(entry.TimeZone),
-                    settled.TryGetValue(id, out var since) ? since : now, now, cancellationToken);
+                await WriteDaysAsync(db, entry.Component, TimeZoneInfo.FindSystemTimeZoneById(entry.TimeZone), now, now, cancellationToken);
             }
         }
 
         await db.SaveChangesAsync(cancellationToken);
-        if (writeDays)
+        await transaction.CommitAsync(cancellationToken);
+        if (!writeDays)
         {
-            var limit = now - PeriodRetention;
-            await db.StatusPeriods.Where(p => p.EndedAt < limit).ExecuteDeleteAsync(cancellationToken);
-            await db.StatusTargetPeriods.Where(p => p.LastMeasuredAt < limit).ExecuteDeleteAsync(cancellationToken);
+            return;
         }
 
+        // The status is stored before the history is settled: whatever goes wrong there never stops the pages of the instance. It is tried
+        // again at the next interval, which the results of the last 15 minutes still cover.
+        try
+        {
+            await SettleAsync(active.ToDictionary(a => a.Key, a => (a.Value.Component, a.Value.Language, a.Value.TimeZone)), now, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            Logger.LogError(ex, "Settling the history of the status pages failed; trying again in {Minutes} minutes", DayInterval.TotalMinutes);
+        }
+    }
+
+    /// <summary>Measurements and results that arrived later change what was recorded before; periods past their retention are removed.</summary>
+    private async Task SettleAsync(IReadOnlyDictionary<Guid, (StatusComponent Component, StatusPageLanguage Language, string TimeZone)> active, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        var endpoints = await StatusSettlement.EndpointsToSettleAsync(db, [.. active.Keys], cancellationToken);
+        var late = await StatusSettlement.LateAsync(_dbFactory, endpoints, now, Logger, cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var settled = await StatusSettlement.RunAsync(db, active.ToDictionary(a => a.Key, a => (a.Value.Component, a.Value.Language)), late, now,
+            cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        foreach (var (id, since) in settled)
+        {
+            await WriteDaysAsync(db, active[id].Component, TimeZoneInfo.FindSystemTimeZoneById(active[id].TimeZone), since, now, cancellationToken);
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        var limit = now - PeriodRetention;
+        await db.StatusPeriods.Where(p => p.EndedAt < limit).ExecuteDeleteAsync(cancellationToken);
+        await db.StatusTargetPeriods.Where(p => p.LastMeasuredAt < limit).ExecuteDeleteAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 

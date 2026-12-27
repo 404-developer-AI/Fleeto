@@ -433,17 +433,18 @@ public static class WebhookPayloads
     /// Alert notifications combined during a flood (0.6.0), for Slack and Teams only: a generic webhook always gets every
     /// notification on its own. Newest first, one line per alert with client, site and endpoint.
     /// </summary>
-    public static string Digest(WebhookFormat format, IReadOnlyList<DigestLine> lines, string alertsUrl)
+    public static string Digest(WebhookFormat format, IReadOnlyList<DigestLine> lines, string alertsUrl, int? total = null)
     {
+        var count = total ?? lines.Count;
         var shown = lines.OrderByDescending(l => l.At).Take(DigestMaxLines).ToList();
         var items = shown.Select(l =>
             $"{DigestState(l)} · [{l.ClientCode}] {l.SiteName} · {l.Hostname}: {l.Headline}").ToList();
-        if (lines.Count > shown.Count)
+        if (count > shown.Count)
         {
-            items.Add($"And {lines.Count - shown.Count} more. The alerts page lists them all.");
+            items.Add($"And {count - shown.Count} more. The alerts page lists them all.");
         }
 
-        var headline = $"{lines.Count} alert notifications, combined because more arrived in a short time than Fleeto posts one by one";
+        var headline = $"{count} alert notifications, combined because more arrived in a short time than Fleeto posts one by one";
         var critical = shown.Any(l => l.Event is not (NotificationEvent.Resolved or NotificationEvent.Acknowledged) && l.Severity == AlertSeverity.Critical);
         return format switch
         {

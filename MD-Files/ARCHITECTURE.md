@@ -601,7 +601,8 @@ the same time per IPv4 address or IPv6 /48 and 1,000 in total, and after 30 seco
 A certificate that is not on the allow list (revoked, expired, of a deleted endpoint) counts as none; recovery and an uninstall fit in that
 time. An agent with a valid certificate never counts there: its endpoint has 100 connections of its own, and revoking the certificate ends
 all of them at the latest after 30 seconds. An old certificate request that waited for its rate limit is refused after a minute, the same
-for every kind (`RefusedWhenOldKinds`), and the gateway stores no signing request above 20 KB.
+for every kind (`RefusedWhenOldKinds`), and the gateway stores no signing request above 20 KB. Renewals and watchdog certificates also have a
+limit per endpoint: the gateway passes on 10 an hour of each, and the signer handles 20 (`SigningRateLimiter`) and refuses more at once.
 
 **Deployment tokens and approval (0.9.0, decided 2026-11-30, `fleeto-deployment-tokens.md`).** For a package that installs the
 agent by itself, such as a Win32 app in Intune during Autopilot, a technician with "Add endpoints" and the whole site creates a
@@ -1140,7 +1141,7 @@ Fleeto `PERFORMANCE.md`.
   message that answers every pending request of the endpoint, at once or when the agent connects, never to an agent-only
   endpoint.
 - *Folder growth.* `StorageScanService` in the workers reads the scans stored since its previous pass (woken by
-  `fleeto_storage_scans`, every 5 minutes otherwise) and writes, per applying check and drive, how much the root grew
+  `fleeto_storage_scans`, every 5 minutes otherwise; at most a batch per pass, oldest first, and at once again while there are more) and writes, per applying check and drive, how much the root grew
   since the newest complete scan at least the period old (6 hours of tolerance; before one exists, the oldest complete
   scan a day or older). The detail follows the child that holds at least half of its parent's growth down to the deepest
   such folder; a folder the older scan did not list is left out, because it may only have been below the cut-off. Alert
@@ -1215,7 +1216,9 @@ request body built there and stored → a database trigger wakes the delivery lo
 30 seconds. Both outboxes claim a batch by moving its next attempt ten minutes ahead, retry after 1, 5 and
 15 minutes, 1 hour and then every 6 hours, give up after 10 attempts (at once for a permanent refusal such
 as an invalid recipient or an HTTP 4xx other than 408, 425 and 429) and keep the last error. Email has one
-circuit breaker; webhooks have one per channel, so a receiver that is down does not hold up the others. A
+circuit breaker; webhooks have one per channel, so a receiver that is down does not hold up the others. Every webhook
+channel gets a turn of its own in a pass (`DeliverPassAsync`): up to 8 channels at once, one delivery at a time per channel, at most 50, and no new
+one after 10 seconds, so one that answers slowly or has many waiting takes only its own time. A
 webhook is a POST with `X-Fleeto-Event`, `X-Fleeto-Delivery` (the outbox id, the same on every attempt, so a
 receiver can drop duplicates) and, for the generic format, `X-Fleeto-Signature: t=<unix seconds>,v1=<hex>`,
 HMAC-SHA256 over `<t>.<body>` with the channel's signing secret. Slack gets an incoming webhook message and
@@ -1239,11 +1242,12 @@ need a Teams bot with a route into the instance: not built.
 notifications (`NotificationBundler`, rule in `NotificationDigest`, decided with the developer on 2026-09-24): per email
 address, and per Slack or Teams channel, the first 5 within 10 minutes go out on their own; what comes after is written
 into one digest per 10 minutes in the same outbox, for as long as the flood lasts. Opened, escalated, resolved,
-hold-ended and (chat only) acknowledged notifications all count. A generic webhook always gets every notification on its own, and an email that is
+hold-ended and (chat only) acknowledged notifications all count. However many wait, a pass counts and combines all of them, per address and channel
+on its own. A generic webhook always gets every notification on its own, and an email that is
 not an alert is never combined. Each alert notification carries its digest line (JSON) from the moment it is queued; a
 combined row is marked with its digest (`BundledInto`) and counts as done, and the digest is delivered, retried and given
-up like any other row. The digest email lists at most 100 alerts grouped by client and site, a chat digest at most 30,
-the rest counted, each with a link to the alerts page. An advisory lock keeps two workers processes from bundling the
+up like any other row. The digest email lists at most 100 alerts grouped by client and site, a chat digest at most 30
+(`DigestSelection`: the severest first, spread over the endpoints, then the newest), the rest counted, each with a link to the alerts page. An advisory lock keeps two workers processes from bundling the
 same rows; when bundling fails, the notifications go out one by one.
 
 **Email delivery (0.2.0).** Settings, Email chooses SMTP or Microsoft Graph. Graph uses an app registration
@@ -1405,7 +1409,7 @@ payload says.
 sends them as `JobOutputChunk` messages of at most 64 KiB, each carrying `JobId`, `Stream`
 (`stdout`/`stderr`) and a `Sequence` number per stream starting at 0 → the gateway stores
 each chunk idempotently (unique on `JobId`, `Stream`, `Sequence`; a duplicate is
-acknowledged and ignored) and acknowledges it after the write → the agent deletes a chunk
+acknowledged and ignored, and wakes no page; of stored chunks every 16th does) and acknowledges it after the write → the agent deletes a chunk
 from disk only after its ack and, after a reconnect, resends every unacknowledged message
 (started, chunks, completion). When the database write fails the gateway sends no ack, so
 the agent sends the message again on the next connection.
@@ -1475,7 +1479,8 @@ starts in four ways:
 
 The workers (`AutomationTaskService`, every 30 seconds and on `fleeto_tasks`, `fleeto_alerts` and `fleeto_jobs`) keep per task an
 `AutomationTaskState`: the occurrences handled and how far they read alerts and managed switches. A task they see for the first
-time, or whose schedule changed, counts from that moment, so nothing from before starts it. Each start is an `AutomationTaskRun`
+time, or whose schedule changed, counts from that moment, so nothing from before starts it. Alerts and switches are read in pages until
+there are none left, so many at one moment leave none out. Each start is an `AutomationTaskRun`
 per client with an `AutomationTaskRunTarget` per endpoint: due at the run plus the endpoint's share of the random delay
 (`AutomationTasks.DelayFor`, the same for a run and endpoint), valid until the next occurrence when the task catches up (between
 an hour and 7 days, a day for a run that is not scheduled) or an hour when it does not. Agent-only endpoints are left out; one
@@ -2318,7 +2323,11 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   results are acknowledged and not stored, because an agent that keeps them would send them for good; that is recorded once a day in the log
   and, as `endpoint.storage_limit`, in the audit log. The online state is always written. The limits are kept in memory: they hold over
   reconnects and start again with the gateway. A result that is sent again counts once. The workers keep at most 100 targets of a check per
-  endpoint (§4, Check result), recorded the same way with the kind `check targets`.
+  endpoint (§4, Check result), recorded the same way with the kind `check targets`, and at most 10,000 ended vulnerability findings per
+  endpoint, the newest (kind `ended vulnerability findings`). Certificate requests: see Enrollment in §4.
+- **Work on what endpoints send is shared out per endpoint** in the workers: of the waiting patch scans of an endpoint only the newest is
+  read, each endpoint in a transaction of its own (`PatchScanWriter`); an endpoint is matched against the advisories at most once in 10
+  minutes (`RematchGap`); and late results for the status pages are read per endpoint with a time limit (`StatusSettlement`).
 - **Limits for callers without a certificate or session** (0.9.1). Every limit per address counts an IPv6 address with its /64. The relay of
   remote sessions also limits the WebSockets that wait for the message with their token: 1,000 in total and 100 per IPv4 address or IPv6 /48,
   a place that is free again once the message arrived. Enrollment: see the flow in §4.

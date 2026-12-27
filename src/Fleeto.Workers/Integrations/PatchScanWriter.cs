@@ -79,61 +79,118 @@ public sealed class PatchScanWriter : WorkerLoop
         return more;
     }
 
-    /// <summary>Processes the scans that wait, oldest first. Returns the number looked at.</summary>
+    /// <summary>
+    /// Processes the endpoints with a scan that waits, the longest waiting first, each on its own: only the newest scan of an endpoint is
+    /// read, and what one endpoint sent never holds back the others. Returns the number of endpoints looked at.
+    /// </summary>
     public async Task<int> ProcessAsync(CancellationToken cancellationToken)
     {
-        await using var db = _dbFactory.CreateSystem();
-        var scans = await db.PatchScans
-            .Where(s => s.ProcessedAt == null)
-            .OrderBy(s => s.ReceivedAt)
-            .Take(BatchSize)
-            .ToListAsync(cancellationToken);
-        if (scans.Count == 0)
+        List<Guid> waiting;
+        LicenseStatus license;
+        await using (var db = _dbFactory.CreateSystem())
         {
-            return 0;
+            waiting = await db.PatchScans.AsNoTracking()
+                .Where(s => s.ProcessedAt == null)
+                .GroupBy(s => s.EndpointId)
+                .Select(g => new { EndpointId = g.Key, Since = g.Min(s => s.ReceivedAt) })
+                .OrderBy(g => g.Since).ThenBy(g => g.EndpointId)
+                .Take(BatchSize)
+                .Select(g => g.EndpointId)
+                .ToListAsync(cancellationToken);
+            if (waiting.Count == 0)
+            {
+                return 0;
+            }
+
+            license = await _licenses.GetStatusAsync(db, cancellationToken);
         }
 
         var now = Time.GetUtcNow().UtcDateTime;
-        var license = await _licenses.GetStatusAsync(db, cancellationToken);
-        var transitions = new List<AlertTransition>();
         var changed = new List<Guid>();
         var gone = new List<Guid>();
-        foreach (var group in scans.GroupBy(s => s.EndpointId))
+        try
         {
-            // Only the newest scan of an endpoint counts; the older ones of the batch are superseded.
-            var newest = group.MaxBy(s => s.ReceivedAt)!;
-            switch (await WriteAsync(db, newest, license, transitions, now, cancellationToken))
+            foreach (var endpointId in waiting)
             {
-                case WriteOutcome.Written:
-                    changed.Add(group.Key);
-                    break;
-                case WriteOutcome.Forgotten:
-                    gone.Add(group.Key);
-                    break;
+                switch (await ProcessEndpointAsync(endpointId, license, now, cancellationToken))
+                {
+                    case WriteOutcome.Written:
+                        changed.Add(endpointId);
+                        break;
+                    case WriteOutcome.Forgotten:
+                        gone.Add(endpointId);
+                        break;
+                }
             }
-
-            foreach (var scan in group)
+        }
+        finally
+        {
+            // Also when a later endpoint failed: the scans of these are processed and do not come back.
+            if (!cancellationToken.IsCancellationRequested)
             {
-                scan.ProcessedAt = now;
+                await WriteCheckResultsAsync(changed, now, cancellationToken);
+                foreach (var endpointId in changed.Concat(gone))
+                {
+                    await _bus.PublishAsync(NotificationChannels.PatchRequests, endpointId.ToString(), cancellationToken);
+                }
             }
-
-            // A scan answers every request that was delivered before it arrived.
-            await db.PatchScanRequests
-                .Where(r => r.EndpointId == group.Key && r.CompletedAt == null && r.DeliveredAt != null && r.DeliveredAt <= newest.ReceivedAt)
-                .ExecuteUpdateAsync(u => u.SetProperty(r => r.CompletedAt, now), cancellationToken);
         }
 
-        transitions.AddRange(await MissingUpdateChecks.ForgetAsync(db, gone, now, cancellationToken));
-        await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
-        await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
-        await WriteCheckResultsAsync(changed, now, cancellationToken);
-        foreach (var endpointId in changed.Concat(gone))
-        {
-            await _bus.PublishAsync(NotificationChannels.PatchRequests, endpointId.ToString(), cancellationToken);
-        }
+        return waiting.Count;
+    }
 
-        return scans.Count;
+    private async Task<WriteOutcome> ProcessEndpointAsync(Guid endpointId, LicenseStatus license, DateTime now, CancellationToken cancellationToken)
+    {
+        DateTime? newestAt = null;
+        try
+        {
+            await using var db = _dbFactory.CreateSystem();
+            var newest = await db.PatchScans.AsNoTracking()
+                .Where(s => s.EndpointId == endpointId && s.ProcessedAt == null)
+                .OrderByDescending(s => s.ReceivedAt).ThenByDescending(s => s.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (newest is null)
+            {
+                return WriteOutcome.Nothing;
+            }
+
+            newestAt = newest.ReceivedAt;
+            var transitions = new List<AlertTransition>();
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            var outcome = await WriteAsync(db, newest, license, transitions, now, cancellationToken);
+            if (outcome == WriteOutcome.Forgotten)
+            {
+                transitions.AddRange(await MissingUpdateChecks.ForgetAsync(db, [endpointId], now, cancellationToken));
+            }
+
+            await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+            await MarkProcessedAsync(db, endpointId, newest.ReceivedAt, now, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
+            return outcome;
+        }
+        catch (Exception ex) when (newestAt is not null && IsolatedBatch.IsRefusedValue(ex))
+        {
+            Logger.LogError(ex, "The patch scan of endpoint {EndpointId} cannot be stored; it is left out", endpointId);
+            await using var db = _dbFactory.CreateSystem();
+            await MarkProcessedAsync(db, endpointId, newestAt.Value, now, cancellationToken);
+            return WriteOutcome.Nothing;
+        }
+    }
+
+    /// <summary>
+    /// The newest scan supersedes the older ones, which are done without being read, and answers every request that was delivered before it
+    /// arrived.
+    /// </summary>
+    private static async Task MarkProcessedAsync(FleetoDbContext db, Guid endpointId, DateTime newestAt, DateTime now, CancellationToken cancellationToken)
+    {
+        await db.PatchScans
+            .Where(s => s.EndpointId == endpointId && s.ProcessedAt == null && s.ReceivedAt <= newestAt)
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.ProcessedAt, now), cancellationToken);
+        await db.PatchScanRequests
+            .Where(r => r.EndpointId == endpointId && r.CompletedAt == null && r.DeliveredAt != null && r.DeliveredAt <= newestAt)
+            .ExecuteUpdateAsync(u => u.SetProperty(r => r.CompletedAt, now), cancellationToken);
     }
 
     /// <summary>

@@ -206,6 +206,11 @@ public sealed class SigningRequestProcessor
             {
                 outcome = SigningOutcome.Refused(ExpiredReason);
             }
+            // Before the shared slot is taken, and never left waiting: one endpoint cannot hold up the certificates of the others.
+            else if (!_rateLimiter.HasRoomFor(kind, request.SubjectId, now))
+            {
+                outcome = SigningOutcome.Refused(TooManyRequestsReason);
+            }
             else if (!_rateLimiter.TryAcquire(kind, now))
             {
                 if (RefusedWhenOldKinds.Contains(kind) && age > RateLimitedRefusalAge)
@@ -221,6 +226,7 @@ public sealed class SigningRequestProcessor
             }
             else
             {
+                _rateLimiter.Count(kind, request.SubjectId, now);
                 (request, outcome) = await RunHandlerAsync(db, transaction, handler, request, now, cancellationToken);
             }
 

@@ -92,6 +92,9 @@ public sealed class WebhookOptions
     /// <summary>How long a channel pauses once its circuit breaker is open.</summary>
     public int CircuitBreakerPauseMinutes { get; set; } = 5;
 
-    /// <summary>Deliveries handled per pass.</summary>
+    /// <summary>Deliveries of one channel handled per pass.</summary>
     public int BatchSize { get; set; } = 50;
+
+    /// <summary>After this time a channel starts no new delivery in the pass; the rest waits for the next one.</summary>
+    public double ChannelTurnSeconds { get; set; } = 10;
 }

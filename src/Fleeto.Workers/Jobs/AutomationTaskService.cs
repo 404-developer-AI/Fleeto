@@ -42,6 +42,9 @@ public sealed class AutomationTaskService : WorkerLoop
     /// <summary>Alerts and managed switches are read again this far back, for rows committed after a later one was read.</summary>
     private static readonly TimeSpan EventLookback = TimeSpan.FromMinutes(2);
 
+    /// <summary>Alerts and managed switches read at a time; a pass reads all of its window.</summary>
+    internal const int EventPageSize = 500;
+
     public const string TaskOffReason = "The task was switched off or deleted before this endpoint's turn.";
     public const string NoLongerAppliesReason = "The task no longer applies to this endpoint.";
     public const string PreviousRunningReason = "The previous run of this task was still running on this endpoint.";
@@ -229,47 +232,74 @@ public sealed class AutomationTaskService : WorkerLoop
 
         var checkIds = task.TriggerCheckIds;
         var since = state.AlertsSeenUntil - EventLookback;
-        var alerts = await db.Alerts.AsNoTracking()
-            .Where(a => a.Kind == AlertKind.Check && a.CheckDefinitionId != null && checkIds.Contains(a.CheckDefinitionId.Value) &&
-                        a.OpenedAt > since && a.OpenedAt <= now)
-            .OrderBy(a => a.OpenedAt)
-            .Take(BatchSize)
-            .Select(a => new { a.EndpointId, a.OpenedAt, a.CheckDefinitionId })
-            .ToListAsync(cancellationToken);
-        if (alerts.Count == 0)
+        // An endpoint starts the task at most once in a pass, also when its schedule just did.
+        var handled = db.ChangeTracker.Entries<AutomationTaskRunTarget>().Where(e => e.Entity.AutomationTaskId == task.Id)
+            .Select(e => e.Entity.EndpointId).ToHashSet();
+        Dictionary<Guid, string>? names = null;
+        var (seen, written) = (state.AlertsSeenUntil, 0);
+        // Every alert of the window, page by page: many alerts at once, of one endpoint or with one time, never keep the task from the others.
+        for (var (at, id) = (since, Guid.Empty); ;)
         {
-            return 0;
+            var (fromAt, fromId) = (at, id);
+            var alerts = await db.Alerts.AsNoTracking()
+                .Where(a => a.Kind == AlertKind.Check && a.CheckDefinitionId != null && checkIds.Contains(a.CheckDefinitionId.Value) &&
+                            a.OpenedAt > since && a.OpenedAt <= now &&
+                            (a.OpenedAt > fromAt || (a.OpenedAt == fromAt && a.Id.CompareTo(fromId) > 0)))
+                .OrderBy(a => a.OpenedAt).ThenBy(a => a.Id)
+                .Take(EventPageSize)
+                .Select(a => new { a.Id, a.EndpointId, a.OpenedAt, CheckId = a.CheckDefinitionId!.Value })
+                .ToListAsync(cancellationToken);
+            if (alerts.Count > 0)
+            {
+                (at, id) = (alerts[^1].OpenedAt, alerts[^1].Id);
+                seen = Max(seen, at);
+            }
+
+            var candidates = alerts.Where(a => !handled.Contains(a.EndpointId)).ToList();
+            if (candidates.Count > 0)
+            {
+                // The same alert never starts the task twice, and an endpoint at most once per cooldown.
+                var ids = candidates.Select(a => a.EndpointId).Distinct().ToList();
+                var earliest = candidates[0].OpenedAt - AutomationTasks.CheckAlertCooldown;
+                var recent = (await (
+                        from t in db.AutomationTaskRunTargets
+                        join r in db.AutomationTaskRuns on t.RunId equals r.Id
+                        where t.AutomationTaskId == task.Id && ids.Contains(t.EndpointId) && r.Trigger == TaskTrigger.CheckAlert && r.OccurrenceAt > earliest
+                        group r.OccurrenceAt by t.EndpointId into runs
+                        select new { EndpointId = runs.Key, Last = runs.Max() })
+                    .ToListAsync(cancellationToken)).ToDictionary(r => r.EndpointId, r => r.Last);
+                var starting = candidates
+                    .Where(a => !recent.TryGetValue(a.EndpointId, out var last) || last <= a.OpenedAt - AutomationTasks.CheckAlertCooldown)
+                    .DistinctBy(a => a.EndpointId).ToList();
+                if (starting.Count > 0)
+                {
+                    names ??= await db.CheckDefinitions.AsNoTracking().Where(c => checkIds.Contains(c.Id))
+                        .ToDictionaryAsync(c => c.Id, c => c.Name, cancellationToken);
+                    var endpoints = (await AutomationTaskTargets.LoadAsync(db, task, plan, license, starting.Select(a => a.EndpointId).ToList(),
+                        cancellationToken)).ToDictionary(e => e.Id);
+                    foreach (var alert in starting)
+                    {
+                        handled.Add(alert.EndpointId);
+                        if (endpoints.TryGetValue(alert.EndpointId, out var endpoint))
+                        {
+                            written += await AddRunsAsync(db, task, TaskTrigger.CheckAlert, alert.OpenedAt, names.GetValueOrDefault(alert.CheckId),
+                                [endpoint], null, now, cancellationToken);
+                        }
+                    }
+                }
+            }
+
+            if (alerts.Count < EventPageSize)
+            {
+                break;
+            }
         }
 
         // The lookback finds the same alerts again for a few passes; only a later point is a change (see StartScheduledAsync).
-        var alertsSeen = alerts.Count == BatchSize ? alerts[^1].OpenedAt : Max(state.AlertsSeenUntil, alerts[^1].OpenedAt);
-        if (alertsSeen != state.AlertsSeenUntil)
+        if (seen != state.AlertsSeenUntil)
         {
-            state.AlertsSeenUntil = alertsSeen;
+            state.AlertsSeenUntil = seen;
             state.UpdatedAt = now;
-        }
-
-        var names = await db.CheckDefinitions.AsNoTracking().Where(c => checkIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name, cancellationToken);
-        var written = 0;
-        foreach (var alert in alerts)
-        {
-            // The same alert never starts the task twice, and an endpoint at most once per cooldown.
-            var cooldownFrom = alert.OpenedAt - AutomationTasks.CheckAlertCooldown;
-            var recent = await (
-                    from t in db.AutomationTaskRunTargets
-                    join r in db.AutomationTaskRuns on t.RunId equals r.Id
-                    where t.AutomationTaskId == task.Id && t.EndpointId == alert.EndpointId && r.Trigger == TaskTrigger.CheckAlert &&
-                          r.OccurrenceAt > cooldownFrom
-                    select t.RunId)
-                .AnyAsync(cancellationToken);
-            if (recent || db.ChangeTracker.Entries<AutomationTaskRunTarget>().Any(e => e.Entity.AutomationTaskId == task.Id && e.Entity.EndpointId == alert.EndpointId))
-            {
-                continue;
-            }
-
-            var endpoints = await AutomationTaskTargets.LoadAsync(db, task, plan, license, [alert.EndpointId], cancellationToken);
-            written += await AddRunsAsync(db, task, TaskTrigger.CheckAlert, alert.OpenedAt, names.GetValueOrDefault(alert.CheckDefinitionId!.Value),
-                endpoints, null, now, cancellationToken);
         }
 
         return written;
@@ -284,40 +314,56 @@ public sealed class AutomationTaskService : WorkerLoop
         }
 
         var since = state.ManagedSeenUntil - EventLookback;
-        var switched = await AutomationTaskTargets.Linked(db, task).AsNoTracking()
-            .Where(e => e.ManagedSince != null && e.ManagedSince > since && e.ManagedSince <= now)
-            .OrderBy(e => e.ManagedSince)
-            .Take(BatchSize)
-            .Select(e => new { e.Id, ManagedSince = e.ManagedSince!.Value })
-            .ToListAsync(cancellationToken);
-        if (switched.Count == 0)
+        var (seen, written) = (state.ManagedSeenUntil, 0);
+        // Page by page, as for alerts: a bulk switch gives more endpoints than a page the same time.
+        for (var (at, id) = (since, Guid.Empty); ;)
         {
-            return 0;
-        }
-
-        var managedSeen = switched.Count == BatchSize ? switched[^1].ManagedSince : Max(state.ManagedSeenUntil, switched[^1].ManagedSince);
-        if (managedSeen != state.ManagedSeenUntil)
-        {
-            state.ManagedSeenUntil = managedSeen;
-            state.UpdatedAt = now;
-        }
-        var written = 0;
-        foreach (var endpoint in switched)
-        {
-            var seen = await (
-                    from t in db.AutomationTaskRunTargets
-                    join r in db.AutomationTaskRuns on t.RunId equals r.Id
-                    where t.AutomationTaskId == task.Id && t.EndpointId == endpoint.Id && r.Trigger == TaskTrigger.Managed &&
-                          r.OccurrenceAt == endpoint.ManagedSince
-                    select t.RunId)
-                .AnyAsync(cancellationToken);
-            if (seen)
+            var (fromAt, fromId) = (at, id);
+            var switched = await AutomationTaskTargets.Linked(db, task).AsNoTracking()
+                .Where(e => e.ManagedSince != null && e.ManagedSince > since && e.ManagedSince <= now &&
+                            (e.ManagedSince > fromAt || (e.ManagedSince == fromAt && e.Id.CompareTo(fromId) > 0)))
+                .OrderBy(e => e.ManagedSince).ThenBy(e => e.Id)
+                .Take(EventPageSize)
+                .Select(e => new { e.Id, ManagedSince = e.ManagedSince!.Value })
+                .ToListAsync(cancellationToken);
+            if (switched.Count > 0)
             {
-                continue;
+                (at, id) = (switched[^1].ManagedSince, switched[^1].Id);
+                seen = Max(seen, at);
+                var ids = switched.Select(e => e.Id).ToList();
+                var earliest = switched[0].ManagedSince;
+                var started = (await (
+                        from t in db.AutomationTaskRunTargets
+                        join r in db.AutomationTaskRuns on t.RunId equals r.Id
+                        where t.AutomationTaskId == task.Id && ids.Contains(t.EndpointId) && r.Trigger == TaskTrigger.Managed && r.OccurrenceAt >= earliest
+                        select new { t.EndpointId, r.OccurrenceAt })
+                    .ToListAsync(cancellationToken)).Select(r => (r.EndpointId, r.OccurrenceAt)).ToHashSet();
+                var starting = switched.Where(e => !started.Contains((e.Id, e.ManagedSince))).ToList();
+                if (starting.Count > 0)
+                {
+                    var endpoints = (await AutomationTaskTargets.LoadAsync(db, task, plan, license, starting.Select(e => e.Id).ToList(),
+                        cancellationToken)).ToDictionary(e => e.Id);
+                    foreach (var start in starting)
+                    {
+                        if (endpoints.TryGetValue(start.Id, out var endpoint))
+                        {
+                            written += await AddRunsAsync(db, task, TaskTrigger.Managed, start.ManagedSince, null, [endpoint], null, now,
+                                cancellationToken);
+                        }
+                    }
+                }
             }
 
-            var endpoints = await AutomationTaskTargets.LoadAsync(db, task, plan, license, [endpoint.Id], cancellationToken);
-            written += await AddRunsAsync(db, task, TaskTrigger.Managed, endpoint.ManagedSince, null, endpoints, null, now, cancellationToken);
+            if (switched.Count < EventPageSize)
+            {
+                break;
+            }
+        }
+
+        if (seen != state.ManagedSeenUntil)
+        {
+            state.ManagedSeenUntil = seen;
+            state.UpdatedAt = now;
         }
 
         return written;

@@ -41,6 +41,10 @@ When a third released version is added, the oldest entry moves to the top of
   on the sign-in screen. The technician sees and controls nothing until that person answers or the time is over; a refusal ends the session.
 - The Proxmox and Synology web interfaces open only when the port belongs to the service itself. Otherwise the session ends and says which user
   id uses the port.
+- An endpoint is matched against the security advisories at most once in 10 minutes, and keeps at most 10,000 ended vulnerability findings, the
+  newest. The audit log says so once a day when older ones are removed.
+- An endpoint can ask for at most 10 renewals and 10 watchdog certificates an hour. Normal use stays far below it.
+- A digest during a flood shows the severest alerts first, spread over the endpoints, and counts every notification it stands for.
 - Enrolling an endpoint again cancels its jobs that did not start yet. A planned restart that was cancelled that way stays marked with its reason.
 
 ### Security
@@ -88,6 +92,11 @@ When a third released version is added, the oldest entry moves to the top of
 - A storage scan uses a limited amount of memory, whatever the users of the endpoint put on its drives.
 - An unreadable or very long message of the agent gateway no longer holds up the results of other jobs, and cannot fill the disk of an
   endpoint with refusals or log lines.
+- What one endpoint or client sends can no longer hold up the patch state, folder growth checks, vulnerabilities, tasks, status pages,
+  notifications or certificates of others, however much it is.
+- A task that starts for an alert or when an endpoint becomes managed starts for all of them, also when there are many at one moment.
+- A webhook receiver that answers slowly holds up only its own channel.
+- The current status on the status pages is stored first, whatever happens to the calculation of the history.
 
 ## [0.9.1] — 2026-12-22
 

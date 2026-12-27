@@ -99,3 +99,46 @@ public static class NotificationDigest
 
     private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }
+
+/// <summary>
+/// The lines a digest shows of any number of notifications: the severest first, spread over the endpoints (a second line of an endpoint only
+/// after the first of every other with that severity), the newest first among equals. An endpoint with thousands of alerts never pushes the
+/// alert of another out of sight. Holds a fixed number of lines, however many are added.
+/// </summary>
+public sealed class DigestSelection(int max)
+{
+    private readonly List<DigestLine> _lines = [];
+
+    public void Add(DigestLine line)
+    {
+        _lines.Add(line);
+        if (_lines.Count >= max * 10)
+        {
+            Reduce();
+        }
+    }
+
+    public IReadOnlyList<DigestLine> Lines()
+    {
+        Reduce();
+        return _lines;
+    }
+
+    // A line that is left out here would be left out of all lines together too: every line that goes before it is kept.
+    private void Reduce()
+    {
+        if (_lines.Count <= max)
+        {
+            return;
+        }
+
+        var kept = _lines.GroupBy(l => (Rank(l), l.EndpointUrl))
+            .SelectMany(g => g.OrderByDescending(l => l.At).Select((line, turn) => (Line: line, Rank: g.Key.Item1, Turn: turn)))
+            .OrderByDescending(l => l.Rank).ThenBy(l => l.Turn).ThenByDescending(l => l.Line.At)
+            .Take(max).Select(l => l.Line).ToList();
+        _lines.Clear();
+        _lines.AddRange(kept);
+    }
+
+    private static int Rank(DigestLine line) => line.Event is NotificationEvent.Resolved or NotificationEvent.Acknowledged ? -1 : (int)line.Severity;
+}

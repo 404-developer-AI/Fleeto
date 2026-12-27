@@ -306,6 +306,51 @@ public sealed class EndpointLimitTests
         Assert.NotEmpty(renewal.RenewCertificate.Error);
     }
 
+    [Fact]
+    public async Task One_endpoint_gets_a_limited_number_of_certificate_requests_an_hour_over_all_its_connections()
+    {
+        using var harness = _fixture.CreateHarness(o => o.MaxCertificateRequestsPerEndpointPerHour = 3);
+        await using var signer = new FakeSigner(_fixture, _ => "Refused by the test.");
+        var endpoint = await _fixture.CreateEndpointAsync();
+        var credential = await _fixture.IssueAsync(endpoint);
+        var renewal = new CertificateRequest("CN=agent", credential.Key, HashAlgorithmName.SHA256).CreateSigningRequest();
+        using var watchdogKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var watchdog = new WatchdogCertificateRequest
+        {
+            CsrDer = ByteString.CopyFrom(new CertificateRequest("CN=watchdog", watchdogKey, HashAlgorithmName.SHA256).CreateSigningRequest()),
+            AgentSignature = ByteString.CopyFrom(new byte[70])
+        };
+
+        async Task<int> StoredAsync(Guid endpointId, SigningRequestKind kind)
+        {
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            return await db.SigningRequests.CountAsync(r => r.SubjectId == endpointId && r.Kind == kind);
+        }
+
+        var last = new ServerMessage();
+        for (var i = 0; i < 5; i++)
+        {
+            var session = await harness.OpenAsync(endpoint, credential);
+            Assert.NotEmpty((await harness.Manager.RenewAsync(session, renewal, CancellationToken.None)).RenewCertificate.Error);
+            last = await harness.Manager.IssueWatchdogCertificateAsync(session, watchdog, CancellationToken.None);
+            await harness.Manager.CloseAsync(session);
+        }
+
+        Assert.True(last.WatchdogCertificate.Temporary);
+        Assert.Equal(3, await StoredAsync(endpoint.Id, SigningRequestKind.AgentRenewal));
+        Assert.Equal(3, await StoredAsync(endpoint.Id, SigningRequestKind.WatchdogCertificate));
+
+        var neighbour = await _fixture.CreateEndpointAsync();
+        var other = await _fixture.IssueAsync(neighbour);
+        await harness.Manager.RenewAsync(await harness.OpenAsync(neighbour, other),
+            new CertificateRequest("CN=agent", other.Key, HashAlgorithmName.SHA256).CreateSigningRequest(), CancellationToken.None);
+        Assert.Equal(1, await StoredAsync(neighbour.Id, SigningRequestKind.AgentRenewal));
+
+        _fixture.Database.Time.Advance(TimeSpan.FromHours(1));
+        await harness.Manager.RenewAsync(await harness.OpenAsync(endpoint, credential), renewal, CancellationToken.None);
+        Assert.Equal(4, await StoredAsync(endpoint.Id, SigningRequestKind.AgentRenewal));
+    }
+
     private static byte[] LargeCsr(ECDsa key)
     {
         var request = new CertificateRequest("CN=agent", key, HashAlgorithmName.SHA256);

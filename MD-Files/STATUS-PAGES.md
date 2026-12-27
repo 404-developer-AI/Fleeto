@@ -327,6 +327,8 @@ Choices made while mapping the design onto the code:
 - **Uptime is not calculated from alerts.** An alert holds when the workers noticed something, not when it happened, and a switch to
   agent-only or a reset resolves one without a recovery. The status of a component follows the open alerts; its time per day is kept as
   periods of its own, settled again for up to 7 days when buffered results arrive (the limit of `CheckHistoryRules.EffectiveTime`).
+  Settling comes after the current status is stored and in a transaction of its own, so it never holds up the pages. The results are read per
+  endpoint with a time limit; an endpoint that takes longer is left out of that pass and written to the log.
 - **Offline**: an open offline alert shows the component as down. When the agent is back and its buffered results show that the endpoint
   ran, that period is corrected to working. Time inside a central outage (`GatewayOutages`) is not measured. When every endpoint of a
   site is offline at once, the servers of that site are not measured and only the component "Internet line" is down.

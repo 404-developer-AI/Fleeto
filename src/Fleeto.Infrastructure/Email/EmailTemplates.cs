@@ -481,12 +481,13 @@ public static class EmailTemplates
 
     /// <summary>
     /// Alert notifications combined during a flood (0.6.0): grouped by client and site, newest first within each, each with
-    /// what happened, the endpoint and a link. Everything after <see cref="DigestMaxLines"/> is counted, not listed.
+    /// what happened, the endpoint and a link. Everything after <see cref="DigestMaxLines"/> is counted, not listed: with <paramref name="total"/> the lines are a selection of that many.
     /// </summary>
-    public static EmailContent AlertDigest(string instanceFqdn, IReadOnlyList<Notifications.DigestLine> lines, string alertsUrl)
+    public static EmailContent AlertDigest(string instanceFqdn, IReadOnlyList<Notifications.DigestLine> lines, string alertsUrl, int? total = null)
     {
+        var count = total ?? lines.Count;
         var shown = lines.OrderByDescending(l => l.At).Take(DigestMaxLines).ToList();
-        var more = lines.Count - shown.Count;
+        var more = count - shown.Count;
         var html = new StringBuilder();
         var text = new StringBuilder();
         foreach (var client in shown.GroupBy(l => (l.ClientCode, l.ClientName)).OrderBy(g => g.Key.ClientCode, StringComparer.Ordinal))
@@ -517,7 +518,7 @@ public static class EmailTemplates
         var moreHtml = more > 0 ? $"""<p style="margin:16px 0 0">And {more} more. The alerts page lists them all.</p>""" : string.Empty;
         var moreText = more > 0 ? $"\nAnd {more} more. The alerts page lists them all.\n" : string.Empty;
         var body = Layout($"""
-            <p style="margin:0 0 8px">{lines.Count} alert notifications from {Enc(instanceFqdn)} are combined in this email, because
+            <p style="margin:0 0 8px">{count} alert notifications from {Enc(instanceFqdn)} are combined in this email, because
             more arrived in a short time than Fleeto sends one by one. More of them follow as one email every
             {(int)Notifications.NotificationDigest.Window.TotalMinutes} minutes for as long as it lasts.</p>
             {html}
@@ -526,13 +527,13 @@ public static class EmailTemplates
             {Button(alertsUrl, "Open the alerts")}
             """);
         var plain = $"""
-            {lines.Count} alert notifications from {instanceFqdn} are combined in this email, because more arrived in a short time
+            {count} alert notifications from {instanceFqdn} are combined in this email, because more arrived in a short time
             than Fleeto sends one by one. More of them follow as one email every {(int)Notifications.NotificationDigest.Window.TotalMinutes} minutes for as long as it lasts.
             {text}{moreText}
             Open the alerts: {alertsUrl}
             """;
 
-        return new EmailContent(Subject($"{lines.Count} alert notifications from {instanceFqdn}"), body, Footer(plain));
+        return new EmailContent(Subject($"{count} alert notifications from {instanceFqdn}"), body, Footer(plain));
     }
 
     private static string DigestColor(Notifications.DigestLine line) => line.Event == NotificationEvent.Resolved

@@ -87,6 +87,12 @@ public sealed class GatewayOptions
     /// </summary>
     public int MaxConnectionEventsPerEndpointPerDay { get; set; } = 2000;
 
+    /// <summary>
+    /// Requests for a new certificate one endpoint may make in an hour: renewals of its agent and watchdog together, and first certificates
+    /// for its watchdog. A certificate is renewed about once in two months, and the agent waits an hour after a renewal that failed.
+    /// </summary>
+    public int MaxCertificateRequestsPerEndpointPerHour { get; set; } = 10;
+
     /// <summary>Heartbeat interval announced in HelloAck until a signed configuration says otherwise.</summary>
     public int HeartbeatIntervalSeconds { get; set; } = ProtocolLimits.DefaultHeartbeatSeconds;
 
