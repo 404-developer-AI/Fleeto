@@ -105,6 +105,50 @@ internal static class Action1Claims
             $"Action1 agent before {owner.Hostname} did, so Fleeto does not move it on the word of one agent. {next}", true);
     }
 
+    /// <summary>One endpoint of a client that reports an Action1 id. <see cref="HoldsSince"/> is set when it has the patch state of that id.</summary>
+    public sealed record Reporter(Endpoint Endpoint, DateTime ReceivedAt, DateTime? HoldsSince);
+
+    /// <summary>
+    /// Which of the endpoints of one client that report the same Action1 id gets its patch state. The endpoint that has it keeps it while it
+    /// is online, however often another one reports the id: when an inventory arrives is up to the agent. Once the holder is offline, an endpoint
+    /// that is online takes over, as after enrolling a machine again. Without a holder the endpoint that is online and reported last.
+    /// </summary>
+    public static Endpoint Holder(IReadOnlyCollection<Reporter> reporters)
+    {
+        var newest = reporters.OrderByDescending(r => r.Endpoint.IsOnline).ThenByDescending(r => r.ReceivedAt).ThenBy(r => r.Endpoint.Id).First();
+        var holder = reporters.Where(r => r.HoldsSince is not null)
+            .OrderByDescending(r => r.Endpoint.IsOnline).ThenByDescending(r => r.HoldsSince).ThenBy(r => r.Endpoint.Id).FirstOrDefault();
+        return holder is not null && (holder.Endpoint.IsOnline || !newest.Endpoint.IsOnline) ? holder.Endpoint : newest.Endpoint;
+    }
+
+    /// <summary>The managed endpoints of the client that report an Action1 id, by that id.</summary>
+    public static async Task<ILookup<string, Reporter>> ReportersAsync(FleetoDbContext db, Guid clientId, string? action1Id,
+        CancellationToken cancellationToken)
+    {
+        var inventories = db.InventorySnapshots.Where(i => i.Action1AgentId != string.Empty);
+        if (action1Id?.ToLowerInvariant() is { } key)
+        {
+            inventories = inventories.Where(i => i.Action1AgentId.ToLower() == key);
+        }
+
+        var rows = await db.Endpoints
+            .Where(e => e.ClientId == clientId && e.Tier == EndpointTier.Managed)
+            .Join(inventories, e => e.Id, i => i.EndpointId, (e, i) => new { Endpoint = e, i.Action1AgentId, i.ReceivedAt })
+            .ToListAsync(cancellationToken);
+        var ids = rows.Select(r => r.Endpoint.Id).ToList();
+        var held = await db.EndpointPatchStates.AsNoTracking()
+            .Where(s => s.ClientId == clientId && s.Engine == PatchEngine.Action1 && ids.Contains(s.EndpointId))
+            .Select(s => new { s.EndpointId, s.ExternalEndpointId, s.UpdatedAt })
+            .ToDictionaryAsync(s => s.EndpointId, cancellationToken);
+        return rows.ToLookup(r => r.Action1AgentId,
+            r => new Reporter(r.Endpoint, r.ReceivedAt,
+                held.TryGetValue(r.Endpoint.Id, out var state) &&
+                string.Equals(state.ExternalEndpointId, r.Action1AgentId, StringComparison.OrdinalIgnoreCase)
+                    ? state.UpdatedAt
+                    : null),
+            StringComparer.OrdinalIgnoreCase);
+    }
+
     /// <summary>
     /// True when <paramref name="other"/> can be the record a machine left behind when it was enrolled again as
     /// <paramref name="owner"/>: offline, and not seen since shortly after the new enrollment. It proves nothing on its own.

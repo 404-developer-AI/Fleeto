@@ -170,6 +170,72 @@ public sealed class PatchSyncTests
         Assert.True((await db.EndpointPatchStates.AsNoTracking().SingleAsync(p => p.EndpointId == bystander.Id)).IsCompliant);
     }
 
+    private async Task OnlineAsync(Endpoint endpoint, bool online)
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.IsOnline, online));
+    }
+
+    [Fact]
+    public async Task An_endpoint_keeps_its_patch_state_while_it_is_online_and_another_endpoint_reports_its_Action1_agent()
+    {
+        var (client, _) = await SeedAsync("PSH" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var action1Id = Guid.NewGuid().ToString();
+        var holder = await CreateEndpointAsync(client, action1Id, hostname: "HOLDER", receivedAt: _fixture.Now.AddHours(-2));
+        await OnlineAsync(holder, true);
+        var handler = new StubHandler { Endpoints = [Reported(action1Id, critical: 1, other: 0)] };
+        await Service(handler).SyncAsync(force: true, CancellationToken.None);
+
+        // Another endpoint of the client reports the same agent, and later than the one that has the state.
+        var claimant = await CreateEndpointAsync(client, action1Id.ToUpperInvariant(), hostname: "CLAIMANT");
+        await OnlineAsync(claimant, true);
+        await Service(handler).SyncAsync(force: true, CancellationToken.None);
+        await Service(handler).SyncAsync(force: true, CancellationToken.None);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(holder.Id, (await db.EndpointPatchStates.AsNoTracking().SingleAsync(p => p.ClientId == client.Id)).EndpointId);
+            Assert.True(await db.EndpointMissingUpdates.AnyAsync(u => u.EndpointId == holder.Id));
+            var alert = await db.Alerts.AsNoTracking().SingleAsync(a => a.ClientId == client.Id && a.Kind == AlertKind.PatchState);
+            Assert.Equal((claimant.Id, "claim", AlertState.Open), (alert.EndpointId, alert.Target, alert.State));
+            Assert.Contains("CLAIMANT", alert.Title);
+            Assert.Contains("HOLDER", alert.Title);
+        }
+
+        // Once the holder is offline, as after enrolling a machine again, the other one takes over and the alert resolves.
+        await OnlineAsync(holder, false);
+        await Service(handler).SyncAsync(force: true, CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(claimant.Id, (await db.EndpointPatchStates.AsNoTracking().SingleAsync(p => p.ClientId == client.Id)).EndpointId);
+            Assert.Equal(AlertState.Resolved, (await db.Alerts.AsNoTracking().SingleAsync(a => a.EndpointId == claimant.Id && a.Target == "claim")).State);
+        }
+
+        // Back online, the first one does not take it back by itself: it gets the alert now.
+        await OnlineAsync(holder, true);
+        await Service(handler).SyncAsync(force: true, CancellationToken.None);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(claimant.Id, (await read.EndpointPatchStates.AsNoTracking().SingleAsync(p => p.ClientId == client.Id)).EndpointId);
+        Assert.Equal(holder.Id, (await read.Alerts.AsNoTracking()
+            .SingleAsync(a => a.ClientId == client.Id && a.Target == "claim" && a.State != AlertState.Resolved)).EndpointId);
+    }
+
+    [Fact]
+    public async Task An_offline_endpoint_keeps_its_patch_state_while_no_other_endpoint_that_reports_its_agent_is_online()
+    {
+        var (client, _) = await SeedAsync("PSO" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var action1Id = Guid.NewGuid().ToString();
+        var holder = await CreateEndpointAsync(client, action1Id, hostname: "HOLDER", receivedAt: _fixture.Now.AddHours(-2));
+        var handler = new StubHandler { Endpoints = [Reported(action1Id, critical: 1, other: 0)] };
+        await Service(handler).SyncAsync(force: true, CancellationToken.None);
+        await CreateEndpointAsync(client, action1Id, hostname: "OTHER");
+        await Service(handler).SyncAsync(force: true, CancellationToken.None);
+
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(holder.Id, (await db.EndpointPatchStates.AsNoTracking().SingleAsync(p => p.ClientId == client.Id)).EndpointId);
+        Assert.False(await db.Alerts.AnyAsync(a => a.ClientId == client.Id && a.Target == "claim"));
+    }
+
     [Fact]
     public async Task An_agent_only_endpoint_gets_no_patch_state()
     {

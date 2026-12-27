@@ -19,6 +19,9 @@ internal static class PatchStateWriter
     /// <summary>After this long without contact, the product's patch state is too old to mean anything.</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromDays(7);
 
+    /// <summary>The target of the alert about an endpoint that reports the Action1 agent of another one.</summary>
+    public const string ClaimTarget = "claim";
+
     public const string GoneReason = "The endpoint is no longer in patch management.";
 
     /// <summary>Copies what the product reported onto the state of the endpoint, creating the state when it has none.</summary>
@@ -108,7 +111,8 @@ internal static class PatchStateWriter
                 : null;
 
         var open = await db.Alerts.FirstOrDefaultAsync(
-            a => a.EndpointId == endpoint.Id && a.Kind == AlertKind.PatchState && a.State != AlertState.Resolved, cancellationToken);
+            a => a.EndpointId == endpoint.Id && a.Kind == AlertKind.PatchState && a.Target != ClaimTarget && a.State != AlertState.Resolved,
+            cancellationToken);
 
         if (problem is null)
         {
@@ -145,6 +149,45 @@ internal static class PatchStateWriter
     }
 
     /// <summary>
+    /// Opens an alert on every endpoint of the client that reports the Action1 agent of another endpoint while both are online, and resolves
+    /// the alerts of the ones that no longer do.
+    /// </summary>
+    public static async Task ClaimAlertsAsync(FleetoDbContext db, Guid clientId, IReadOnlyCollection<(Endpoint Endpoint, Endpoint Holder)> claims,
+        IReadOnlySet<Guid> inMaintenance, List<AlertTransition> transitions, DateTime now, CancellationToken cancellationToken)
+    {
+        var open = await db.Alerts
+            .Where(a => a.ClientId == clientId && a.Kind == AlertKind.PatchState && a.Target == ClaimTarget && a.State != AlertState.Resolved)
+            .ToListAsync(cancellationToken);
+        var claimants = claims.Select(c => c.Endpoint.Id).ToHashSet();
+        foreach (var alert in open.Where(a => !claimants.Contains(a.EndpointId)))
+        {
+            Resolve(alert, "The endpoint no longer reports the Action1 agent of another endpoint that is online.", transitions, now);
+        }
+
+        var alerted = open.Select(a => a.EndpointId).ToHashSet();
+        foreach (var (endpoint, holder) in claims.Where(c => !alerted.Contains(c.Endpoint.Id) && !inMaintenance.Contains(c.Endpoint.Id)))
+        {
+            var alert = new Alert
+            {
+                Id = Guid.NewGuid(),
+                ClientId = endpoint.ClientId,
+                EndpointId = endpoint.Id,
+                Kind = AlertKind.PatchState,
+                Target = ClaimTarget,
+                Severity = AlertSeverity.Warning,
+                State = AlertState.Open,
+                Title = Cut($"{Cut(endpoint.Hostname, 200)} reports the same Action1 agent as {Cut(holder.Hostname, 200)}.", 500),
+                Detail = Cut($"Both endpoints are online, so {Cut(holder.Hostname, 200)} keeps its patch state and {Cut(endpoint.Hostname, 200)} has none. " +
+                             "Check which machine runs this Action1 agent. After cloning a machine, install the Action1 agent on the clone again.", 2000),
+                OpenedAt = now,
+                UpdatedAt = now
+            };
+            db.Alerts.Add(alert);
+            transitions.Add(new AlertTransition(alert.Id, NotificationEvent.Opened));
+        }
+    }
+
+    /// <summary>
     /// An endpoint the product no longer reports loses its state and its missing updates, and its patch state alert
     /// resolves: saying nothing is better than showing a state that was true a week ago.
     /// </summary>
@@ -154,7 +197,8 @@ internal static class PatchStateWriter
         db.EndpointPatchStates.Remove(gone);
         await ClearDetailAsync(db, gone.EndpointId, cancellationToken);
         var open = await db.Alerts.FirstOrDefaultAsync(
-            a => a.EndpointId == gone.EndpointId && a.Kind == AlertKind.PatchState && a.State != AlertState.Resolved, cancellationToken);
+            a => a.EndpointId == gone.EndpointId && a.Kind == AlertKind.PatchState && a.Target != ClaimTarget && a.State != AlertState.Resolved,
+            cancellationToken);
         if (open is not null)
         {
             Resolve(open, reason, transitions, now);

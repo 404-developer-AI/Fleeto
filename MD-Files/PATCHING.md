@@ -263,7 +263,7 @@ client-owned row with its own `ClientId` and composite foreign keys.
   | Schedule (`ScheduleKind`, `WeekDays`, `MonthDay`, `MonthWeek`, `MonthWeekday`, `StartMinute`, `EndpointLocalTime`) | The rounds (§7), computed by Fleeto with the daylight saving rules of maintenance windows; endpoint time from `Inventory.time_zone`, UTC when the agent does not report one, which the tab says |
   | `Scope`, `UpdateTypes`, `Severities`, `ExcludedNames` | The filter of the installation job. `UpdateTypes` are mapped to the categories of the Windows Update Agent (`PatchPolicyRules.WindowsCategories`); `Severities` to `MsrcSeverity` on Windows and to the severity of the fixed findings on Linux; `ExcludedNames` match the title (Windows) or the package name (Linux) |
   | `UpdateSources`, `ExcludedVendors`, `RequireApproval`, `AutoInstallAgent` | Not offered for engine `Fleeto` (no third-party source, no vendors, no approval console, no Action1 agent); the dialog hides them, the validation refuses them (no placeholder UI) |
-  | `InstallDelayDays` | Deferral: an update is installed only `InstallDelayDays` after its release date (Windows), the published date of its advisory (Linux) or, without either, after Fleeto first saw it missing (`EndpointMissingUpdates.FirstSeenAt`). Pilot policies with 0 days and production policies with 7 are the rings |
+  | `InstallDelayDays` | Deferral: an update is installed only `InstallDelayDays` after its release date or, without one, after Fleeto first saw it missing (`EndpointMissingUpdates.FirstSeenAt`) on Windows. On Linux every version of a package waits by itself (`VersionSince`): from the published date of the advisory that names exactly this version, otherwise from when Fleeto first saw the version; at most twice the days after the package was first seen missing, so a package that is renewed all the time is still updated (`PatchRounds.WaitsUntil`). Pilot policies with 0 days and production policies with 7 are the rings |
   | `AutoReboot`, `RebootMessage`, `RebootMessageText`, `RebootTimeoutMinutes` | The restart of §5; the timeout is the notice |
   | `RetryHours` | The validity of the round's jobs (`ValidUntil`, at most 7 days, which is already the maximum): an endpoint that is off at the start gets its job when it connects within the window |
   | `TurnOffWindowsUpdate` | As today, for engine *Fleeto* of the endpoint (§2) |
@@ -281,7 +281,8 @@ client-owned row with its own `ClientId` and composite foreign keys.
 - **`EndpointMissingUpdates`**: `FirstSeenAt` (also set for Action1 updates from now on, harmless), `Advisory?`, `Classification`
   (`Security`, `Other`, or the Windows category), `Origin?`, `SizeBytes?`, `Downloaded`, `Held`, `IsDriver`, `IsFeatureUpdate`. The
   id of a Fleeto update is its `PatchUpdate.id`; `ApprovalStatus` stays empty. Replaced per endpoint per scan with COPY; rows that
-  stay keep their `FirstSeenAt` and `Id` (matched on the update id), so the deferral and a chosen update survive a scan.
+  stay keep their `FirstSeenAt` and `Id` (matched on the update id), so a chosen update survives a scan. `VersionSince` (Linux) starts again
+  when the version changes and counts for the deferral.
 - **`PatchScans`**: one row per report (`Id` = `scan_id`, `ClientId`, `EndpointId`, `StartedAt`, `ReceivedAt`, `DurationMs`,
   `Engine`, `Source`, `Problem?`, `RestartRequired`, `UpdateCount`, `RequestId?`, `UpdatesJson` capped at 2,000, `ProcessedAt?`).
   The gateway writes it idempotently and acks (`PatchScanAck`), then raises a new notification `fleeto_patch_scans`; the workers turn
@@ -596,7 +597,9 @@ Taken with the developer on 2026-11-04: every recommendation of the proposal, wi
   a user may name only an endpoint of a round of an enabled policy of engine Fleeto, and web may never write one.
 - What a round installs beyond what the agent can judge (filters, names with `*`, severities on Linux, the wait after release) is
   decided by the signer from the last scan: the job then carries `PatchInstallFilter.restrict_to_ids` with `allowed_ids`, and the agent
-  installs nothing else (an update the scan before the installation finds that is not listed is `excluded`). Without filters and without a
+  installs nothing else (an update the scan before the installation finds that is not listed is `excluded`). With a wait after release on
+  Linux it also carries `allowed_versions`: the agent installs that version by name, and a package that got another version since is
+  `excluded` until a next round. Filters alone name no versions: a newer security update is not held back. Without filters and without a
   wait the agent installs everything missing (a `dist-upgrade` on Linux). `released_before` is not used.
 - An endpoint whose last scan read everything and found nothing the policy installs is answered at once as succeeded ("Nothing to
   install"), without a job; one whose agent is too old or whose earlier installation is still open is answered as unknown with the

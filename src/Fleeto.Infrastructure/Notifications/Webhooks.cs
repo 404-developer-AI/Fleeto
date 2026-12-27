@@ -535,7 +535,8 @@ public static class WebhookPayloads
                 }
             }
         });
-        return Serialize(new JsonObject { ["text"] = headline, ["blocks"] = blocks });
+        // The top-level text is what a notification of Slack shows, and Slack reads mentions and links in it as in a block.
+        return Serialize(new JsonObject { ["text"] = SlackEscape(headline), ["blocks"] = blocks });
     }
 
     private static string Teams(string headline, List<(string Name, string Value)> facts, string text, string url, string linkText, string color) =>

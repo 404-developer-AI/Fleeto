@@ -4,8 +4,39 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-// A real update built by screen.Updates(9, [{64,128,64,32,PNG,"PNGDATA"},{0,0,128,64,JPEG,"JPG"}]) (one update, last).
-const UPDATE_B64 = "GAAAAAkBAAIAQACAAEAAIAEAAAAHUE5HREFUQQAAAAAAgABAAgAAAANKUEc=";
+// png and jpeg are the first bytes of an image that says it has this size; nothing decodes them here.
+function png(width, height) {
+  const b = Buffer.alloc(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  b.writeUInt32BE(width, 16);
+  b.writeUInt32BE(height, 20);
+  return b;
+}
+
+function jpeg(width, height) {
+  const b = Buffer.from([0xff, 0xd8, 0xff, 0xdb, 0, 4, 1, 2, 0xff, 0xc0, 0, 11, 8, 0, 0, 0, 0, 1, 1, 0x11, 0, 0xff, 0xda, 0, 2]);
+  b.writeUInt16BE(height, 13);
+  b.writeUInt16BE(width, 15);
+  return b;
+}
+
+// update builds a FrameUpdate as tiles.go does, without the type byte: [x, y, w, h, format, data] per tile, last flag set.
+function update(frame, tiles) {
+  const head = Buffer.alloc(7);
+  head.writeUInt32BE(frame, 0);
+  head.writeUInt8(1, 4);
+  head.writeUInt16BE(tiles.length, 5);
+  return new Uint8Array(Buffer.concat([head, ...tiles.flatMap(([x, y, w, h, format, data]) => {
+    const t = Buffer.alloc(13);
+    [x, y, w, h].forEach((v, i) => t.writeUInt16BE(v, i * 2));
+    t.writeUInt8(format, 8);
+    t.writeUInt32BE(data.length, 9);
+    return [t, data];
+  })]));
+}
+
+// A real update built by screen.Encoder and screen.Updates(9, ...): a PNG tile of 64x64 at 0,0 and a JPEG tile of 64x64 at 128,0 (one update, last).
+const UPDATE_B64 = "GAAAAAkBAAIAAAAAAEAAQAEAAACPiVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAVklEQVR4AezPQQ0AIBADwYbgXxey+JyFezSZ1sDOTV6ad2rL5wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD7gD8Ag5YBS2sb5+EAAAAASUVORK5CYIIAgAAAAEAAQAIAAALE/9j/2wCEAFA3PEY8MlBGQUZaVVBfeMiCeG5uePWvuZHI//////////////////////////////////////////////////8BVVpaeGl464KC6//////////////////////////////////////////////////////////////////////////AABEIAEAAQAMBIgACEQEDEQH/xAGiAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgsQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+gEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoLEQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/AKgp4pgp4oAeKeKYKeKAHipBUYqQUAPFPFMFPFAGSKeKYKeKAHinimCnigB4qQVGKkFADxTxTBTxQBkinimCnikA8U8UwU8UgHinimCnikMeKeKYKeKkDKFPFMFPFaCHinimCnikA8U8UwU8VIx4p4pgp4pAf//Z";
 
 function installDom() {
   const drawn = [];
@@ -24,8 +55,46 @@ function installDom() {
     bitmaps.push(b);
     return b;
   };
-  return { drawn };
+  return { drawn, decoded: bitmaps };
 }
+
+test("an image is decoded only when its own size is that of its tile and the tile is on the screen", async () => {
+  const { drawn, decoded } = installDom();
+  const { Viewer, imageSize } = await import("../../src/Fleeto.Web/wwwroot/js/remote-control-ui.mjs");
+  assert.deepEqual(imageSize(png(512, 64), 1), { width: 512, height: 64 });
+  assert.deepEqual(imageSize(jpeg(300, 64), 2), { width: 300, height: 64 });
+  assert.equal(imageSize(Buffer.from("no image, only text of some length"), 1), null);
+  assert.equal(imageSize(jpeg(300, 64).subarray(0, 12), 2), null);
+
+  const acks = [];
+  const viewer = new Viewer({ activity() {}, sendControl() {} }, { replaceChildren() {}, append() {} }, {});
+  viewer.render();
+  viewer.onInfo({ monitors: [], monitor: 0, width: 640, height: 480 });
+  await viewer.onUpdate(update(4, [
+    [0, 0, 64, 64, 1, png(64, 64)],
+    [0, 0, 1, 1, 1, png(30000, 30000)],
+    [0, 0, 64, 64, 2, jpeg(65535, 65535)],
+    [600, 0, 64, 64, 1, png(64, 64)],
+    [64, 0, 64, 64, 1, Buffer.from("PNGDATA")],
+    [576, 416, 64, 64, 2, jpeg(64, 64)]
+  ]), (frame) => acks.push(frame));
+
+  assert.equal(decoded.length, 2);
+  assert.deepEqual(drawn, [{ x: 0, y: 0, w: 64, h: 64, type: "image/png" }, { x: 576, y: 416, w: 64, h: 64, type: "image/jpeg" }]);
+  assert.deepEqual(acks, [4], "the frame is acknowledged, so the session goes on");
+});
+
+test("a screen with too many pixels in all gets no canvas", async () => {
+  installDom();
+  const { Viewer } = await import("../../src/Fleeto.Web/wwwroot/js/remote-control-ui.mjs");
+  const viewer = new Viewer({ activity() {}, sendControl() {} }, { replaceChildren() {}, append() {} }, {});
+  viewer.render();
+  viewer.onInfo({ monitors: [], monitor: 0, width: 3 * 7680, height: 4320 }); // a side above the limit
+  viewer.onInfo({ monitors: [], monitor: 0, width: 16384, height: 16384 });
+  assert.equal(viewer.width, 0);
+  viewer.onInfo({ monitors: [], monitor: 0, width: 2 * 7680, height: 4320 });
+  assert.equal(viewer.width, 15360);
+});
 
 test("an update draws its tiles at their places and acknowledges the frame once", async () => {
   const { drawn } = installDom();
@@ -34,12 +103,13 @@ test("an update draws its tiles at their places and acknowledges the frame once"
   const viewer = new Viewer({ activity() {}, sendControl() {} }, { replaceChildren() {}, append() {} }, {});
   viewer.render();
 
+  viewer.onInfo({ monitors: [], monitor: 0, width: 640, height: 480 });
   const body = Uint8Array.from(Buffer.from(UPDATE_B64, "base64")).subarray(1); // the session strips the type byte before onUpdate
   await viewer.onUpdate(body, (frame) => acks.push(frame));
 
   assert.deepEqual(drawn, [
-    { x: 64, y: 128, w: 64, h: 32, type: "image/png" },
-    { x: 0, y: 0, w: 128, h: 64, type: "image/jpeg" }
+    { x: 0, y: 0, w: 64, h: 64, type: "image/png" },
+    { x: 128, y: 0, w: 64, h: 64, type: "image/jpeg" }
   ]);
   assert.deepEqual(acks, [9], "the frame is acknowledged once, after the last update");
 });

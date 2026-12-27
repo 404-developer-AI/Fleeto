@@ -6208,8 +6208,12 @@ type PatchInstallFilter struct {
 	// Windows (0.9.0): never these titles: case-insensitive patterns over the whole title with * as a wildcard, as a patch policy writes
 	// them; at most 20. Only used in PatchInstallJob.repeat_filter.
 	ExcludedPatterns []string `protobuf:"bytes,9,rep,name=excluded_patterns,json=excludedPatterns,proto3" json:"excluded_patterns,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Linux, with restrict_to_ids: the version fleeto-signer judged of each entry of allowed_ids, in the same order and number. The agent
+	// installs that version and no other; an update whose version changed since is left out (status excluded). Set for a policy with a wait
+	// after release, empty otherwise. An agent older than 0.9.2 ignores it and compares the id alone.
+	AllowedVersions []string `protobuf:"bytes,10,rep,name=allowed_versions,json=allowedVersions,proto3" json:"allowed_versions,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *PatchInstallFilter) Reset() {
@@ -6301,6 +6305,13 @@ func (x *PatchInstallFilter) GetRestrictToIds() bool {
 func (x *PatchInstallFilter) GetExcludedPatterns() []string {
 	if x != nil {
 		return x.ExcludedPatterns
+	}
+	return nil
+}
+
+func (x *PatchInstallFilter) GetAllowedVersions() []string {
+	if x != nil {
+		return x.AllowedVersions
 	}
 	return nil
 }
@@ -8273,7 +8284,7 @@ const file_agent_proto_rawDesc = "" +
 	"\x12PatchInstallUpdate\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\tR\aversion\"\x8e\x03\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\"\xb9\x03\n" +
 	"\x12PatchInstallFilter\x12#\n" +
 	"\rsecurity_only\x18\x01 \x01(\bR\fsecurityOnly\x12(\n" +
 	"\x0fclassifications\x18\x02 \x03(\tR\x0fclassifications\x12\x1e\n" +
@@ -8286,7 +8297,9 @@ const file_agent_proto_rawDesc = "" +
 	"\vallowed_ids\x18\a \x03(\tR\n" +
 	"allowedIds\x12&\n" +
 	"\x0frestrict_to_ids\x18\b \x01(\bR\rrestrictToIds\x12+\n" +
-	"\x11excluded_patterns\x18\t \x03(\tR\x10excludedPatterns\"\xa2\x01\n" +
+	"\x11excluded_patterns\x18\t \x03(\tR\x10excludedPatterns\x12)\n" +
+	"\x10allowed_versions\x18\n" +
+	" \x03(\tR\x0fallowedVersions\"\xa2\x01\n" +
 	"\tScriptJob\x12;\n" +
 	"\blanguage\x18\x01 \x01(\x0e2\x1f.fleeto.agent.v1.ScriptLanguageR\blanguage\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +

@@ -60,7 +60,7 @@ type Selection struct {
 	// Refused are named updates this job may not install: a feature update without permission for it. They are reported as failed.
 	Refused []Target
 	// Narrowed is set when the selection leaves out something a full upgrade would install: the job named updates, or its filter
-	// left out or excluded a missing update. Without it apt runs a dist-upgrade.
+	// left out or excluded a missing update, or names the versions to install. Without it apt runs a dist-upgrade.
 	Narrowed bool
 }
 
@@ -72,7 +72,9 @@ func Select(job *agentv1.PatchInstallJob, report *agentv1.PatchScanReport) Selec
 	}
 	var sel Selection
 	filter := job.GetFilter()
-	allowed := allowedIDs(filter)
+	allowed := allowedUpdates(filter)
+	// With judged versions the command names every package with its version, so apt never picks another one.
+	sel.Narrowed = len(filter.GetAllowedVersions()) > 0
 	for _, u := range report.GetUpdates() {
 		switch {
 		case u == nil || u.GetRemoval():
@@ -85,9 +87,9 @@ func Select(job *agentv1.PatchInstallJob, report *agentv1.PatchScanReport) Selec
 		case !passesFilter(u, filter, windows):
 			// Outside the filter: not part of this installation, so not listed.
 			sel.Narrowed = true
-		case allowed != nil && !allowed[u.GetId()]:
-			// Not on the list fleeto-signer made (its deferral has not passed, or on Linux its severity is not selected): left out,
-			// so the installation never installs more than the server allowed.
+		case allowed != nil && !allowed.has(u):
+			// Not on the list fleeto-signer made (its deferral has not passed, or on Linux its severity is not selected), or a newer version
+			// than the one it judged: left out, so the installation never installs more than the server allowed.
 			sel.Outcomes = append(sel.Outcomes, Outcome{StatusExcluded, u.GetId(), u.GetName()})
 			sel.Narrowed = true
 		default:
@@ -135,15 +137,29 @@ func selectSpecified(job *agentv1.PatchInstallJob, report *agentv1.PatchScanRepo
 	return sel
 }
 
-// allowedIDs is the set of filter.allowed_ids when filter.restrict_to_ids is set, and nil otherwise. With restrict_to_ids and an
-// empty list the set is empty, so nothing is installed.
-func allowedIDs(f *agentv1.PatchInstallFilter) map[string]bool {
+// allowedSet is what a restricted installation may install: the id of an update, with the version fleeto-signer judged, or empty when
+// it judged the id alone.
+type allowedSet map[string]string
+
+// has reports whether the update is on the list, in the version of the list when it names one.
+func (s allowedSet) has(u *agentv1.PatchUpdate) bool {
+	version, ok := s[u.GetId()]
+	return ok && (version == "" || version == u.GetVersion())
+}
+
+// allowedUpdates reads filter.allowed_ids and filter.allowed_versions when filter.restrict_to_ids is set, and is nil otherwise. With
+// restrict_to_ids and an empty list the set is empty, so nothing is installed. ValidateInstallJob checked that the lists match.
+func allowedUpdates(f *agentv1.PatchInstallFilter) allowedSet {
 	if !f.GetRestrictToIds() {
 		return nil
 	}
-	set := make(map[string]bool, len(f.GetAllowedIds()))
-	for _, id := range f.GetAllowedIds() {
-		set[id] = true
+	versions := f.GetAllowedVersions()
+	set := make(allowedSet, len(f.GetAllowedIds()))
+	for i, id := range f.GetAllowedIds() {
+		set[id] = ""
+		if i < len(versions) {
+			set[id] = versions[i]
+		}
 	}
 	return set
 }

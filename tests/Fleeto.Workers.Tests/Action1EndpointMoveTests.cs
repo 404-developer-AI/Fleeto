@@ -309,6 +309,43 @@ public sealed class Action1EndpointMoveTests
     }
 
     [Fact]
+    public async Task A_moved_endpoint_that_reports_another_Action1_id_later_moves_nothing_without_an_admin()
+    {
+        var setup = await SeedAsync();
+        var endpoint = await ReporterAsync(setup.ClientB, "MOVED-BY-USER", setup.Action1Id, Now, online: true, lastSeen: Now, enrolled: Now.AddDays(-60));
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        var target = await _fixture.Db.CreateSiteAsync(setup.ClientA.Id, "Target");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Null(await db.Database.SqlQuery<string?>($"""SELECT fleeto_move_endpoint({endpoint.Id}, {target.Id}, false, {Now}) AS "Value" """).SingleAsync());
+        }
+
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        await ConfirmAsync(await MoveAsync(setup.Integration));
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+        Assert.Equal(TenantA, setup.Action1.Endpoints[setup.Action1Id]);
+        setup.Action1.Calls.Clear();
+
+        // A machine of the old client that no Fleeto endpoint reports; the moved endpoint names it afterwards.
+        var unclaimed = Guid.NewGuid().ToString();
+        setup.Action1.Endpoints[unclaimed] = TenantB;
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.InventorySnapshots.Where(i => i.EndpointId == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(i => i.Action1AgentId, unclaimed));
+        }
+
+        await Sync(setup.Action1).SyncAsync(force: true, CancellationToken.None);
+        await Follow(setup.Action1).FollowAsync(CancellationToken.None);
+
+        Assert.False(Moved(setup.Action1));
+        Assert.Equal(TenantB, setup.Action1.Endpoints[unclaimed]);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        var waiting = await read.IntegrationOperations.AsNoTracking().SingleAsync(o => o.ExternalEndpointId == unclaimed);
+        Assert.Null(waiting.ConfirmedAt);
+        Assert.NotNull(waiting.LastError);
+    }
+
+    [Fact]
     public async Task A_moved_endpoint_never_takes_along_an_Action1_id_another_endpoint_reports_too()
     {
         var setup = await SeedAsync();

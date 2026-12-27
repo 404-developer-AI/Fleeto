@@ -75,6 +75,10 @@ func TestSelectOnLinux(t *testing.T) {
 			AllowedIds: []string{"curl:amd64"}}},
 			[]string{"libssl3:amd64", "curl:amd64"},
 			[]Outcome{{StatusHeld, "linux-image-generic:amd64", "linux-image-generic"}}, false},
+		{"only the judged version of an allowed id", &agentv1.PatchInstallJob{Scope: all, Filter: &agentv1.PatchInstallFilter{RestrictToIds: true,
+			AllowedIds: []string{"libssl3:amd64", "curl:amd64"}, AllowedVersions: []string{"3.0.2-0ubuntu1.12", "7.81.0-1ubuntu1.14"}}},
+			[]string{"libssl3:amd64"},
+			[]Outcome{{StatusExcluded, "curl:amd64", "curl"}, {StatusHeld, "linux-image-generic:amd64", "linux-image-generic"}}, true},
 		{"named updates", &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_SPECIFIED, Updates: []*agentv1.PatchInstallUpdate{
 			{Id: "curl:amd64", Title: "curl", Version: "7.81.0-1ubuntu1.15"},
 			{Id: "curl:amd64", Title: "curl again", Version: "7.81.0-1ubuntu1.15"},

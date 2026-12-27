@@ -371,8 +371,7 @@ public static class PatchRounds
     /// True when a round of <paramref name="policy"/> installs <paramref name="update"/>, missing on an endpoint whose platform is
     /// <paramref name="osPlatform"/>, at <paramref name="nowUtc"/>. Held updates, removals and feature updates never; drivers only with
     /// the option; on Linux with "Security updates only" only security updates; with filters an update must match every filter that is set;
-    /// with a wait after release the update must be that old: its release date (Windows), the published date of its advisory (Linux) or,
-    /// without either, the day Fleeto first saw it missing.
+    /// with a wait after release the update must be that old (<see cref="WaitsUntil"/>).
     /// </summary>
     public static bool Allows(PatchPolicy policy, EndpointMissingUpdate update, string? osPlatform, DateTime nowUtc)
     {
@@ -407,16 +406,32 @@ public static class PatchRounds
 
         if (policy.InstallDelayDays > 0)
         {
-            var released = update.ReleaseDate is { } date
-                ? date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
-                : update.FirstSeenAt ?? update.UpdatedAt;
-            if (released.AddDays(policy.InstallDelayDays) > nowUtc)
+            if (WaitsUntil(policy, update, linux) > nowUtc)
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// When the wait after release of <paramref name="policy"/> is over for an update. On Windows it counts from the release date or, without
+    /// one, from the day Fleeto first saw it missing. On Linux an update is a package whose version changes, and every version waits by itself
+    /// (<see cref="EndpointMissingUpdate.VersionSince"/>), so a new version never uses the wait of an older one; a package that gets new versions
+    /// all the time waits at most twice the days of the policy after Fleeto first saw it missing.
+    /// </summary>
+    public static DateTime WaitsUntil(PatchPolicy policy, EndpointMissingUpdate update, bool linux)
+    {
+        var firstSeen = update.FirstSeenAt ?? update.UpdatedAt;
+        if (!linux)
+        {
+            return (update.ReleaseDate?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc) ?? firstSeen).AddDays(policy.InstallDelayDays);
+        }
+
+        var version = (update.VersionSince ?? update.UpdatedAt).AddDays(policy.InstallDelayDays);
+        var latest = firstSeen.AddDays(2 * policy.InstallDelayDays);
+        return version < latest ? version : latest;
     }
 
     /// <summary>

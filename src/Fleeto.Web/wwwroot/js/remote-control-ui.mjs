@@ -19,6 +19,43 @@ const copyWindow = 5000;
 
 // The largest screen a FrameInfo may describe; anything larger is not a screen and would make the canvas take the browser's memory.
 const maxScreenPixels = 16384;
+// The most pixels a screen may have in all: a canvas takes 4 bytes for each. Enough for three 8K monitors.
+const maxScreenArea = 128 * 1024 * 1024;
+
+// imageSize reads the width and height a PNG or JPEG says it has, without decoding it; null when it cannot be read.
+export function imageSize(data, format) {
+  const view = new DataView(data.buffer, data.byteOffset, data.length);
+  if (format === FormatPNG) {
+    // Signature (8), length and type of the first chunk, which is always IHDR, then width and height.
+    if (data.length < 24 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(12) !== 0x49484452) {
+      return null;
+    }
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  if (data.length < 4 || view.getUint16(0) !== 0xffd8) {
+    return null;
+  }
+  let at = 2;
+  while (at + 9 <= data.length) {
+    if (data[at] !== 0xff) {
+      return null;
+    }
+    const marker = data[at + 1];
+    if (marker === 0xff) { // a fill byte before the marker
+      at++;
+      continue;
+    }
+    // A frame header (SOF0 to SOF15, without DHT, JPG and DAC, which share the range).
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
+    }
+    if (marker === 0xda || marker === 0xd9) { // the image data starts, or the image ends, without a frame header
+      return null;
+    }
+    at += 2 + view.getUint16(at + 2);
+  }
+  return null;
+}
 
 // Pointer colors of the other technicians: distinct on the dark screen background, in both themes.
 const peerColors = ["#F59E0B", "#38BDF8", "#F472B6", "#A3E635", "#C084FC", "#FB7185", "#2DD4BF"];
@@ -164,6 +201,10 @@ export class Viewer {
         info.width > maxScreenPixels || info.height > maxScreenPixels) {
       return;
     }
+    if (info.width * info.height > maxScreenArea) {
+      this.notice("The screen of this endpoint is too large to show. Choose one monitor.");
+      return;
+    }
     this.monitors = info.monitors || [];
     this.monitor = info.monitor;
     if (this.width !== info.width || this.height !== info.height) {
@@ -286,6 +327,11 @@ export class Viewer {
       }
       const data = body.subarray(offset, offset + length);
       offset += length;
+      // The browser decodes the whole image, whatever the tile says, so an image of another size than its tile is never decoded.
+      const size = imageSize(data, format);
+      if (!size || size.width !== w || size.height !== h || x + w > this.width || y + h > this.height) {
+        continue;
+      }
       try {
         const bitmap = await createImageBitmap(new Blob([data], { type: format === FormatPNG ? "image/png" : "image/jpeg" }));
         this.ctx.drawImage(bitmap, x, y, w, h);

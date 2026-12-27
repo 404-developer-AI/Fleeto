@@ -1634,7 +1634,7 @@ any session, including the console with the sign-in screen and UAC.
   section), which works on every desktop, RDP sessions and VMs without a GPU. The first image of a new duplication comes from GDI
   (duplication's own first frame is black), a lost duplication (desktop switch, display change) is made again after a second, and
   the cursor is drawn in with GDI either way. With **tiles** the image is cut into 64-pixel tiles; only changed tiles
-  travel, a run of changed tiles in a row as one rectangle, PNG when it has few colors (text, windows) and JPEG otherwise, at a
+  travel (the browser decodes an image only when the size in its header is that of its tile), a run of changed tiles in a row as one rectangle, PNG when it has few colors (text, windows) and JPEG otherwise, at a
   quality that drops on a slow link. The endpoint sends the next frame only after the browser acknowledges the last, so a slow
   link never floods the relay. Frame types are a separate range (`0x10`–`0x1F`) next to the remote background frames.
 - **H.264** (0.3.0 step 5, decided while building 2026-09-18). The browser names the codecs it decodes in `FrameStart`
@@ -2909,7 +2909,10 @@ four hours: one listing per organization gives the counts of missing updates, an
 a second call for their detail, capped at 200 endpoints per pass so one large client cannot spend the budget of the
 instance. State is stored per endpoint (`EndpointPatchStates`, `EndpointMissingUpdates`), always replaced, never kept as
 history: Action1 has the history. An endpoint Action1 stops reporting loses its state rather than keeping one that was
-true a week ago.
+true a week ago. When two endpoints of one client report the same Action1 id (a clone, a machine enrolled again, or an agent that names
+another machine), one of them gets the state (`Action1Claims.Holder`): the endpoint that has it keeps it while it is online, whoever
+reported last; once it is offline, one that is online takes over. While both are online the other one gets a patch state alert with target
+`claim`. A sync by hand follows the same rule.
 
 **Deployments (0.4.0 step 3).** A technician deploys updates from the Patches tab of an endpoint (everything missing, or
 the updates they tick in the list) or from the endpoint list on a selection (everything missing). Web writes a
@@ -3096,7 +3099,7 @@ Windows Update Agent (COM), apt or dnf of the endpoint; Fleeto keeps no catalog.
   occurrence plus its share of the random delay; a due target gets its job without a user and its signing request in one
   transaction. fleeto-signer signs it only while the policy is enabled, of engine Fleeto and the endpoint's effective patch policy, and
   the round is an occurrence of its schedule within its retry window; filters and the wait after release become a list of allowed
-  update ids from the last scan. `PatchRoundService` also keeps `ScheduledSince` of the patch states, so "Scheduled patching" counts
+  update ids from the last scan, with a wait on Linux together with the version that was judged (`PATCHING.md` §6). `PatchRoundService` also keeps `ScheduledSince` of the patch states, so "Scheduled patching" counts
   the rounds by Fleeto as those of Action1.
 - **Switches through the signed configuration**: `microsoft_update` (Windows: register Microsoft Update unless a WSUS serves the
   endpoint), `patch_include_drivers` (Windows: the scans also search drivers), `turn_off_distribution_updates` (Linux: unattended-upgrades
@@ -3135,7 +3138,7 @@ it: an answer that the id is gone in one organization says nothing about an endp
 The alert kind `patch_state` covers what makes the state untrustworthy, not the updates themselves: Action1 no longer
 patches the endpoint (`subscription_status` inactive, which happens above the licensed number of its subscription: Action1 gives 200 endpoints
 free per enterprise and stops patching the ones above its quota; Fleeto polls the usage, so an unpatched endpoint never looks compliant), or it
-has not seen the endpoint for more than a week. Missing updates are state the UI shows, not an alert, because a patch
+has not seen the endpoint for more than a week, or the endpoint reports the Action1 agent of another one while both are online. Missing updates are state the UI shows, not an alert, because a patch
 window that has not run yet is normal. The alert follows the ordinary rules: maintenance opens none, an agent-only
 endpoint has none, and a license without the managed tier resolves the ones that are open.
 

@@ -929,8 +929,16 @@ public sealed class JobHandler : ISigningRequestHandler
                 .Where(u => u.EndpointId == endpoint.Id)
                 .ToListAsync(cancellationToken);
             install.Filter.RestrictToIds = true;
-            install.Filter.AllowedIds.AddRange(missing.Where(u => PatchRounds.Allows(policy, u, endpoint.OsPlatform, now))
-                .Select(u => u.ExternalUpdateId).Distinct(StringComparer.Ordinal).Take(PatchScanRules.MaxUpdates));
+            // With a wait after release on Linux the version belongs to the judgement: the agent installs that version and no other.
+            var versions = linux && policy.InstallDelayDays > 0;
+            var allowed = missing.Where(u => PatchRounds.Allows(policy, u, endpoint.OsPlatform, now) && (!versions || u.Version.Length > 0))
+                .DistinctBy(u => u.ExternalUpdateId, StringComparer.Ordinal).Take(PatchScanRules.MaxUpdates).ToList();
+            install.Filter.AllowedIds.AddRange(allowed.Select(u => u.ExternalUpdateId));
+            if (versions)
+            {
+                install.Filter.AllowedVersions.AddRange(allowed.Select(u => u.Version));
+            }
+
             if (install.Filter.AllowedIds.Count == 0)
             {
                 return SigningOutcome.Refused(RoundNothingReason);

@@ -238,6 +238,7 @@ public class NotificationRuleTests
 
         var opened = Alert(NotificationEvent.Opened) with { Title = "A <b>&</b> title" };
         using var escaped = JsonDocument.Parse(WebhookPayloads.Alert(WebhookFormat.Slack, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt));
+        Assert.Contains("A &lt;b&gt;&amp;&lt;/b&gt; title", escaped.RootElement.GetProperty("text").GetString());
         Assert.StartsWith("*A &lt;b&gt;&amp;&lt;/b&gt; title*", escaped.RootElement.GetProperty("blocks")[0].GetProperty("text").GetProperty("text").GetString());
 
         using var teams = JsonDocument.Parse(WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt));

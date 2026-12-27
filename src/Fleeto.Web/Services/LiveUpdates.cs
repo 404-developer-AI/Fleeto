@@ -113,7 +113,8 @@ public sealed class LiveUpdates : IDisposable
 
 /// <summary>
 /// Collapses bursts of notifications into one refresh: the first trigger schedules a refresh after the delay, later
-/// triggers within that window are absorbed. A one-shot timer, not a polling loop.
+/// triggers within that window are absorbed. At most one refresh runs at a time: triggers while one runs become one more after it, so a
+/// slow refresh never piles up on the database. A one-shot timer, not a polling loop.
 /// </summary>
 public sealed class DebouncedRefresh : IDisposable
 {
@@ -122,6 +123,7 @@ public sealed class DebouncedRefresh : IDisposable
     private readonly Timer _timer;
     private readonly Lock _lock = new();
     private bool _pending;
+    private bool _running;
     private bool _disposed;
 
     public DebouncedRefresh(Func<Task> refresh, TimeSpan? delay = null)
@@ -141,7 +143,10 @@ public sealed class DebouncedRefresh : IDisposable
             }
 
             _pending = true;
-            _timer.Change(_delay, Timeout.InfiniteTimeSpan);
+            if (!_running)
+            {
+                _timer.Change(_delay, Timeout.InfiniteTimeSpan);
+            }
         }
     }
 
@@ -154,6 +159,8 @@ public sealed class DebouncedRefresh : IDisposable
             {
                 return;
             }
+
+            _running = true;
         }
 
         try
@@ -163,6 +170,17 @@ public sealed class DebouncedRefresh : IDisposable
         catch (Exception)
         {
             // The page shows its own error state on the next explicit load; a background refresh never throws.
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _running = false;
+                if (_pending && !_disposed)
+                {
+                    _timer.Change(_delay, Timeout.InfiniteTimeSpan);
+                }
+            }
         }
     }
 

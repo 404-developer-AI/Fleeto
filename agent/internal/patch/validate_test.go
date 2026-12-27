@@ -121,6 +121,20 @@ func TestValidateRefusesEveryBadBody(t *testing.T) {
 			j.Filter.RestrictToIds = true
 			j.Filter.AllowedIds = []string{"libssl3:amd64"}
 		}},
+		{"versions without their ids", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) {
+			j.Filter = &agentv1.PatchInstallFilter{RestrictToIds: true, AllowedIds: []string{"curl:amd64", "vim:amd64"}, AllowedVersions: []string{"1.0"}}
+		}},
+		{"versions of a list that does not count", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) {
+			j.Filter = &agentv1.PatchInstallFilter{AllowedIds: []string{"curl:amd64"}, AllowedVersions: []string{"1.0"}}
+		}},
+		{"an allowed version that is no version", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) {
+			j.Filter = &agentv1.PatchInstallFilter{RestrictToIds: true, AllowedIds: []string{"curl:amd64"}, AllowedVersions: []string{"1.0 x"}}
+		}},
+		{"versions on Windows", EngineWindowsUpdate, validWindowsJob, func(j *agentv1.PatchInstallJob) {
+			j.Filter.RestrictToIds = true
+			j.Filter.AllowedIds = []string{"0b6a4e2c-1d3f-4a5b-8c7d-9e0f1a2b3c4d:201"}
+			j.Filter.AllowedVersions = []string{"1.0"}
+		}},
 		{"an empty excluded title", EngineWindowsUpdate, validWindowsJob, func(j *agentv1.PatchInstallJob) { j.Filter.ExcludedNames = []string{" "} }},
 		{"no restart choice", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) { j.Restart = 0 }},
 		{"a notice too short", EngineApt, validLinuxJob, func(j *agentv1.PatchInstallJob) { j.RestartNoticeSeconds = 59 }},

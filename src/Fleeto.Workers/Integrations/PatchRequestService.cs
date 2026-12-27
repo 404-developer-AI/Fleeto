@@ -262,6 +262,13 @@ public sealed class PatchRequestService : WorkerLoop
             return "The Fleeto agent reports no Action1 agent on this endpoint, so there is nothing to read from Action1. Install the Action1 agent first.";
         }
 
+        // As in the sync of the organization: an endpoint never takes the state of another one that is online by asking for a sync.
+        var reporters = (await Action1Claims.ReportersAsync(db, endpoint.ClientId, agentId, cancellationToken))[agentId].ToList();
+        if (reporters.Count > 0 && Action1Claims.Holder(reporters) is var holder && holder.Id != endpoint.Id)
+        {
+            return $"Endpoint {holder.Hostname} reports the same Action1 agent and has its patch state. Check which machine runs this Action1 agent.";
+        }
+
         var existing = await db.EndpointPatchStates.SingleOrDefaultAsync(s => s.EndpointId == endpoint.Id, cancellationToken);
         var read = await client.GetEndpointAsync(mapping.ExternalTenantId, agentId, cancellationToken);
         if (!read.Ok)

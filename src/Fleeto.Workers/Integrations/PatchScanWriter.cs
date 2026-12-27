@@ -271,7 +271,8 @@ public sealed class PatchScanWriter : WorkerLoop
 
     /// <summary>
     /// Replaces the missing updates of the endpoint with those of the scan. A row the scan still reports keeps its id and
-    /// <see cref="EndpointMissingUpdate.FirstSeenAt"/>, so the deferral of a patch policy and a chosen update survive a scan. Returns
+    /// <see cref="EndpointMissingUpdate.FirstSeenAt"/>, so a chosen update survives a scan; a new
+    /// version of a Linux package starts the wait of a patch policy again (<see cref="EndpointMissingUpdate.VersionSince"/>). Returns
     /// the counts for the patch state: critical, and everything else; a removal is not a missing update, and neither is a feature update,
     /// a new version of Windows that is shown apart and never installed by itself (<c>PATCHING.md</c> §18.4).
     /// </summary>
@@ -306,6 +307,7 @@ public sealed class PatchScanWriter : WorkerLoop
             }
 
             row.FirstSeenAt ??= now;
+            row.VersionSince = windows ? null : PatchScanRules.VersionSince(row, update.Version, fix?.VersionReleaseDate, now);
             row.Name = update.Name;
             row.Vendor = string.Empty;
             row.Version = update.Version;

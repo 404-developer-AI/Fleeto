@@ -199,6 +199,16 @@ func validateFilter(f *agentv1.PatchInstallFilter, engine string) error {
 			return fmt.Errorf("the allowed update id %q is not of the form this endpoint uses", cut(id, 100))
 		}
 	}
+	if versions := f.GetAllowedVersions(); len(versions) > 0 {
+		if windows || !f.GetRestrictToIds() || len(versions) != len(f.GetAllowedIds()) {
+			return errors.New("the versions of the filter do not belong to its allowed updates")
+		}
+		for i, version := range versions {
+			if !validVersion(version) {
+				return fmt.Errorf("the allowed version of update %s is missing or holds characters a package version cannot have", f.GetAllowedIds()[i])
+			}
+		}
+	}
 	for what, values := range map[string][]string{"classifications": f.GetClassifications(), "severities": f.GetSeverities()} {
 		if len(values) > maxFilterValues {
 			return fmt.Errorf("the filter names %d %s; at most %d are allowed", len(values), what, maxFilterValues)

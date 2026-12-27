@@ -258,20 +258,11 @@ public sealed class PatchSyncService : WorkerLoop
     {
         // Only managed endpoints of this client, and only those whose agent reported an Action1 agent: an agent-only
         // endpoint gets nothing from patch management (CLAUDE.md, Licensing).
-        var candidates = await db.Endpoints
-            .Where(e => e.ClientId == mapping.ClientId && e.Tier == EndpointTier.Managed)
-            .Join(db.InventorySnapshots.Where(i => i.Action1AgentId != string.Empty),
-                e => e.Id, i => i.EndpointId, (e, i) => new { Endpoint = e, i.Action1AgentId, i.ReceivedAt })
-            .ToListAsync(cancellationToken);
-        // Two endpoints of one client can report the same Action1 id (a cloned VM, or a record left behind after enrolling
-        // again). One Action1 endpoint is one machine, so its state goes to the endpoint that reported the id most recently,
-        // as for a move, and the other gets none; a duplicate never stops the sync of the organization (0.9.0).
-        var byExternalId = candidates
-            .GroupBy(c => c.Action1AgentId, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(
-                g => g.Key,
-                g => g.OrderByDescending(c => c.ReceivedAt).ThenBy(c => c.Endpoint.Id).First().Endpoint,
-                StringComparer.OrdinalIgnoreCase);
+        var reporters = await Action1Claims.ReportersAsync(db, mapping.ClientId, null, cancellationToken);
+        // Two endpoints of one client can report the same Action1 id (a cloned VM, a record left behind after enrolling again, or an
+        // agent that names the id of another machine). One Action1 endpoint is one machine, so one endpoint gets its state
+        // (Action1Claims.Holder) and the others none; a duplicate never stops the sync of the organization (0.9.0).
+        var byExternalId = reporters.ToDictionary(g => g.Key, g => Action1Claims.Holder([.. g]), StringComparer.OrdinalIgnoreCase);
 
         var states = await db.EndpointPatchStates.Where(p => p.ClientId == mapping.ClientId).ToListAsync(cancellationToken);
         var statesByEndpoint = states.ToDictionary(p => p.EndpointId);
@@ -315,6 +306,12 @@ public sealed class PatchSyncService : WorkerLoop
             await PatchStateWriter.ForgetAsync(db, gone, transitions, now, PatchStateWriter.GoneReason, cancellationToken);
         }
 
+        // Both online with one Action1 agent: somebody has to look which machine runs it. The endpoint without the state gets the alert.
+        var claims = reporters
+            .SelectMany(g => g.Where(r => r.Endpoint.IsOnline && byExternalId[g.Key].IsOnline && r.Endpoint.Id != byExternalId[g.Key].Id)
+                .Select(r => (r.Endpoint, Holder: byExternalId[g.Key])))
+            .ToList();
+        await PatchStateWriter.ClaimAlertsAsync(db, mapping.ClientId, claims, inMaintenance, transitions, now, cancellationToken);
         return detailBudget;
     }
 

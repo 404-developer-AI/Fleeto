@@ -45,6 +45,11 @@ When a third released version is added, the oldest entry moves to the top of
   newest. The audit log says so once a day when older ones are removed.
 - An endpoint can ask for at most 10 renewals and 10 watchdog certificates an hour. Normal use stays far below it.
 - A digest during a flood shows the severest alerts first, spread over the endpoints, and counts every notification it stands for.
+- When two endpoints of a client report the same Action1 agent, the one that has the patch state keeps it while it is online, and the other
+  gets a warning. When it is offline, the other takes over, as after enrolling a machine again.
+- On Linux every new version of a package starts the wait after release of a patch policy again, at most until twice the wait after the
+  package was first seen missing. After the update the versions that wait now are counted from the first scan.
+- Remote control does not show a screen of more than 134 million pixels in all; choose one monitor.
 - Enrolling an endpoint again cancels its jobs that did not start yet. A planned restart that was cancelled that way stays marked with its reason.
 
 ### Security
@@ -97,6 +102,12 @@ When a third released version is added, the oldest entry moves to the top of
 - A task that starts for an alert or when an endpoint becomes managed starts for all of them, also when there are many at one moment.
 - A webhook receiver that answers slowly holds up only its own channel.
 - The current status on the status pages is stored first, whatever happens to the calculation of the history.
+- An endpoint can no longer take over the patch state of another endpoint of its client that is online.
+- A round with a wait after release installs on Linux only the version of a package that waited, never a newer one.
+- The names in a Slack notification are plain text everywhere in the message.
+- Open pages reload once at a time, however many changes arrive.
+- Paging through the endpoints in the public API works with a host name of any length.
+- Remote control decodes an image of the screen only when its size is what the endpoint announced.
 
 ## [0.9.1] — 2026-12-22
 

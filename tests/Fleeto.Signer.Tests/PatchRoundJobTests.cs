@@ -36,7 +36,8 @@ public sealed class PatchRoundJobTests
         db.EndpointMissingUpdates.Add(new EndpointMissingUpdate
         {
             Id = Guid.NewGuid(), EndpointId = endpoint.Id, ClientId = endpoint.ClientId, ExternalUpdateId = "libssl3:amd64", Name = "libssl3",
-            Version = "3.0.13-0ubuntu3.5", UpdateType = "Security Updates", FirstSeenAt = _fixture.Now.AddDays(-10), UpdatedAt = _fixture.Now
+            Version = "3.0.13-0ubuntu3.5", UpdateType = "Security Updates", FirstSeenAt = _fixture.Now.AddDays(-10),
+            VersionSince = _fixture.Now.AddDays(-10), UpdatedAt = _fixture.Now
         });
         db.EndpointMissingUpdates.Add(new EndpointMissingUpdate
         {
@@ -177,10 +178,34 @@ public sealed class PatchRoundJobTests
         var install = JobPayload.Parser.ParseFrom((await SignAsync(await RoundAsync(endpoint, policy))).Payload).PatchInstall;
         Assert.True(install.Filter.RestrictToIds);
         Assert.Equal(["libssl3:amd64"], install.Filter.AllowedIds);
+        Assert.Equal(["3.0.13-0ubuntu3.5"], install.Filter.AllowedVersions);
 
         var (young, youngPolicy) = await ScopeAsync(configure: p => p.InstallDelayDays = 30);
         var refused = await SignAsync(await RoundAsync(young, youngPolicy));
         Assert.Equal((JobState.Refused, JobHandler.RoundNothingReason), (refused.State, refused.RefusalReason));
+    }
+
+    [Fact]
+    public async Task A_new_version_of_a_package_waits_again_and_filters_alone_name_no_versions()
+    {
+        var (renewed, policy) = await ScopeAsync(configure: p => p.InstallDelayDays = 7);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.EndpointMissingUpdates.Where(u => u.EndpointId == renewed.Id && u.Name == "libssl3").ExecuteUpdateAsync(s => s
+                .SetProperty(u => u.Version, "3.0.13-0ubuntu3.6").SetProperty(u => u.VersionSince, _fixture.Now.AddDays(-1)));
+        }
+
+        var refused = await SignAsync(await RoundAsync(renewed, policy));
+        Assert.Equal((JobState.Refused, JobHandler.RoundNothingReason), (refused.State, refused.RefusalReason));
+
+        var (filtered, filteredPolicy) = await ScopeAsync(configure: p =>
+        {
+            p.Scope = PatchUpdateScope.Filtered;
+            p.UpdateTypes = ["Security Updates"];
+        });
+        var install = JobPayload.Parser.ParseFrom((await SignAsync(await RoundAsync(filtered, filteredPolicy))).Payload).PatchInstall;
+        Assert.Equal(["libssl3:amd64"], install.Filter.AllowedIds);
+        Assert.Empty(install.Filter.AllowedVersions);
     }
 
     [Fact]
@@ -249,6 +274,7 @@ public sealed class PatchRoundJobTests
         });
         install = await InstallAsync(filtered, filteredPolicy);
         Assert.Equal("libssl3:amd64", Assert.Single(install.Filter.AllowedIds));
+        Assert.Empty(install.Filter.AllowedVersions);
         Assert.Equal((uint)PatchRules.MaxPasses, install.MaxPasses);
         Assert.Equal(["Security Updates", "Updates"], install.RepeatFilter.Classifications);
         Assert.Equal(["*SQL Server*"], install.RepeatFilter.ExcludedPatterns);

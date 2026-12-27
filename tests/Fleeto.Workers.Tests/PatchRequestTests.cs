@@ -112,6 +112,33 @@ public sealed class PatchRequestTests
     }
 
     [Fact]
+    public async Task A_sync_by_hand_never_takes_the_patch_state_of_another_endpoint_that_is_online()
+    {
+        var (client, _) = await SeedAsync();
+        var action1Id = Guid.NewGuid().ToString();
+        var holder = await EndpointAsync(client, action1Id);
+        var claimant = await EndpointAsync(client, action1Id.ToUpperInvariant());
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.ClientId == client.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.IsOnline, true));
+            db.EndpointPatchStates.Add(new EndpointPatchState
+            {
+                EndpointId = holder.Id, ClientId = client.Id, ExternalEndpointId = action1Id, ExternalTenantId = Tenant, UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var refused = await RequestAsync(claimant, PatchRequestKind.Sync);
+        var allowed = await RequestAsync(holder, PatchRequestKind.Sync);
+        await Service(new FakeAction1 { Endpoints = { action1Id } }).RunAsync(CancellationToken.None);
+
+        Assert.Contains(holder.Hostname, (await ReadAsync(refused.Id)).Failure);
+        Assert.Null((await ReadAsync(allowed.Id)).Failure);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(holder.Id, (await read.EndpointPatchStates.AsNoTracking().SingleAsync(s => s.ClientId == client.Id)).EndpointId);
+    }
+
+    [Fact]
     public async Task A_sync_of_an_endpoint_Action1_does_not_hold_forgets_its_patch_state_and_says_why()
     {
         var (client, _) = await SeedAsync();

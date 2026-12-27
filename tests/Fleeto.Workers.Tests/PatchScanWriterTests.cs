@@ -97,6 +97,28 @@ public sealed class PatchScanWriterTests
     }
 
     [Fact]
+    public async Task A_new_version_of_a_missing_package_starts_its_own_wait_and_keeps_when_the_package_was_first_seen()
+    {
+        var endpoint = await LinuxEndpointAsync();
+        await ScanAsync(endpoint, [Update("curl", "8.5.0-2")]);
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        var first = Assert.Single((await StateAsync(endpoint.Id)).Missing);
+        Assert.Equal(first.FirstSeenAt, first.VersionSince);
+
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(6));
+        await ScanAsync(endpoint, [Update("curl", "8.5.0-2")]);
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        Assert.Equal(first.VersionSince, Assert.Single((await StateAsync(endpoint.Id)).Missing).VersionSince);
+
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(6));
+        await ScanAsync(endpoint, [Update("curl", "8.5.0-3")]);
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        var renewed = Assert.Single((await StateAsync(endpoint.Id)).Missing);
+        Assert.Equal((first.Id, first.FirstSeenAt), (renewed.Id, renewed.FirstSeenAt));
+        Assert.Equal(_fixture.Now, renewed.VersionSince!.Value, TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
     public async Task A_package_that_fixes_an_open_finding_carries_its_CVEs_its_severity_and_the_date_of_its_advisory()
     {
         var endpoint = await LinuxEndpointAsync();

@@ -168,6 +168,13 @@ public class EndpointMissingUpdate
     /// </summary>
     public DateTime? FirstSeenAt { get; set; }
 
+    /// <summary>
+    /// Linux: since when the version in <see cref="Version"/> counts as released, for the wait after release of a patch policy: the published
+    /// date of the advisory that names exactly this version, otherwise when Fleeto first saw this version. Starts again with a new version.
+    /// Null on rows of Action1 and Windows, and on rows no scan has written since the column exists.
+    /// </summary>
+    public DateTime? VersionSince { get; set; }
+
     /// <summary>The advisory that covers the update (0.9.0): a USN, DSA or ALSA; empty when none is known.</summary>
     public string Advisory { get; set; } = string.Empty;
 

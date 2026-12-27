@@ -249,12 +249,23 @@ func newDeafHelper() *deafHelper {
 func (d *deafHelper) In() io.Writer { return d.in }
 func (d *deafHelper) Close() error  { _ = d.inR.Close(); return d.fakeHelper.Close() }
 
+// countedHelper counts the processes that were ended.
+type countedHelper struct {
+	*deafHelper
+	ended *atomic.Int32
+}
+
+func (c *countedHelper) Close() error { c.ended.Add(1); return c.deafHelper.Close() }
+
 func TestAClipboardProcessThatDoesNotReadNeverHoldsTheSession(t *testing.T) {
 	old := childWriteTimeout
 	childWriteTimeout = 300 * time.Millisecond
-	deaf := newDeafHelper()
+	var ended atomic.Int32
 	h := newSessionsHarness(t, func(o *SessionsOptions) {
-		o.ClipboardLaunch = func(context.Context, uint32) (Helper, error) { return deaf, nil }
+		o.ClipboardLaunch = func(context.Context, uint32) (Helper, error) {
+			// A process of its own per start: two texts at once can start two, of which one is ended at once.
+			return &countedHelper{deafHelper: newDeafHelper(), ended: &ended}, nil
+		}
 	})
 	tech := h.join("p1", "Tom", nil)
 	start(tech)
@@ -267,7 +278,7 @@ func TestAClipboardProcessThatDoesNotReadNeverHoldsTheSession(t *testing.T) {
 		t.Fatalf("the session waited %s", took)
 	}
 	waitFor(t, helper, FrameKey)
-	eventually(t, "the process to be ended", func() bool { return deaf.closed.Load() })
+	eventually(t, "the process to be ended", func() bool { return ended.Load() > 0 })
 	eventually(t, "a notice", func() bool { return strings.Contains(string(tech.next(FrameNotice)), "does not respond") })
 	tech.p.Close()
 	eventually(t, "the session to end", func() bool { return h.s.Count() == 0 })
