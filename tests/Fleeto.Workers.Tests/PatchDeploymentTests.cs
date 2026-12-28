@@ -68,7 +68,7 @@ public sealed class PatchDeploymentTests
     /// <summary>A deployment row as web writes it, with one endpoint and optionally the updates that were chosen.</summary>
     private async Task<PatchDeployment> RequestAsync(Client client, Endpoint endpoint, string action1Id,
         IReadOnlyList<(string Id, string Version)>? updates = null, DateTime? requestedAt = null, PatchDeploymentState state = PatchDeploymentState.Requested,
-        string externalId = "")
+        string externalId = "", Guid? requestedBy = null)
     {
         var at = requestedAt ?? _fixture.Now;
         var deployment = new PatchDeployment
@@ -80,7 +80,7 @@ public sealed class PatchDeploymentTests
             ExternalDeploymentId = externalId,
             Scope = updates is null ? PatchDeploymentScope.AllMissing : PatchDeploymentScope.Specified,
             State = state,
-            RequestedByUserId = Guid.NewGuid(),
+            RequestedByUserId = requestedBy ?? (await _fixture.Db.CreateUserAsync(FleetoRoles.Technician)).Id,
             RequestedByName = "Tester",
             RequestedAt = at,
             StartedAt = state == PatchDeploymentState.Running ? at : null
@@ -116,6 +116,38 @@ public sealed class PatchDeploymentTests
                 IntegrationBudgets.WorkerRequestsPerMinute, () => handler),
             new AlertNotificationService(_fixture.Db.Time), _fixture.Db.Licenses, _fixture.Heartbeat(), _fixture.Db.Time,
             NullLogger<PatchDeploymentService>.Instance);
+
+    [Fact]
+    public async Task More_open_deployments_by_Fleeto_than_one_batch_are_all_followed_in_one_pass()
+    {
+        await _fixture.Db.LoadTestLicenseAsync(1000);
+        var client = await _fixture.Db.CreateClientAsync();
+        var endpoint = await CreateEndpointAsync(client, "FOLLOW-ALL");
+        var marker = Guid.NewGuid();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            for (var i = 0; i < FleetoDeploymentService.BatchSize + 5; i++)
+            {
+                var deployment = new PatchDeployment
+                {
+                    Id = Guid.NewGuid(), ClientId = client.Id, BatchId = marker, Engine = PatchEngine.Fleeto, Scope = PatchDeploymentScope.AllMissing,
+                    State = PatchDeploymentState.Running, RequestedByUserId = marker, RequestedByName = "Tester", RequestedAt = _fixture.Now.AddSeconds(i)
+                };
+                // Without a job there is nothing left to wait for, so a pass that looks at it ends it.
+                deployment.Targets.Add(new PatchDeploymentTarget
+                {
+                    Id = Guid.NewGuid(), ClientId = client.Id, EndpointId = endpoint.Id, Hostname = endpoint.Hostname, UpdatedAt = _fixture.Now
+                });
+                db.PatchDeployments.Add(deployment);
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        Assert.True(await _fixture.FleetoDeployments().FollowAsync(CancellationToken.None) >= FleetoDeploymentService.BatchSize + 5);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.False(await read.PatchDeployments.AnyAsync(d => d.BatchId == marker && d.State == PatchDeploymentState.Running));
+    }
 
     private async Task<PatchDeployment> ReadAsync(Guid id)
     {
@@ -176,6 +208,66 @@ public sealed class PatchDeploymentTests
         var reboot = parameters.GetProperty("reboot_options");
         Assert.Equal("yes", reboot.GetProperty("auto_reboot").GetString());
         Assert.Equal(PatchRules.RebootTimeoutMinutes, reboot.GetProperty("timeout").GetInt32());
+    }
+
+    [Fact]
+    public async Task A_new_deployment_starts_although_more_open_ones_wait_for_their_poll_than_a_pass_has_calls()
+    {
+        var (client, _) = await SeedAsync("PDQ" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var user = (await _fixture.Db.CreateUserAsync(FleetoRoles.Technician)).Id;
+        var busy = await CreateEndpointAsync(client, "DEPLOY-BUSY");
+        for (var i = 0; i < PatchDeploymentService.MaxCallsPerPass + 2; i++)
+        {
+            var open = await RequestAsync(client, busy, Guid.NewGuid().ToString(), requestedAt: _fixture.Now.AddHours(-2), state: PatchDeploymentState.Running,
+                externalId: "open-" + i, requestedBy: user);
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.PatchDeployments.Where(d => d.Id == open.Id).ExecuteUpdateAsync(s => s.SetProperty(d => d.PolledAt, _fixture.Now.AddMinutes(-10)));
+        }
+
+        var endpoint = await CreateEndpointAsync(client, "DEPLOY-NEW");
+        var deployment = await RequestAsync(client, endpoint, Guid.NewGuid().ToString(), requestedBy: user);
+        var handler = new StubHandler();
+        await Service(handler).RunAsync(CancellationToken.None);
+
+        Assert.Single(handler.Started);
+        Assert.Equal(PatchDeploymentState.Running, (await ReadAsync(deployment.Id)).State);
+    }
+
+    [Theory]
+    [InlineData("permission", "may no longer deploy updates")]
+    [InlineData("groups", "no longer has access")]
+    [InlineData("tier", "no longer managed")]
+    [InlineData("late", "within a day")]
+    public async Task What_changed_while_a_deployment_waited_is_judged_before_it_is_handed_over(string change, string reason)
+    {
+        var (client, _) = await SeedAsync("PDJ" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var endpoint = await CreateEndpointAsync(client, "DEPLOY-JUDGE");
+        var user = (await _fixture.Db.CreateUserAsync(FleetoRoles.Technician)).Id;
+        var deployment = await RequestAsync(client, endpoint, Guid.NewGuid().ToString(), requestedBy: user,
+            requestedAt: change == "late" ? _fixture.Now.AddDays(-2) : null);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            switch (change)
+            {
+                case "permission":
+                    await db.UserRoles.Where(r => r.UserId == user).ExecuteDeleteAsync();
+                    break;
+                case "groups":
+                    await db.UserGroupMembers.Where(m => m.UserId == user).ExecuteDeleteAsync();
+                    break;
+                case "tier":
+                    await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.Tier, EndpointTier.AgentOnly));
+                    break;
+            }
+        }
+
+        var handler = new StubHandler();
+        await Service(handler).RunAsync(CancellationToken.None);
+
+        Assert.Empty(handler.Started);
+        var stored = await ReadAsync(deployment.Id);
+        Assert.Equal((PatchDeploymentState.Failed, PatchDeploymentTargetState.Failed), (stored.State, stored.Targets.Single().State));
+        Assert.Contains(reason, stored.StatusMessage);
     }
 
     [Fact]

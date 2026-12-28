@@ -86,8 +86,8 @@
     [Parameter] public Func<Guid, Task<(FollowTemplatePreview? Preview, string? Problem)>> LoadPreview { get; set; } =
         _ => Task.FromResult<(FollowTemplatePreview?, string?)>((null, null));
 
-    /// <summary>The template and whether the links of the client's own that differ are replaced; true when it succeeded.</summary>
-    [Parameter] public Func<Guid, bool, Task<bool>> OnSubmit { get; set; } = (_, _) => Task.FromResult(true);
+    /// <summary>The preview that was shown and whether the links of the client's own that differ are replaced; true when it succeeded.</summary>
+    [Parameter] public Func<FollowTemplatePreview, bool, Task<bool>> OnSubmit { get; set; } = (_, _) => Task.FromResult(true);
 
     private Guid? _templateId;
     private FollowTemplatePreview? _preview;
@@ -136,7 +136,7 @@
 
     private async Task SubmitAsync()
     {
-        if (_templateId is not { } id)
+        if (_templateId is not { } id || _preview is not { } preview)
         {
             return;
         }
@@ -144,10 +144,14 @@
         _busy = true;
         try
         {
-            if (await OnSubmit(id, _replace))
+            if (await OnSubmit(preview, _replace))
             {
                 MudDialog.Close(DialogResult.Ok(true));
+                return;
             }
+
+            // The refusal can mean that the template changed meanwhile: show what following it does now, to be confirmed again.
+            await TemplateChangedAsync(id);
         }
         finally
         {

@@ -38,6 +38,9 @@ public sealed class CurrentUser
     /// </summary>
     public string? IpAddress { get; set; }
 
+    /// <summary>Forgets the caller, so the next call reads its rights from the database.</summary>
+    public void Refresh() => _cached = null;
+
     /// <summary>The caller, or an <see cref="AccessDeniedException"/> when nobody usable is signed in.</summary>
     public async Task<Caller> GetAsync(CancellationToken cancellationToken = default)
     {
@@ -63,16 +66,22 @@ public sealed class CurrentUser
             return null;
         }
 
+        var sessionId = SignInSession.IdOf(state.User);
         await using var db = _dbFactory.CreateSystem();
         var user = await db.Users.AsNoTracking()
             .Where(u => u.Id == userId)
-            .Select(u => new { u.Id, u.DisplayName, u.Email, u.TwoFactorEnabled, u.EntraObjectId, u.SecurityStamp })
+            .Select(u => new
+            {
+                u.Id, u.DisplayName, u.Email, u.TwoFactorEnabled, u.EntraObjectId, u.SecurityStamp,
+                SignedOut = sessionId != null && db.EndedSignInSessions.Any(s => s.SessionId == sessionId)
+            })
             .FirstOrDefaultAsync(cancellationToken);
         // Two factors by the same rule as TwoFactorGate: a user that signed in through Entra ID with a second factor from
         // Microsoft has no local authenticator, and must not be turned away by every page after the gate let it in.
         // The security stamp is compared on the same row: a session from before a reset of two-factor authentication, a password
-        // set by an admin or unlinking from Entra ID is refused at once, not after the five minutes of the cookie validation.
-        if (user is null || !TwoFactorGate.HasCurrentStamp(state.User, user.SecurityStamp) ||
+        // set by an admin or unlinking from Entra ID is refused at once, not after the five minutes of the cookie validation. So is a
+        // session that was signed out in another tab.
+        if (user is null || user.SignedOut || !TwoFactorGate.HasCurrentStamp(state.User, user.SecurityStamp) ||
             !TwoFactorGate.HasSecondFactor(user.TwoFactorEnabled, user.EntraObjectId, TwoFactorGate.HasMicrosoftSecondFactor(state.User)))
         {
             _cached = null;
@@ -94,7 +103,8 @@ public sealed class CurrentUser
             ? SystemClientScope.Instance
             : await UserAccessResolver.ResolveAsync(db, user.Id, cancellationToken);
         _cached = new Caller(user.Id, string.IsNullOrWhiteSpace(user.DisplayName) ? user.Email ?? string.Empty : user.DisplayName,
-            user.Email ?? string.Empty, roles, scope, IpAddress, Granted: granted, SecurityStamp: user.SecurityStamp);
+            user.Email ?? string.Empty, roles, scope, IpAddress, Granted: granted, SecurityStamp: user.SecurityStamp,
+            SignInSessionId: sessionId);
         _cachedAt = now;
         return _cached;
     }

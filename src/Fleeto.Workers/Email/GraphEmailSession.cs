@@ -86,7 +86,7 @@ internal sealed class GraphEmailSession : IEmailSession
                 HttpStatusCode.BadRequest when code is "ErrorInvalidRecipients" or "ErrorInvalidRecipientsException" =>
                     new EmailDeliveryException("Microsoft Graph refused the recipient. Correct the address in the notification channel.", permanent: true),
                 HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge =>
-                    new EmailDeliveryException($"Microsoft Graph refused the message ({code ?? "400"}).", permanent: true),
+                    new EmailDeliveryException($"Microsoft Graph refused the message ({code ?? "400"}).", permanent: true, contentRefused: true),
                 HttpStatusCode.Forbidden =>
                     new EmailDeliveryException($"Microsoft Graph refused to send as {_settings.SenderAddress} ({code ?? "403"}). Check the Mail.Send application permission, admin consent and the application access policy.", permanent: false),
                 HttpStatusCode.NotFound =>

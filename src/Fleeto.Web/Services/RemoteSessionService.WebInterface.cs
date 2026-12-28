@@ -138,7 +138,8 @@ public sealed partial class RemoteSessionService
         {
             Id = Guid.NewGuid(), ClientId = clientId, EndpointId = endpointId, UserId = caller.UserId, Kind = kind,
             UserName = SafeText.Cut(caller.Name, 200), Reason = reason,
-            SecretHash = SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(secretText)), CreatedAt = now, ExpiresAt = now + RemoteSessionRules.ClaimValidity
+            SecretHash = SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(secretText)), CreatedAt = now, ExpiresAt = now + RemoteSessionRules.ClaimValidity,
+            SignInSessionId = caller.SignInSessionId
         };
         db.RemoteSessionClaims.Add(claim);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.RemoteSessionRequested, "RemoteSessionClaim", claim.Id.ToString(), clientId, new
@@ -362,7 +363,7 @@ public sealed partial class RemoteSessionService
         IClientScope scope = roles.Contains(FleetoRoles.Admin)
             ? SystemClientScope.Instance
             : await UserAccessResolver.ResolveAsync(db, user.Id, cancellationToken);
-        return new Caller(user.Id, claim.UserName, user.Email ?? string.Empty, roles, scope, address, Granted: granted);
+        return new Caller(user.Id, claim.UserName, user.Email ?? string.Empty, roles, scope, address, Granted: granted, SignInSessionId: claim.SignInSessionId);
     }
 
     private static string? DbText(string? value, int max)

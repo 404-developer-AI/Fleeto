@@ -25,6 +25,28 @@ public sealed class PatchRoundRuleTests
         return policy;
     }
 
+    [Theory]
+    [InlineData("*driver*", "Intel driver 1.2", true)]
+    [InlineData("KB50*", "KB5034441", true)]
+    [InlineData("KB50*", "Update KB5034441", false)]
+    [InlineData("*41", "KB5034441", true)]
+    [InlineData("a*b*c", "aXbYc", true)]
+    [InlineData("a*b*c", "acb", false)]
+    [InlineData("*", "", true)]
+    [InlineData("linux-image-*", "LINUX-IMAGE-6.8", true)]
+    [InlineData("a.c", "abc", false)]
+    public void An_exclusion_with_wildcards_matches_the_whole_name(string pattern, string name, bool expected) =>
+        Assert.Equal(expected, PatchRounds.Matches(pattern, name));
+
+    [Fact]
+    public void A_pattern_with_many_wildcards_is_answered_at_once()
+    {
+        var pattern = string.Concat(Enumerable.Repeat("*a", 100)) + "*b";
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.False(PatchRounds.Matches(pattern, new string('a', 1000)));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"It took {watch.Elapsed}.");
+    }
+
     [Fact]
     public void A_weekly_round_runs_on_the_chosen_days_at_the_start_time()
     {

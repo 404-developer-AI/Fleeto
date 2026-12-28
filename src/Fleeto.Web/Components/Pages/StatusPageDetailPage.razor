@@ -309,7 +309,7 @@
     private Task ComponentAsync(StatusComponentView? component) => ShowAsync(new DialogParameters<StatusComponentDialog>
     {
         { d => d.Initial, component },
-        { d => d.Search, (text, cancellationToken) => PageSvc.ListSourcesAsync(Caller!, Id, text, cancellationToken) },
+        { d => d.Search, async (text, cancellationToken) => await PageSvc.ListSourcesAsync(await CurrentCallerAsync(), Id, text, cancellationToken) },
         { d => d.OnSubmit, input => RunAsync(caller => PageSvc.SaveComponentAsync(caller, Id, component == null ? null : component.Id, input),
             component == null ? "The component was added. Its history starts now." : "The component was saved.") }
     }, MaxWidth.Medium);
@@ -319,7 +319,7 @@
         { d => d.Published, _page!.PublishedAt is not null },
         { d => d.Sections, [.. _page.Layout?.Sections.Select((s, i) => s.Title ?? $"Section {i + 1}, no title") ?? []] },
         { d => d.Taken, _page.Components.SelectMany(c => c.Endpoints).Where(e => e.CheckDefinitionId is null).Select(e => e.EndpointId).ToHashSet() },
-        { d => d.Search, (text, cancellationToken) => PageSvc.ListSourcesAsync(Caller!, Id, text, cancellationToken) },
+        { d => d.Search, async (text, cancellationToken) => await PageSvc.ListSourcesAsync(await CurrentCallerAsync(), Id, text, cancellationToken) },
         { d => d.OnSubmit, (input, section) => RunAsync(caller => PageSvc.AddEndpointsAsync(caller, Id, input, section),
             input.Count == 1 ? "1 component was added. Its history starts now." : $"{input.Count} components were added. Their history starts now.") }
     }, MaxWidth.Medium);

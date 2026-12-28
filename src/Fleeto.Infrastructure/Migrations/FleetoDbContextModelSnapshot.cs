@@ -2363,6 +2363,24 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("EndOfLifeSources");
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.EndedSignInSession", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SessionId");
+
+                    b.HasIndex("EndedAt");
+
+                    b.ToTable("EndedSignInSessions");
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.Endpoint", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6790,6 +6808,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("bytea");
 
+                    b.Property<Guid?>("SignInSessionId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
 
@@ -6856,6 +6877,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SignInSessionId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime?>("SignedAt")

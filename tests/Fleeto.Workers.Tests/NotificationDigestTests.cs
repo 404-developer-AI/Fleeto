@@ -1,4 +1,6 @@
 using Fleeto.Core.Domain;
+using Fleeto.Workers.Email;
+using MailKit.Net.Smtp;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Email;
 using Fleeto.Infrastructure.Notifications;
@@ -58,6 +60,63 @@ public sealed class NotificationDigestTests
         // A digest went out four minutes ago: the rest waits until its window ends.
         Assert.Equal(new DigestDecision(0, false, now.AddMinutes(6)), NotificationDigest.Decide(6, now.AddMinutes(-4), 3, now));
         Assert.Equal(new DigestDecision(0, true, null), NotificationDigest.Decide(6, now.AddMinutes(-10), 3, now));
+    }
+
+    [Fact]
+    public async Task The_notifications_of_a_digest_whose_text_the_mail_server_refuses_go_out_by_themselves()
+    {
+        await _fixture.ClearOutboxAsync();
+        var address = $"refused-{Guid.NewGuid():N}@test.example";
+        await QueueEmailsAsync(address, 12);
+        await _fixture.Bundler().BundleEmailsAsync(10, CancellationToken.None);
+        var digest = Assert.Single(await EmailsToAsync(address), e => e.Category == NotificationDigest.Category);
+        var replaced = (await EmailsToAsync(address)).Where(e => e.BundledInto == digest.Id).Select(e => e.Id).ToList();
+        Assert.True(replaced.Count > 5);
+
+        var transport = new RefusingTransport(e => e.Id == digest.Id);
+        var outbox = _fixture.Outbox(transport);
+        for (var minute = 0; minute < 5; minute++)
+        {
+            while (await outbox.DeliverPendingAsync(CancellationToken.None) > 0)
+            {
+            }
+
+            // They are spread over time, so they never crowd out other email.
+            _fixture.Db.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        Assert.DoesNotContain(digest.Id, transport.Sent);
+        Assert.Empty(replaced.Except(transport.Sent));
+        Assert.All((await EmailsToAsync(address)).Where(e => replaced.Contains(e.Id)), e => Assert.NotNull(e.SentAt));
+    }
+
+    [Fact]
+    public void Only_a_permanent_answer_to_the_message_itself_is_a_refusal_of_its_content()
+    {
+        static SmtpCommandException Answer(SmtpErrorCode code, SmtpStatusCode status) => new(code, status, "x");
+        Assert.True(SmtpEmailSession.IsContentRefusal(Answer(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.TransactionFailed)));
+        Assert.False(SmtpEmailSession.IsContentRefusal(Answer(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.MailboxBusy)));
+        Assert.False(SmtpEmailSession.IsContentRefusal(Answer(SmtpErrorCode.RecipientNotAccepted, SmtpStatusCode.MailboxUnavailable)));
+    }
+
+    private sealed class RefusingTransport(Func<OutboxEmail, bool> refuses) : IEmailTransportFactory, IEmailSession
+    {
+        public List<Guid> Sent { get; } = [];
+
+        public Task<IEmailSession?> CreateSessionAsync(CancellationToken cancellationToken) => Task.FromResult<IEmailSession?>(this);
+
+        public Task SendAsync(OutboxEmail email, CancellationToken cancellationToken)
+        {
+            if (refuses(email))
+            {
+                throw new EmailDeliveryException("The mail server refused the content of this message (554).", permanent: true, contentRefused: true);
+            }
+
+            Sent.Add(email.Id);
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     [Fact]

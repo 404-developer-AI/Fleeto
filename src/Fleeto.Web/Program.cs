@@ -66,6 +66,7 @@ builder.Services.Configure<SecurityStampValidatorOptions>(options =>
     options.OnRefreshingPrincipal = context =>
     {
         TwoFactorGate.CarryOverSecondFactor(context.CurrentPrincipal, context.NewPrincipal);
+        SignInSession.CarryOver(context.CurrentPrincipal, context.NewPrincipal);
         return Task.CompletedTask;
     };
 });
@@ -84,6 +85,7 @@ builder.Services.ConfigureApplicationCookie(options =>
     // Lax rather than Strict: links in alert emails must open the page for a signed-in user. Lax still withholds the
     // cookie from cross-site posts, frames and WebSocket handshakes; every form post also carries an antiforgery token.
     options.Cookie.SameSite = SameSiteMode.Lax;
+    SignInSession.Configure(options);
 });
 
 builder.Services.Configure<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(IdentityConstants.TwoFactorUserIdScheme,

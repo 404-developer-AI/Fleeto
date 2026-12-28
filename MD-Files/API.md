@@ -69,7 +69,8 @@ Authorization: Bearer flt_3f0c9a8e5d2b4c1a9e7f6d5c4b3a2918_q2V0aW5nLXNlY3JldC1le
 Accept: application/json
 ```
 
-- An admin creates keys in Fleeto under **Settings, API keys**. The key is shown **once**; Fleeto stores only a hash and
+- An admin creates keys in Fleeto under **Settings, API keys**; another user with the permission API keys can too, when it
+  holds every permission of the read-only role itself. The key is shown **once**; Fleeto stores only a hash and
   cannot show it again. Store it in the secret store of the tool that uses it, never in source code.
 - Format: `flt_<id>_<secret>`. `<id>` is 32 hexadecimal characters, `<secret>` is 43 base64url characters (256 random
   bits). The fixed `flt_` prefix lets secret scanners recognise a leaked key.

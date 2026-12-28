@@ -14,11 +14,18 @@ namespace Fleeto.Workers.Email;
 /// <summary>A delivery failure. Permanent failures (address refused or invalid) are not retried.</summary>
 public sealed class EmailDeliveryException : Exception
 {
-    public EmailDeliveryException(string message, bool permanent, Exception? inner = null)
+    public EmailDeliveryException(string message, bool permanent, Exception? inner = null, bool contentRefused = false)
         : base(message, inner)
     {
         IsPermanent = permanent;
+        ContentRefused = contentRefused;
     }
+
+    /// <summary>
+    /// True when the server took the recipient and refused what the message says. A digest holds the lines of several notifications, so the
+    /// ones it replaced are then sent by themselves.
+    /// </summary>
+    public bool ContentRefused { get; }
 
     /// <summary>True when retrying cannot help; such failures also do not count towards the circuit breaker.</summary>
     public bool IsPermanent { get; }
@@ -169,6 +176,11 @@ internal sealed class SmtpEmailSession : IEmailSession
             var client = await ConnectAsync(timeoutCts.Token);
             await client.SendAsync(message, timeoutCts.Token);
         }
+        catch (SmtpCommandException ex) when (IsContentRefusal(ex))
+        {
+            // The server answered and refuses this message for good: the server is fine, so the other messages go on.
+            throw new EmailDeliveryException($"The mail server refused the content of this message ({(int)ex.StatusCode}).", permanent: true, ex, contentRefused: true);
+        }
         catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.RecipientNotAccepted ||
                                                ex.StatusCode is SmtpStatusCode.MailboxUnavailable or SmtpStatusCode.MailboxNameNotAllowed
                                                    or SmtpStatusCode.UserNotLocalTryAlternatePath)
@@ -186,6 +198,10 @@ internal sealed class SmtpEmailSession : IEmailSession
             throw new EmailDeliveryException(DescribeFailure(ex), permanent: false, ex);
         }
     }
+
+    /// <summary>A permanent answer (5xx) to the message itself, after sender and recipient were taken.</summary>
+    internal static bool IsContentRefusal(SmtpCommandException ex) =>
+        ex.ErrorCode == SmtpErrorCode.MessageNotAccepted && (int)ex.StatusCode is >= 500 and < 600;
 
     private async Task<SmtpClient> ConnectAsync(CancellationToken cancellationToken)
     {

@@ -73,8 +73,9 @@ public sealed class RemoteScriptService
     /// platform, the client, approval where the policy requires it) and an audit entry. <paramref name="userId"/> is a SID or uid the agent
     /// reported, or null for whoever is signed in.
     /// </summary>
+    /// <param name="versionNumber">The version the user chose in the dialog; refused when the script has another one by now.</param>
     public async Task<ServiceResult<TerminalScript>> PrepareAsync(Caller caller, Guid participantId, Guid scriptId, bool runAsUser, string? userId,
-        CancellationToken cancellationToken = default)
+        int? versionNumber = null, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.RemoteBackground) || !caller.Has(Permissions.ScriptsRun))
         {
@@ -111,6 +112,11 @@ public sealed class RemoteScriptService
         if (endpoint is null || script is null || version is null)
         {
             return ServiceResult<TerminalScript>.NotFound(endpoint is null ? "endpoint" : "script");
+        }
+
+        if (versionNumber is { } chosenVersion && chosenVersion != version.Number)
+        {
+            return ServiceResult<TerminalScript>.Fail(ScriptRules.VersionChangedProblem(script.Name, version.Number));
         }
 
         var license = await _licenses.GetStatusAsync(db, cancellationToken);

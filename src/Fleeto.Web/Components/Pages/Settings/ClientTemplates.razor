@@ -138,7 +138,7 @@
         if (FollowTemplateFlow.MayOffer(Can) && _templates.Count > 0)
         {
             parameters.Add(d => d.OnFollow, client =>
-                FollowTemplateFlow.ShowAsync(DialogService, Caller!, ClientSvc, _templates, client, (action, message) => RunAsync(action, message)));
+                FollowTemplateFlow.ShowAsync(DialogService, CurrentCallerAsync, ClientSvc, _templates, client, (action, message) => RunAsync(action, message)));
         }
 
         var dialog = await DialogService.ShowAsync<TemplateClientsDialog>(null, parameters,

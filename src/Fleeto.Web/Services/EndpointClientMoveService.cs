@@ -114,6 +114,7 @@ public sealed class EndpointClientMoveService
             // Read before the move: it deletes the group rules that include this endpoint.
             affected = await AffectedAsync(db, endpointId, endpoint.ClientId, endpoint.SiteId, target.ClientId, target.Id, cancellationToken);
             var guarded = await ScriptApprovalGuard.BeforeAsync(db, caller, r => r.EndpointId == endpointId, cancellationToken);
+            var scripts = await ScriptPlacementGuard.BeforeAsync(db, caller, endpointId, cancellationToken);
             action1 = await QueueAction1MoveAsync(db, caller, endpointId, endpoint.Hostname, endpoint.ClientId, target.ClientId, now, cancellationToken);
 
             var problem = await db.Database
@@ -125,21 +126,23 @@ public sealed class EndpointClientMoveService
             }
 
             db.ConfigChangeEvents.Add(new ConfigChangeEvent { Scope = ConfigChangeScope.Endpoint, ScopeId = endpointId, CreatedAt = now });
-            var details = new
-            {
-                endpoint.Hostname, FromClientId = endpoint.ClientId, FromClient = endpoint.Code, FromSiteId = endpoint.SiteId,
-                ToClientId = target.ClientId, ToClient = target.Code, ToSiteId = target.Id, ToSite = target.Name, choice.KeepNotes
-            };
-            foreach (var clientId in new[] { endpoint.ClientId, target.ClientId })
-            {
-                db.AuditEntries.Add(AuditLog.ToEntry(
-                    caller.Audit(AuditActions.EndpointMovedClient, "Endpoint", endpointId.ToString(), clientId, details), now));
-            }
+            // An entry per client that names only that client: the people of one never read of the other. The two share their moment.
+            db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.EndpointMovedClient, "Endpoint", endpointId.ToString(), endpoint.ClientId,
+                new { endpoint.Hostname, Change = "left", FromClientId = endpoint.ClientId, FromClient = endpoint.Code, FromSiteId = endpoint.SiteId, choice.KeepNotes }),
+                now));
+            db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.EndpointMovedClient, "Endpoint", endpointId.ToString(), target.ClientId,
+                new { endpoint.Hostname, Change = "arrived", ToClientId = target.ClientId, ToClient = target.Code, ToSiteId = target.Id, ToSite = target.Name, choice.KeepNotes }),
+                now));
 
             await db.SaveChangesAsync(cancellationToken);
             if (await ScriptApprovalGuard.LosesApprovalAsync(db, guarded, cancellationToken))
             {
                 return ServiceResult.Fail(ScriptApprovalGuard.Problem);
+            }
+
+            if (await ScriptPlacementGuard.AddsScriptAsync(db, scripts, endpointId, cancellationToken))
+            {
+                return ServiceResult.Fail(ScriptPlacementGuard.Problem);
             }
 
             await transaction.CommitAsync(cancellationToken);

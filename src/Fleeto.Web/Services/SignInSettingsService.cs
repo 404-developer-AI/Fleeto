@@ -35,11 +35,13 @@ public sealed class SignInSettingsService
     private readonly SettingsStore _settings;
     private readonly TimeProvider _time;
     private readonly INotificationBus _bus;
+    private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SignInSettingsService> _logger;
 
     public SignInSettingsService(IFleetoDbContextFactory dbFactory, SettingsStore settings, TimeProvider time, INotificationBus bus,
-        ILogger<SignInSettingsService> logger)
+        IServiceScopeFactory scopeFactory, ILogger<SignInSettingsService> logger)
     {
+        _scopeFactory = scopeFactory;
         _dbFactory = dbFactory;
         _settings = settings;
         _time = time;
@@ -69,8 +71,14 @@ public sealed class SignInSettingsService
         return settings?.IsUsable == true;
     }
 
-    /// <summary>Saves the app registration of the sign-in. Turning it on needs a complete configuration.</summary>
-    public async Task<ServiceResult> SaveAsync(Caller caller, SignInInput input, CancellationToken cancellationToken = default)
+    public const string SecondFactorProblem =
+        "Only an admin can leave the second factor of linked users to Microsoft, or change the tenant while it is. Ask an admin.";
+
+    /// <summary>
+    /// Saves the app registration of the sign-in. Turning it on needs a complete configuration. Leaving the second factor of linked users to
+    /// Microsoft, or to another tenant or app registration, needs an admin and <paramref name="code"/>; taking it back needs neither.
+    /// </summary>
+    public async Task<ServiceResult> SaveAsync(Caller caller, SignInInput input, string? code = null, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.SignInManage))
         {
@@ -139,6 +147,20 @@ public sealed class SignInSettingsService
         if (updated.Enabled && !updated.IsComplete)
         {
             return ServiceResult.Fail("Fill in the tenant, the client id and the client secret before switching the sign-in on.");
+        }
+
+        if (updated.MicrosoftHandlesSecondFactor &&
+            (!current.MicrosoftHandlesSecondFactor || updated.TenantId != current.TenantId || updated.ClientId != current.ClientId))
+        {
+            if (!caller.IsAdmin)
+            {
+                return ServiceResult.Fail(SecondFactorProblem);
+            }
+
+            if (await FreshTotp.VerifyAsync(_scopeFactory, caller, code, "Leaving the second factor to Microsoft", _time.GetUtcNow()) is { } codeProblem)
+            {
+                return ServiceResult.Fail(codeProblem);
+            }
         }
 
         await _settings.SetAsync(SettingKeys.EntraSignIn, updated, encrypted: true, caller.UserId, cancellationToken);

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using Fleeto.Core.Entities;
 
 namespace Fleeto.Core.Domain;
@@ -453,7 +452,10 @@ public static class PatchRounds
             ? DateTime.SpecifyKind(nowUtc.AddDays(-policy.InstallDelayDays).Date.AddDays(1), DateTimeKind.Utc)
             : null;
 
-    /// <summary>A name pattern of a policy, with * as a wildcard, against a name; case-insensitive and whole.</summary>
+    /// <summary>
+    /// A name pattern of a policy, with * as a wildcard, against a name; case-insensitive and whole. No regular expression: the time it takes
+    /// is at most the length of the pattern times that of the name, whatever a user typed.
+    /// </summary>
     public static bool Matches(string pattern, string value)
     {
         if (string.IsNullOrWhiteSpace(pattern))
@@ -461,8 +463,37 @@ public static class PatchRounds
             return false;
         }
 
-        var regex = "^" + string.Join(".*", pattern.Trim().Split('*').Select(Regex.Escape)) + "$";
-        return Regex.IsMatch(value ?? string.Empty, regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        var (wanted, text) = (pattern.Trim(), value ?? string.Empty);
+        var (p, t, star, from) = (0, 0, -1, 0);
+        while (t < text.Length)
+        {
+            if (p < wanted.Length && wanted[p] == '*')
+            {
+                // The wildcard takes nothing at first, and one character more each time what follows does not fit.
+                (star, from) = (p++, t);
+            }
+            else if (p < wanted.Length && char.ToUpperInvariant(wanted[p]) == char.ToUpperInvariant(text[t]))
+            {
+                p++;
+                t++;
+            }
+            else if (star >= 0)
+            {
+                p = star + 1;
+                t = ++from;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (p < wanted.Length && wanted[p] == '*')
+        {
+            p++;
+        }
+
+        return p == wanted.Length;
     }
 
     /// <summary>"Wednesday 2026-11-11 20:00 (Europe/Brussels)", for the tab and the list.</summary>

@@ -124,8 +124,12 @@ public static class EndpointMoveSql
                             AND d."EndpointId" IS NULL AND d."ClientId" IS NOT NULL', name) USING endpoint_id;
           END LOOP;
 
-          -- Free text people wrote for the old client. A maintenance period that still runs goes along with the endpoint.
-          DELETE FROM "MaintenanceRecords" WHERE "EndpointId" = endpoint_id AND "EndedAt" IS NOT NULL;
+          -- Free text people wrote for the old client. A maintenance period that still runs goes along with the endpoint; one that ran out
+          -- has no end written, only the end it was planned for.
+          DELETE FROM "MaintenanceRecords" WHERE "EndpointId" = endpoint_id AND COALESCE("EndedAt", "EndsAt") <= moved_at;
+          UPDATE "Endpoints" SET "MaintenanceStartedAt" = NULL, "MaintenanceEndsAt" = NULL, "MaintenanceStartedByUserId" = NULL,
+            "MaintenanceStartedByName" = NULL, "MaintenanceReason" = NULL
+            WHERE "Id" = endpoint_id AND "MaintenanceEndsAt" <= moved_at;
           IF NOT keep_notes THEN
             DELETE FROM "Notes" WHERE "EndpointId" = endpoint_id;
           END IF;

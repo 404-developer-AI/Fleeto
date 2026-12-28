@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.RateLimiting;
 using Fleeto.Core.Entities;
+using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Identity;
 using Fleeto.Web.Account;
 using Fleeto.Web.Security;
@@ -60,6 +61,7 @@ public sealed class AccountHostFixture : WebFixtureBase
             options.OnRefreshingPrincipal = context =>
             {
                 TwoFactorGate.CarryOverSecondFactor(context.CurrentPrincipal, context.NewPrincipal);
+                SignInSession.CarryOver(context.CurrentPrincipal, context.NewPrincipal);
                 return Task.CompletedTask;
             };
         });
@@ -72,6 +74,7 @@ public sealed class AccountHostFixture : WebFixtureBase
             options.Cookie.HttpOnly = true;
             options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
             options.Cookie.SameSite = SameSiteMode.Lax;
+            SignInSession.Configure(options);
         });
         builder.Services.AddAntiforgery(options =>
         {
@@ -254,6 +257,55 @@ public sealed class StaleSessionTests
         var after = await WhoAmIAsync(refreshed!);
         Assert.NotNull(after);
         Assert.Equal(await StampAsync(user.Id), after!.Value.GetProperty("stamp").GetString());
+    }
+
+    /// <summary>Signing out ends every tab of the browser and every copy of its cookie at once; another browser stays signed in.</summary>
+    [Fact]
+    public async Task Signing_out_ends_the_session_and_not_only_the_cookie_of_one_tab()
+    {
+        var user = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician);
+        var cookie = await SignInAsync(user.Id);
+        var otherBrowser = await SignInAsync(user.Id);
+        var (tab, session) = OpenTab(cookie);
+        Assert.NotNull(await tab.TryGetAsync());
+        var held = new Caller(user.Id, "Tab", "tab@example.com", [FleetoRoles.Technician], SystemClientScope.Instance, null, SignInSessionId: session);
+
+        var af = await SendAsync(HttpMethod.Get, "/test/antiforgery", cookie);
+        var token = JsonDocument.Parse(await af.Content.ReadAsStringAsync()).RootElement.GetProperty("token").GetString()!;
+        var logout = await SendAsync(HttpMethod.Post, "/api/account/logout", cookie, CookieFrom(af, AntiforgeryCookie),
+            new FormUrlEncodedContent(new Dictionary<string, string> { ["__RequestVerificationToken"] = token }));
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+
+        Assert.Null(await WhoAmIAsync(cookie));
+        _fixture.Database.Time.Advance(TimeSpan.FromSeconds(6));
+        Assert.Null(await tab.TryGetAsync());
+        // Nor does a call that was under way open something that outlives it.
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            Assert.False(await SignInSession.HoldAsync(db, held, CancellationToken.None));
+        }
+
+        // The other browser goes on, also after its cookie was validated and renewed.
+        Assert.NotNull(await WhoAmIAsync(otherBrowser));
+        _fixture.Database.Time.Advance(TimeSpan.FromMinutes(10));
+        Assert.NotNull(await WhoAmIAsync(otherBrowser));
+    }
+
+    private (CurrentUser Tab, Guid Session) OpenTab(string cookie)
+    {
+        // What the circuit of a page holds: the principal of the cookie.
+        var format = _fixture.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>>()
+            .Get(IdentityConstants.ApplicationScheme).TicketDataFormat;
+        var principal = format.Unprotect(Uri.UnescapeDataString(cookie))!.Principal;
+        return (new CurrentUser(new FixedState(principal), _fixture.Database.DbFactory, new HttpContextAccessor(), _fixture.Database.Time),
+            SignInSession.IdOf(principal)!.Value);
+    }
+
+    private sealed class FixedState(ClaimsPrincipal principal) : Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider
+    {
+        public override Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState> GetAuthenticationStateAsync() =>
+            Task.FromResult(new Microsoft.AspNetCore.Components.Authorization.AuthenticationState(principal));
     }
 
     private async Task<string> SignInAsync(Guid userId)

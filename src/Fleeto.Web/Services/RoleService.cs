@@ -70,7 +70,7 @@ public sealed class RoleService
 
         var role = new ApplicationRole(name!)
         {
-            Id = Guid.NewGuid(), NormalizedName = name!.ToUpperInvariant(), ConcurrencyStamp = Guid.NewGuid().ToString(), Description = description
+            Id = Guid.NewGuid(), NormalizedName = RoleAuthority.Normalize(name!), ConcurrencyStamp = Guid.NewGuid().ToString(), Description = description
         };
         db.Roles.Add(role);
         db.RolePermissions.AddRange(permissions.Select(p => new RolePermission { RoleId = role.Id, Permission = p }));
@@ -113,7 +113,7 @@ public sealed class RoleService
 
         var from = before.Select(p => p.Permission).Order(StringComparer.Ordinal).ToList();
         role.Name = name;
-        role.NormalizedName = name!.ToUpperInvariant();
+        role.NormalizedName = RoleAuthority.Normalize(name!);
         role.Description = description;
         role.ConcurrencyStamp = Guid.NewGuid().ToString();
         db.RolePermissions.RemoveRange(before.Where(p => !permissions.Contains(p.Permission)));
@@ -181,6 +181,19 @@ public sealed class RoleService
         FleetoDbContext db, Caller caller, Guid? roleId, RoleInput input, CancellationToken cancellationToken)
     {
         var name = ServiceSupport.Clean(input.Name);
+        if (name is not null)
+        {
+            try
+            {
+                // One way to write a name: letters with an accent have two, which look the same and which the user store takes for one.
+                name = name.Normalize(System.Text.NormalizationForm.FormC);
+            }
+            catch (ArgumentException)
+            {
+                return Fail("The role name contains characters that are not allowed. Enter another name.");
+            }
+        }
+
         if (name is null || name.Length > RoleRules.MaxNameLength)
         {
             return Fail($"Enter a role name of at most {RoleRules.MaxNameLength} characters.");
@@ -199,7 +212,7 @@ public sealed class RoleService
             return Fail($"{name} is the name of a built-in role. Choose another name.");
         }
 
-        var normalized = name.ToUpperInvariant();
+        var normalized = RoleAuthority.Normalize(name);
         if (await db.Roles.AnyAsync(r => r.NormalizedName == normalized && r.Id != roleId, cancellationToken))
         {
             return Fail($"A role named {name} already exists. Choose another name.");
@@ -228,6 +241,14 @@ public sealed class RoleService
 /// </summary>
 internal static class RoleAuthority
 {
+    private static readonly Microsoft.AspNetCore.Identity.UpperInvariantLookupNormalizer Names = new();
+
+    /// <summary>
+    /// The name a role is stored and found under, by the rule of the user store (Identity) that gives a user its roles: what is judged here
+    /// is then the role the user gets.
+    /// </summary>
+    public static string Normalize(string name) => Names.NormalizeName(name)!;
+
     /// <summary>The permissions of each role: of this build for a built-in role, as stored for a custom one.</summary>
     public static async Task<IReadOnlyDictionary<Guid, IReadOnlyList<string>>> PermissionsOfAsync(FleetoDbContext db, IReadOnlyCollection<ApplicationRole> roles,
         CancellationToken cancellationToken)
@@ -261,14 +282,14 @@ internal static class RoleAuthority
             return "Choose at least one role.";
         }
 
-        var names = roleNames.Distinct().ToList();
-        var roles = await db.Roles.AsNoTracking().Where(r => names.Contains(r.Name!)).ToListAsync(cancellationToken);
+        var names = roleNames.Select(Normalize).Distinct(StringComparer.Ordinal).ToList();
+        var roles = await db.Roles.AsNoTracking().Where(r => names.Contains(r.NormalizedName!)).ToListAsync(cancellationToken);
         if (roles.Count != names.Count)
         {
             return "A role you chose no longer exists. Refresh the page and try again.";
         }
 
-        if (!caller.IsAdmin && names.Contains(FleetoRoles.Admin))
+        if (!caller.IsAdmin && roles.Any(r => r.Name == FleetoRoles.Admin))
         {
             return "Only an admin can give the admin role.";
         }

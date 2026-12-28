@@ -282,6 +282,18 @@ public sealed class EndOfLifeServiceTests
         }
 
         await _fixture.ClearOutboxAsync();
+
+        // Within a minute of the last report a request waits, however many come: one report then answers them all.
+        await service.RunPassAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(1, await db.EndOfLifeReports.CountAsync());
+            Assert.True(await db.EndOfLifeRefreshRequests.AnyAsync(r => r.HandledAt == null));
+            db.EndOfLifeRefreshRequests.Add(new EndOfLifeRefreshRequest { Id = Guid.NewGuid(), RequestedAt = _fixture.Now, UserId = Guid.NewGuid(), UserName = "Another tester" });
+            await db.SaveChangesAsync();
+        }
+
+        _fixture.Db.Time.Advance(EndOfLife.RefreshCooldown + TimeSpan.FromSeconds(1));
         await service.RunPassAsync(CancellationToken.None);
         await using (var db = _fixture.Db.DbFactory.CreateSystem())
         {

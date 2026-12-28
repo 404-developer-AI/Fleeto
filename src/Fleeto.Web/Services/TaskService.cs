@@ -343,7 +343,9 @@ public sealed class TaskService
                 return ServiceResult<Guid>.NotFound("task");
             }
 
-            if (await TemplateAccess.ProblemAsync(db, caller, TemplateKind.Task, existing.Id, existing.ClientId, false, cancellationToken) is { } accessProblem)
+            // Switching its alert off resolves the open ones, also where the task is no longer linked.
+            if (await TemplateAccess.ProblemAsync(db, caller, TemplateKind.Task, existing.Id, existing.ClientId, false, cancellationToken,
+                    withHistory: existing.AlertOnFailure && !input.AlertOnFailure) is { } accessProblem)
             {
                 return ServiceResult<Guid>.Fail(accessProblem);
             }
@@ -370,6 +372,12 @@ public sealed class TaskService
         if (stepInputs.Any(s => s.Kind == TaskStepKind.Restart) && !caller.Has(Permissions.EndpointsRestart))
         {
             return ServiceResult<Guid>.Fail("A restart step needs the permission Restart endpoints. Ask an admin for it, or remove the restart step.");
+        }
+
+        // Nobody starts the script of a task by hand, so saving one needs what running the script by hand needs.
+        if (stepInputs.Any(s => s.Kind == TaskStepKind.Script) && !ScriptChecks.MayManage(caller))
+        {
+            return ServiceResult<Guid>.Fail(ScriptChecks.TaskProblem);
         }
 
         var scriptIds = stepInputs.Where(s => s.Kind == TaskStepKind.Script && s.ScriptId is not null).Select(s => s.ScriptId!.Value).Distinct().ToList();
@@ -524,9 +532,9 @@ public sealed class TaskService
             return ServiceResult.Ok();
         }
 
-        if (enabled && await RestartProblemAsync(db, caller, task, cancellationToken) is { } restartProblem)
+        if (enabled && await RunProblemAsync(db, caller, task, cancellationToken) is { } runProblem)
         {
-            return ServiceResult.Fail(restartProblem);
+            return ServiceResult.Fail(runProblem);
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
@@ -555,7 +563,9 @@ public sealed class TaskService
             return ServiceResult.NotFound("task");
         }
 
-        if (await TemplateAccess.ProblemAsync(db, caller, TemplateKind.Task, task.Id, task.ClientId, false, cancellationToken) is { } accessProblem)
+        // Its runs go with it and its alerts resolve, also where the task is no longer linked.
+        if (await TemplateAccess.ProblemAsync(db, caller, TemplateKind.Task, task.Id, task.ClientId, false, cancellationToken, withHistory: true)
+            is { } accessProblem)
         {
             return ServiceResult.Fail(accessProblem);
         }
@@ -683,9 +693,9 @@ public sealed class TaskService
             return ServiceResult.NotFound("task");
         }
 
-        if (link && await RestartProblemAsync(db, caller, task, cancellationToken) is { } restartProblem)
+        if (link && await RunProblemAsync(db, caller, task, cancellationToken) is { } runProblem)
         {
-            return ServiceResult.Fail(restartProblem);
+            return ServiceResult.Fail(runProblem);
         }
 
         var template = await db.MonitoringTemplates.AsNoTracking().SingleOrDefaultAsync(t => t.Id == templateId, cancellationToken);
@@ -730,13 +740,17 @@ public sealed class TaskService
     }
 
     /// <summary>
-    /// Switching a task on or linking it makes it run, so a task with a restart step needs what running it by hand needs (0.9.1).
-    /// Returns a problem (cause and next step), or null.
+    /// Switching a task on or linking it makes it run, so it needs what running it by hand needs (0.9.1): Restart endpoints for a
+    /// restart step, View scripts and Run scripts for a script step. Returns a problem (cause and next step), or null.
     /// </summary>
-    private static async Task<string?> RestartProblemAsync(FleetoDbContext db, Caller caller, AutomationTask task, CancellationToken cancellationToken) =>
-        !caller.Has(Permissions.EndpointsRestart) && (await TaskPlan.LoadAsync(db, task, cancellationToken)).HasRestart
-            ? "The task restarts endpoints, so switching it on or linking it needs the permission Restart endpoints. Ask an admin for it."
+    private static async Task<string?> RunProblemAsync(FleetoDbContext db, Caller caller, AutomationTask task, CancellationToken cancellationToken)
+    {
+        var plan = await TaskPlan.LoadAsync(db, task, cancellationToken);
+        return plan.HasRestart && !caller.Has(Permissions.EndpointsRestart)
+                ? "The task restarts endpoints, so switching it on or linking it needs the permission Restart endpoints. Ask an admin for it."
+            : plan.Steps.Any(s => s.Kind == TaskStepKind.Script) && !ScriptChecks.MayManage(caller) ? ScriptChecks.TaskProblem
             : null;
+    }
 
     private static async Task<IReadOnlyList<TaskTemplateLinkView>> TemplateLinksAsync(FleetoDbContext db, Guid taskId, CancellationToken cancellationToken) =>
         await (
@@ -763,9 +777,9 @@ public sealed class TaskService
             return ServiceResult.NotFound("task");
         }
 
-        if (link && await RestartProblemAsync(db, caller, task, cancellationToken) is { } restartProblem)
+        if (link && await RunProblemAsync(db, caller, task, cancellationToken) is { } runProblem)
         {
-            return ServiceResult.Fail(restartProblem);
+            return ServiceResult.Fail(runProblem);
         }
 
         Guid clientId;

@@ -64,6 +64,26 @@ When a third released version is added, the oldest entry moves to the top of
 - A linked user who sets up an authenticator signs in with Microsoft again first.
 - Entering another mail server, port or security mode asks for the password of the mail server again.
 - The scripts of all script checks of one endpoint together are at most 768 KB. Checks above it report an error.
+- **Everybody signs in once again after this update.**
+- Sign out ends the whole session of the browser: every open tab and every copy of its cookie. Other browsers stay signed in.
+- **Checks open no network paths any more.** A file or certificate check with a path such as `\\server\share` reports an error; choose a path
+  on the endpoint itself, or watch the file on the machine that holds it. A service name cannot start with a dash or hold `*` or `?`.
+- Saving, switching on or linking a task with a script needs View scripts and Run scripts, next to Edit tasks. So does everything else that
+  makes script checks or tasks start on an endpoint: creating a client from a template that holds them, moving an endpoint and changing its class.
+- Another Action1 account or organization, and leaving the second factor of linked users to Microsoft, needs an admin and a fresh code.
+- Creating an API key needs every permission of the read-only role, because the key reads all of that.
+- Without View alerts, clients, sites and endpoints show no number of open alerts. Recent activity on the dashboard shows entries about users,
+  roles and settings only with the permission Audit log.
+- A policy, patch policy, monitoring template or task that a client template uses is changed only by somebody who sees every client. The
+  confirmation of a deletion names the client templates that use it.
+- A client, site or endpoint that is the last exclusion of a group is deleted by an admin when a member would get administration permissions by it.
+- A script cannot hold characters that a reader does not see. In versions from before the update they are shown by their code.
+- Run script runs the version the dialog shows, and following a client template applies what the preview showed; both ask again when it changed.
+- One user has at most 1,000 jobs waiting for a signature and 5 endpoints syncing with Action1, and an endpoint at most 5 deployments through
+  Action1 that still run.
+- A deployment through Action1 that waited is checked again before it starts, and does not start more than a day after it was asked for.
+- A new client no longer takes over an Action1 organization that has the name of another client. Map it by hand when that is meant.
+- The dates of a task lie between 2000 and 2100.
 
 ### Security
 
@@ -132,6 +152,14 @@ When a third released version is added, the oldest entry moves to the top of
 - An earlier request for a certificate cannot bring back a key that was replaced or removed.
 - An endpoint always gets its newest configuration, also after a restore of the database or a change that was missed.
 - No database password appears in the statement statistics of the performance monitor.
+- An open page reads with the permissions and groups the user has at that moment, not with those it had when the page opened.
+- What a user sees and changes keeps to its groups in more places: the history of an endpoint that moved to another client, who has access,
+  service suggestions, waiting endpoints, and shared tasks that ran at other clients.
+- Moving an endpoint to another client leaves a maintenance period that ran out behind, and each client sees only its own part of the audit entry.
+- One task, patch policy, deployment, Action1 name or alert text no longer holds up the work or the email of the other clients. The alerts of a
+  digest the mail server refuses are sent one by one.
+- A note that is nested too deeply is shown as plain text.
+- A role is judged by the name the user gets it under, also when two names look the same.
 
 ## [0.9.1] — 2026-12-22
 

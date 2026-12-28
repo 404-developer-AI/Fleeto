@@ -28,6 +28,10 @@ public sealed class OutboxEmailService : WorkerLoop
 {
     public const int MaxAttempts = 10;
     private static readonly TimeSpan ClaimDuration = TimeSpan.FromMinutes(10);
+
+    /// <summary>Notifications of a refused digest that go out per minute.</summary>
+    internal const int ReleasedPerMinute = 20;
+
     private static readonly TimeSpan NotConfiguredLogInterval = TimeSpan.FromHours(1);
 
     private readonly IFleetoDbContextFactory _dbFactory;
@@ -170,6 +174,26 @@ public sealed class OutboxEmailService : WorkerLoop
         return attempted;
     }
 
+    /// <summary>
+    /// The mail server refused what a digest says: the notifications it replaced, of other clients too, go out by themselves after all, so
+    /// only the one with the refused text is lost. Spread over time, so they never crowd out other email.
+    /// </summary>
+    private async Task ReleaseDigestAsync(FleetoDbContext db, Guid digestId, CancellationToken cancellationToken)
+    {
+        var now = Time.GetUtcNow().UtcDateTime;
+        // Without a digest line they are not combined again.
+        var released = await db.Database.ExecuteSqlAsync($"""
+            UPDATE "OutboxEmails" e
+            SET "SentAt" = NULL, "BundledInto" = NULL, "DigestLine" = NULL, "NextAttemptAt" = {now} + ((r.n - 1) / {ReleasedPerMinute}) * interval '1 minute'
+            FROM (SELECT "Id", row_number() OVER (ORDER BY "CreatedAt", "Id") AS n FROM "OutboxEmails" WHERE "BundledInto" = {digestId}) r
+            WHERE e."Id" = r."Id"
+            """, cancellationToken);
+        if (released > 0)
+        {
+            Logger.LogWarning("The mail server refused digest {EmailId}; the {Count} notifications it replaced are sent one by one", digestId, released);
+        }
+    }
+
     private static DateTime TruncateToMicroseconds(DateTime value) =>
         new(value.Ticks - value.Ticks % 10, DateTimeKind.Utc);
 
@@ -185,6 +209,11 @@ public sealed class OutboxEmailService : WorkerLoop
                 .SetProperty(e => e.Attempts, attempts)
                 .SetProperty(e => e.NextAttemptAt, nextAttemptAt)
                 .SetProperty(e => e.LastError, error), cancellationToken);
+
+        if (failure.ContentRefused)
+        {
+            await ReleaseDigestAsync(db, emailId, cancellationToken);
+        }
 
         if (!failure.IsPermanent && _breaker.RecordFailure())
         {

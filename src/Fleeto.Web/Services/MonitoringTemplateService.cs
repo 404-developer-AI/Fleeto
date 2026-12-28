@@ -637,13 +637,14 @@ public sealed class MonitoringTemplateService
     internal const int ServiceSuggestionInventories = 1000;
 
     // Distinct services over the most recent inventories of the endpoints that run this template (through their site or directly),
-    // limited to the caller's clients. Raw SQL skips the EF query filters, so the scope is a parameter here.
+    // limited to the endpoints the caller sees: those of its whole clients and the ones its groups give in the others. Raw SQL skips the
+    // EF query filters, so the scope is a parameter here.
     private const string TemplateServicesSql = """
         WITH recent AS (
           SELECT i."ServicesJson"
           FROM "InventorySnapshots" i
           JOIN "Endpoints" e ON e."Id" = i."EndpointId"
-          WHERE (@allClients OR i."ClientId" = ANY(@clientIds))
+          WHERE (@allClients OR e."ClientId" = ANY(@fullClientIds) OR e."Id" = ANY(@endpointIds))
             AND (EXISTS (SELECT 1 FROM "SiteMonitoringTemplates" l WHERE l."SiteId" = e."SiteId" AND l."MonitoringTemplateId" = @templateId)
                  OR EXISTS (SELECT 1 FROM "ClientMonitoringTemplates" cl WHERE cl."ClientId" = e."ClientId" AND cl."MonitoringTemplateId" = @templateId)
                  OR EXISTS (SELECT 1 FROM "EndpointMonitoringTemplates" el WHERE el."EndpointId" = e."Id" AND el."MonitoringTemplateId" = @templateId))
@@ -663,7 +664,7 @@ public sealed class MonitoringTemplateService
     /// </summary>
     public async Task<IReadOnlyList<ServiceOption>> GetServicesAsync(Caller caller, Guid templateId, CancellationToken cancellationToken = default)
     {
-        caller.Ensure(Permissions.MonitoringTemplatesView);
+        caller.Ensure(Permissions.MonitoringTemplatesEdit);
         await using var db = _dbFactory.Create(caller.Scope);
         if (!await db.MonitoringTemplates.AnyAsync(t => t.Id == templateId, cancellationToken))
         {
@@ -672,7 +673,8 @@ public sealed class MonitoringTemplateService
 
         return await db.Database.SqlQueryRaw<ServiceOption>(TemplateServicesSql,
                 new Npgsql.NpgsqlParameter("allClients", caller.Scope.AllClients),
-                new Npgsql.NpgsqlParameter("clientIds", caller.Scope.ClientIds.ToArray()),
+                new Npgsql.NpgsqlParameter("fullClientIds", caller.Scope.FullClientIds.ToArray()),
+                new Npgsql.NpgsqlParameter("endpointIds", caller.Scope.EndpointIds.ToArray()),
                 new Npgsql.NpgsqlParameter("templateId", templateId),
                 new Npgsql.NpgsqlParameter("inventories", ServiceSuggestionInventories))
             .ToListAsync(cancellationToken);

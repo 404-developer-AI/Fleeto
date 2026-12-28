@@ -34,6 +34,12 @@ public sealed record ExternalTenant(string Id, string Name);
 /// </param>
 public record IntegrationResult(bool Ok, string Message, bool Permanent = false)
 {
+    /// <summary>
+    /// The product refuses this one item (its name, or because it no longer exists) and would take others: not a missing permission, a limit
+    /// on requests or a product that is down.
+    /// </summary>
+    public bool ItemRefused { get; init; }
+
     public static IntegrationResult Success(string message = "") => new(true, message);
     public static IntegrationResult Fail(string message, bool permanent = false) => new(false, message, permanent);
 }

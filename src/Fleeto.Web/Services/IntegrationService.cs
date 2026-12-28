@@ -66,10 +66,19 @@ public sealed class IntegrationService
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly ISecretProtector _protector;
     private readonly INotificationBus _bus;
+    private readonly IServiceScopeFactory _scopeFactory;
     private readonly TimeProvider _time;
 
-    public IntegrationService(IFleetoDbContextFactory dbFactory, ISecretProtector protector, INotificationBus bus, TimeProvider time)
+    /// <summary>
+    /// The Action1 account and the organization of a client decide which agent Fleeto installs on endpoints, and who manages them through it.
+    /// </summary>
+    public const string AccountProblem =
+        "Only an admin can change the Action1 account or the organization of a client, because they decide who can manage the endpoints. Ask an admin.";
+
+    public IntegrationService(IFleetoDbContextFactory dbFactory, ISecretProtector protector, INotificationBus bus, IServiceScopeFactory scopeFactory,
+        TimeProvider time)
     {
+        _scopeFactory = scopeFactory;
         _dbFactory = dbFactory;
         _protector = protector;
         _bus = bus;
@@ -119,8 +128,15 @@ public sealed class IntegrationService
             .Select(c => new IntegrationClient(c.Id, c.Code, c.Name)).ToListAsync(cancellationToken);
     }
 
-    /// <summary>Stores the Action1 credentials. A blank secret keeps the one that is stored.</summary>
-    public async Task<ServiceResult> SaveAction1Async(Caller caller, Action1Input input, CancellationToken cancellationToken = default)
+    /// <summary>An admin with a fresh authenticator code, for a change of the Action1 account or an organization; null when it is one.</summary>
+    private async Task<string?> AccountProblemAsync(Caller caller, string? code, string action) =>
+        !caller.IsAdmin ? AccountProblem : await FreshTotp.VerifyAsync(_scopeFactory, caller, code, action, _time.GetUtcNow());
+
+    /// <summary>
+    /// Stores the Action1 credentials. A blank secret keeps the one that is stored. Another account or region needs an admin and
+    /// <paramref name="code"/>; the switches need the permission only.
+    /// </summary>
+    public async Task<ServiceResult> SaveAction1Async(Caller caller, Action1Input input, string? code = null, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.IntegrationsManage))
         {
@@ -168,6 +184,12 @@ public sealed class IntegrationService
         }
 
         var regionChanged = integration.Region != input.Region;
+        if ((creating || secretChanged || regionChanged || integration.CredentialName != clientId) &&
+            await AccountProblemAsync(caller, code, "Changing the Action1 account") is { } accountProblem)
+        {
+            return ServiceResult.Fail(accountProblem);
+        }
+
         var followChanged = integration.FollowClients != input.FollowClients;
         integration.FollowClients = input.FollowClients;
         if (!input.FollowClients)
@@ -344,8 +366,11 @@ public sealed class IntegrationService
         return ServiceResult.Ok();
     }
 
-    /// <summary>Maps one Action1 organization to one client, replacing what that client was mapped to.</summary>
-    public async Task<ServiceResult> SaveMappingAsync(Caller caller, Guid clientId, string tenantId, string tenantName,
+    /// <summary>
+    /// Maps one Action1 organization to one client, replacing what that client was mapped to. Another organization needs an admin and
+    /// <paramref name="code"/>.
+    /// </summary>
+    public async Task<ServiceResult> SaveMappingAsync(Caller caller, Guid clientId, string tenantId, string tenantName, string? code = null,
         CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.IntegrationsManage))
@@ -380,6 +405,11 @@ public sealed class IntegrationService
         }
 
         var mapping = integration.Mappings.FirstOrDefault(m => m.ClientId == clientId);
+        if (mapping?.ExternalTenantId != tenantId && await AccountProblemAsync(caller, code, "Mapping an Action1 organization") is { } accountProblem)
+        {
+            return ServiceResult.Fail(accountProblem);
+        }
+
         if (mapping is null)
         {
             mapping = new IntegrationMapping

@@ -5,6 +5,7 @@ using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Integrations.Action1;
 using Fleeto.Infrastructure.Licensing;
+using Fleeto.Infrastructure.Services;
 using Fleeto.Workers.Alerts;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -80,7 +81,9 @@ public sealed class PatchDeploymentService : WorkerLoop
             .Include(d => d.Updates)
             // A deployment by Fleeto (0.9.0) is followed from its jobs by FleetoDeploymentService, never handed to Action1.
             .Where(d => d.Engine == PatchEngine.Action1 && (d.State == PatchDeploymentState.Requested || d.State == PatchDeploymentState.Running))
-            .OrderBy(d => d.RequestedAt)
+            // What waited longest since its last call goes first, and what was never sent before all: a pile of deployments that stay open for
+            // a day never keeps a newer one from starting.
+            .OrderBy(d => d.PolledAt != null).ThenBy(d => d.PolledAt).ThenBy(d => d.State == PatchDeploymentState.Requested ? 0 : 1).ThenBy(d => d.RequestedAt)
             .ToListAsync(cancellationToken);
         if (open.Count == 0 && !await StepsDue(db, Time.GetUtcNow().UtcDateTime).AnyAsync(cancellationToken))
         {
@@ -148,6 +151,12 @@ public sealed class PatchDeploymentService : WorkerLoop
             // A request the product could not take yet carries PolledAt too, and waits as long as a running one.
             if (deployment.PolledAt is { } polled && now - polled < PatchRules.PollInterval)
             {
+                continue;
+            }
+
+            if (deployment.State == PatchDeploymentState.Requested && await MayNotStartAsync(db, deployment, license, now, cancellationToken))
+            {
+                finished = true;
                 continue;
             }
 
@@ -298,11 +307,64 @@ public sealed class PatchDeploymentService : WorkerLoop
         return due.Count > MaxStepReadsPerPass;
     }
 
+    /// <summary>
+    /// Judges a deployment again right before it is handed over, as fleeto-signer does for a job: it can have waited for hours. The user who
+    /// asked must still have the permission and each endpoint in its groups, the endpoint must still be managed, and it is not started a day
+    /// late. An endpoint that no longer passes ends with its reason; true when none is left and the deployment ended.
+    /// </summary>
+    private async Task<bool> MayNotStartAsync(FleetoDbContext db, PatchDeployment deployment, LicenseStatus license, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        string? problem = null;
+        if (Expired(deployment, now))
+        {
+            problem = "Action1 could not take this deployment within a day, so nothing was installed. Start it again.";
+        }
+        else if (!await ScriptCheckResolver.UserHasPermissionAsync(db, deployment.RequestedByUserId, Permissions.PatchesDeploy, cancellationToken))
+        {
+            problem = "The user who started this deployment may no longer deploy updates, so nothing was installed.";
+        }
+
+        if (problem is null)
+        {
+            var ids = deployment.Targets.Select(t => t.EndpointId).ToList();
+            var endpoints = await db.Endpoints.AsNoTracking().Where(e => ids.Contains(e.Id) && e.ClientId == deployment.ClientId)
+                .Select(e => new { e.Id, e.SiteId, e.Tier }).ToDictionaryAsync(e => e.Id, cancellationToken);
+            foreach (var target in deployment.Targets.Where(t => t.State == PatchDeploymentTargetState.Pending))
+            {
+                var endpoint = endpoints.GetValueOrDefault(target.EndpointId);
+                var refusal = endpoint is null
+                    ? "The endpoint no longer belongs to this client, so nothing was installed on it."
+                    : TierRules.EffectiveTier(endpoint.Tier, license) != EndpointTier.Managed
+                        ? "The endpoint is no longer managed, so nothing was installed on it."
+                    : !await UserAccessResolver.MayReachAsync(db, deployment.RequestedByUserId, deployment.ClientId, endpoint.SiteId, endpoint.Id, cancellationToken)
+                        ? "The user who started this deployment no longer has access to this endpoint, so nothing was installed on it."
+                        : null;
+                if (refusal is not null)
+                {
+                    (target.State, target.Message, target.UpdatedAt) = (PatchDeploymentTargetState.Failed, refusal, now);
+                }
+            }
+
+            if (deployment.Targets.Any(t => t.State == PatchDeploymentTargetState.Pending))
+            {
+                return false;
+            }
+
+            problem = deployment.Targets.FirstOrDefault()?.Message ?? "None of the endpoints can take this deployment any more, so nothing was installed.";
+        }
+
+        End(deployment, PatchDeploymentState.Failed, problem, now);
+        Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
+        return true;
+    }
+
     /// <summary>Hands one deployment to the product. Returns true when it ended here, because the product refused it.</summary>
     private async Task<bool> StartAsync(FleetoDbContext db, Action1Client client, PatchDeployment deployment, DateTime now,
         CancellationToken cancellationToken)
     {
-        var endpointIds = deployment.Targets.Select(t => t.ExternalEndpointId).Where(id => id.Length > 0).Distinct().ToList();
+        var endpointIds = deployment.Targets.Where(t => t.State == PatchDeploymentTargetState.Pending)
+            .Select(t => t.ExternalEndpointId).Where(id => id.Length > 0).Distinct().ToList();
         if (endpointIds.Count == 0)
         {
             End(deployment, PatchDeploymentState.Failed, "None of the endpoints is known to Action1 any more, so nothing was deployed.", now);

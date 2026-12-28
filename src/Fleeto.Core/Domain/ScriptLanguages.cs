@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Fleeto.Core.Entities;
@@ -34,7 +35,7 @@ public static class ScriptLanguages
     /// </summary>
     public static string Normalize(ScriptLanguage language, string body)
     {
-        var lf = body.Replace("\r\n", "\n").Replace('\r', '\n');
+        var lf = WithoutByteOrderMark(body).Replace("\r\n", "\n").Replace('\r', '\n');
         return language == ScriptLanguage.Batch ? lf.Replace("\n", "\r\n") : lf;
     }
 
@@ -53,6 +54,82 @@ public static class ScriptLanguages
             return $"A script can be at most {ScriptRules.MaxBodyLength / 1024} KiB. Split it into smaller scripts.";
         }
 
-        return body.Contains('\0') ? "The script contains a null character. Remove it and try again." : null;
+        if (body.Contains('\0'))
+        {
+            return "The script contains a null character. Remove it and try again.";
+        }
+
+        // Somebody approves the script by reading it, so what it does must be what they see.
+        var text = WithoutByteOrderMark(body);
+        var line = 1;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\n')
+            {
+                line++;
+            }
+            else if (HiddenAt(text, i) is { } hidden)
+            {
+                return $"Line {line} of the script contains a character that is not visible or changes the order in which text is shown ({hidden}). Remove it, or write it as an escape sequence of the script language.";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The text with every character a reader cannot see, or that reorders what they see, written as its code point. For versions stored before
+    /// <see cref="Validate"/> refused them. <paramref name="found"/> says whether there was one.
+    /// </summary>
+    public static string ShowHidden(string body, out bool found)
+    {
+        found = false;
+        var shown = new StringBuilder(body.Length);
+        for (var i = 0; i < body.Length; i++)
+        {
+            if (HiddenAt(body, i) is not { } hidden)
+            {
+                shown.Append(body[i]);
+                continue;
+            }
+
+            found = true;
+            shown.Append('\u27E6').Append(hidden).Append('\u27E7');
+            if (char.IsHighSurrogate(body[i]) && i + 1 < body.Length && char.IsLowSurrogate(body[i + 1]))
+            {
+                i++;
+            }
+        }
+
+        return shown.ToString();
+    }
+
+    /// <summary>A byte order mark at the start is a mark of the file the text came from, not part of the script.</summary>
+    private static string WithoutByteOrderMark(string body) => body.StartsWith('\uFEFF') ? body[1..] : body;
+
+    /// <summary>The code point (U+202E) when the character at this place is hidden, otherwise null. A low surrogate goes with its high one.</summary>
+    private static string? HiddenAt(string text, int index)
+    {
+        var c = text[index];
+        if (c is '\t' or '\n' or '\r' || (c >= ' ' && c < '\u007F'))
+        {
+            return null;
+        }
+
+        if (char.IsLowSurrogate(c) && index > 0 && char.IsHighSurrogate(text[index - 1]))
+        {
+            return null;
+        }
+
+        if (!Rune.TryGetRuneAt(text, index, out var rune))
+        {
+            return $"U+{(int)c:X4}"; // half a character
+        }
+
+        var hidden = Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator
+                         or UnicodeCategory.ParagraphSeparator ||
+                     // Letters without a shape, and the second set of variation selectors.
+                     rune.Value is 0x115F or 0x1160 or 0x3164 or 0xFFA0 or (>= 0xE0000 and <= 0xE0FFF);
+        return hidden ? $"U+{rune.Value:X4}" : null;
     }
 }

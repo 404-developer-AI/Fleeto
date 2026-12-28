@@ -1292,8 +1292,8 @@
             { d => d.DefaultClientId, e.ClientId },
             { d => d.CanRestart, Can(Permissions.EndpointsRestart) },
             { d => d.DefaultTimeZone, TimeZoneOptions.IanaId(Time.Zone) },
-            { d => d.LoadScripts, clientId => TaskSvc.GetScriptChoicesAsync(Caller!, clientId) },
-            { d => d.LoadChecks, clientId => TaskSvc.GetCheckChoicesAsync(Caller!, clientId) },
+            { d => d.LoadScripts, async clientId => await TaskSvc.GetScriptChoicesAsync(await CurrentCallerAsync(), clientId) },
+            { d => d.LoadChecks, async clientId => await TaskSvc.GetCheckChoicesAsync(await CurrentCallerAsync(), clientId) },
             {
                 d => d.OnSubmit, async input =>
                 {
@@ -1434,7 +1434,8 @@
             { d => d.TargetLabel, e.Hostname },
             { d => d.Scripts, scripts },
             { d => d.SignedInUsers, signedIn },
-            { d => d.OnSubmit, (scriptId, validity, runAs, userId, allUsers) => RunAsync(caller => JobSvc.RunAsync(caller, scriptId, [e.Id], validity, runAs, userId, allUsers),
+            { d => d.OnSubmit, (script, validity, runAs, userId, allUsers) => RunAsync(
+                caller => JobSvc.RunAsync(caller, script.Id, [e.Id], validity, runAs, userId, allUsers, script.VersionNumber),
                 allUsers
                     ? "A job was started for every signed-in user. They run as soon as the endpoint receives them."
                     : "The job was started. It runs as soon as the endpoint receives it.") }

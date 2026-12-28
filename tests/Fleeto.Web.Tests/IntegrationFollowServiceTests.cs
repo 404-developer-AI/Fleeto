@@ -31,6 +31,19 @@ public sealed class IntegrationFollowServiceTests
 
     private static string Code() => "F" + Convert.ToHexString(RandomNumberGenerator.GetBytes(3));
 
+    /// <summary>As an admin with a fresh code, which another account needs.</summary>
+    private async Task<ServiceResult> SaveAccountAsync(Action1Input input)
+    {
+        var (admin, code) = await _fixture.AdminWithCodeAsync();
+        return await Integrations.SaveAction1Async(admin, input, code);
+    }
+
+    private async Task<ServiceResult> MapWithCodeAsync(Guid clientId, string tenantId, string name)
+    {
+        var (admin, code) = await _fixture.AdminWithCodeAsync();
+        return await Integrations.SaveMappingAsync(admin, clientId, tenantId, name, code);
+    }
+
     private async Task<Guid> SetUpAsync(bool follow)
     {
         await using (var db = _fixture.Database.DbFactory.CreateSystem())
@@ -39,8 +52,7 @@ public sealed class IntegrationFollowServiceTests
             await db.SaveChangesAsync();
         }
 
-        var saved = await Integrations.SaveAction1Async(WebFixture.Admin(),
-            new Action1Input("api-key-follow@action1.com", "follow-secret-1", Action1Region.Europe, Enabled: true, FollowClients: follow));
+        var saved = await SaveAccountAsync(new Action1Input("api-key-follow@action1.com", "follow-secret-1", Action1Region.Europe, Enabled: true, FollowClients: follow));
         Assert.True(saved.Success);
         return (await Integrations.GetAction1Async(WebFixture.Admin()))!.Id;
     }
@@ -129,7 +141,7 @@ public sealed class IntegrationFollowServiceTests
         await SetUpAsync(follow: true);
         var client = await _fixture.Database.CreateClientAsync(Code());
 
-        Assert.True((await Integrations.SaveMappingAsync(WebFixture.Admin(), client.Id, "org-by-hand", "Another name")).Success);
+        Assert.True((await MapWithCodeAsync(client.Id, "org-by-hand", "Another name")).Success);
 
         var view = await Integrations.GetAction1Async(WebFixture.Admin());
         Assert.True(view!.FollowClients);

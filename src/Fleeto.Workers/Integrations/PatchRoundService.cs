@@ -5,6 +5,7 @@ using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Services;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -94,53 +95,71 @@ public sealed class PatchRoundService : WorkerLoop
         var written = 0;
         foreach (var policy in policies)
         {
-            var hash = PatchRounds.ScheduleHash(policy);
-            if (!states.TryGetValue(policy.Id, out var state) || state.ScheduleHash != hash)
+            try
             {
-                // New to the workers or a new schedule: count from now, so nothing from before it starts a round.
-                if (state is null)
-                {
-                    state = new PatchRoundState { PatchPolicyId = policy.Id };
-                    db.PatchRoundStates.Add(state);
-                }
-
-                state.CheckedUntil = now;
-                state.ScheduleHash = hash;
-                state.UpdatedAt = now;
-                await db.SaveChangesAsync(cancellationToken);
-                continue;
+                written += await StartRoundsOfAsync(db, policy, states.GetValueOrDefault(policy.Id), license.AllowsManaged, now, cancellationToken);
             }
-
-            var from = state.CheckedUntil;
-            if (now - from > PatchRounds.RetryWindow(policy))
+            catch (Exception ex) when (IsolatedWork.IsFaultOfItem(ex))
             {
-                // A job later than the retry window could not start anyway.
-                from = now - PatchRounds.RetryWindow(policy);
+                // One policy never holds up the rounds of the others, of other clients too. It is tried again in the next pass.
+                IsolatedWork.DropChanges(db);
+                Logger.LogError(ex, "The rounds of patch policy {PatchPolicyId} could not be started; the other policies go on", policy.Id);
             }
+        }
 
-            if (from >= now)
-            {
-                continue;
-            }
+        return written;
+    }
 
-            var endpoints = await EndpointsOfAsync(db, policy, license.AllowsManaged, cancellationToken);
-            var rounds = endpoints
-                .SelectMany(e => PatchRounds.Occurrences(policy, PatchRounds.ZoneOf(policy, e.TimeZone), from, now).Select(at => (At: at, Endpoint: e)))
-                .GroupBy(r => (r.At, r.Endpoint.ClientId))
-                .OrderBy(g => g.Key.At);
-            foreach (var round in rounds)
+    /// <summary>Starts the rounds of one policy that are due and saves how far it was looked at. Returns the number of rounds written.</summary>
+    private async Task<int> StartRoundsOfAsync(FleetoDbContext db, PatchPolicy policy, PatchRoundState? state, bool allowsManaged, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var hash = PatchRounds.ScheduleHash(policy);
+        if (state is null || state.ScheduleHash != hash)
+        {
+            // New to the workers or a new schedule: count from now, so nothing from before it starts a round.
+            if (state is null)
             {
-                if (await WriteRoundAsync(db, policy, round.Key.ClientId, round.Key.At, [.. round.Select(r => r.Endpoint)], now, cancellationToken))
-                {
-                    written++;
-                }
+                state = new PatchRoundState { PatchPolicyId = policy.Id };
+                db.PatchRoundStates.Add(state);
             }
 
             state.CheckedUntil = now;
+            state.ScheduleHash = hash;
             state.UpdatedAt = now;
             await db.SaveChangesAsync(cancellationToken);
+            return 0;
         }
 
+        var from = state.CheckedUntil;
+        if (now - from > PatchRounds.RetryWindow(policy))
+        {
+            // A job later than the retry window could not start anyway.
+            from = now - PatchRounds.RetryWindow(policy);
+        }
+
+        if (from >= now)
+        {
+            return 0;
+        }
+
+        var written = 0;
+        var endpoints = await EndpointsOfAsync(db, policy, allowsManaged, cancellationToken);
+        var rounds = endpoints
+            .SelectMany(e => PatchRounds.Occurrences(policy, PatchRounds.ZoneOf(policy, e.TimeZone), from, now).Select(at => (At: at, Endpoint: e)))
+            .GroupBy(r => (r.At, r.Endpoint.ClientId))
+            .OrderBy(g => g.Key.At);
+        foreach (var round in rounds)
+        {
+            if (await WriteRoundAsync(db, policy, round.Key.ClientId, round.Key.At, [.. round.Select(r => r.Endpoint)], now, cancellationToken))
+            {
+                written++;
+            }
+        }
+
+        state.CheckedUntil = now;
+        state.UpdatedAt = now;
+        await db.SaveChangesAsync(cancellationToken);
         return written;
     }
 
@@ -470,38 +489,48 @@ public sealed class PatchRoundService : WorkerLoop
         {
             var target = item.Target;
             var policy = item.PatchPolicyId is { } policyId ? policies.GetValueOrDefault(policyId) : null;
-            if (policy is not { Enabled: true, Engine: PatchEngine.Fleeto } || (policy.ClientId is { } owner && owner != target.ClientId))
+            try
             {
-                Answer(target, PolicyGoneMessage, now);
-            }
-            else
-            {
-                var scanned = item.ScannedAt > target.InterruptedAt;
-                var missing = scanned
-                    ? await db.EndpointMissingUpdates.AsNoTracking().Where(u => u.EndpointId == target.EndpointId).ToListAsync(cancellationToken)
-                    : [];
-                var validUntil = PatchRounds.ValidUntil(policy, DateTime.SpecifyKind(item.RoundAt!.Value, DateTimeKind.Utc));
-                switch (PatchRounds.JudgeSecondAttempt(target.InterruptedAt!.Value, item.ScannedAt,
-                    missing.Any(u => PatchRounds.Allows(policy, u, item.OsPlatform, now)), validUntil, now))
+                if (policy is not { Enabled: true, Engine: PatchEngine.Fleeto } || (policy.ClientId is { } owner && owner != target.ClientId))
                 {
-                    case PatchRounds.SecondAttempt.Wait:
-                        continue;
-                    case PatchRounds.SecondAttempt.Expired:
-                        Answer(target, PatchRounds.InterruptedExpiredMessage, now);
-                        break;
-                    case PatchRounds.SecondAttempt.NothingLeft:
-                        target.State = PatchDeploymentTargetState.Succeeded;
-                        target.Message = PatchRounds.InterruptedNothingLeftMessage;
-                        target.UpdatedAt = now;
-                        break;
-                    default:
-                        target.Message = PatchRounds.SecondAttemptMessage;
-                        await WriteJobAsync(db, target, policy, item.BatchId, item.RequestedByName, false, validUntil, PatchRounds.MaxAttempts, now, cancellationToken);
-                        break;
+                    Answer(target, PolicyGoneMessage, now);
                 }
+                else
+                {
+                    var scanned = item.ScannedAt > target.InterruptedAt;
+                    var missing = scanned
+                        ? await db.EndpointMissingUpdates.AsNoTracking().Where(u => u.EndpointId == target.EndpointId).ToListAsync(cancellationToken)
+                        : [];
+                    var validUntil = PatchRounds.ValidUntil(policy, DateTime.SpecifyKind(item.RoundAt!.Value, DateTimeKind.Utc));
+                    switch (PatchRounds.JudgeSecondAttempt(target.InterruptedAt!.Value, item.ScannedAt,
+                        missing.Any(u => PatchRounds.Allows(policy, u, item.OsPlatform, now)), validUntil, now))
+                    {
+                        case PatchRounds.SecondAttempt.Wait:
+                            continue;
+                        case PatchRounds.SecondAttempt.Expired:
+                            Answer(target, PatchRounds.InterruptedExpiredMessage, now);
+                            break;
+                        case PatchRounds.SecondAttempt.NothingLeft:
+                            target.State = PatchDeploymentTargetState.Succeeded;
+                            target.Message = PatchRounds.InterruptedNothingLeftMessage;
+                            target.UpdatedAt = now;
+                            break;
+                        default:
+                            target.Message = PatchRounds.SecondAttemptMessage;
+                            await WriteJobAsync(db, target, policy, item.BatchId, item.RequestedByName, false, validUntil, PatchRounds.MaxAttempts, now, cancellationToken);
+                            break;
+                    }
+                }
+
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception ex) when (IsolatedWork.IsFaultOfItem(ex))
+            {
+                IsolatedWork.DropChanges(db);
+                Logger.LogError(ex, "The second attempt of target {TargetId} could not be decided; the others go on", target.Id);
+                continue;
             }
 
-            await db.SaveChangesAsync(cancellationToken);
             changed.Add(target.DeploymentId);
             decided++;
         }

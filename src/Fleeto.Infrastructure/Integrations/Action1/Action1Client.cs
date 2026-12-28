@@ -30,6 +30,9 @@ public sealed class Action1Exception : Exception
     /// <summary>What Action1 said about the refusal (its <c>user_message</c>), shortened; null when it said nothing.</summary>
     public string? Detail { get; }
 
+    /// <summary>A 4xx about this one item, unlike 401 and 403 (the credentials), 408 and 429 (try again later).</summary>
+    public bool RefusesItem => (int?)Status is >= 400 and < 500 and not (401 or 403 or 408 or 429);
+
     /// <summary>
     /// Action1 does not hold what was asked for: a 404, or a 400 that says so, which is how Action1 answers for an endpoint
     /// it removed (found testing 0.6.0 on 2026-10-14: "The endpoint was not found").
@@ -650,7 +653,7 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
         catch (Action1Exception ex)
         {
-            return IntegrationResult<IReadOnlyList<ExternalTenant>>.Fail(ex.Message, ex.IsPermanent);
+            return IntegrationResult<IReadOnlyList<ExternalTenant>>.Fail(ex.Message, ex.IsPermanent) with { ItemRefused = ex.RefusesItem };
         }
     }
 
@@ -714,7 +717,7 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
         catch (Action1Exception ex)
         {
-            return IntegrationResult<IReadOnlyList<Action1GroupMember>?>.Fail(ex.Message, ex.IsPermanent);
+            return IntegrationResult<IReadOnlyList<Action1GroupMember>?>.Fail(ex.Message, ex.IsPermanent) with { ItemRefused = ex.RefusesItem };
         }
     }
 
@@ -759,11 +762,11 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
         catch (Action1Exception ex) when (ex.Status == HttpStatusCode.BadRequest)
         {
-            return IntegrationResult<string>.Fail(Refused(ex), permanent: true);
+            return IntegrationResult<string>.Fail(Refused(ex), permanent: true) with { ItemRefused = true };
         }
         catch (Action1Exception ex)
         {
-            return IntegrationResult<string>.Fail(ex.Message, ex.IsPermanent);
+            return IntegrationResult<string>.Fail(ex.Message, ex.IsPermanent) with { ItemRefused = ex.RefusesItem };
         }
     }
 
@@ -788,11 +791,11 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
         catch (Action1Exception ex) when (ex.Status == HttpStatusCode.BadRequest)
         {
-            return IntegrationResult.Fail(Refused(ex), permanent: true);
+            return IntegrationResult.Fail(Refused(ex), permanent: true) with { ItemRefused = true };
         }
         catch (Action1Exception ex)
         {
-            return IntegrationResult.Fail(ex.Message, ex.IsPermanent);
+            return IntegrationResult.Fail(ex.Message, ex.IsPermanent) with { ItemRefused = ex.RefusesItem };
         }
     }
 

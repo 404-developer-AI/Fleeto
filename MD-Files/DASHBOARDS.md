@@ -62,7 +62,7 @@ Lists (rows up to the height of the tile, a link to the full page; Endpoints off
 they agree with their counter):
 
 - Open alerts (filter on severity, alert kind, held or not), Recent activity, Recent jobs (filter on result), Security advisories:
-  the lists of today.
+  the lists of today. Recent activity shows entries without a client (users, roles, settings, sign-ins) only with the permission Audit log.
 - New: Endpoints offline (longest offline first), Agents out of date, Running and failed tasks.
 
 Overviews:

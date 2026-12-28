@@ -93,6 +93,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<RemoteSessionParticipant> RemoteSessionParticipants => Set<RemoteSessionParticipant>();
     public DbSet<RemoteSessionAction> RemoteSessionActions => Set<RemoteSessionAction>();
     public DbSet<RemoteSessionClaim> RemoteSessionClaims => Set<RemoteSessionClaim>();
+    public DbSet<EndedSignInSession> EndedSignInSessions => Set<EndedSignInSession>();
     public DbSet<ClientTemplate> ClientTemplates => Set<ClientTemplate>();
     public DbSet<ClientTemplateSite> ClientTemplateSites => Set<ClientTemplateSite>();
     public DbSet<ClientTemplateSiteMonitoringTemplate> ClientTemplateSiteMonitoringTemplates => Set<ClientTemplateSiteMonitoringTemplate>();
@@ -1444,6 +1445,14 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             EndpointOwned(entity);
         });
 
+        // Signed-out sessions of web (0.9.1): of a user, not of a client.
+        builder.Entity<EndedSignInSession>(entity =>
+        {
+            entity.HasKey(s => s.SessionId);
+            entity.Property(s => s.SessionId).ValueGeneratedNever();
+            entity.HasIndex(s => s.EndedAt);
+        });
+
         builder.Entity<RemoteSessionAction>(entity =>
         {
             entity.Property(a => a.Id).UseIdentityAlwaysColumn();
@@ -1723,10 +1732,12 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             // The security monitor (0.7.0) reads the last hour of a few actions every minute.
             entity.HasIndex(a => new { a.Action, a.Time });
             // A limited scope sees no instance-wide entries (who changed settings, users or a deleted client), and in a client it
-            // sees part of only the entries about its endpoints (0.6.0).
+            // sees part of only the entries about its endpoints (0.6.0), and only those written under a client it sees: an endpoint that moved
+            // leaves its entries with the old client.
             entity.HasQueryFilter(a => ScopeAllClients ||
                                        (a.ClientId != null && (ScopeFullClientIds.Contains(a.ClientId.Value) ||
-                                                               (a.TargetType == "Endpoint" && ScopeEndpointIdTexts.Contains(a.TargetId)))));
+                                                               (a.TargetType == "Endpoint" && ScopeClientIds.Contains(a.ClientId.Value) &&
+                                                                ScopeEndpointIdTexts.Contains(a.TargetId)))));
         });
 
         builder.Entity<NotificationChannel>(entity =>

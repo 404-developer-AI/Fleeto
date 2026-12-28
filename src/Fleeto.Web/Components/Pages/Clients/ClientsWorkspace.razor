@@ -327,7 +327,10 @@
                                 @FilterItem("All statuses", _status == EndpointStatusFilter.All, () => SetStatusAsync(EndpointStatusFilter.All))
                                 @FilterItem("Online", _status == EndpointStatusFilter.Online, () => SetStatusAsync(EndpointStatusFilter.Online))
                                 @FilterItem("Offline", _status == EndpointStatusFilter.Offline, () => SetStatusAsync(EndpointStatusFilter.Offline))
-                                @FilterItem("With open alerts", _status == EndpointStatusFilter.WithOpenAlerts, () => SetStatusAsync(EndpointStatusFilter.WithOpenAlerts))
+                                @if (Can(Permissions.AlertsView))
+                                {
+                                    @FilterItem("With open alerts", _status == EndpointStatusFilter.WithOpenAlerts, () => SetStatusAsync(EndpointStatusFilter.WithOpenAlerts))
+                                }
                                 @FilterItem("In maintenance", _status == EndpointStatusFilter.InMaintenance, () => SetStatusAsync(EndpointStatusFilter.InMaintenance))
                                 <MudDivider />
                                 <MudMenuItem Disabled="true">License tier</MudMenuItem>
@@ -1440,11 +1443,12 @@
             { d => d.NotifyAdminsAbove, notifyAbove },
             { d => d.OfferAllUsers, true },
             {
-                d => d.OnSubmit, async (scriptId, validity, runAs, _, allUsers) =>
+                d => d.OnSubmit, async (script, validity, runAs, _, allUsers) =>
                 {
-                    var result = await RunForValueAsync(caller => JobSvc.RunAsync(caller, scriptId, ids, validity, runAs, allSignedInUsers: allUsers), null);
+                    var result = await RunForValueAsync(caller => JobSvc.RunAsync(caller, script.Id, ids, validity, runAs, allSignedInUsers: allUsers,
+                        versionNumber: script.VersionNumber), null);
                     run = result?.Value;
-                    scriptName = scripts.FirstOrDefault(s => s.Id == scriptId)?.Name ?? "Script";
+                    scriptName = script.Name;
                     return result is not null;
                 }
             }
@@ -1549,7 +1553,8 @@
             { d => d.TargetLabel, row.Hostname },
             { d => d.Scripts, scripts },
             { d => d.SignedInUsers, signedIn },
-            { d => d.OnSubmit, (scriptId, validity, runAs, userId, allUsers) => RunAsync(caller => JobSvc.RunAsync(caller, scriptId, [row.Id], validity, runAs, userId, allUsers),
+            { d => d.OnSubmit, (script, validity, runAs, userId, allUsers) => RunAsync(
+                caller => JobSvc.RunAsync(caller, script.Id, [row.Id], validity, runAs, userId, allUsers, script.VersionNumber),
                 allUsers
                     ? $"A job was started on {row.Hostname} for every signed-in user. Their results appear on the Jobs tab."
                     : $"The job was started on {row.Hostname}. Its result appears on the Jobs tab.") }
@@ -1675,6 +1680,12 @@
         if (row.HeldUntil is { } heldUntil)
         {
             alerts += $" · Alerts on hold until {Time.Short(heldUntil)}";
+        }
+
+        if (!Can(Permissions.AlertsView))
+        {
+            // Nothing is known about its alerts, which is not the same as none.
+            alerts = "You may not view alerts";
         }
 
         if (row.Maintenance is not { } m)
@@ -1961,7 +1972,7 @@
             return;
         }
 
-        if (await FollowTemplateFlow.ShowAsync(DialogService, Caller!, ClientSvc, templates, new ClientOption(client.Id, client.Code, client.Name),
+        if (await FollowTemplateFlow.ShowAsync(DialogService, CurrentCallerAsync, ClientSvc, templates, new ClientOption(client.Id, client.Code, client.Name),
                 (action, message) => RunAsync(action, message)))
         {
             await LoadTreeAsync();

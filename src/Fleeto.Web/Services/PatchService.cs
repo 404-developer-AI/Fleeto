@@ -603,6 +603,13 @@ public sealed class PatchService
             return ServiceResult.Ok();
         }
 
+        var userId = caller.UserId;
+        if (await db.PatchRequests.IgnoreQueryFilters().AsNoTracking()
+                .CountAsync(r => r.Kind == PatchRequestKind.Sync && r.CompletedAt == null && r.RequestedByUserId == userId, cancellationToken) >= MaxOpenSyncsPerUser)
+        {
+            return ServiceResult.Fail($"You already asked {MaxOpenSyncsPerUser} endpoints to sync and Action1 has not answered yet. Wait until they are done, then try again.");
+        }
+
         if (last is not null && now - last.RequestedAt < SyncInterval)
         {
             return ServiceResult.Fail("This endpoint was synced less than a minute ago. Wait a moment and try again.");
@@ -710,6 +717,15 @@ public sealed class PatchService
     /// <summary>One request to sync an endpoint a minute (0.6.0): each costs a handful of calls against the budget of the instance.</summary>
     public static readonly TimeSpan SyncInterval = TimeSpan.FromMinutes(1);
 
+    /// <summary>Endpoints one user has syncing at a time: every sync takes calls from the budget all clients share.</summary>
+    public const int MaxOpenSyncsPerUser = 5;
+
+    /// <summary>
+    /// Deployments through Action1 that users started and that still run on one endpoint. Following each takes a call a minute from the
+    /// budget all clients share.
+    /// </summary>
+    public const int MaxOpenDeploymentsPerEndpoint = 5;
+
     /// <summary>
     /// Compliance over the endpoints the caller may see, optionally of one client or one site. Counts rows of patch state,
     /// so an endpoint without it (no Action1 agent, or not managed) is not counted as compliant.
@@ -814,6 +830,14 @@ public sealed class PatchService
             .Select(j => j.EndpointId)
             .ToListAsync(cancellationToken);
 
+        var openDeployments = await db.PatchDeploymentTargets.AsNoTracking()
+            .Where(t => ids.Contains(t.EndpointId) &&
+                        db.PatchDeployments.Any(d => d.Id == t.DeploymentId && d.Engine == PatchEngine.Action1 && d.Scope != PatchDeploymentScope.PatchPolicy &&
+                                                     (d.State == PatchDeploymentState.Requested || d.State == PatchDeploymentState.Running)))
+            .GroupBy(t => t.EndpointId)
+            .Select(g => new { EndpointId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.EndpointId, g => g.Count, cancellationToken);
+
         var scope = chosen.Count > 0 ? PatchDeploymentScope.Specified : PatchDeploymentScope.AllMissing;
         var updates = new List<PatchDeploymentUpdate>();
         if (scope == PatchDeploymentScope.Specified)
@@ -898,6 +922,8 @@ public sealed class PatchService
                         ? "Action1 does not patch this endpoint. Check the Action1 subscription: endpoints above the licensed number become inactive."
                     : scope == PatchDeploymentScope.AllMissing && state.IsCompliant
                         ? "Action1 reports no missing updates for this endpoint."
+                    : openDeployments.GetValueOrDefault(endpoint.Id) >= MaxOpenDeploymentsPerEndpoint
+                        ? $"{MaxOpenDeploymentsPerEndpoint} deployments still run on this endpoint. Wait until one of them ended."
                         : null;
                 if (problem is not null)
                 {
@@ -984,6 +1010,11 @@ public sealed class PatchService
         // the same transaction.
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
+            if (fleetoJobs.Count > 0 && await SigningBacklog.ProblemAsync(db, caller, fleetoJobs.Count, cancellationToken) is { } backlogProblem)
+            {
+                return ServiceResult<DeploymentStartResult>.Fail(backlogProblem);
+            }
+
             await db.SaveChangesAsync(cancellationToken);
             if (fleetoJobs.Count > 0)
             {

@@ -174,6 +174,69 @@ public sealed class IntegrationFollowTests
     }
 
     [Fact]
+    public async Task An_organization_that_carries_the_name_or_code_of_another_client_is_left_alone()
+    {
+        var integration = await SeedAsync();
+        var name = "Same name " + Guid.NewGuid().ToString("N")[..6];
+        var other = await CreateClientAsync(name);
+        var client = await CreateClientAsync(name);
+        await AddOperationAsync(integration, IntegrationOperationKind.CreateTenant, client.Id, name: client.Name);
+        var action1 = new FakeAction1();
+        action1.Organizations["org-plain"] = name;
+        action1.Organizations["org-other"] = $"[{other.Code}] {name}";
+
+        await Service(action1).FollowAsync(CancellationToken.None);
+
+        Assert.Equal(1, action1.OrganizationsCreated);
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        var mapped = (await db.IntegrationMappings.AsNoTracking().SingleAsync(m => m.ClientId == client.Id)).ExternalTenantId;
+        Assert.DoesNotContain(mapped, new[] { "org-plain", "org-other" });
+        Assert.Equal((name, $"[{other.Code}] {name}"), (action1.Organizations["org-plain"], action1.Organizations["org-other"]));
+    }
+
+    [Fact]
+    public async Task A_name_Action1_refuses_holds_back_only_its_own_item_and_is_not_asked_again_every_pass()
+    {
+        var integration = await SeedAsync();
+        var action1 = new FakeAction1 { RefusedName = "Refused" };
+        var clients = new List<Client>();
+        foreach (var name in new[] { "Refused client", "Fine client" })
+        {
+            var client = await CreateClientAsync(name);
+            clients.Add(client);
+            action1.Organizations["org-" + client.Code] = "Old name";
+            await MapAsync(integration, client, "org-" + client.Code, "Old name");
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.IntegrationMappings.Where(m => m.ClientId == client.Id).ExecuteUpdateAsync(s => s.SetProperty(m => m.SyncedName, "Old name"));
+        }
+
+        await _fixture.Db.CreateSiteAsync(clients[1].Id, "Refused site");
+        await _fixture.Db.CreateSiteAsync(clients[1].Id, "Site that is fine");
+        var service = Service(action1);
+        await service.FollowAsync(CancellationToken.None);
+
+        Assert.Equal("Old name", action1.Organizations["org-" + clients[0].Code]);
+        Assert.Equal($"[{clients[1].Code}] Fine client", action1.Organizations["org-" + clients[1].Code]);
+        Assert.Contains(action1.Groups.Values, g => g.Name == "Site that is fine");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.False(string.IsNullOrEmpty((await db.Integrations.AsNoTracking().SingleAsync(i => i.Id == integration.Id)).FollowMessage));
+        }
+
+        // The refused ones wait hours; another name is tried at once.
+        var calls = action1.Calls;
+        await service.FollowAsync(CancellationToken.None);
+        Assert.True(action1.Calls - calls <= 1, "The refused names were asked again.");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Clients.Where(c => c.Id == clients[0].Id).ExecuteUpdateAsync(s => s.SetProperty(c => c.Name, "Better name"));
+        }
+
+        await service.FollowAsync(CancellationToken.None);
+        Assert.Equal($"[{clients[0].Code}] Better name", action1.Organizations["org-" + clients[0].Code]);
+    }
+
+    [Fact]
     public async Task An_organization_that_already_carries_the_client_code_is_preferred_and_not_renamed()
     {
         var integration = await SeedAsync();
@@ -403,6 +466,9 @@ public sealed class IntegrationFollowTests
         public bool RefuseDeletion { get; set; }
         public bool ForbidChanges { get; init; }
 
+        /// <summary>An organization or group name Action1 does not take.</summary>
+        public string? RefusedName { get; set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
@@ -418,6 +484,11 @@ public sealed class IntegrationFollowTests
             if (ForbidChanges && request.Method != HttpMethod.Get)
             {
                 return Json(HttpStatusCode.Forbidden, """{"user_message":"Forbidden"}""");
+            }
+
+            if (RefusedName is not null && body is JsonObject named && (string?)named["name"] is { } asked && asked.Contains(RefusedName))
+            {
+                return Json(HttpStatusCode.BadRequest, """{"user_message":"Invalid name"}""");
             }
 
             if (parts[0] == "organizations")

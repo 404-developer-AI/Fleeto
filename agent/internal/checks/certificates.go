@@ -48,7 +48,7 @@ func certificateCheck(ctx context.Context, params map[string]string, now time.Ti
 	case "path":
 		path := strings.TrimSpace(params["path"])
 		if !absolutePath(path) {
-			return []Measurement{{Error: "the certificate check needs a full path"}}
+			return []Measurement{{Error: "the certificate check needs a full path on this endpoint; network paths are not opened"}}
 		}
 		err = certificatesFromPath(ctx, path, found)
 	case "store", "":

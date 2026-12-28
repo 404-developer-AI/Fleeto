@@ -45,13 +45,14 @@ func processCheck(ctx context.Context, name string) Measurement {
 	return Measurement{Target: name, Value: float64(count), Detail: fmt.Sprintf("%d running", count)}
 }
 
-// absolutePath mirrors the server validation: a full Windows, UNC or Unix path.
+// absolutePath mirrors the server validation: a full Windows or Unix path on this machine. Never a network or device path: the agent runs as
+// SYSTEM, so opening one signs in to the other machine as this endpoint.
 func absolutePath(path string) bool {
 	if path == "" || hasControlChars(path) || strings.Contains(path, `"`) {
 		return false
 	}
-	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\\`) {
-		return true
+	if path[0] == '/' || path[0] == '\\' {
+		return path[0] == '/' && (len(path) == 1 || (path[1] != '/' && path[1] != '\\' && path[1] != '?'))
 	}
 	return len(path) >= 3 && path[1] == ':' && (path[2] == '\\' || path[2] == '/') &&
 		((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))
@@ -61,7 +62,7 @@ func fileCheck(ctx context.Context, params map[string]string) Measurement {
 	path := strings.TrimSpace(params["path"])
 	condition := params["condition"]
 	if !absolutePath(path) {
-		return Measurement{Target: path, Error: "the file check needs a full path"}
+		return Measurement{Target: path, Error: "the file check needs a full path on this endpoint; network paths are not opened"}
 	}
 	info, err := os.Stat(path)
 	missing := errors.Is(err, fs.ErrNotExist)

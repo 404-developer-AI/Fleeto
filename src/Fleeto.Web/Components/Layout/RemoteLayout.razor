@@ -1,4 +1,8 @@
 @inherits LayoutComponentBase
+@implements IDisposable
+@inject LiveUpdates Live
+@inject CurrentUser CurrentUser
+@inject NavigationManager Navigation
 
 @* The popup windows of remote sessions (0.3.0): the whole window is the session, without navigation. *@
 <MudThemeProvider Theme="@FleetoTheme.Theme" />
@@ -9,3 +13,34 @@
 <div class="remote-window">
     @Body
 </div>
+
+@code {
+    protected override void OnInitialized() => Live.UserAccessChanged += OnUserAccessChanged;
+
+    /// <summary>
+    /// The rights of a user changed. A connection it may no longer have is ended by the gateway, and what this window reads resolves the
+    /// rights again; the window itself reloads only when the sign-in session ended, so a session the user may keep goes on.
+    /// </summary>
+    private void OnUserAccessChanged(Guid userId) => _ = InvokeAsync(async () =>
+    {
+        try
+        {
+            if (userId != Guid.Empty && await CurrentUser.TryGetAsync() is { } caller && caller.UserId != userId)
+            {
+                return;
+            }
+
+            CurrentUser.Refresh();
+            if (await CurrentUser.TryGetAsync() is null)
+            {
+                Navigation.NavigateTo(Navigation.Uri, forceLoad: true);
+            }
+        }
+        catch (Exception)
+        {
+            // The next read of the window resolves the rights again.
+        }
+    });
+
+    public void Dispose() => Live.UserAccessChanged -= OnUserAccessChanged;
+}

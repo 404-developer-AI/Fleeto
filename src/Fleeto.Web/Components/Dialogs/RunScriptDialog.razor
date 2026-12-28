@@ -120,10 +120,10 @@
     [Parameter, EditorRequired] public string TargetLabel { get; set; } = string.Empty;
     [Parameter] public IReadOnlyList<RunnableScript> Scripts { get; set; } = [];
     /// <summary>
-    /// Script, validity, run as, the chosen user (0.2.2) as the job's run-as user id or null for "whoever is signed in", and whether the script
+    /// Script with the version that was shown, validity, run as, the chosen user (0.2.2) as the job's run-as user id or null for "whoever is signed in", and whether the script
     /// runs for all signed-in users (0.2.2).
     /// </summary>
-    [Parameter] public Func<Guid, TimeSpan, JobRunAs, string?, bool, Task<bool>> OnSubmit { get; set; } = (_, _, _, _, _) => Task.FromResult(true);
+    [Parameter] public Func<RunnableScript, TimeSpan, JobRunAs, string?, bool, Task<bool>> OnSubmit { get; set; } = (_, _, _, _, _) => Task.FromResult(true);
 
     /// <summary>The users signed in on the one endpoint of the run; null for several endpoints or an agent that cannot run as a chosen user.</summary>
     [Parameter] public SignedInUsersView? SignedInUsers { get; set; }
@@ -151,7 +151,7 @@
 
     private async Task SubmitAsync()
     {
-        if (_scriptId is not { } scriptId)
+        if (Scripts.FirstOrDefault(s => s.Id == _scriptId) is not { } script)
         {
             return;
         }
@@ -161,7 +161,7 @@
         {
             var allUsers = _runAs == JobRunAs.LoggedOnUser && _userId == AllUsers;
             var userId = _runAs == JobRunAs.LoggedOnUser && SignedInUsers is not null && _userId is not AnyUser and not AllUsers ? _userId : null;
-            if (await OnSubmit(scriptId, _validity, _runAs, userId, allUsers))
+            if (await OnSubmit(script, _validity, _runAs, userId, allUsers))
             {
                 MudDialog.Close(DialogResult.Ok(true));
             }

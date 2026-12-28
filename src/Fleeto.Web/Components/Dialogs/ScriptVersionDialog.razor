@@ -7,7 +7,13 @@
         <MudText Typo="Typo.body2" Class="muted mb-2">
             Written by @Version.AuthorName, <TimeText Value="Version.CreatedAt" /> · timeout @(Version.TimeoutSeconds / 60) min · SHA-256 <span class="mono">@Version.Sha256[..12]</span>
         </MudText>
-        <pre class="job-output mb-3">@Body</pre>
+        @if (_hasHidden)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                This version contains characters that are not visible or change the order in which text is shown. They are written below as their code, for example ⟦U+202E⟧. Save a new version without them.
+            </MudAlert>
+        }
+        <pre class="job-output mb-3">@_shown</pre>
         @if (Approve)
         {
             <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
@@ -37,6 +43,10 @@
 
     private string? _code;
     private bool _busy;
+    private string _shown = string.Empty;
+    private bool _hasHidden;
+
+    protected override void OnParametersSet() => _shown = ScriptLanguages.ShowHidden(Body, out _hasHidden);
 
     private void Cancel() => MudDialog.Cancel();
 

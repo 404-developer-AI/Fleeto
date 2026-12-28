@@ -73,10 +73,31 @@ public static class ScriptChecks
             .OrderBy(t => t.Name)
             .Select(t => t.Name)
             .FirstOrDefaultAsync(cancellationToken);
+        if (name is not null)
+        {
+            return $"The monitoring template {name} holds a script check, which runs a script on every endpoint it applies to, so only somebody who may view and run scripts can link it. Ask an admin, or choose another monitoring template.";
+        }
+
+        // A task linked to the template runs its scripts on the same endpoints.
+        var tasks = WithScript(db, db.AutomationTasks.IgnoreQueryFilters().Where(t => t.Enabled));
+        name = await db.MonitoringTemplates.AsNoTracking()
+            .Where(t => addedTemplateIds.Contains(t.Id) &&
+                        db.MonitoringTemplateAutomationTasks.Any(l => l.MonitoringTemplateId == t.Id && tasks.Any(k => k.Id == l.AutomationTaskId)))
+            .OrderBy(t => t.Name)
+            .Select(t => t.Name)
+            .FirstOrDefaultAsync(cancellationToken);
         return name is null
             ? null
-            : $"The monitoring template {name} holds a script check, which runs a script on every endpoint it applies to, so only somebody who may view and run scripts can link it. Ask an admin, or choose another monitoring template.";
+            : $"A task that runs a script is linked to the monitoring template {name}, so only somebody who may view and run scripts can link it. Ask an admin, or choose another monitoring template.";
     }
+
+    /// <summary>The tasks among <paramref name="tasks"/> with a script step; one without step rows is a task of one script.</summary>
+    internal static IQueryable<AutomationTask> WithScript(FleetoDbContext db, IQueryable<AutomationTask> tasks) =>
+        tasks.Where(t => db.AutomationTaskSteps.Any(s => s.AutomationTaskId == t.Id && s.Kind == TaskStepKind.Script) ||
+                         !db.AutomationTaskSteps.Any(s => s.AutomationTaskId == t.Id));
+
+    public const string TaskProblem =
+        "The task runs a script by itself on every endpoint it is linked to, so only somebody who may view and run scripts can save, switch on or link it. Ask an admin.";
 
     public const string VersionProblem =
         "Checks or tasks run this script by themselves, so a new version runs on their endpoints. Only somebody who may view and run scripts can save one. Ask an admin, or make a copy of the script and change that.";

@@ -165,6 +165,8 @@ public static class DatabaseGrants
             ["RemoteSessionParticipants"] = Grants(web: "SELECT, INSERT, UPDATE", gateway: "SELECT, UPDATE", signer: "SELECT, UPDATE",
                 workers: "SELECT, UPDATE, DELETE"),
             ["RemoteSessionActions"] = Grants(web: Read, gateway: "SELECT, INSERT", workers: "SELECT, DELETE"),
+            // Signed-out sessions of web (0.9.1): only web knows and checks them, and removes those whose cookie has expired.
+            ["EndedSignInSessions"] = Grants(web: "SELECT, INSERT, DELETE"),
             // Only web takes a claim of Fleeto Connect (0.8.0); the workers remove old ones.
             ["RemoteSessionClaims"] = Grants(web: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
 

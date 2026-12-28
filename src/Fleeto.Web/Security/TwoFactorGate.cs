@@ -46,12 +46,17 @@ public sealed class TwoFactorGate
             return true;
         }
 
+        var sessionId = SignInSession.IdOf(user);
         await using var db = _dbFactory.CreateSystem();
         var found = await db.Users.AsNoTracking()
             .Where(u => u.Id == userId)
-            .Select(u => new { u.TwoFactorEnabled, u.EntraObjectId, u.SecurityStamp })
+            .Select(u => new
+            {
+                u.TwoFactorEnabled, u.EntraObjectId, u.SecurityStamp,
+                SignedOut = sessionId != null && db.EndedSignInSessions.Any(s => s.SessionId == sessionId)
+            })
             .FirstOrDefaultAsync(cancellationToken);
-        return found is null || !HasCurrentStamp(user, found.SecurityStamp) ||
+        return found is null || found.SignedOut || !HasCurrentStamp(user, found.SecurityStamp) ||
                !HasSecondFactor(found.TwoFactorEnabled, found.EntraObjectId, HasMicrosoftSecondFactor(user));
     }
 

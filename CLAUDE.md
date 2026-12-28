@@ -212,7 +212,8 @@ Every user signs in with two factors: local accounts with a password (Argon2id) 
 - **Matched on `oid` and `tid` from the token**, never on the email address: an address changes and can be given to somebody else, which would
   hand over the account with it.
 - The second factor of a linked user is the customer's choice (Fleeto's own TOTP by default); switching "Microsoft handles the second factor" off
-  ends the sessions of linked users. Local accounts always keep TOTP.
+  ends the sessions of linked users. Switching it on needs an admin with a fresh code. Local accounts always keep TOTP.
+- **Sign out ends the session**: every tab of that browser and every copy of its cookie; a page resolves its caller again for every read (`FleetoPageBase`).
 - **A linked user has no local password**: one way in, one place to disable an account, and the password form answers a
   linked account as it answers a wrong password. At least one admin keeps a password and TOTP as the
   break-glass account for an Entra ID outage: Settings refuses to link, demote or delete the last one.
@@ -251,7 +252,7 @@ When working on the security monitor: read `MD-Files/ARCHITECTURE.md` §5 (Secur
 
 Every instance exposes a versioned REST API (`/api/v1`) so the customer can pull data out of Fleeto into other tools.
 
-- **API keys** created in Settings by an admin: named, optionally limited to clients, optionally expiring, revocable, shown once and stored
+- **API keys** created in Settings by an admin, or by a user that holds every permission of read-only itself: named, optionally limited to clients, optionally expiring, revocable, shown once and stored
   hashed. Format `flt_<id>_<secret>` with a 256-bit random secret, so SHA-256 is a sufficient hash and secret scanners recognise leaked keys.
   Every call is rate limited and audited.
 - Keyset pagination, ISO 8601 timestamps in UTC, stable field names once 1.0.0 ships.
@@ -322,7 +323,7 @@ Action1 (0.4.0 and later):
 - **Endpoints are matched only by the Action1 id the Fleeto agent reads** on the endpoint (`agent.guid`), never by host name: a wrong match
   would show one machine's patch state on another. That id is only the word of an agent, so every move to
   the organization of another client waits for an admin's confirmation, for the endpoint that was shown (2026-12-25, `Action1Claims`).
-- One enterprise credential per instance, not per client. Use the EU region, so patch data stays in the EU.
+- One enterprise credential per instance, not per client; another account or mapping needs an admin with a fresh code. Use the EU region, so patch data stays in the EU.
 - **Starting a deployment is an ordinary privileged action**: the permission Deploy updates (admins and technicians by default), on managed
   endpoints, recorded in the audit log like a job. No second-admin approval, because Action1 installs only what is in its own catalog. A deployment installs what Fleeto showed: "every missing update"
   is sent with `require_update_approval: "no"`, so update approval in Action1 is not a gate.
@@ -429,6 +430,7 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
   taking an endpoint out from under a policy that requires it: linking, unlinking, deleting, narrowing the endpoints a policy is for, moving an
   endpoint, overriding its class or changing a client template (2026-11-10, 0.9.0). A script check runs a library script on every endpoint it
   reaches, so managing one, saving a new version of a script one uses, or linking a monitoring template that holds one, needs View scripts and Run scripts.
+  The same holds for a task with a script and for every change that brings either to an endpoint (a new client from a template, a move, a class; `ScriptPlacementGuard`).
 - **Accepted risk**: full control of fleeto-web still lets an attacker get jobs signed within the signer's rules, and write a script approval. The signer keeps the key out
   of web, enforces the rules and rate limits, and is the single audited choke point (`MD-Files/ARCHITECTURE.md` §5).
 - **What a container may write is limited in the database** (`RoleWriteLimitSql`, 0.9.1): a new column of an endpoint, job, certificate or

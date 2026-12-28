@@ -62,6 +62,19 @@ public sealed class ClientTemplateService
     }
 
     /// <summary>
+    /// What the confirmation of deleting a policy, patch policy or monitoring template says about the client templates that name it; empty
+    /// when none does. Their names only for a caller that may view client templates.
+    /// </summary>
+    public async Task<string> UsageTextAsync(Caller caller, TemplateKind kind, Guid id, CancellationToken cancellationToken = default)
+    {
+        await using var db = _dbFactory.Create(caller.Scope);
+        var names = await TemplateAccess.ClientTemplatesAsync(db, kind, id, cancellationToken);
+        return names.Count == 0 ? string.Empty
+            : !caller.Has(Permissions.ClientTemplatesView) ? "It is part of a client template: clients made from it later no longer get it. "
+            : $"It is part of client template {string.Join(", ", names.Take(5))}{(names.Count > 5 ? $" and {names.Count - 5} more" : string.Empty)}: clients made from it later no longer get it. ";
+    }
+
+    /// <summary>
     /// The clients that follow <paramref name="templateId"/>, or with null the clients that follow no client template (0.9.0), ordered by
     /// code. Only the clients the caller's groups give.
     /// </summary>

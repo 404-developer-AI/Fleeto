@@ -29,7 +29,8 @@ public sealed class FleetoDeploymentService : WorkerLoop
     /// <summary>A job that ended this long ago without its whole output is read with what arrived.</summary>
     internal static readonly TimeSpan OutputGrace = TimeSpan.FromMinutes(10);
 
-    private const int MaxDeploymentsPerPass = 200;
+    /// <summary>Deployments read and saved together; a pass goes through all of them.</summary>
+    internal const int BatchSize = 200;
 
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly INotificationBus _bus;
@@ -56,23 +57,33 @@ public sealed class FleetoDeploymentService : WorkerLoop
 
     protected override void OnStopping() => _subscription?.Dispose();
 
-    protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken) =>
-        await FollowAsync(cancellationToken) >= MaxDeploymentsPerPass;
+    protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
+    {
+        await FollowAsync(cancellationToken);
+        return false;
+    }
 
     /// <summary>What an endpoint says whose installation ended with a result that cannot be stored.</summary>
     public const string NotStoredMessage =
         "The result of this installation could not be stored. The next scan shows what was installed; the output of the job may say more.";
 
-    /// <summary>One pass over the open deployments by Fleeto. Returns the number looked at.</summary>
+    /// <summary>
+    /// One pass over every open deployment by Fleeto, so deployments that stay open for a day never hide the newer ones. Returns the number
+    /// looked at.
+    /// </summary>
     public async Task<int> FollowAsync(CancellationToken cancellationToken)
     {
         List<Guid> ids;
         await using (var db = _dbFactory.CreateSystem())
         {
-            ids = await Open(db).OrderBy(d => d.RequestedAt).Select(d => d.Id).Take(MaxDeploymentsPerPass).ToListAsync(cancellationToken);
+            ids = await Open(db).OrderBy(d => d.RequestedAt).ThenBy(d => d.Id).Select(d => d.Id).ToListAsync(cancellationToken);
         }
 
-        await IsolatedBatch.RunAsync(ids, batch => FollowBatchAsync(batch, null, cancellationToken), (id, ex) => EndUnstorableAsync(id, ex, cancellationToken));
+        foreach (var chunk in ids.Chunk(BatchSize))
+        {
+            await IsolatedBatch.RunAsync(chunk, batch => FollowBatchAsync(batch, null, cancellationToken), (id, ex) => EndUnstorableAsync(id, ex, cancellationToken));
+        }
+
         return ids.Count;
     }
 

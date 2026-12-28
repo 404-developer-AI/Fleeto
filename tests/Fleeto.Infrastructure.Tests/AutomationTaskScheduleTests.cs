@@ -35,6 +35,24 @@ public sealed class AutomationTaskScheduleTests
             AutomationTasks.Occurrences(everyThird, Utc("2026-10-01T00:00:00"), Utc("2026-10-08T00:00:00")));
     }
 
+    [Theory]
+    [InlineData(TaskScheduleKind.Daily)]
+    [InlineData(TaskScheduleKind.Weekly)]
+    [InlineData(TaskScheduleKind.Monthly)]
+    public void Dates_at_the_ends_of_the_calendar_are_refused_and_never_break_the_calculation(TaskScheduleKind kind)
+    {
+        foreach (var (start, end) in new (DateOnly, DateOnly?)[]
+                 {
+                     (DateOnly.MinValue, null), (DateOnly.MaxValue, null), (DateOnly.MinValue, DateOnly.MaxValue), (new DateOnly(2026, 10, 1), DateOnly.MaxValue)
+                 })
+        {
+            var task = Task(kind, configure: t => (t.StartDate, t.EndDate, t.WeekDays) = (start, end, WeekDays.Monday));
+            Assert.Contains(AutomationTasks.Validate(task), p => p.Contains("Choose dates between", StringComparison.Ordinal));
+            _ = AutomationTasks.Next(task, Utc("2026-10-01T00:00:00"));
+            _ = AutomationTasks.Occurrences(task, Utc("2026-10-01T00:00:00"), Utc("2026-10-03T00:00:00"));
+        }
+    }
+
     [Fact]
     public void A_weekly_schedule_runs_on_the_chosen_days_of_every_nth_week()
     {

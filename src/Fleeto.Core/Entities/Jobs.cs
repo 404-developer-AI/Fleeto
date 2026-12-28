@@ -367,6 +367,10 @@ public static class ScriptRules
     /// <summary>Jobs one run may create (0.2.2): a run for all signed-in users creates one job per user on each endpoint.</summary>
     public const int MaxJobsPerRun = 500;
 
+    /// <summary>The script got another version after the user chose it: what runs is what was chosen, or nothing.</summary>
+    public static string VersionChangedProblem(string name, int current) =>
+        $"{name} changed after you opened this window: its current version is {current}. Open Run script again and choose it there.";
+
     /// <summary>
     /// Endpoint count above which a run emails every admin, until an admin changes it in Settings, Scripts (0.2.1). A run on a handful
     /// of endpoints is daily work; a run on many is worth telling the other admins about.

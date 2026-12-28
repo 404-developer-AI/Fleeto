@@ -56,6 +56,24 @@
                     Access. Local accounts always keep their code. Switching this off ends the sessions of linked users.
                 </MudText>
 
+                @if (_microsoftSecondFactor && _view is not null && HandsOverSecondFactor)
+                {
+                    @if (Caller?.IsAdmin == true)
+                    {
+                        <MudTextField @bind-Value="_code" Label="Code from your authenticator app" Variant="Variant.Outlined" MaxLength="6"
+                                      InputMode="InputMode.numeric" Style="max-width:240px" Class="mb-1" />
+                        <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+                            Needed because linked users no longer enter a code in Fleeto after this change.
+                        </MudText>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+                            Only an admin can leave the second factor to Microsoft or change the tenant while it is.
+                        </MudText>
+                    }
+                }
+
                 @if (_view is { ClientSecretExpiresAt: { } expires })
                 {
                     <MudText Typo="Typo.caption" Class="muted d-block mb-3">
@@ -117,8 +135,12 @@
     private DateTime? _secretExpiresOn;
     private bool _enabled;
     private bool _microsoftSecondFactor;
+    private string? _code;
     private bool _busy;
     private bool _testing;
+
+    private bool HandsOverSecondFactor => !_view!.MicrosoftHandlesSecondFactor || (_tenantId ?? string.Empty).Trim() != (_view.TenantId ?? string.Empty) ||
+                                          (_clientId ?? string.Empty).Trim() != (_view.ClientId ?? string.Empty);
     private IReadOnlyList<MicrosoftCheck>? _checks;
 
     protected override Task OnInitializedAsync() => ReloadAsync();
@@ -171,8 +193,9 @@
         try
         {
             var input = new SignInInput(_enabled, _tenantId, _clientId, _clientSecret, _secretExpiresOn, _microsoftSecondFactor);
-            if (await RunAsync(caller => SignInSvc.SaveAsync(caller, input), "The sign-in settings were saved."))
+            if (await RunAsync(caller => SignInSvc.SaveAsync(caller, input, _code), "The sign-in settings were saved."))
             {
+                _code = null;
                 await ReloadAsync();
             }
         }

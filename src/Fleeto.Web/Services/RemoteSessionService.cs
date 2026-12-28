@@ -280,7 +280,8 @@ public sealed partial class RemoteSessionService
         var participant = new RemoteSessionParticipant
         {
             Id = claim?.Id ?? Guid.NewGuid(), SessionId = session.Id, ClientId = clientId, EndpointId = endpointId, UserId = caller.UserId, UserName = name,
-            Reason = reason, BrowserPublicKey = browserPublicKey, State = RemoteParticipantState.Requested, CreatedAt = now
+            Reason = reason, BrowserPublicKey = browserPublicKey, State = RemoteParticipantState.Requested, CreatedAt = now,
+            SignInSessionId = caller.SignInSessionId
         };
         var request = new SigningRequest
         {

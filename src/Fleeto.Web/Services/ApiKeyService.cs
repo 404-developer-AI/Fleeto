@@ -74,11 +74,20 @@ public sealed class ApiKeyService
             .ToList();
     }
 
+    public const string ReadProblem =
+        "An API key reads everything the read-only role can read, and you may not view all of that yourself. Ask an admin to create the key.";
+
     public async Task<ServiceResult<ApiKeyCreated>> CreateAsync(Caller caller, ApiKeyInput input, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.ApiKeysManage))
         {
             return ServiceResult<ApiKeyCreated>.Forbidden();
+        }
+
+        // A key reads what the read-only role reads, so its maker must be able to read that itself.
+        if (RoleAuthority.MissingProblem(caller, BuiltInRoles.ReadOnlyPermissions) is not null)
+        {
+            return ServiceResult<ApiKeyCreated>.Fail(ReadProblem);
         }
 
         var name = ServiceSupport.Clean(input.Name);

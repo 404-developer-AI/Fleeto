@@ -12,12 +12,13 @@ namespace Fleeto.Web.Security;
 /// <para>
 /// What the caller may do are its permissions (0.6.0): the union of those of its roles. <paramref name="Granted"/> is read from
 /// the database; without it the permissions of the built-in roles among <paramref name="Roles"/> count.
-/// <paramref name="SecurityStamp"/> is the stamp of the sign-in session, for what outlives a call (<see cref="SignInSession"/>).
+/// <paramref name="SecurityStamp"/> is the stamp of the sign-in session and <paramref name="SignInSessionId"/> its id, for what outlives a
+/// call (<see cref="SignInSession"/>).
 /// </para>
 /// </summary>
 public sealed record Caller(Guid UserId, string Name, string Email, IReadOnlyCollection<string> Roles, IClientScope Scope,
     string? IpAddress = null, AuditActorType ActorType = AuditActorType.User, IReadOnlySet<string>? Granted = null,
-    string? SecurityStamp = null)
+    string? SecurityStamp = null, Guid? SignInSessionId = null)
 {
     private readonly IReadOnlySet<string> _granted = Granted ?? BuiltInPermissions(Roles);
 
@@ -34,6 +35,15 @@ public sealed record Caller(Guid UserId, string Name, string Email, IReadOnlyCol
     /// <summary>Every permission the caller can use, for the role editor and the list of users.</summary>
     public IReadOnlyCollection<string> Effective =>
         Core.Domain.Permissions.All.Where(p => Has(p.Key)).Select(p => p.Key).ToList();
+
+    /// <summary>The same user with the same rights: roles, permissions and what its groups give.</summary>
+    public bool MaySameAs(Caller other) =>
+        UserId == other.UserId && Same(Roles, other.Roles) && Same(Effective, other.Effective) && Scope.AllClients == other.Scope.AllClients &&
+        Scope.IncludesNewClients == other.Scope.IncludesNewClients && Same(Scope.ClientIds, other.Scope.ClientIds) &&
+        Same(Scope.FullClientIds, other.Scope.FullClientIds) && Same(Scope.FullSiteIds, other.Scope.FullSiteIds) &&
+        Same(Scope.SiteIds, other.Scope.SiteIds) && Same(Scope.EndpointIds, other.Scope.EndpointIds);
+
+    private static bool Same<T>(IReadOnlyCollection<T> a, IReadOnlyCollection<T> b) => a.Count == b.Count && a.ToHashSet().SetEquals(b);
 
     /// <summary>The roles as shown in the UI.</summary>
     public string RoleText => string.Join(", ", Roles.Select(Core.Domain.BuiltInRoles.DisplayName).Order(StringComparer.OrdinalIgnoreCase));

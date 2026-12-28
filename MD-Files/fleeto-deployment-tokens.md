@@ -107,7 +107,7 @@ certificate renewal and agent updates.
   the endpoint list, the Summary tab of a waiting endpoint, the dashboard tile and the notifications. In the endpoint list a waiting
   endpoint has the chip "Waiting for approval".
 - **Approve**: all or none, `endpoint.approved` with host name and serial number. In the same step, optionally: another site of the
-  same client (needs Move endpoints and the whole target site) and managed (needs Switch the license tier and a free license). A
+  same client (needs Move endpoints and both sites as a whole) and managed (needs Switch the license tier and a free license). A
   move or switch that fails leaves the endpoints approved and says why.
 - **Reject**: deletes each endpoint that still waits with its certificates; `endpoint.rejected` keeps host name, serial number,
   manufacturer, model, site, token and public address.

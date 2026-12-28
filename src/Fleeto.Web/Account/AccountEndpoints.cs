@@ -261,10 +261,18 @@ public static class AccountEndpoints
     }
 
     private static async Task<IResult> LogoutAsync(HttpContext context, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users,
-        IAuditLog audit)
+        IAuditLog audit, IFleetoDbContextFactory dbFactory, INotificationBus bus, TimeProvider time, ILoggerFactory loggers)
     {
         if (context.User.Identity?.IsAuthenticated == true && await users.GetUserAsync(context.User) is { } user)
         {
+            // Every tab of this browser and every copy of its cookie, not only the cookie of this response. Not with the request: a browser that
+            // closes right after the click still signs out.
+            if (SignInSession.IdOf(context.User) is { } sessionId)
+            {
+                await SignInSession.EndAsync(dbFactory, user.Id, sessionId, time.GetUtcNow().UtcDateTime, CancellationToken.None);
+                await AccessChanges.PublishAsync(bus, loggers.CreateLogger("Fleeto.Web.Account.Logout"), [user.Id], CancellationToken.None);
+            }
+
             await audit.WriteAsync(UserRecord(AuditActions.Logout, user, context));
         }
 

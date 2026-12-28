@@ -328,9 +328,33 @@
     /// </summary>
     private void OnUserAccessChanged(Guid userId)
     {
-        if (_caller is not null && userId == _caller.UserId)
+        if (_caller is not { } caller)
+        {
+            return;
+        }
+
+        if (userId == caller.UserId)
         {
             _ = InvokeAsync(() => Navigation.NavigateTo(Navigation.Uri, forceLoad: true));
+        }
+        else if (userId == Guid.Empty)
+        {
+            // Notifications can have been lost: compare what the user may do now with what this page opened with.
+            _ = InvokeAsync(async () =>
+            {
+                try
+                {
+                    CurrentUser.Refresh();
+                    if (await CurrentUser.TryGetAsync() is not { } now || !now.MaySameAs(caller))
+                    {
+                        Navigation.NavigateTo(Navigation.Uri, forceLoad: true);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Every read of the page resolves the rights again by itself.
+                }
+            });
         }
     }
 

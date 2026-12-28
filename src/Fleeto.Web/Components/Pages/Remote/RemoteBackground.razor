@@ -266,9 +266,9 @@
         {
             { d => d.Choices, choices },
             { d => d.Windows, _target.OsPlatform == "windows" },
-            { d => d.OnSubmit, async (scriptId, runAsUser, userId) =>
+            { d => d.OnSubmit, async (chosen, runAsUser, userId) =>
                 {
-                    var result = await RunForValueAsync(caller => ScriptSvc.PrepareAsync(caller, participantId, scriptId, runAsUser, userId), null);
+                    var result = await RunForValueAsync(caller => ScriptSvc.PrepareAsync(caller, participantId, chosen.Id, runAsUser, userId, chosen.VersionNumber), null);
                     if (result is not { Success: true, Value: { } script } || _session is null)
                     {
                         return false;

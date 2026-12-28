@@ -205,6 +205,11 @@ public static class AutomationTasks
             yield return "Choose a start time between 00:00 and 23:59.";
         }
 
+        if (task.StartDate < MinDate || task.StartDate > MaxDate || task.EndDate < MinDate || task.EndDate > MaxDate)
+        {
+            yield return $"Choose dates between {MinDate:yyyy-MM-dd} and {MaxDate:yyyy-MM-dd}. Leave the end date empty for a task without an end.";
+        }
+
         if (task.EndDate is { } end && end < task.StartDate)
         {
             yield return "The end date is before the start date. Choose an end date on or after the start date.";
@@ -274,6 +279,10 @@ public static class AutomationTasks
         return result;
     }
 
+    /// <summary>The dates a schedule may start and end on.</summary>
+    public static readonly DateOnly MinDate = new(2000, 1, 1);
+    public static readonly DateOnly MaxDate = new(2100, 12, 31);
+
     /// <summary>The first occurrence after <paramref name="afterUtc"/>, or null when the schedule has ended or has none.</summary>
     public static DateTime? Next(AutomationTask task, DateTime afterUtc)
     {
@@ -282,15 +291,21 @@ public static class AutomationTasks
             return null;
         }
 
+        // A stored date can lie outside the range a task is saved with now. Counted in day numbers, so no date ever runs over the calendar.
+        if (task.StartDate > MaxDate)
+        {
+            return null;
+        }
+
         var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(afterUtc, zone)).AddDays(-1);
-        if (day < task.StartDate.AddDays(-1))
+        if (day.DayNumber < task.StartDate.DayNumber - 1)
         {
             day = task.StartDate.AddDays(-1);
         }
 
-        for (var i = 0; i < MaxLookaheadDays; i++, day = day.AddDays(1))
+        for (var i = 0; i < MaxLookaheadDays && day < DateOnly.MaxValue; i++, day = day.AddDays(1))
         {
-            if (task.EndDate is { } end && day > end.AddDays(1))
+            if (task.EndDate is { } end && day.DayNumber > end.DayNumber + 1)
             {
                 return null;
             }

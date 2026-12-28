@@ -163,8 +163,10 @@ public sealed class EndpointService
         caller.Ensure(Permissions.ClientsView);
         await using var db = _dbFactory.Create(caller.Scope);
         var endpoints = db.Endpoints.AsNoTracking();
-        // Open alert counts leave out alerts on hold.
+        // Open alert counts leave out alerts on hold; without View alerts there are none, and the filter on them does nothing.
         var now = _time.GetUtcNow().UtcDateTime;
+        var alerts = caller.Has(Permissions.AlertsView) ? db.Alerts : db.Alerts.Where(_ => false);
+        var mayViewAlerts = caller.Has(Permissions.AlertsView);
 
         if (query.SiteId is { } siteId)
         {
@@ -188,7 +190,7 @@ public sealed class EndpointService
         {
             EndpointStatusFilter.Online => endpoints.Where(e => e.IsOnline),
             EndpointStatusFilter.Offline => endpoints.Where(e => !e.IsOnline),
-            EndpointStatusFilter.WithOpenAlerts => endpoints.Where(e => db.Alerts.Any(a => a.EndpointId == e.Id && a.State != AlertState.Resolved &&
+            EndpointStatusFilter.WithOpenAlerts when mayViewAlerts => endpoints.Where(e => db.Alerts.Any(a => a.EndpointId == e.Id && a.State != AlertState.Resolved &&
                                                                                       (a.HeldUntil == null || a.HeldUntil <= now))),
             EndpointStatusFilter.InMaintenance => endpoints.Where(MaintenanceRules.EndpointInMaintenance(now, db.MaintenanceWindowOccurrences, EffectivePolicies.Query(db))),
             _ => endpoints
@@ -232,11 +234,11 @@ public sealed class EndpointService
                 e.AgentVersion,
                 e.Inventory != null ? e.Inventory.LoggedOnUser : string.Empty,
                 e.LastSeenAt,
-                db.Alerts.Count(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now)),
-                db.Alerts.Any(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now) &&
+                alerts.Count(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now)),
+                alerts.Any(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now) &&
                                    a.Severity == AlertSeverity.Critical), null, false, null, e.OsPlatform,
                 e.Inventory != null ? e.Inventory.Desktop : string.Empty,
-                db.Alerts.Where(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && a.HeldUntil != null && a.HeldUntil > now)
+                alerts.Where(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && a.HeldUntil != null && a.HeldUntil > now)
                     .Max(a => a.HeldUntil),
                 e.Description,
                 e.PublicIpAddress,
@@ -370,6 +372,7 @@ public sealed class EndpointService
         caller.Ensure(Permissions.ClientsView);
         await using var db = _dbFactory.Create(caller.Scope);
         var now = _time.GetUtcNow().UtcDateTime;
+        var alerts = caller.Has(Permissions.AlertsView) ? db.Alerts : db.Alerts.Where(_ => false);
         var endpoint = await db.Endpoints.AsNoTracking()
             .Where(e => e.Id == endpointId)
             .Select(e => new
@@ -381,8 +384,8 @@ public sealed class EndpointService
                 ActiveCertificates = db.AgentCertificates.Count(c => c.EndpointId == e.Id && c.RevokedAt == null && c.ExpiresAt > now),
                 CertificateExpiresAt = db.AgentCertificates.Where(c => c.EndpointId == e.Id && c.RevokedAt == null)
                     .OrderByDescending(c => c.ExpiresAt).Select(c => (DateTime?)c.ExpiresAt).FirstOrDefault(),
-                OpenAlerts = db.Alerts.Count(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now)),
-                HeldAlerts = db.Alerts.Count(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && a.HeldUntil != null && a.HeldUntil > now),
+                OpenAlerts = alerts.Count(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now)),
+                HeldAlerts = alerts.Count(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && a.HeldUntil != null && a.HeldUntil > now),
                 Site = new MaintenancePeriod(e.Site.MaintenanceStartedAt, e.Site.MaintenanceEndsAt, e.Site.MaintenanceStartedByName, e.Site.MaintenanceReason),
                 Client = new MaintenancePeriod(e.Site.Client!.MaintenanceStartedAt, e.Site.Client.MaintenanceEndsAt, e.Site.Client.MaintenanceStartedByName,
                     e.Site.Client.MaintenanceReason)
@@ -484,7 +487,8 @@ public sealed class EndpointService
     }
 
     /// <summary>
-    /// Audit entries about this endpoint, newest first. IP addresses are left out; the full audit log is for admins.
+    /// Audit entries about this endpoint in the client it is in now, newest first: after a move to another client the entries of before stay
+    /// with the old client. IP addresses are left out; the full audit log is for admins.
     /// <paramref name="search"/> matches who, the action and the details.
     /// </summary>
     public async Task<IReadOnlyList<AuditEntryView>> GetAuditAsync(Caller caller, Guid endpointId, int limit = 100, string? search = null,
@@ -495,9 +499,15 @@ public sealed class EndpointService
         var id = endpointId.ToString();
         // The start and the end of its remote sessions too (0.8.0): those entries are about the session, which names the endpoint.
         var sessions = db.RemoteSessions.Where(s => s.EndpointId == endpointId).Select(s => s.Id.ToString());
-        var entries = db.AuditEntries.AsNoTracking().Where(a => (a.TargetType == "Endpoint" && a.TargetId == id) ||
+        var clientId = await db.Endpoints.Where(e => e.Id == endpointId).Select(e => (Guid?)e.ClientId).SingleOrDefaultAsync(cancellationToken);
+        if (clientId is null)
+        {
+            return [];
+        }
+
+        var entries = db.AuditEntries.AsNoTracking().Where(a => a.ClientId == clientId && ((a.TargetType == "Endpoint" && a.TargetId == id) ||
             (a.TargetType == "RemoteSession" && (a.Action == AuditActions.RemoteSessionStarted || a.Action == AuditActions.RemoteSessionEnded) &&
-             sessions.Contains(a.TargetId)));
+             sessions.Contains(a.TargetId))));
         if (SearchTerm(search) is { } term)
         {
             var pattern = ServiceSupport.LikePattern(term);
@@ -636,6 +646,7 @@ public sealed class EndpointService
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         // Another class can give the endpoint a policy that does not require approval of scripts (0.9.0).
         var guarded = await ScriptApprovalGuard.BeforeAsync(db, caller, r => r.EndpointId == endpointId, cancellationToken);
+        var scripts = await ScriptPlacementGuard.BeforeAsync(db, caller, endpointId, cancellationToken);
         var previous = endpoint.ClassOverride;
         endpoint.ClassOverride = classOverride;
         endpoint.UpdatedAt = now;
@@ -646,6 +657,11 @@ public sealed class EndpointService
         if (await ScriptApprovalGuard.LosesApprovalAsync(db, guarded, cancellationToken))
         {
             return ServiceResult.Fail(ScriptApprovalGuard.Problem);
+        }
+
+        if (await ScriptPlacementGuard.AddsScriptAsync(db, scripts, endpointId, cancellationToken))
+        {
+            return ServiceResult.Fail(ScriptPlacementGuard.Problem);
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -684,10 +700,18 @@ public sealed class EndpointService
             return ServiceResult.Fail("An endpoint can only move to another site of the same client. To move it to another client, choose Move to another client in its menu.");
         }
 
+        // Who may approve a waiting endpoint is decided by its site, so moving one asks what approving asks, of both sites.
+        if (endpoint.ApprovalState == EndpointApprovalState.Pending &&
+            (!caller.HasWholeSite(endpoint.ClientId, endpoint.SiteId) || !caller.HasWholeSite(target.ClientId, target.Id)))
+        {
+            return ServiceResult.Fail(ServiceResult.WholeSiteProblem);
+        }
+
         var now = _time.GetUtcNow().UtcDateTime;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         // The other site can give the endpoint a policy that does not require approval of scripts (0.9.0).
         var guarded = await ScriptApprovalGuard.BeforeAsync(db, caller, r => r.EndpointId == endpointId, cancellationToken);
+        var scripts = await ScriptPlacementGuard.BeforeAsync(db, caller, endpointId, cancellationToken);
         var previousSite = endpoint.SiteId;
         endpoint.SiteId = target.Id;
         endpoint.UpdatedAt = now;
@@ -698,6 +722,11 @@ public sealed class EndpointService
         if (await ScriptApprovalGuard.LosesApprovalAsync(db, guarded, cancellationToken))
         {
             return ServiceResult.Fail(ScriptApprovalGuard.Problem);
+        }
+
+        if (await ScriptPlacementGuard.AddsScriptAsync(db, scripts, endpointId, cancellationToken))
+        {
+            return ServiceResult.Fail(ScriptPlacementGuard.Problem);
         }
 
         await transaction.CommitAsync(cancellationToken);
@@ -749,6 +778,19 @@ public sealed class EndpointService
         if (!caller.Has(Permissions.EndpointsDelete) || (removeAction1Agent && !caller.Has(Permissions.Action1AgentRemove)))
         {
             return ServiceResult.Forbidden();
+        }
+
+        await using (var scoped = _dbFactory.Create(caller.Scope))
+        {
+            if (!await scoped.Endpoints.AnyAsync(e => e.Id == endpointId, cancellationToken))
+            {
+                return ServiceResult.NotFound("endpoint");
+            }
+        }
+
+        if (await GroupExcludeGuard.EndpointsProblemAsync(_dbFactory, caller, [endpointId], cancellationToken) is { } groupProblem)
+        {
+            return ServiceResult.Fail(groupProblem);
         }
 
         var removal = false;

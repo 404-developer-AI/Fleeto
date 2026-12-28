@@ -3,6 +3,7 @@
 @inherits FleetoPageBase
 @inject PolicyService PolicySvc
 @inject ClientService ClientSvc
+@inject ClientTemplateService ClientTemplateSvc
 @inject IDialogService DialogService
 
 <PageTitle>Policies - Fleeto</PageTitle>
@@ -159,6 +160,7 @@
         var usage = policy.ClientCount + policy.SiteCount + policy.EndpointCount > 0
             ? $"This policy is linked to {Links(policy)}. They follow the next wider level, or the default policy, once it is gone. "
             : string.Empty;
+        usage += await ClientTemplateSvc.UsageTextAsync(await CurrentCallerAsync(), TemplateKind.Policy, policy.Id);
         var parameters = new DialogParameters<ConfirmDialog>
         {
             { d => d.Title, $"Delete policy {policy.Name}" },

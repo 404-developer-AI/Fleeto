@@ -44,3 +44,17 @@ func TestServiceCheckNeedsAServiceName(t *testing.T) {
 		t.Fatal("a service check without a unit name must report an error")
 	}
 }
+
+func TestServiceNameIsNeverAnOptionOrAPattern(t *testing.T) {
+	for name, want := range map[string]bool{
+		"nginx": true, "nginx.service": true, "getty@tty1": true, `dev-disk-by\x2duuid`: true,
+		"--host=example": false, "-H": false, "*": false, "ssh?": false, "a b": false, "a/b": false, "": false,
+	} {
+		if got := validUnitName(name); got != want {
+			t.Errorf("validUnitName(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if m := serviceRunning("--host=example"); m.Error == "" {
+		t.Errorf("a name that is an option was accepted: %+v", m)
+	}
+}

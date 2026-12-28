@@ -234,6 +234,32 @@ public sealed class PatchServiceTests
     }
 
     [Fact]
+    public async Task One_user_and_one_endpoint_take_only_a_part_of_the_calls_every_client_shares()
+    {
+        var user = WebFixtureBase.Technician() with { UserId = Guid.NewGuid() };
+        for (var i = 0; i < PatchService.MaxOpenSyncsPerUser; i++)
+        {
+            var (_, other) = await SeedAsync("PDL" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+            Assert.True((await Patches.RequestSyncAsync(user, other.Id)).Success);
+        }
+
+        var (client, endpoint) = await SeedAsync("PDM" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        await StoreStateAsync(endpoint, critical: 1, other: 0);
+        Assert.Contains("already asked", (await Patches.RequestSyncAsync(user, endpoint.Id)).Problem);
+        Assert.True((await Patches.RequestSyncAsync(user with { UserId = Guid.NewGuid() }, endpoint.Id)).Success);
+
+        for (var i = 0; i < PatchService.MaxOpenDeploymentsPerEndpoint; i++)
+        {
+            Assert.Single((await Patches.StartDeploymentAsync(user, [endpoint.Id])).Value!.Deployments);
+        }
+
+        var full = await Patches.StartDeploymentAsync(user, [endpoint.Id]);
+        Assert.Contains("still run on this endpoint", full.Problem ?? Assert.Single(full.Value!.Skipped).Problem);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.Equal(PatchService.MaxOpenDeploymentsPerEndpoint, await db.PatchDeployments.CountAsync(d => d.ClientId == client.Id));
+    }
+
+    [Fact]
     public async Task A_run_over_two_clients_becomes_one_deployment_per_client_in_one_batch_and_is_audited()
     {
         var (first, firstEndpoint) = await SeedAsync("PD3" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());

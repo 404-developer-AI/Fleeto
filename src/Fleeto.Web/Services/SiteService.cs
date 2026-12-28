@@ -109,8 +109,9 @@ public sealed class SiteService
         await using var db = _dbFactory.Create(caller.Scope);
         var now = _time.GetUtcNow().UtcDateTime;
         var sweptAt = await GatewayLiveness.LiveSweptAtAsync(db, now, cancellationToken);
+        var mayViewAlerts = caller.Has(Permissions.AlertsView);
         return (await ListEndpointsQuery(db, siteId, now).ToListAsync(cancellationToken))
-            .Select(e => e with { LastSeenAt = GatewayOutageRules.LastSeen(e.IsOnline, e.LastSeenAt, sweptAt) }).ToList();
+            .Select(e => e with { OpenAlertCount = mayViewAlerts ? e.OpenAlertCount : 0, LastSeenAt = GatewayOutageRules.LastSeen(e.IsOnline, e.LastSeenAt, sweptAt) }).ToList();
     }
 
     private static IQueryable<EndpointListItem> ListEndpointsQuery(FleetoDbContext db, Guid siteId, DateTime now) =>
@@ -259,6 +260,11 @@ public sealed class SiteService
         if (await db.Sites.IgnoreQueryFilters().CountAsync(s => s.ClientId == site.ClientId, cancellationToken) <= 1)
         {
             return ServiceResult.Fail("A client needs at least one site. Create another site before deleting this one.");
+        }
+
+        if (await GroupExcludeGuard.SiteProblemAsync(_dbFactory, caller, siteId, cancellationToken) is { } groupProblem)
+        {
+            return ServiceResult.Fail(groupProblem);
         }
 
         var now = _time.GetUtcNow().UtcDateTime;

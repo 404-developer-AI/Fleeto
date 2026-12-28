@@ -87,6 +87,22 @@
                     </MudText>
                 }
 
+                @if (_isAdmin)
+                {
+                    <MudTextField @bind-Value="_accountCode" Label="Code from your authenticator app" Variant="Variant.Outlined" MaxLength="6"
+                                  InputMode="InputMode.numeric" Style="max-width:240px" Class="mb-1" />
+                    <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+                        Needed when you change the client id, the client secret or the region: the Action1 account decides who can manage the endpoints.
+                        The switches need no code.
+                    </MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+                        Only an admin can change the client id, the client secret and the region, and map an organization to a client.
+                    </MudText>
+                }
+
                 <div class="d-flex gap-2 flex-wrap">
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy">Save</MudButton>
                     @if (_integration is not null)
@@ -127,7 +143,7 @@
                     </MudText>
                 }
 
-                @if (_integration.Tenants.Count > 0)
+                @if (_integration.Tenants.Count > 0 && _isAdmin)
                 {
                     <div class="d-flex gap-2 flex-wrap align-end mb-3">
                         <MudSelect T="Guid" @bind-Value="_mapClientId" Label="Client" Variant="Variant.Outlined" Style="min-width:200px">
@@ -142,6 +158,8 @@
                                 <MudSelectItem T="string" Value="@organization.Id">@organization.Name</MudSelectItem>
                             }
                         </MudSelect>
+                        <MudTextField @bind-Value="_mapCode" Label="Code from your authenticator app" Variant="Variant.Outlined" MaxLength="6"
+                                      InputMode="InputMode.numeric" Style="max-width:240px" />
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="MapAsync" Disabled="_busy">Map</MudButton>
                     </div>
                 }
@@ -241,6 +259,8 @@
     private bool _enabled = true;
     private bool _follow;
     private bool _isAdmin;
+    private string? _accountCode;
+    private string? _mapCode;
 
     /// <summary>The instance patches with Fleeto (0.9.0): Action1 stays only to remove its agents.</summary>
     private bool _byFleeto;
@@ -288,9 +308,10 @@
         try
         {
             var input = new Action1Input(_clientId, _clientSecret, _region, _enabled, _follow);
-            if (await RunAsync(caller => IntegrationSvc.SaveAction1Async(caller, input), "The Action1 credentials were saved."))
+            if (await RunAsync(caller => IntegrationSvc.SaveAction1Async(caller, input, _accountCode), "The Action1 credentials were saved."))
             {
                 _clientSecret = null;
+                _accountCode = null;
                 await ReloadAsync();
             }
         }
@@ -369,8 +390,9 @@
         _busy = true;
         try
         {
-            if (await RunAsync(caller => IntegrationSvc.SaveMappingAsync(caller, _mapClientId, _mapTenantId!, name), "The mapping was saved."))
+            if (await RunAsync(caller => IntegrationSvc.SaveMappingAsync(caller, _mapClientId, _mapTenantId!, name, _mapCode), "The mapping was saved."))
             {
+                _mapCode = null;
                 await ReloadAsync();
             }
         }

@@ -62,6 +62,9 @@ public class ClientFollowTemplateTests
         return (template.Value, clientPolicy, patchingPolicy, monitoringTemplate);
     }
 
+    private async Task<string?> FingerprintAsync(Guid clientId, Guid templateId) =>
+        (await Clients.PreviewFollowTemplateAsync(WebFixtureBase.Admin(), clientId, templateId)).Value?.Fingerprint;
+
     [Fact]
     public async Task Following_adopts_sites_by_name_turns_the_same_links_into_template_links_and_keeps_the_different_ones()
     {
@@ -84,7 +87,7 @@ public class ClientFollowTemplateTests
         Assert.Equal("Site patching", different.Where);
         Assert.Equal("Policy", different.What);
 
-        var followed = await Clients.FollowTemplateAsync(admin, client.Id, templateId, replaceDifferent: false);
+        var followed = await Clients.FollowTemplateAsync(admin, client.Id, templateId, replaceDifferent: false, preview.Value.Fingerprint);
         Assert.True(followed.Success, followed.Problem);
 
         await using var db = _fixture.Database.DbFactory.CreateSystem();
@@ -117,7 +120,7 @@ public class ClientFollowTemplateTests
         var patching = await _fixture.Database.CreateSiteAsync(client.Id, "Patching");
         Assert.True((await Links.SetAsync(admin, LinkLevel.Site, patching.Id, new LinksInput(await PolicyAsync("Own"), null, []))).Success);
 
-        var followed = await Clients.FollowTemplateAsync(admin, client.Id, templateId, replaceDifferent: true);
+        var followed = await Clients.FollowTemplateAsync(admin, client.Id, templateId, replaceDifferent: true, await FingerprintAsync(client.Id, templateId));
         Assert.True(followed.Success, followed.Problem);
 
         await using var db = _fixture.Database.DbFactory.CreateSystem();
@@ -133,13 +136,13 @@ public class ClientFollowTemplateTests
         var created = await Clients.CreateAsync(admin, "F" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant(), "Follower", templateId);
         Assert.True(created.Success, created.Problem);
 
-        var again = await Clients.FollowTemplateAsync(admin, created.Value, templateId, false);
+        var again = await Clients.FollowTemplateAsync(admin, created.Value, templateId, false, null);
         Assert.False(again.Success);
         Assert.Contains("already follows", again.Problem);
 
         var client = await _fixture.Database.CreateClientAsync();
         var readOnly = WebFixtureBase.CallerWith(Infrastructure.Data.SystemClientScope.Instance, FleetoRoles.ReadOnly);
-        Assert.Equal(ServiceResult.ForbiddenProblem, (await Clients.FollowTemplateAsync(readOnly, client.Id, templateId, false)).Problem);
+        Assert.Equal(ServiceResult.ForbiddenProblem, (await Clients.FollowTemplateAsync(readOnly, client.Id, templateId, false, null)).Problem);
         Assert.Equal(ServiceResult.ForbiddenProblem, (await Clients.PreviewFollowTemplateAsync(readOnly, client.Id, templateId)).Problem);
     }
 
@@ -156,7 +159,7 @@ public class ClientFollowTemplateTests
 
         var technician = WebFixtureBase.Technician();
         Assert.False(technician.Has(Permissions.ScriptsApprove));
-        var refused = await Clients.FollowTemplateAsync(technician, client.Id, templateId, replaceDifferent: true);
+        var refused = await Clients.FollowTemplateAsync(technician, client.Id, templateId, replaceDifferent: true, await FingerprintAsync(client.Id, templateId));
         Assert.Equal(ScriptApprovalGuard.Problem, refused.Problem);
 
         await using (var db = _fixture.Database.DbFactory.CreateSystem())
@@ -165,7 +168,7 @@ public class ClientFollowTemplateTests
         }
 
         // Keeping the client's own policy keeps the approval, so that is allowed.
-        var kept = await Clients.FollowTemplateAsync(technician, client.Id, templateId, replaceDifferent: false);
+        var kept = await Clients.FollowTemplateAsync(technician, client.Id, templateId, replaceDifferent: false, await FingerprintAsync(client.Id, templateId));
         Assert.True(kept.Success, kept.Problem);
     }
 }

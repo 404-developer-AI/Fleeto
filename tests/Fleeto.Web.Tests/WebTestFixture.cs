@@ -59,6 +59,16 @@ public class WebFixtureBase : IAsyncLifetime
         return PendingAuthenticatorKeyTests.Totp((await users.GetAuthenticatorKeyAsync(user))!);
     }
 
+    /// <summary>An admin that exists, with a fresh code of its authenticator, for a change that asks for one.</summary>
+    public async Task<(Caller Admin, string Code)> AdminWithCodeAsync()
+    {
+        _adminId ??= (await Database.CreateUserAsync(FleetoRoles.Admin)).Id;
+        return (new Caller(_adminId.Value, "Test admin", "admin@example.com", [FleetoRoles.Admin], Infrastructure.Data.SystemClientScope.Instance, "127.0.0.1"),
+            await NewCodeAsync(_adminId.Value));
+    }
+
+    private Guid? _adminId;
+
     /// <summary>What time does in real life: the codes the user used no longer count.</summary>
     public async Task ForgetUsedCodesAsync(Guid userId)
     {

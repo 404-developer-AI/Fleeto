@@ -156,6 +156,7 @@ AuditEntry (append-only)
 | **RemoteSession** | `Id`, `ClientId`, `EndpointId`, `Kind` (`RemoteControl`/`RemoteBackground`), `Component` (`agent`/`watchdog`, the serving service), `StartedByUserId`, `StartedByName`, `Reason?`, `CreatedAt`, `StartedAt?`, `EndedAt?`, `EndReason?` | Every session (0.3.0), whether it connected or not. Kept 13 months, then removed with its participants and actions; the audit log keeps its own entries. |
 | **RemoteSessionParticipant** | `Id`, `SessionId`, `ClientId`, `EndpointId`, `UserId`, `UserName`, `Reason?`, `State` (`Requested`, `Signed`, `Connecting`, `Connected`, `Ended`, `Refused`, `Failed`), `BrowserPublicKey` (32 bytes, check constraint), `TokenPayload?`, `TokenSignature?`, `SigningKeyId?`, `SignedAt?`, `ValidUntil?`, `IpAddress?`, `CreatedAt`, `ConnectingAt?`, `ConnectedAt?`, `EndedAt?`, `EndReason?`, `RevokedAt?` | One technician's connection to a session, with its own single-use token (§4 Remote session). `ConnectingAt` needs a signature (check constraint). Web writes it, the signer signs it, the gateway claims, connects and ends it, the workers end what never connected. `RevokedAt` (0.6.0): web found that the user may no longer reach the endpoint (a group changed); the signer refuses it, the gateway no longer claims it and ends the connection. |
 | **RemoteSessionClaim** | `Id`, `ClientId`, `EndpointId`, `UserId`, `UserName`, `Reason?`, `Kind` (`ProxmoxWeb`, `SynologyWeb`), `SecretHash` (32 bytes), `CreatedAt`, `ExpiresAt`, `ClaimedAt?`, `ClaimedFrom?`, `ClaimedBy?`, `Problem?` | The Proxmox web interface (0.8.0, `PROXMOX-WEB.md`): a session that waits for Fleeto Connect. The secret of the fleeto-connect: link, stored as its SHA-256, is claimed once within 50 seconds; only then are the `RemoteSession` (kind `ProxmoxWeb` or, for the Synology web interface, `SynologyWeb`) and the participant, with the id of the claim and the key of Fleeto Connect, written. Web writes it; the workers remove it after a day. |
+| **EndedSignInSession** | `SessionId`, `UserId`, `EndedAt` | A browser session somebody signed out of (after 0.9.1, §5 Signing out). Kept two days, written by web alone; `RemoteSessionClaim` and `RemoteSessionParticipant` name the session they came from (`SignInSessionId?`), so they end with it. |
 | **Dashboard** | `Id`, `Name` (unique), `Description?`, `Priority` (unique), `PublishedLayout?` (jsonb), `DraftLayout?` (jsonb), `PublishedVersion`, `PublishedAt?`, `PublishedBy?`, `CreatedAt`, `UpdatedAt`, `UpdatedBy?` | A dashboard of the instance (0.8.0, `DASHBOARDS.md`), designed in Settings. The layout holds tiles of the catalog and their settings, never data; tile scopes name clients, sites and tags by id. Only web reads and writes it. |
 | **DashboardRole** | `DashboardId`, `RoleId` | A role whose users see the dashboard; the first published dashboard in priority order linked to one of a user's roles is the one it sees (`DashboardRules.Pick`). |
 | **DashboardVersion** | `DashboardId`, `Version`, `Layout` (jsonb), `PublishedAt`, `PublishedBy` | A published layout; web keeps the last 20, so one can be made the draft again. |
@@ -255,7 +256,7 @@ endpoint waits for approval, deletes what was done for the old client, and gives
 | Own checks, check states, hourly and daily history | Alerts and their comments |
 | Links and check adjustments of global policies, templates and tasks | Links, adjustments and history that belong to the old client alone; own checks that run a script of it |
 | Patch state, missing updates, scans, vulnerabilities, end of life, storage scans | Remote sessions, waiting requests, enrollment tokens of the endpoint |
-| A maintenance period that runs; notes when the user chooses it | Past maintenance periods; notes otherwise; group rules that include the endpoint (an exclude stays) |
+| A maintenance period that runs; notes when the user chooses it | Past maintenance periods, also one that ran to its planned end; notes otherwise; group rules that include the endpoint (an exclude stays) |
 
 The composite foreign keys to `Endpoints` are `DEFERRABLE INITIALLY IMMEDIATE` for this and are checked before the function returns, so a
 table it forgets makes the move fail instead of leaving a row behind; a test demands a decision for every new table. `CheckResults` has
@@ -295,6 +296,11 @@ password, unlinking it from Entra ID or linking it so that its password goes, an
 off (for every linked user) end every remote session connection of those users in the same transaction, whatever they still
 reach (0.9.0, security review), and every link to a Proxmox or Synology web interface that Fleeto Connect did not finish opening (0.9.1):
 the claim and its connection lock the same row, so none slips in between. API keys keep their own client restriction.
+Every page resolves its caller again for each read and each change (`FleetoPageBase.CurrentCallerAsync`, at most 5 seconds old), so a page
+that stays open never goes on with what the user had when it opened. The permissions of the administration of the instance count only with
+every client, and a group for all clients gives that again once its last exclusion is gone; deleting that excluded client, site or endpoint
+is refused when a member would get such a permission the caller does not hold (`GroupExcludeGuard`, after 0.9.1). A shared policy, patch policy,
+monitoring template or task named by a client template counts as used at every client, because later clients get it (`TemplateAccess`).
 
 **Roles and permissions** (0.6.0, decided 2026-10-14). What a user may do is a set of permissions: the union over its roles. The catalog is one
 list in code (`Fleeto.Core.Domain.Permissions`): a stable key such as `remote.control` or `patches.deploy`, a group, a label,
@@ -1452,7 +1458,11 @@ review): linking a policy without approval on a more specific level, unlinking, 
 is for, moving an endpoint to another site, overriding its class and changing a client template. `ScriptApprovalGuard` lists the
 endpoints that require approval before the change and refuses, rolling back, when any of them no longer does after it. A
 script check of a monitoring template or an endpoint runs a library script on every endpoint it reaches, so adding, editing,
-switching on, adjusting or copying one needs View scripts and Run scripts (`ScriptChecks`). The setting is off by default and recommended
+switching on, adjusting or copying one needs View scripts and Run scripts (`ScriptChecks`). So does saving, switching on or linking a task with a
+script step, and everything that brings a script check or such a task to an endpoint: creating a client from a client template, moving an
+endpoint and overriding its class (`ScriptPlacementGuard`, after 0.9.1); losing them is always allowed. A script holds no characters a reader does
+not see (control, format and bidirectional characters, `ScriptLanguages.Validate`), so who approves it reads what runs; a stored version
+shows them by their code. The setting is off by default and recommended
 for server sites. Scripts live under Settings, Templates, Scripts: View scripts lets a user read
 them, Edit scripts write them and Approve scripts approve them (by default every role, admins and technicians, and admins). Who a script
 is available for (one client or every client) never changes; a copy gives it to every client or another client.
@@ -2070,6 +2080,8 @@ still write a wrong moment or outcome in the audit log for a remote session some
 - Default validity 24 hours, maximum 7 days, enforced by the signer, the gateway and the agent.
 - The job carries the script body. The signer reads it from the stored version and checks its hash
   against the snapshot web took, so the body that is signed is the body that was approved.
+- One user has at most 1,000 jobs waiting for a signature (`SigningBacklog`, after 0.9.1), because fleeto-signer signs one after the other for the
+  whole instance. A run started from a dialog names the version it showed and is refused when the script has another by now.
 - Agent-only endpoints get no jobs at any layer: web refuses to create them, the signer refuses to
   sign them, the gateway sends jobs only to managed sessions and the agent refuses them unless its
   applied signed configuration is managed.
@@ -2304,7 +2316,7 @@ The flow is the authorization code flow with PKCE, split over two containers bec
   v2.0 id_token carries no `amr` in practice, also after MFA (found testing, 2026-09-24), and Conditional Access is not available to tenants on
   Security Defaults, so that switch is how most customers skip the Fleeto code; the session then
   carries `fleeto:second-factor=microsoft`, and switching it off rotates the security stamp of every linked user, so those
-  sessions are refused at once: every page, the Blazor circuit and every service call compare the security stamp of the session
+  sessions are refused at once (switching it on, or changing the tenant or application while it is on, needs an admin with a fresh code): every page, the Blazor circuit and every service call compare the security stamp of the session
   with the stored one (`TwoFactorGate.HasCurrentStamp`, 0.9.0, security review; the user row was read there already), and the
   5-minute cookie validation stays as the second line. The same holds after a two-factor reset, a password an admin sets, an
   Entra ID unlink and a role change. Enrolling an authenticator and showing recovery codes need a session with the current
@@ -2337,6 +2349,13 @@ The flow is the authorization code flow with PKCE, split over two containers bec
 - Why a refusal stays vague in the browser: the page says the sign-in did not work and names the local account as the way in,
   while the reason (another tenant, a guest, no linked user) goes to the audit log. A precise message would tell an outsider
   which accounts exist in this instance.
+
+### Signing out (after 0.9.1)
+
+Every sign-in puts a random session id in the cookie (`fleeto:session`, `SignInSession`). Signing out writes that id to `EndedSignInSessions`,
+and from then on every request, page and circuit with it is refused, so all tabs of the browser and every copy of the cookie end; its remote
+session connections and unfinished links to a web interface end with it, in the same transaction. Other browsers of the user go on: a new
+security stamp ends all of them. Ids are kept two days, longer than a cookie is valid. A cookie without an id, from before, is refused.
 
 ### Security monitor (0.7.0)
 
@@ -2634,8 +2653,13 @@ container can publish a false status, and a public page shows an attacker what a
   together (installations by Fleeto, folder growth, missing updates after a scan, task outcomes, the Action1 agent) save through
   `IsolatedBatch`: a refused value (SQLSTATE class 22 or text that cannot be encoded) splits the batch until only the endpoint it belongs
   to is left out; matching vulnerabilities does the same per endpoint. An installation ends there as unknown and a task run as failed,
-  with the reason; the Action1 agent and the vulnerabilities of that endpoint are tried again after an hour. Any other failure, such as a
+  with the reason; the Action1 agent and the vulnerabilities of that endpoint are tried again after an hour. The loops that take tasks, rounds
+  and deployments one by one do the same with one that fails (`IsolatedWork`), and what only waits (a previous run, a poll of Action1) never
+  takes the place of what can start. An email whose content the mail server refuses does not count for the pause of the email, and the
+  notifications of a refused digest go out one by one. Any other failure, such as a
   database that is down, still fails the whole pass, which is tried again.
+- **A check stays on its endpoint** (after 0.9.1): the agent runs as SYSTEM or root, so a file or certificate check opens no network path (web and
+  the agent both refuse it; a mapped drive or a link to another machine is not recognised), and a service name is never read as an option.
 - Containers non-root, read-only filesystems where possible, no Docker socket in app
   containers, egress from agents limited to the gateway host.
 - Instances on one VPS: separate Compose projects, networks, volumes and secret directories.
@@ -3041,11 +3065,12 @@ restart).
 `IntegrationFollowService` in the workers, woken on `fleeto_integrations` and running every minute. What cannot be read
 from the current state is an `IntegrationOperation` that web writes in the same transaction as the change: a new client
 (`CreateTenant`: map the unmapped organization named `[CODE] Name` or, failing that, with the client's name, or
-`POST /organizations`, and write the mapping),
+`POST /organizations`, and write the mapping; one that carries the code or name of another client is left alone, after 0.9.1),
 a deleted mapped client (`DeleteTenant`: `DELETE /organizations/{orgId}`, which Action1 refuses while the organization
 holds endpoints, and never done when the organization is mapped to another client since) and a deleted site with a group
 (`DeleteGroup`). A refusal is kept with its reason and tried again every 6 hours; a passing failure backs off from
-2 minutes to an hour. Everything else is compared with what the workers last sent: an organization name made of the client
+2 minutes to an hour. A name Action1 refuses holds back only its own client or site for those 6 hours, or until it changes. Another account or
+mapping needs an admin with a fresh code. Everything else is compared with what the workers last sent: an organization name made of the client
 code and name (`[ACME] Acme Corporation`, cut at 200 characters; the code is unique and never changes) that differs from
 `SyncedName` renames the organization; a site of a mapped client without an `IntegrationSiteGroup` gets an endpoint group
 (`POST /endpoints/groups/{orgId}`, or the unfollowed group with its name), a renamed site renames it; and the members of a
