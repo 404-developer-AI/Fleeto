@@ -24,7 +24,7 @@ public static class ScriptCheckResolver
     public const string NotApprovedReason =
         "The site's policy requires approval of scripts, and no version of this script is approved by somebody other than its author. Ask somebody who may approve scripts to approve it.";
     public const string TooLargeReason =
-        "The scripts of this endpoint's script checks together exceed 1 MiB, the most one configuration carries. Use smaller scripts or fewer script checks.";
+        "The scripts of this endpoint's script checks together exceed 768 KiB, the most one configuration carries. Use smaller scripts or fewer script checks.";
 
     public static readonly string AdminRole = FleetoRoles.Admin.ToUpperInvariant();
 

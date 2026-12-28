@@ -108,6 +108,9 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<EndpointEvent> EndpointEvents => Set<EndpointEvent>();
     public DbSet<SigningRequest> SigningRequests => Set<SigningRequest>();
     public DbSet<EndpointConfig> EndpointConfigs => Set<EndpointConfig>();
+    public DbSet<SignedTaskStep> SignedTaskSteps => Set<SignedTaskStep>();
+    public DbSet<SignedPatchRound> SignedPatchRounds => Set<SignedPatchRound>();
+    public DbSet<EnrolledKey> EnrolledKeys => Set<EnrolledKey>();
     public DbSet<InstanceSigningKey> InstanceSigningKeys => Set<InstanceSigningKey>();
     public DbSet<CertificateAuthority> CertificateAuthorities => Set<CertificateAuthority>();
     public DbSet<ConfigChangeEvent> ConfigChangeEvents => Set<ConfigChangeEvent>();
@@ -1542,7 +1545,43 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(r => r.RefusalReason).HasMaxLength(1000);
             entity.HasIndex(r => r.CreatedAt).HasFilter("\"State\" = 'Pending'").HasDatabaseName("IX_SigningRequests_Pending");
             entity.HasIndex(r => r.CreatedAt);
+            // Configurations wait for everything somebody waits for, so the signer looks for the others first (0.9.1).
+            entity.HasIndex(r => new { r.CreatedAt, r.Id }).HasFilter("\"State\" = 'Pending' AND \"Kind\" <> 'AgentConfig'")
+                .HasDatabaseName("IX_SigningRequests_Waited");
+            // The workers look up when an endpoint last got a configuration request (0.9.1).
+            entity.HasIndex(r => new { r.SubjectId, r.CreatedAt }).HasFilter("\"Kind\" = 'AgentConfig'")
+                .HasDatabaseName("IX_SigningRequests_Configs");
             GlobalOrClientOwned(entity);
+        });
+
+        builder.Entity<SignedTaskStep>(entity =>
+        {
+            entity.HasKey(s => s.JobId);
+            entity.Property(s => s.JobId).ValueGeneratedNever();
+            entity.HasIndex(s => new { s.RunId, s.EndpointId });
+            entity.HasIndex(s => new { s.EndpointId, s.TaskId, s.SignedAt });
+            entity.HasIndex(s => s.RetryId).IsUnique().HasFilter("\"RetryId\" IS NOT NULL");
+            EndpointChild(entity, s => new { s.EndpointId, s.ClientId });
+            EndpointOwned(entity);
+        });
+
+        builder.Entity<SignedPatchRound>(entity =>
+        {
+            entity.HasKey(s => s.JobId);
+            entity.Property(s => s.JobId).ValueGeneratedNever();
+            entity.HasIndex(s => new { s.EndpointId, s.PatchPolicyId, s.RoundAt, s.FeatureUpdate, s.Attempt }).IsUnique();
+            EndpointChild(entity, s => new { s.EndpointId, s.ClientId });
+            EndpointOwned(entity);
+        });
+
+        builder.Entity<EnrolledKey>(entity =>
+        {
+            entity.HasKey(k => k.KeyFingerprint);
+            entity.Property(k => k.KeyFingerprint).HasMaxLength(64);
+            entity.HasIndex(k => k.TokenId);
+            entity.HasOne<Client>().WithMany().HasForeignKey(k => k.ClientId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<EnrollmentToken>().WithMany().HasForeignKey(k => k.TokenId).OnDelete(DeleteBehavior.Cascade);
+            ClientOwned(entity);
         });
 
         builder.Entity<EndpointConfig>(entity =>

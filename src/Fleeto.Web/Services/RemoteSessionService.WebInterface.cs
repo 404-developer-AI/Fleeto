@@ -145,7 +145,17 @@ public sealed partial class RemoteSessionService
         {
             target.Hostname, EndpointId = endpointId, ParticipantId = claim.Id, Kind = kind.ToString(), Reason = reason
         }), now));
-        await db.SaveChangesAsync(cancellationToken);
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
+        {
+            if (!await SignInSession.HoldAsync(db, caller, cancellationToken))
+            {
+                return ServiceResult<WebInterfaceStart>.Fail(SignInSession.EndedProblem);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         return ServiceResult<WebInterfaceStart>.Ok(new WebInterfaceStart(claim.Id, ConnectLink(instance, claim.Id, secretText), claim.ExpiresAt));
     }
 

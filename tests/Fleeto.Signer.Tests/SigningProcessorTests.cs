@@ -79,6 +79,82 @@ public sealed class SigningProcessorTests
     }
 
     [Fact]
+    public async Task A_key_that_enrolled_never_enrolls_again_also_after_its_endpoint_was_deleted()
+    {
+        var (site, token, _) = await _fixture.CreateSiteWithTokenAsync(maxUses: null);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var payload = SignerFixture.EnrollPayload(token, SignerFixture.Csr(key), "WS-AGAIN");
+        Assert.Equal(SigningRequestState.Completed, (await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, site.ClientId, null, payload)).State);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.SiteId == site.Id).ExecuteDeleteAsync();
+        }
+
+        var again = await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, site.ClientId, null, payload);
+
+        Assert.Equal((SigningRequestState.Refused, AgentEnrollmentHandler.KnownKeyReason), (again.State, again.RefusalReason));
+    }
+
+    [Fact]
+    public async Task What_somebody_waits_for_goes_before_configurations()
+    {
+        var agent = await _fixture.EnrollAsync("WS-QUEUE");
+        var configs = new List<Guid>();
+        for (var i = 0; i < SigningRequestProcessor.BatchSize + 5; i++)
+        {
+            configs.Add((await _fixture.InsertRequestAsync(SigningRequestKind.AgentConfig, agent.ClientId, agent.EndpointId, [], "workers",
+                _fixture.Now.AddMinutes(-5))).Id);
+        }
+
+        var (site, token, _) = await _fixture.CreateSiteWithTokenAsync();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var enrollment = await _fixture.InsertRequestAsync(SigningRequestKind.AgentEnrollment, site.ClientId, null,
+            SignerFixture.EnrollPayload(token, SignerFixture.Csr(key), "WS-FIRST"), "gateway");
+
+        await _fixture.CreateProcessor().ProcessBatchAsync();
+
+        Assert.Equal(SigningRequestState.Completed, (await _fixture.LoadRequestAsync(enrollment.Id)).State);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.True(await db.SigningRequests.AnyAsync(r => configs.Contains(r.Id) && r.State == SigningRequestState.Pending));
+        await db.SigningRequests.Where(r => configs.Contains(r.Id)).ExecuteDeleteAsync();
+    }
+
+    /// <summary>The database accepts dates that .NET cannot read. Such a row is the oldest one, so everything else waits behind it.</summary>
+    [Fact]
+    public async Task A_request_that_cannot_be_read_fails_and_the_next_one_is_signed()
+    {
+        var unreadable = await _fixture.InsertRequestAsync(SigningRequestKind.Job, Guid.NewGuid(), Guid.NewGuid(), [], "web");
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await db.Database.ExecuteSqlAsync($"UPDATE \"SigningRequests\" SET \"CreatedAt\" = '4000-01-01 BC' WHERE \"Id\" = {unreadable.Id}");
+        var (site, token, _) = await _fixture.CreateSiteWithTokenAsync();
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var enrollment = await _fixture.InsertRequestAsync(SigningRequestKind.AgentEnrollment, site.ClientId, null,
+            SignerFixture.EnrollPayload(token, SignerFixture.Csr(key), "WS-BEHIND"), "gateway");
+
+        await _fixture.CreateProcessor().ProcessBatchAsync();
+
+        var states = await db.SigningRequests.Where(r => r.Id == unreadable.Id || r.Id == enrollment.Id).Select(r => new { r.Id, r.State }).ToListAsync();
+        await db.SigningRequests.Where(r => r.Id == unreadable.Id).ExecuteDeleteAsync();
+        Assert.Equal(SigningRequestState.Failed, states.Single(s => s.Id == unreadable.Id).State);
+        Assert.Equal(SigningRequestState.Completed, states.Single(s => s.Id == enrollment.Id).State);
+    }
+
+    [Fact]
+    public void Refusals_in_the_audit_log_are_bounded_and_the_rest_is_counted()
+    {
+        var limiter = new SigningRateLimiter();
+        for (var i = 0; i < SigningRateLimiter.AuditedRefusals; i++)
+        {
+            Assert.True(limiter.MayAuditRefusal(_fixture.Now, out _));
+        }
+
+        Assert.False(limiter.MayAuditRefusal(_fixture.Now, out _));
+        Assert.False(limiter.MayAuditRefusal(_fixture.Now, out _));
+        Assert.True(limiter.MayAuditRefusal(_fixture.Now.AddMinutes(1), out var notRecorded));
+        Assert.Equal(2, notRecorded);
+    }
+
+    [Fact]
     public async Task Rate_limited_configuration_request_stays_pending_until_capacity_returns()
     {
         var agent = await _fixture.EnrollAsync("WS-RATE-CONFIG");

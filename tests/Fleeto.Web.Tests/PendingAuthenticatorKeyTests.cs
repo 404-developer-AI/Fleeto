@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Fleeto.Core.Entities;
+using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Identity;
 using Fleeto.Infrastructure.Settings;
 using Fleeto.Web.Account;
@@ -198,6 +199,7 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
         Assert.NotEqual(HttpStatusCode.OK, (await later.SendAsync(HttpMethod.Get, "/test/whoami")).StatusCode);
 
         // The user signs in with the key of the enrollment.
+        await fixture.ForgetUsedCodesAsync(userId);
         Assert.Equal("/", await later.TwoFactorAsync(enrolledKey));
         Assert.Equal(userId.ToString(), await (await later.SendAsync(HttpMethod.Get, "/test/whoami")).Content.ReadAsStringAsync());
     }
@@ -236,6 +238,7 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
         Assert.True((await Users.SetPasswordAsync(WebFixtureBase.Admin(), userId, password)).Success);
         using var later = fixture.NewBrowser();
         Assert.Equal("/account/two-factor", await later.SignInAsync(email, password));
+        await fixture.ForgetUsedCodesAsync(userId);
         Assert.Equal("/", await later.TwoFactorAsync(key));
     }
 
@@ -251,11 +254,77 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
 
         using var user = fixture.NewBrowser();
         Assert.Equal(mfaProven ? "/" : "/account/setup-2fa", await EntraSignInAsync(user, objectId, mfaProven));
+        if (mfaProven)
+        {
+            Assert.Equal("/account/setup-2fa", await ConfirmAsync(user, objectId, fixture.Database.Time.GetUtcNow()));
+        }
+
         var (key, _) = await user.OpenSetupPageAsync();
 
         Assert.NotEqual(notedKey, key);
         await AssertSetupPageClosedAsync(other);
         Assert.Equal(key, await EnrollAsync(user));
+    }
+
+    /// <summary>
+    /// The code of the authenticator is an extra proof on top of a session. A session that already has full access through Microsoft gets
+    /// an authenticator only after its person signed in there again, and only with the time of that in the token.
+    /// </summary>
+    [Fact]
+    public async Task A_session_with_the_second_factor_from_Microsoft_sets_up_an_authenticator_only_after_a_new_sign_in()
+    {
+        var objectId = await LinkedUserAsync();
+        using var browser = fixture.NewBrowser();
+        Assert.Equal("/", await EntraSignInAsync(browser, objectId, mfaProven: true));
+
+        async Task AssertNoSetupAsync()
+        {
+            var page = await (await browser.SendAsync(HttpMethod.Get, "/account/setup-2fa")).Content.ReadAsStringAsync();
+            Assert.DoesNotContain("setup-key", page);
+            Assert.Contains("/api/account/entra/confirm", page);
+            Assert.Equal("/account/setup-2fa", await browser.PostAnonymousAsync("/api/account/setup-2fa", new() { ["Code"] = "123456", ["Setup"] = "0" }));
+        }
+
+        await AssertNoSetupAsync();
+        var started = fixture.Database.Time.GetUtcNow();
+        Assert.Equal("/account/setup-2fa?error=noauthtime", await ConfirmAsync(browser, objectId, null));
+        await AssertNoSetupAsync();
+        // The session at Microsoft was reused.
+        Assert.Equal("/account/setup-2fa?error=notfresh", await ConfirmAsync(browser, objectId, started.AddHours(-1)));
+        await AssertNoSetupAsync();
+        Assert.Equal("/account/setup-2fa?error=other", await ConfirmAsync(browser, await LinkedUserAsync(), fixture.Database.Time.GetUtcNow().AddSeconds(5)));
+        await AssertNoSetupAsync();
+
+        Assert.Equal("/account/setup-2fa", await ConfirmAsync(browser, objectId, fixture.Database.Time.GetUtcNow().AddSeconds(5)));
+        await EnrollAsync(browser);
+    }
+
+    /// <summary>One code counts once for the account: what set the authenticator up, or signed in, does nothing else.</summary>
+    [Fact]
+    public async Task A_code_is_used_once_by_the_account_whatever_for()
+    {
+        var (userId, email, password) = await NewUserAsync();
+        using var first = fixture.NewBrowser();
+        await first.SignInAsync(email, password);
+        var key = await EnrollAsync(first);
+        // The code of the set-up may have been of the step before, so a code of now is used once to be sure.
+        using var second = fixture.NewBrowser();
+        Assert.Equal("/account/two-factor", await second.SignInAsync(email, password));
+        var code = await fixture.NewCodeAsync(userId);
+        Assert.Equal("/", await second.PostAnonymousAsync("/api/account/two-factor", new() { ["Code"] = code }));
+
+        using var third = fixture.NewBrowser();
+        Assert.Equal("/account/two-factor", await third.SignInAsync(email, password));
+        Assert.Equal("/account/two-factor?error=used", await third.PostAnonymousAsync("/api/account/two-factor", new() { ["Code"] = code }));
+        var caller = new Caller(userId, "New user", email, [FleetoRoles.Admin], SystemClientScope.Instance, "127.0.0.1");
+        var scopes = fixture.Services.GetRequiredService<IServiceScopeFactory>();
+        Assert.Contains("already used", await FreshTotp.VerifyAsync(scopes, caller, code, "A test", fixture.Database.Time.GetUtcNow()));
+
+        // The other way round: a code that proved an action does not sign in.
+        code = await fixture.NewCodeAsync(userId);
+        Assert.Null(await FreshTotp.VerifyAsync(scopes, caller, code, "A test", fixture.Database.Time.GetUtcNow()));
+        Assert.Equal("/account/two-factor?error=used", await third.PostAnonymousAsync("/api/account/two-factor", new() { ["Code"] = code }));
+        Assert.NotEmpty(key);
     }
 
     [Fact]
@@ -314,12 +383,19 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
     }
 
     /// <summary>Signs in through the real endpoints; the test takes the place of Microsoft and of the workers that read its token.</summary>
-    private async Task<string?> EntraSignInAsync(PendingKeyBrowser browser, Guid objectId, bool mfaProven)
+    private Task<string?> EntraSignInAsync(PendingKeyBrowser browser, Guid objectId, bool mfaProven) =>
+        AtMicrosoftAsync(browser, "/api/account/entra/start", objectId, mfaProven, null);
+
+    /// <summary>Signs in with Microsoft again from the setup page; <paramref name="signedInAt"/> is what the token says about the time.</summary>
+    private Task<string?> ConfirmAsync(PendingKeyBrowser browser, Guid objectId, DateTimeOffset? signedInAt) =>
+        AtMicrosoftAsync(browser, "/api/account/entra/confirm", objectId, true, signedInAt);
+
+    private async Task<string?> AtMicrosoftAsync(PendingKeyBrowser browser, string path, Guid objectId, bool mfaProven, DateTimeOffset? signedInAt)
     {
-        var authorize = await browser.PostAnonymousAsync("/api/account/entra/start", []);
+        var authorize = await browser.PostAnonymousAsync(path, []);
         var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(authorize!).Query);
         var callback = browser.SendAsync(HttpMethod.Get, $"{EntraSignIn.CallbackPath}?code=test-code&state={Uri.EscapeDataString(query["state"]!)}");
-        var claims = new SignInClaims(objectId.ToString(), TenantId, "user@test.example", "User", mfaProven, query["nonce"]);
+        var claims = new SignInClaims(objectId.ToString(), TenantId, "user@test.example", "User", mfaProven, query["nonce"]) { AuthenticatedAt = signedInAt };
         // A slow computer is not a failure, so the limit is wide.
         var answered = false;
         var waiting = Stopwatch.StartNew();

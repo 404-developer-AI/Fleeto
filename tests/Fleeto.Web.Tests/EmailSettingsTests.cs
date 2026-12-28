@@ -34,6 +34,34 @@ public sealed class EmailSettingsTests
     }
 
     [Fact]
+    public async Task The_stored_mail_password_never_goes_along_to_another_server()
+    {
+        await CleanAsync();
+        var admin = WebFixture.Admin();
+        SmtpInput To(string host, int port = 587, SmtpSecurity security = SmtpSecurity.StartTls, string? password = null, bool clear = false,
+            string from = "fleeto@example.com") => new(host, port, security, "mailer", password, clear, from, "Fleeto");
+        try
+        {
+            Assert.True((await Settings.SaveSmtpAsync(admin, To("mail.example.com", password: "smtp-secret"))).Success);
+            Assert.True((await Settings.SaveSmtpAsync(admin, To("MAIL.example.com", from: "alerts@example.com"))).Success);
+            foreach (var change in new[] { To("other.example.net"), To("mail.example.com", 25), To("mail.example.com", security: SmtpSecurity.None) })
+            {
+                Assert.Contains("Enter the password again", (await Settings.SaveSmtpAsync(admin, change)).Problem);
+            }
+
+            var store = _fixture.Services.GetRequiredService<SettingsStore>();
+            var stored = await store.GetAsync<SmtpSettings>(SettingKeys.Smtp);
+            Assert.Equal(("smtp-secret", 587), (stored!.Password, stored.Port));
+            Assert.True((await Settings.SaveSmtpAsync(admin, To("other.example.net", password: "new-secret"))).Success);
+            Assert.True((await Settings.SaveSmtpAsync(admin, To("third.example.net", clear: true))).Success);
+        }
+        finally
+        {
+            await CleanAsync();
+        }
+    }
+
+    [Fact]
     public async Task Graph_settings_are_validated_and_the_secret_is_write_only()
     {
         await CleanAsync();

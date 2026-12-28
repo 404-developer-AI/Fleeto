@@ -392,6 +392,13 @@ public sealed class IntegrationService
             integration.Mappings.Add(mapping);
         }
 
+        if (mapping.ExternalTenantId != tenantId)
+        {
+            // The link belongs to the organization; the workers read the one of the new organization (only they can, by a trigger).
+            mapping.AgentInstallerUrl = string.Empty;
+            mapping.AgentInstallerReadAt = null;
+        }
+
         mapping.ExternalTenantId = tenantId;
         mapping.ExternalTenantName = Trim(tenantName ?? string.Empty, 200) ?? string.Empty;
         // The name the organization has now: while Action1 follows clients, the workers give it the client code and name.
@@ -401,43 +408,6 @@ public sealed class IntegrationService
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.IntegrationMappingChanged, "Integration", integration.Id.ToString(),
             clientId, new { Type = IntegrationType.Action1.ToString(), client.Code, TenantId = tenantId, TenantName = mapping.ExternalTenantName }),
             integration.UpdatedAt));
-        await db.SaveChangesAsync(cancellationToken);
-        return ServiceResult.Ok();
-    }
-
-    /// <summary>
-    /// Stores the link to the Action1 agent installer of one mapping (0.4.0 step 3), as an admin copies it from the
-    /// Action1 console under Endpoints, Add endpoints. An empty value clears it, which stops Fleeto offering to install
-    /// that agent. The link is checked here and again by the signer, which is what puts it in a job.
-    /// </summary>
-    public async Task<ServiceResult> SaveAgentInstallerUrlAsync(Caller caller, Guid mappingId, string? url,
-        CancellationToken cancellationToken = default)
-    {
-        if (!caller.Has(Permissions.IntegrationsManage))
-        {
-            return ServiceResult.Forbidden();
-        }
-
-        url = (url ?? string.Empty).Trim();
-        if (url.Length > 0 && !Action1AgentInstall.IsValidInstallerUrl(url))
-        {
-            return ServiceResult.Fail(
-                "That is not an Action1 agent installer link. Copy the download link from the Action1 console (Endpoints, Add endpoints); " +
-                "it is an https link on action1.com ending in .msi.");
-        }
-
-        await using var db = _dbFactory.CreateSystem();
-        var mapping = await db.IntegrationMappings.SingleOrDefaultAsync(m => m.Id == mappingId, cancellationToken);
-        if (mapping is null)
-        {
-            return ServiceResult.NotFound("mapping");
-        }
-
-        mapping.AgentInstallerUrl = url;
-        mapping.AgentInstallerReadAt = _time.GetUtcNow().UtcDateTime;
-        db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.IntegrationMappingChanged, "Integration", mapping.IntegrationId.ToString(),
-            mapping.ClientId, new { Change = url.Length == 0 ? "installer link removed" : "installer link set", TenantId = mapping.ExternalTenantId }),
-            _time.GetUtcNow().UtcDateTime));
         await db.SaveChangesAsync(cancellationToken);
         return ServiceResult.Ok();
     }

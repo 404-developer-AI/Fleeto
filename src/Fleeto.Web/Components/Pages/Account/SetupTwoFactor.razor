@@ -3,6 +3,8 @@
 @attribute [AllowWithoutTwoFactor]
 @attribute [ExcludeFromInteractiveRouting]
 @layout LoginLayout
+@using Fleeto.Web.Account
+@using Microsoft.AspNetCore.DataProtection
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.EntityFrameworkCore
 @using Fleeto.Infrastructure.Data
@@ -12,6 +14,7 @@
 @inject IUserStore<ApplicationUser> UserStore
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject IFleetoDbContextFactory DbFactory
+@inject IDataProtectionProvider Protection
 @inject NavigationManager Navigation
 @inject ILogger<SetupTwoFactor> Logger
 
@@ -38,7 +41,34 @@
         <div class="login-error" role="alert">The page was open too long to submit safely. Enter the current code again.</div>
     }
 
-    @if (_failed)
+    else if (Error == "other")
+    {
+        <div class="login-error" role="alert">You signed in to Microsoft with another account. Sign in with the account of your Fleeto user.</div>
+    }
+    else if (Error == "notfresh")
+    {
+        <div class="login-error" role="alert">Microsoft did not ask you to sign in again. Try again and enter your sign-in details at Microsoft.</div>
+    }
+    else if (Error == "noauthtime")
+    {
+        <div class="login-error" role="alert">
+            Microsoft did not say when you signed in, so Fleeto cannot confirm that it is you. Ask an admin to add the optional claim
+            auth_time (ID token) to the app registration of the sign-in, then try again.
+        </div>
+    }
+
+    @if (_signInAgain)
+    {
+        <p class="steps">
+            You signed in with Microsoft. The authenticator confirms actions such as approving a script, so sign in with Microsoft once
+            more before you set it up.
+        </p>
+        <form method="post" action="/api/account/entra/confirm">
+            <AntiforgeryToken />
+            <button type="submit" class="login-button">Sign in with Microsoft again</button>
+        </form>
+    }
+    else if (_failed)
     {
         <div class="login-error" role="alert">Two-factor setup could not start. Reload the page, and check the web log if it keeps happening.</div>
     }
@@ -79,6 +109,10 @@
     private string? _key;
     private string? _qrSvg;
     private bool _failed;
+    private bool _signInAgain;
+
+    [CascadingParameter]
+    private HttpContext? Http { get; set; }
 
     protected override async Task OnInitializedAsync()
     {
@@ -95,6 +129,12 @@
         if (await Users.GetTwoFactorEnabledAsync(user))
         {
             Navigation.NavigateTo("/", forceLoad: true);
+            return;
+        }
+
+        if (Http is null || AuthenticatorSetup.NeedsNewSignIn(Http, Protection, state.User, user))
+        {
+            _signInAgain = true;
             return;
         }
 

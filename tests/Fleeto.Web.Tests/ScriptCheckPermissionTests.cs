@@ -3,6 +3,7 @@ using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Services;
 using Fleeto.Web.Security;
 using Fleeto.Web.Services;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Fleeto.Web.Tests;
@@ -55,6 +56,53 @@ public class ScriptCheckPermissionTests
         var endpoint = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.Managed, hostname);
         var (script, _) = await _fixture.Database.CreateScriptAsync(null, Guid.NewGuid(), body: "Write-Output 'script check'");
         return (endpoint, site, script);
+    }
+
+    /// <summary>A check or a task runs the current version by itself, so saving a version runs it there.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_new_version_of_a_script_that_runs_by_itself_needs_run_scripts(bool check)
+    {
+        var (_, site, script) = await SetupAsync("SCRIPTVERSION");
+        var scripts = _fixture.Services.GetRequiredService<ScriptService>();
+        var editor = await CallerWithAsync(Permissions.ClientsView, Permissions.ScriptsView, Permissions.ScriptsEdit);
+        Assert.True((await scripts.SaveVersionAsync(editor, script.Id, "Write-Output 'unused'", 300)).Success);
+
+        if (check)
+        {
+            var template = await _fixture.Database.CreateMonitoringTemplateAsync(linkSite: site);
+            Assert.True((await Templates.SaveCheckAsync(WebFixtureBase.Admin(), template.Id, null, ScriptCheck(script.Id))).Success);
+        }
+        else
+        {
+            var (task, _, _) = await _fixture.Database.CreateTaskAsync(site);
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            db.AutomationTaskSteps.Add(new AutomationTaskStep { Id = Guid.NewGuid(), AutomationTaskId = task.Id, Position = 1, Kind = TaskStepKind.Script, ScriptId = script.Id });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(ScriptChecks.VersionProblem, (await scripts.SaveVersionAsync(editor, script.Id, "Write-Output 'changed'", 300)).Problem);
+        var runner = await CallerWithAsync(Permissions.ClientsView, Permissions.ScriptsView, Permissions.ScriptsEdit, Permissions.ScriptsRun);
+        Assert.True((await scripts.SaveVersionAsync(runner, script.Id, "Write-Output 'changed'", 300)).Success);
+    }
+
+    [Fact]
+    public async Task Widening_the_class_of_a_template_with_a_script_check_needs_run_scripts()
+    {
+        var (_, site, script) = await SetupAsync("SCRIPTCLASS");
+        var template = await _fixture.Database.CreateMonitoringTemplateAsync(linkSite: site);
+        var admin = WebFixtureBase.Admin();
+        Assert.True((await Templates.SaveCheckAsync(admin, template.Id, null, ScriptCheck(script.Id))).Success);
+        var editor = await CallerWithAsync(Permissions.ClientsView, Permissions.MonitoringTemplatesView, Permissions.MonitoringTemplatesEdit);
+
+        Assert.True((await Templates.UpdateAsync(editor, template.Id, template.Name, null, CheckAppliesTo.Workstation)).Success);
+        foreach (var wider in new[] { CheckAppliesTo.All, CheckAppliesTo.Server })
+        {
+            Assert.Equal(ScriptChecks.ClassProblem(template.Name), (await Templates.UpdateAsync(editor, template.Id, template.Name, null, wider)).Problem);
+        }
+
+        Assert.True((await Templates.UpdateAsync(admin, template.Id, template.Name, null, CheckAppliesTo.All)).Success);
     }
 
     [Fact]

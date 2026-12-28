@@ -149,9 +149,30 @@ public sealed class AgentConfigBuilder
 
                 config.Checks.Add(spec);
             }
+
+            Fit(config);
         }
 
         return new Built(config, ContentHash(config), endpoint);
+    }
+
+    /// <summary>
+    /// Leaves scripts out, the largest first, until the agent accepts the size of the whole configuration: parameters and names count too.
+    /// </summary>
+    public static void Fit(AgentConfig config)
+    {
+        while (config.CalculateSize() > ScriptRules.MaxConfigBytes)
+        {
+            var largest = config.Checks.Where(c => c.Script is not null).MaxBy(c => c.Script.CalculateSize());
+            if (largest is null)
+            {
+                return;
+            }
+
+            largest.Script = null;
+            largest.Parameters.Remove("timeout_seconds");
+            largest.Parameters["unavailable"] = ScriptCheckResolver.TooLargeReason;
+        }
     }
 
     /// <summary>Hash of the configuration with version and issue time cleared. Deterministic protobuf serialization.</summary>

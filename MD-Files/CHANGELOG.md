@@ -51,6 +51,19 @@ When a third released version is added, the oldest entry moves to the top of
   package was first seen missing. After the update the versions that wait now are counted from the first scan.
 - Remote control does not show a screen of more than 134 million pixels in all; choose one monitor.
 - Enrolling an endpoint again cancels its jobs that did not start yet. A planned restart that was cancelled that way stays marked with its reason.
+- **Every instance gets a new key file, `web.key`, with this update. Copy it to the offline copies of `root.key` and `signer.key`.** It protects
+  the authenticator keys and recovery codes of the users; existing ones keep working and move to it a day after the update.
+- The update gives the database roles of an instance new passwords, once. The instance restarts one more time for it.
+- **Turn on versioning with Object Lock on the bucket of the backups.** The form and the documentation now ask for it.
+- The installer link of the Action1 agent is always read from Action1 and can no longer be entered in Settings, Integrations. Links that were
+  entered by hand are replaced by the one of Action1.
+- Changing the backup settings needs an admin and a fresh authenticator code. During the first setup of an instance it does too.
+- A new version of a script that a check or an enabled task uses, and a change of which endpoints a monitoring template with a script check is
+  for, needs View scripts and Run scripts. A task with a restart step needs Restart endpoints.
+- An authenticator code works once in the whole of Fleeto, also when it was used to sign in. Wait for the next code when an action asks for one.
+- A linked user who sets up an authenticator signs in with Microsoft again first.
+- Entering another mail server, port or security mode asks for the password of the mail server again.
+- The scripts of all script checks of one endpoint together are at most 768 KB. Checks above it report an error.
 
 ### Security
 
@@ -108,6 +121,17 @@ When a third released version is added, the oldest entry moves to the top of
 - Open pages reload once at a time, however many changes arrive.
 - Paging through the endpoints in the public API works with a host name of any length.
 - Remote control decodes an image of the screen only when its size is what the endpoint announced.
+- A session that ended can no longer open a remote session, and the clipboard is shared only with the consent of the person on the screen.
+- An Enroll again command stops working when the user who made it may no longer enroll endpoints.
+- Script approval stays in force when several changes to policies happen at the same moment.
+- Each part of the server can change only its own data: a revoked certificate stays revoked, what a user chose to install cannot change
+  before it is signed, and an entry of the audit log in the name of a user is written only by the part the user works with.
+- Fleeto remembers what it signed for tasks, rounds and planned restarts where only the signer can write, so one is never signed twice.
+- One request that cannot be read, or many of one user, no longer hold up the signing of jobs and remote sessions.
+- Script checks that a new configuration brings to an endpoint are recorded in the audit log.
+- An earlier request for a certificate cannot bring back a key that was replaced or removed.
+- An endpoint always gets its newest configuration, also after a restore of the database or a change that was missed.
+- No database password appears in the statement statistics of the performance monitor.
 
 ## [0.9.1] — 2026-12-22
 

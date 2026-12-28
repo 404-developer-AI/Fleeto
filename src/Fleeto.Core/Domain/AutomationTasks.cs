@@ -311,6 +311,14 @@ public static class AutomationTasks
     public static bool IsOccurrence(AutomationTask task, DateTime occurrenceUtc) =>
         Occurrences(task, occurrenceUtc.AddMinutes(-1), occurrenceUtc).Contains(occurrenceUtc);
 
+    /// <summary>
+    /// True while what started a run (its occurrence, alert or endpoint becoming managed) can still have a valid job: not later than now, a
+    /// minute of clock difference aside, and not longer ago than the random delay and the longest validity.
+    /// </summary>
+    public static bool IsRecent(AutomationTask task, DateTime occurrenceUtc, DateTime nowUtc) =>
+        occurrenceUtc <= nowUtc.AddMinutes(1) &&
+        occurrenceUtc >= nowUtc - TimeSpan.FromMinutes(Math.Clamp(task.RandomDelayMinutes, 0, MaxRandomDelayMinutes) + 5) - ScriptRules.MaxValidity;
+
     /// <summary>A text that changes whenever the schedule does, so the workers start counting again after an edit.</summary>
     public static string ScheduleHash(AutomationTask task) => string.Join('|', task.ScheduleKind, task.TimeZone,
         task.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), task.StartMinute,

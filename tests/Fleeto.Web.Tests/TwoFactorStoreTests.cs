@@ -50,14 +50,75 @@ public class TwoFactorStoreTests
         Assert.DoesNotContain(key!, stored);
 
         // Bound to the user: the ciphertext does not decrypt for another account.
-        Assert.ThrowsAny<Exception>(() => _fixture.Database.SecretProtector.Unprotect(SecretPurposes.Identity, stored!,
-            FleetoUserStore.AuthenticatorKeyAssociatedData(Guid.NewGuid())));
+        var secrets = _fixture.Services.GetRequiredService<SecondFactorSecrets>();
+        Assert.Equal(key, secrets.Open(SecondFactorSecrets.AuthenticatorKeyName, user.Id, stored!));
+        Assert.ThrowsAny<Exception>(() => secrets.Open(SecondFactorSecrets.AuthenticatorKeyName, Guid.NewGuid(), stored!));
 
         // A fresh scope (new context) reads the same key back.
         await using var second = _fixture.Services.CreateAsyncScope();
         var users2 = second.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var reloaded = await users2.FindByIdAsync(user.Id.ToString());
         Assert.Equal(key, await users2.GetAuthenticatorKeyAsync(reloaded!));
+    }
+
+    /// <summary>
+    /// The workers hold the root key and can read a backup, so after the period for a rollback nothing that proves a second factor opens
+    /// with it, equal recovery codes of two users are stored differently, and what users have keeps working.
+    /// </summary>
+    [Fact]
+    public async Task Secrets_of_an_earlier_release_are_sealed_with_the_key_of_web_a_day_after_the_update()
+    {
+        await using var scope = _fixture.Services.CreateAsyncScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        async Task<(string Key, string Codes)> StoredAsync(ApplicationUser of) =>
+            ((await db.UserTokens.AsNoTracking().SingleAsync(t => t.UserId == of.Id && t.Name == "AuthenticatorKey")).Value!,
+                (await db.UserTokens.AsNoTracking().SingleAsync(t => t.UserId == of.Id && t.Name == "RecoveryCodes")).Value!);
+
+        // Its own secrets: those of the fixture may have been switched by another test.
+        var key = new WebKey(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var secrets = new SecondFactorSecrets(key, _fixture.Database.SecretProtector);
+        var store = new FleetoUserStore(db, secrets);
+        var (one, two) = (await CreateUserAsync(users), await CreateUserAsync(users));
+        await db.UserTokens.ExecuteDeleteAsync();
+        foreach (var user in new[] { one, two })
+        {
+            await store.SetAuthenticatorKeyAsync(user, "SEED" + user.Id.ToString("N"), CancellationToken.None);
+            await store.ReplaceCodesAsync(user, ["AAAAA-BBBBB", "CCCCC-DDDDD"], CancellationToken.None);
+        }
+
+        await db.SaveChangesAsync();
+        var before = await StoredAsync(one);
+        Assert.Equal("SEED" + one.Id.ToString("N"), _fixture.Database.SecretProtector.Unprotect(SecretPurposes.Identity, before.Key, "AuthenticatorKey|" + one.Id));
+
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(_fixture.Database.Time.GetUtcNow());
+        var settings = new Infrastructure.Settings.SettingsStore(_fixture.Database.DbFactory, _fixture.Database.SecretProtector, time);
+        await db.Settings.Where(s => s.Key == Infrastructure.Settings.SettingKeys.WebKeySince).ExecuteDeleteAsync();
+        SecondFactorSealing Sealing(SecondFactorSecrets with) => new(_fixture.Database.DbFactory, settings, with, time,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SecondFactorSealing>.Instance);
+
+        Assert.False(await Sealing(secrets).SealAsync(CancellationToken.None));
+        time.Advance(SecondFactorSecrets.RollbackPeriod - TimeSpan.FromMinutes(1));
+        Assert.False(await Sealing(secrets).SealAsync(CancellationToken.None));
+        Assert.Equal(before, await StoredAsync(one));
+
+        time.Advance(TimeSpan.FromMinutes(1));
+        Assert.True(await Sealing(secrets).SealAsync(CancellationToken.None));
+        var (first, second) = (await StoredAsync(one), await StoredAsync(two));
+        Assert.All(new[] { first.Key, first.Codes, second.Key, second.Codes }, v => Assert.True(WebKey.IsSealed(v)));
+        Assert.NotEqual(first.Codes, second.Codes);
+
+        db.ChangeTracker.Clear();
+        Assert.Equal("SEED" + one.Id.ToString("N"), await store.GetAuthenticatorKeyAsync(one, CancellationToken.None));
+        Assert.True(await store.RedeemCodeAsync(one, "aaaaabbbbb", CancellationToken.None));
+        Assert.False(await store.RedeemCodeAsync(one, "AAAAA-BBBBB", CancellationToken.None));
+        Assert.Equal(1, await store.CountCodesAsync(one, CancellationToken.None));
+
+        // A start after that seals from the first moment, without waiting again.
+        var restarted = new SecondFactorSecrets(key, _fixture.Database.SecretProtector);
+        Assert.True(await Sealing(restarted).SealAsync(CancellationToken.None));
+        Assert.True(restarted.IsSealing);
+        await db.UserTokens.ExecuteDeleteAsync();
     }
 
     [Fact]

@@ -12,10 +12,12 @@ namespace Fleeto.Web.Security;
 /// <para>
 /// What the caller may do are its permissions (0.6.0): the union of those of its roles. <paramref name="Granted"/> is read from
 /// the database; without it the permissions of the built-in roles among <paramref name="Roles"/> count.
+/// <paramref name="SecurityStamp"/> is the stamp of the sign-in session, for what outlives a call (<see cref="SignInSession"/>).
 /// </para>
 /// </summary>
 public sealed record Caller(Guid UserId, string Name, string Email, IReadOnlyCollection<string> Roles, IClientScope Scope,
-    string? IpAddress = null, AuditActorType ActorType = AuditActorType.User, IReadOnlySet<string>? Granted = null)
+    string? IpAddress = null, AuditActorType ActorType = AuditActorType.User, IReadOnlySet<string>? Granted = null,
+    string? SecurityStamp = null)
 {
     private readonly IReadOnlySet<string> _granted = Granted ?? BuiltInPermissions(Roles);
 

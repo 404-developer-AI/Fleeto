@@ -118,6 +118,63 @@ public sealed class AutomationTaskJobTests
     }
 
     [Fact]
+    public async Task A_step_is_signed_once_per_run_also_when_its_job_is_deleted()
+    {
+        var scope = await ScopeAsync();
+        var job = await CreateJobAsync(scope, TaskTrigger.Schedule, LastOccurrence(scope.Task));
+        Assert.Equal(JobState.Queued, (await SignAsync(job)).State);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.AutomationTaskRunTargets.Where(t => t.RunId == job.TaskRunId).ExecuteUpdateAsync(s => s.SetProperty(t => t.JobId, (Guid?)null));
+            await db.Jobs.Where(j => j.Id == job.Id).ExecuteDeleteAsync();
+            job.Id = Guid.NewGuid();
+            db.Jobs.Add(job);
+            await db.SaveChangesAsync();
+            await db.AutomationTaskRunTargets.Where(t => t.RunId == job.TaskRunId).ExecuteUpdateAsync(s => s.SetProperty(t => t.JobId, job.Id));
+        }
+
+        var again = await SignAsync(job);
+
+        Assert.Equal((JobState.Refused, JobHandler.TaskOrderReason), (again.State, again.RefusalReason));
+    }
+
+    [Fact]
+    public async Task A_run_of_a_moment_long_ago_or_still_to_come_is_refused()
+    {
+        var scope = await ScopeAsync(configure: t => t.StartDate = DateOnly.FromDateTime(_fixture.Now).AddDays(-40));
+        foreach (var (from, until) in new[] { (-20, -10), (1, 3) })
+        {
+            var occurrence = AutomationTasks.Occurrences(scope.Task, _fixture.Now.AddDays(from), _fixture.Now.AddDays(until))[^1];
+            var refused = await SignAsync(await CreateJobAsync(scope, TaskTrigger.Schedule, occurrence));
+            Assert.Equal((JobState.Refused, JobHandler.TaskTriggerReason), (refused.State, refused.RefusalReason));
+        }
+    }
+
+    [Fact]
+    public async Task A_task_runs_only_the_current_version_of_its_script_also_without_approval()
+    {
+        var scope = await ScopeAsync();
+        var job = await CreateJobAsync(scope, TaskTrigger.Schedule, LastOccurrence(scope.Task));
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            var next = new ScriptVersion
+            {
+                Id = Guid.NewGuid(), ScriptId = scope.Script.Id, ClientId = scope.Version.ClientId, Number = 2, Body = "Write-Output 'two'",
+                Sha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("Write-Output 'two'"u8)),
+                TimeoutSeconds = scope.Version.TimeoutSeconds, CreatedAt = _fixture.Now,
+                AuthorUserId = scope.Version.AuthorUserId, AuthorName = scope.Version.AuthorName
+            };
+            db.ScriptVersions.Add(next);
+            await db.SaveChangesAsync();
+            await db.Scripts.Where(s => s.Id == scope.Script.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.CurrentVersionId, next.Id));
+        }
+
+        var refused = await SignAsync(job);
+
+        Assert.Equal((JobState.Refused, JobHandler.TaskVersionReason), (refused.State, refused.RefusalReason));
+    }
+
+    [Fact]
     public async Task A_task_that_is_not_linked_to_the_endpoint_is_refused()
     {
         var scope = await ScopeAsync(link: false);

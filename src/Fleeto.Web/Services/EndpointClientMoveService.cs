@@ -108,6 +108,8 @@ public sealed class EndpointClientMoveService
             // The rollups of a year can be a few hundred thousand rows.
             db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            // Before the endpoint itself, in the order of every other change to an effective policy.
+            await EffectivePolicies.LockAsync(db, cancellationToken);
             await EndpointRevocationService.LockAsync(db, endpointId, cancellationToken);
             // Read before the move: it deletes the group rules that include this endpoint.
             affected = await AffectedAsync(db, endpointId, endpoint.ClientId, endpoint.SiteId, target.ClientId, target.Id, cancellationToken);

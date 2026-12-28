@@ -80,6 +80,35 @@ public sealed class SigningRateLimiter
         }
     }
 
+    /// <summary>Refusals written to the audit log per minute; the rest is counted in the next entry that is written.</summary>
+    public const int AuditedRefusals = 300;
+
+    private readonly Queue<DateTime> _refusals = [];
+    private int _refusalsNotRecorded;
+
+    /// <summary>True when a refusal gets its own audit entry, with the number of earlier ones that got none.</summary>
+    public bool MayAuditRefusal(DateTime now, out int notRecorded)
+    {
+        lock (_lock)
+        {
+            while (_refusals.Count > 0 && now - _refusals.Peek() >= Window)
+            {
+                _refusals.Dequeue();
+            }
+
+            notRecorded = _refusalsNotRecorded;
+            if (_refusals.Count >= AuditedRefusals)
+            {
+                _refusalsNotRecorded++;
+                return false;
+            }
+
+            _refusals.Enqueue(now);
+            _refusalsNotRecorded = 0;
+            return true;
+        }
+    }
+
     private static bool HasEndpointLimit(SigningRequestKind kind) => kind is SigningRequestKind.AgentRenewal or SigningRequestKind.WatchdogCertificate;
 
     /// <summary>False when the endpoint used its own share of this kind. Takes nothing.</summary>

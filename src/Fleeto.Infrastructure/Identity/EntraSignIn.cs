@@ -76,6 +76,9 @@ public sealed record SignInClaims(string ObjectId, string TenantId, string? Acco
 
     /// <summary>The <c>acrs</c> claim: the Conditional Access authentication contexts the sign-in satisfied.</summary>
     public IReadOnlyList<string> AuthenticationContexts { get; init; } = [];
+
+    /// <summary>The <c>auth_time</c> claim: when the person last signed in to Microsoft; null while the app registration does not add it.</summary>
+    public DateTimeOffset? AuthenticatedAt { get; init; }
 }
 
 /// <summary>
@@ -126,7 +129,9 @@ public static class EntraSignIn
     public static string CodeChallenge(string verifier) => Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
 
     /// <summary>Where the browser is sent to sign in. Nothing secret travels in it.</summary>
-    public static string AuthorizeUrl(EntraSignInSettings settings, string redirectUri, string state, string nonce, string codeChallenge)
+    /// <param name="signInAgain">The person has to sign in to Microsoft again, also with a session there (<see cref="IsFresh"/>).</param>
+    public static string AuthorizeUrl(EntraSignInSettings settings, string redirectUri, string state, string nonce, string codeChallenge,
+        bool signInAgain = false)
     {
         var query = new Dictionary<string, string>
         {
@@ -140,11 +145,21 @@ public static class EntraSignIn
             ["code_challenge"] = codeChallenge,
             ["code_challenge_method"] = "S256",
             // The account picker of the configured tenant only; a personal Microsoft account is not a tenant member.
-            ["prompt"] = "select_account"
+            ["prompt"] = signInAgain ? "login" : "select_account"
         };
         return MicrosoftIdentity.AuthorizeEndpoint(settings.TenantId) + "?" +
                string.Join('&', query.Select(p => Uri.EscapeDataString(p.Key) + "=" + Uri.EscapeDataString(p.Value)));
     }
+
+    /// <summary>How far the clocks of Microsoft and this instance may differ.</summary>
+    private static readonly TimeSpan ClockTolerance = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// The person signed in to Microsoft after <paramref name="startedAt"/>. The browser can leave the request to sign in again out of the
+    /// address, so only the time in the token proves it; without that claim the answer is no.
+    /// </summary>
+    public static bool IsFresh(SignInClaims claims, DateTimeOffset startedAt) =>
+        claims.AuthenticatedAt is { } at && at >= startedAt - ClockTolerance;
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 }

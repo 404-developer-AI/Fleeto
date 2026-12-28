@@ -428,9 +428,12 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
   they run; each change needs new approval. Off by default, recommended for servers. Switching it off needs the same permission, and so does
   taking an endpoint out from under a policy that requires it: linking, unlinking, deleting, narrowing the endpoints a policy is for, moving an
   endpoint, overriding its class or changing a client template (2026-11-10, 0.9.0). A script check runs a library script on every endpoint it
-  reaches, so managing one, or linking a monitoring template that holds one, needs View scripts and Run scripts.
-- **Accepted risk**: full control of fleeto-web still lets an attacker get jobs signed within the signer's rules. The signer keeps the key out
+  reaches, so managing one, saving a new version of a script one uses, or linking a monitoring template that holds one, needs View scripts and Run scripts.
+- **Accepted risk**: full control of fleeto-web still lets an attacker get jobs signed within the signer's rules, and write a script approval. The signer keeps the key out
   of web, enforces the rules and rate limits, and is the single audited choke point (`MD-Files/ARCHITECTURE.md` §5).
+- **What a container may write is limited in the database** (`RoleWriteLimitSql`, 0.9.1): a new column of an endpoint, job, certificate or
+  signing request, or a new audit action, decides there which role writes it. What the signer must be able to trust is in a table only the
+  signer writes. Only web writes audit entries in the name of a user, except those of the gateway about a remote session.
 - **Command authorization**: every job records who initiated it, when, on which endpoints, with what payload. Immutable audit log for all
   privileged actions (script run, script approval, patch, remote control session, credential change, API key change, license change, login,
   permission change, certificate revocation, client or site deletion).
@@ -458,23 +461,24 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
 - **All secrets live in the database, encrypted at rest**: integration credentials (Sophos, Veeam, vCenter, Proxmox, Action1), SMTP, Microsoft
   Entra ID and Microsoft Graph client secrets or certificates (with their expiry date, warned about before they expire), webhook secrets,
   backup destination credentials, the instance signing key and internal CA key (encrypted under the signer key, readable only by
-  fleeto-signer), TOTP seeds, enrollment tokens and API keys (hashed), the license document. Nothing in `.env`, `appsettings` or any other
+  fleeto-signer), TOTP seeds and recovery codes (under the web key, which the workers never get, 0.9.1), enrollment tokens and API keys (hashed), the license document. Nothing in `.env`, `appsettings` or any other
   file on the server, and nothing in the repository. The Steaan release and license signing keys never touch a server at all.
 - **Envelope encryption**: one root key (KEK) wraps per-purpose data keys (DEKs) that are stored, wrapped, in the database. DEKs encrypt the
-  data with AES-256-GCM. Rotating a DEK re-encrypts its data without touching the root key; rotating the root key only rewraps the DEKs.
-- **The root key and the signer key are the only keys that cannot live in the database** (they would encrypt themselves). `install.sh`
-  generates both per instance and stores them as Docker secrets: root-owned files readable only by the container user (`0440 root:10001` in a
+  data with AES-256-GCM. Rotation of keys is not built yet (`MD-Files/ROADMAP.md`).
+- **The root key, the signer key and the web key are the only keys that cannot live in the database** (they would encrypt themselves). `install.sh`
+  generates them per instance and stores them as Docker secrets: root-owned files readable only by the container user (`0440 root:10001` in a
   `0700` directory) outside the repository, never in `.env`, never in a Compose file, each mounted only in the containers that need it (root
-  key: web and workers; signer key: signer). Database passwords are handled the same way. Offline backups of both keys are part of the key
+  key: web and workers; signer key: signer; web key: web). Database passwords are handled the same way. Offline backups of the three keys are part of the key
   ceremony.
 - User passwords: Argon2id. A lockout stops new sign-ins only, never a session or a signed job, and the sign-in form never tells which
   accounts exist (0.9.0). Secrets are never logged, never returned by the API after creation (write-only fields), never included in backups
   in plaintext.
 - **Backups leave the VPS encrypted with a public key**: the VPS holds only the backup public key; the private key is created in the key
-  ceremony and stays offline. Backup storage credentials are write-only, so a compromised VPS can neither read nor delete backups. An admin can
+  ceremony and stays offline. Backup storage credentials are write-only, so a compromised VPS can neither read nor delete backups; the bucket
+  needs versioning with Object Lock, or it could overwrite them (0.9.1). An admin can
   choose **backups made outside Fleeto** (2026-10-13, 0.6.0, for example a Veeam image of the VPS), with a required description;
   Fleeto then makes none of its own (except before an update) and counts the backups as healthy. Accepted risk:
-  such an image holds the database with the root key and signer key, protected only by the repository it is kept in
+  such an image holds the database with the root key, signer key and web key, protected only by the repository it is kept in
   (`MD-Files/ARCHITECTURE.md` §5).
 - **GDPR**: Fleeto processes personal data (user accounts, endpoint user names, IP addresses, log content, remote session history) on behalf of
   customers and their clients. Data stays in the EU; retention limits apply to every data type and are enforced automatically; deleting a client

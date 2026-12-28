@@ -393,6 +393,8 @@ public static class AuditActions
     /// <summary>One entry per run on more than one endpoint, next to the entry per job (0.2.1).</summary>
     public const string JobBatchStarted = "job.batch_started";
     public const string JobSigned = "job.signed";
+    /// <summary>The scripts of the script checks in the configuration of an endpoint changed (0.9.1).</summary>
+    public const string ConfigScriptsSigned = "agent_config.scripts_signed";
     public const string JobRefused = "job.refused";
     public const string JobCancelled = "job.cancelled";
     public const string EndpointEnrolledAgain = "endpoint.enrolled_again";

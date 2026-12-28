@@ -126,7 +126,7 @@ packages, Docker Engine (from Docker's apt repository, key fingerprint checked) 
 then:
 
 1. checks DNS, verifies the release manifest and pulls every image by digest;
-2. creates `/opt/fleeto/<instance>/` and generates `root.key`, `signer.key` and one database password per role;
+2. creates `/opt/fleeto/<instance>/` and generates `root.key`, `signer.key`, `web.key` and one database password per role;
 3. starts PostgreSQL, runs the migrator, starts the stack and waits until every service is healthy;
 4. adds the HTTPS route and the SNI passthrough route to the host proxy (the passthrough sends a PROXY protocol v2
    header, so the gateway sees the agent's address; the gateway trusts that header only from `EDGE_GATEWAY`, the
@@ -144,7 +144,7 @@ Running it again is safe: an interrupted install continues, existing secrets are
   <instance>/                          0700 root; <instance> is the FQDN with dots replaced by dashes
     compose.yml, instance.conf         no secrets (instance.conf: FQDN, version, state, loopback ports of web, gateway and relay, image digests)
     secrets/                           0700 root; files 0440 root:10001
-      root.key, signer.key             32 random bytes, base64
+      root.key, signer.key, web.key    32 random bytes, base64
       db-<role>.password               postgres, migrator, web, gateway, signer, workers, backup
     postgres/                          init script
     work/                              0700 10001, scratch space of the nightly backup
@@ -263,7 +263,8 @@ Sophos Firewall (SFOS 22):
 
 - The nightly `pg_dump` is done by fleeto-workers, encrypted with the instance's backup public key before upload to
   S3-compatible storage in the EU. Configure the destination and the backup public key in Settings, Backups; until then
-  the dashboard warns. A restore returns the instance to the last nightly backup: up to 24 hours of changes can be lost.
+  the dashboard warns. The credentials may only write (`s3:PutObject`), and **the bucket needs versioning with Object Lock** for the
+  retention period: who may write a file may also overwrite it, so without versions a compromised VPS could replace every backup. A restore returns the instance to the last nightly backup: up to 24 hours of changes can be lost.
 - There is no WAL archiving (removed in 0.2.2): archived WAL cannot be restored without physical base backups. An update
   to 0.2.2 or later removes the `wal-spool/` directory of earlier releases.
 - The pre-update dumps in `backups/` are a rollback aid only. They are not encrypted and never leave the VPS.
@@ -274,25 +275,29 @@ Sophos Firewall (SFOS 22):
 Do this on the day an instance is installed. The full procedure is part of the key ceremony document planned in
 `MD-Files/ARCHITECTURE.md` section 5; the minimum:
 
-1. Copy `secrets/root.key` and `secrets/signer.key` to two offline locations (for example two encrypted USB drives
+1. Copy `secrets/root.key`, `secrets/signer.key` and `secrets/web.key` to two offline locations (for example two encrypted USB drives
    kept in different places). Record who holds them.
 2. On an offline machine, create the backup key pair: `fleeto-tool backup keygen --out <folder>`. Keep
    `backup.key` offline next to the instance keys; paste the public key into Settings, Backups.
 3. Store read credentials for the backup destination with the offline keys.
 4. Rehearse a restore (below) onto a scratch VPS before relying on the backups.
 
+An instance from before 0.9.1 gets `web.key` with its update: add it to the offline copies then. Keys are never replaced in place. What to
+do after one leaked is in `MD-Files/ARCHITECTURE.md` section 5 (After a leaked instance key).
+
 ## Restore (outline)
 
-A restore needs the offline backup private key, the original `root.key` and `signer.key`, and read access to the
+A restore needs the offline backup private key, the original `root.key`, `signer.key` and `web.key`, and read access to the
 backup destination.
 
 1. Prepare a VPS with DNS for the same FQDN and run `install.sh --fqdn <fqdn>` once so the stack and secrets exist.
 2. Stop the application services: `docker compose -p fleeto-<instance> --env-file instance.conf -f compose.yml stop web gateway workers signer migrator`.
-3. Replace `secrets/root.key` and `secrets/signer.key` with the offline originals (mode 0440, root:10001).
+3. Replace `secrets/root.key`, `secrets/signer.key` and `secrets/web.key` with the offline originals (mode 0440, root:10001). Without
+   `web.key` the restore works, and every user needs a reset of two-factor authentication.
 4. Download the latest nightly dump and decrypt it offline: `fleeto-tool backup decrypt --key backup.key --in <file> --out fleeto.dump`.
 5. Recreate the database and restore, as the postgres superuser inside the postgres container:
-   `DROP DATABASE fleeto WITH (FORCE); CREATE DATABASE fleeto OWNER fleeto_migrator;`, grant CONNECT to the
-   fleeto roles, `CREATE EXTENSION timescaledb; SELECT timescaledb_pre_restore();`, then
+   `DROP DATABASE fleeto WITH (FORCE); CREATE DATABASE fleeto OWNER fleeto_migrator; REVOKE ALL ON DATABASE fleeto FROM PUBLIC;`,
+   grant CONNECT to the fleeto roles, `CREATE EXTENSION timescaledb; SELECT timescaledb_pre_restore();`, then
    `pg_restore --dbname=fleeto fleeto.dump` and `SELECT timescaledb_post_restore();`
    (`restore_database` in install.sh does the same for pre-update dumps, into `fleeto_restore` first).
 6. Start the stack with `install.sh --fqdn <fqdn>`, which runs the migrator and the health check.

@@ -64,6 +64,7 @@ public static class WorkersServiceCollectionExtensions
 
         services.AddHostedService<HeartbeatFileService>();
         services.AddHostedService<ConfigChangeFanoutService>();
+        services.AddHostedService<ConfigReconcileService>();
         services.AddHostedService<CheckEvaluationService>();
         services.AddHostedService<CheckRunRequestService>();
         services.AddHostedService<StorageScanService>();

@@ -69,9 +69,6 @@ public sealed record Action1RemovalsStarted(int ThroughAction1, int ByJob, int B
 /// </summary>
 public sealed class PatchManagementService
 {
-    /// <summary>The name of the token that remembers the last code used for this (see <see cref="FreshTotp"/>).</summary>
-    internal const string CodeTokenName = "PatchManagementLastCode";
-
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly LicenseService _licenses;
     private readonly INotificationBus _bus;
@@ -163,7 +160,7 @@ public sealed class PatchManagementService
             return ServiceResult<Action1RemovalsStarted>.Fail($"This instance already patches with {PatchManagement.Describe(target)}.");
         }
 
-        if (await FreshTotp.VerifyAsync(_scopeFactory, caller, code, CodeTokenName, "Choosing the patch management", _time.GetUtcNow()) is { } codeProblem)
+        if (await FreshTotp.VerifyAsync(_scopeFactory, caller, code, "Choosing the patch management", _time.GetUtcNow()) is { } codeProblem)
         {
             return ServiceResult<Action1RemovalsStarted>.Fail(codeProblem);
         }
@@ -242,7 +239,7 @@ public sealed class PatchManagementService
             return ServiceResult<Action1RemovalsStarted>.Fail("This instance patches with Action1, so Fleeto does not remove its agents. Remove one from the Patches tab of its endpoint.");
         }
 
-        if (await FreshTotp.VerifyAsync(_scopeFactory, caller, code, CodeTokenName, "Removing the Action1 agents", _time.GetUtcNow()) is { } codeProblem)
+        if (await FreshTotp.VerifyAsync(_scopeFactory, caller, code, "Removing the Action1 agents", _time.GetUtcNow()) is { } codeProblem)
         {
             return ServiceResult<Action1RemovalsStarted>.Fail(codeProblem);
         }

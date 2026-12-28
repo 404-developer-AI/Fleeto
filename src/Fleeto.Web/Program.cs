@@ -138,6 +138,7 @@ var app = builder.Build();
 try
 {
     app.Services.GetRequiredService<ISecretProtector>();
+    app.Services.GetRequiredService<Fleeto.Infrastructure.Security.WebKey>();
     app.Services.GetRequiredService<Npgsql.NpgsqlDataSource>();
     KeyRingProtection.RetireUnencryptedKeys(app.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.KeyManagement.IKeyManager>(),
         new DirectoryInfo(keysDirectory), app.Logger);

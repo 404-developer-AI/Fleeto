@@ -113,6 +113,38 @@ public sealed class RemoteSessionServiceTests
         throw new TimeoutException("No remote session request appeared.");
     }
 
+    /// <summary>The page keeps its caller for a few seconds; a session that ended in between opens nothing.</summary>
+    [Fact]
+    public async Task A_session_that_ended_opens_no_connection_also_while_its_page_still_knows_the_user()
+    {
+        var endpoint = await EndpointAsync();
+        var user = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        var stamp = await db.Users.Where(u => u.Id == user.Id).Select(u => u.SecurityStamp).SingleAsync();
+        var caller = new Caller(user.Id, "Tess", user.Email!, [FleetoRoles.Technician], SystemClientScope.Instance, "127.0.0.1", SecurityStamp: stamp);
+        // The change is being made at this moment: the connection waits for it, and is refused by what it left.
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.SecurityStamp, "CHANGED"));
+        var opening = Service.OpenBackgroundAsync(caller, endpoint.Id, RandomNumberGenerator.GetBytes(32), "Test");
+        Assert.NotSame(opening, await Task.WhenAny(opening, Task.Delay(TimeSpan.FromSeconds(1))));
+        await transaction.CommitAsync();
+        Assert.Equal(SignInSession.EndedProblem, (await opening.WaitAsync(TimeSpan.FromSeconds(30))).Problem);
+        Assert.False(await db.RemoteSessionParticipants.AnyAsync(p => p.EndpointId == endpoint.Id));
+
+        await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(e => e.OsPlatform, "linux").SetProperty(e => e.OsName, "Proxmox VE 8.4")
+            .SetProperty(e => e.AgentVersion, RemoteSessionRules.MinimumProxmoxAgentVersion).SetProperty(e => e.IsOnline, true));
+        db.AgentCertificates.Add(new AgentCertificate
+        {
+            Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Fingerprint = Guid.NewGuid().ToString("N"),
+            PublicKeyFingerprint = "c3".PadRight(64, '0'), SerialNumber = "3", Role = AgentComponent.Agent,
+            IssuedAt = _fixture.Database.Time.GetUtcNow().UtcDateTime, ExpiresAt = _fixture.Database.Time.GetUtcNow().UtcDateTime.AddDays(90)
+        });
+        await db.SaveChangesAsync();
+        Assert.Equal(SignInSession.EndedProblem, (await Service.StartWebInterfaceAsync(caller, endpoint.Id, RemoteSessionKind.ProxmoxWeb, "Test")).Problem);
+        Assert.False(await db.RemoteSessionClaims.AnyAsync(c => c.EndpointId == endpoint.Id));
+    }
+
     [Fact]
     public async Task A_technician_gets_the_signed_token_and_the_watchdog_key_fingerprints()
     {

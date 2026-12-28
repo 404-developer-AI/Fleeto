@@ -9,6 +9,7 @@ using Fleeto.Signer.Keys;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace Fleeto.Signer.Processing;
 
@@ -145,10 +146,23 @@ public sealed class SigningRequestProcessor
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         var claimTime = _time.GetUtcNow().UtcDateTime;
-        var request = await ClaimAsync(db, requestId, waitingKinds, youngOnlyKinds, claimTime - RateLimitedRefusalAge, cancellationToken);
-        if (request is null)
+        if (await ClaimAsync(db, requestId, waitingKinds, youngOnlyKinds, claimTime - RateLimitedRefusalAge, cancellationToken) is not { } claimed)
         {
             return new ProcessResult(ProcessStatus.NothingClaimed);
+        }
+
+        SigningRequest request;
+        try
+        {
+            request = await db.SigningRequests.IgnoreQueryFilters().SingleAsync(r => r.Id == claimed, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not NpgsqlException { IsTransient: true })
+        {
+            // A row that cannot be read must not stay at the front of the queue: every other request waits behind it.
+            _logger.LogError(ex, "Could not read signing request {RequestId}", claimed);
+            await transaction.DisposeAsync();
+            await MarkFailedAsync(claimed, cancellationToken);
+            return new ProcessResult(ProcessStatus.Failed, claimed);
         }
 
         return await MeasureAsync(request.Kind, claimTime - request.CreatedAt,
@@ -244,6 +258,13 @@ public sealed class SigningRequestProcessor
 
             if (outcome.State == SigningRequestState.Refused)
             {
+                _logger.LogWarning("Refused {Kind} request {RequestId} from {RequestedBy}: {Reason}", kind, id, request.RequestedBy,
+                    outcome.RefusalReason);
+            }
+
+            // Whoever can write requests can have them refused without end; the audit log keeps the first of a minute and counts the rest.
+            if (outcome.State == SigningRequestState.Refused && _rateLimiter.MayAuditRefusal(now, out var notRecorded))
+            {
                 await SignerAudit.WriteAsync(db, new AuditRecord(AuditActions.SigningRefused, "SigningRequest", id.ToString(),
                     request.ClientId, AuditActorType.System, SignerActor, SignerActor,
                     new
@@ -251,11 +272,10 @@ public sealed class SigningRequestProcessor
                         Kind = kind.ToString(),
                         Reason = outcome.RefusalReason,
                         request.RequestedBy,
-                        request.SubjectId
+                        request.SubjectId,
+                        EarlierRefusalsNotRecorded = notRecorded == 0 ? (int?)null : notRecorded
                     },
                     IpAddressFrom(request.RequestedBy)), now, cancellationToken);
-                _logger.LogWarning("Refused {Kind} request {RequestId} from {RequestedBy}: {Reason}", kind, id, request.RequestedBy,
-                    outcome.RefusalReason);
             }
 
             await db.SaveChangesAsync(cancellationToken);
@@ -309,37 +329,48 @@ public sealed class SigningRequestProcessor
         return (reloaded, outcome with { Result = null, Notifications = [] });
     }
 
-    private static async Task<SigningRequest?> ClaimAsync(FleetoDbContext db, Guid? requestId, IReadOnlySet<SigningRequestKind> waitingKinds,
+    /// <summary>
+    /// Locks the oldest request that may be handled and returns its id. Configurations come last (0.9.1): one change can ask for those of
+    /// every endpoint, while somebody waits for a job, a session or a certificate.
+    /// </summary>
+    private static async Task<Guid?> ClaimAsync(FleetoDbContext db, Guid? requestId, IReadOnlySet<SigningRequestKind> waitingKinds,
         IReadOnlySet<SigningRequestKind> youngOnlyKinds, DateTime youngCutoff, CancellationToken cancellationToken)
     {
-        // Not composed further: EF Core sends this SQL as written, so the locking clause stays on the outer query.
-        List<SigningRequest> rows;
         if (requestId is { } id)
         {
-            rows = await db.SigningRequests.FromSql($"""
-                SELECT * FROM "SigningRequests"
+            return await FirstAsync(db.Database.SqlQuery<Guid>($"""
+                SELECT "Id" AS "Value" FROM "SigningRequests"
                 WHERE "Id" = {id} AND "State" = 'Pending' AND "Kind" = ANY({KnownKinds})
                 FOR UPDATE SKIP LOCKED
-                """).IgnoreQueryFilters().ToListAsync(cancellationToken);
-        }
-        else
-        {
-            var waiting = waitingKinds.Select(k => k.ToString()).ToArray();
-            var youngOnly = youngOnlyKinds.Select(k => k.ToString()).ToArray();
-            // Rows of a rate-limited enrollment or renewal kind stay eligible only when old enough to be refused.
-            rows = await db.SigningRequests.FromSql($"""
-                SELECT * FROM "SigningRequests"
-                WHERE "State" = 'Pending'
-                  AND "Kind" = ANY({KnownKinds})
-                  AND NOT ("Kind" = ANY({waiting}))
-                  AND NOT ("Kind" = ANY({youngOnly}) AND "CreatedAt" > {youngCutoff})
-                ORDER BY "CreatedAt"
-                LIMIT 1
-                FOR UPDATE SKIP LOCKED
-                """).IgnoreQueryFilters().ToListAsync(cancellationToken);
+                """));
         }
 
-        return rows.Count == 0 ? null : rows[0];
+        var waiting = waitingKinds.Select(k => k.ToString()).ToArray();
+        var youngOnly = youngOnlyKinds.Select(k => k.ToString()).ToArray();
+        // Rows of a rate-limited enrollment or renewal kind stay eligible only when old enough to be refused.
+        return await FirstAsync(db.Database.SqlQuery<Guid>($"""
+            SELECT "Id" AS "Value" FROM "SigningRequests"
+            WHERE "State" = 'Pending' AND "Kind" <> 'AgentConfig'
+              AND "Kind" = ANY({KnownKinds})
+              AND NOT ("Kind" = ANY({waiting}))
+              AND NOT ("Kind" = ANY({youngOnly}) AND "CreatedAt" > {youngCutoff})
+            ORDER BY "CreatedAt"
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            """)) ?? (waitingKinds.Contains(SigningRequestKind.AgentConfig) ? null : await FirstAsync(db.Database.SqlQuery<Guid>($"""
+            SELECT "Id" AS "Value" FROM "SigningRequests"
+            WHERE "State" = 'Pending' AND "Kind" = 'AgentConfig'
+            ORDER BY "CreatedAt"
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            """)));
+
+        // Not composed further: EF Core sends this SQL as written, so the locking clause stays on the outer query.
+        async Task<Guid?> FirstAsync(IQueryable<Guid> query)
+        {
+            var ids = await query.ToListAsync(cancellationToken);
+            return ids.Count == 0 ? null : ids[0];
+        }
     }
 
     private async Task MarkFailedAsync(Guid requestId, CancellationToken cancellationToken)
@@ -347,21 +378,12 @@ public sealed class SigningRequestProcessor
         try
         {
             await using var db = _dbFactory.CreateSystem();
-            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-            var rows = await db.SigningRequests.FromSql($"""
-                SELECT * FROM "SigningRequests" WHERE "Id" = {requestId} AND "State" = 'Pending' FOR UPDATE SKIP LOCKED
-                """).IgnoreQueryFilters().ToListAsync(cancellationToken);
-            if (rows.Count == 0)
-            {
-                return;
-            }
-
-            rows[0].State = SigningRequestState.Failed;
-            rows[0].Result = null;
-            rows[0].RefusalReason = FailedReason;
-            rows[0].CompletedAt = _time.GetUtcNow().UtcDateTime;
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            var now = _time.GetUtcNow().UtcDateTime;
+            // Without reading the row: it may be one that cannot be read.
+            await db.Database.ExecuteSqlAsync($"""
+                UPDATE "SigningRequests" SET "State" = 'Failed', "Result" = NULL, "RefusalReason" = {FailedReason}, "CompletedAt" = {now}
+                WHERE "Id" = (SELECT "Id" FROM "SigningRequests" WHERE "Id" = {requestId} AND "State" = 'Pending' FOR UPDATE SKIP LOCKED)
+                """, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

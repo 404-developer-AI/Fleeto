@@ -1136,7 +1136,7 @@ create_instance_directories() {
     install -d -m 0700 -o "$APP_UID" -g "$APP_GID" "$dir/work"
 }
 
-# Secret files are generated once and never overwritten: replacing root.key or signer.key makes the instance's
+# Secret files are generated once and never overwritten: replacing root.key, signer.key or web.key makes the instance's
 # encrypted data unreadable. Mode 0440 root:10001, because Compose mounts file secrets as bind mounts that keep host
 # ownership and the containers run as uid 10001 (postgres joins group 10001). The directory is 0700 root.
 generate_secret_file() {
@@ -1163,6 +1163,7 @@ generate_instance_secrets() {
     local secrets="$1/secrets" role
     generate_secret_file "$secrets/root.key" key
     generate_secret_file "$secrets/signer.key" key
+    generate_secret_file "$secrets/web.key" key
     for role in postgres migrator web gateway signer workers backup; do
         generate_secret_file "$secrets/db-$role.password" password
     done
@@ -1535,6 +1536,43 @@ SQL
     fi
 }
 
+# renew_role_passwords <instance>: gives every database role a new password, once per instance (0.9.1). Until 0.9.1 the statement
+# statistics could keep the statements that set them, readable for the workers, so those entries are removed as well. The new passwords
+# are written next to the old ones first and take their place only after the database knows them; a run that was interrupted or failed
+# continues with the same ones, so a password the database may know is never lost. The containers read their password when they start, so they stop for it. Never fails an update by itself: with an
+# error in the database the old passwords stay and the next run tries again.
+readonly PASSWORD_ROLES=(migrator web gateway signer workers backup)
+renew_role_passwords() {
+    local instance="$1" dir secrets role
+    dir="$(instance_dir "$instance")"
+    secrets="$dir/secrets"
+    [[ ! -f "$dir/state/role-passwords-renewed" ]] || return 0
+    step "Renewing the database passwords of $instance"
+    for role in "${PASSWORD_ROLES[@]}"; do
+        generate_secret_file "$secrets/db-$role.password.new" password >/dev/null
+    done
+    dc_instance "$instance" stop --timeout 30 web gateway workers signer >/dev/null 2>&1 || true
+    # Over standard input, so no password is on a command line. Every password is hexadecimal (generate_secret_file).
+    if {
+        printf 'SET pg_stat_statements.track_utility = off;\nBEGIN;\n'
+        for role in "${PASSWORD_ROLES[@]}"; do
+            printf "ALTER ROLE fleeto_%s PASSWORD '%s';\n" "$role" "$(<"$secrets/db-$role.password.new")"
+        done
+        printf 'COMMIT;\n'
+    } | dc_instance "$instance" exec -T postgres psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --username=postgres --dbname=postgres >/dev/null 2>&1; then
+        for role in "${PASSWORD_ROLES[@]}"; do
+            mv -f "$secrets/db-$role.password.new" "$secrets/db-$role.password"
+        done
+        # Statistics only; they count again from here. The extension may be missing (ensure_query_statistics).
+        dc_instance "$instance" exec -T postgres psql --no-psqlrc --quiet --username=postgres --dbname="$DB_NAME" \
+            --command='SELECT pg_stat_statements_reset()' >/dev/null 2>&1 || true
+        date -u +%Y-%m-%dT%H:%M:%SZ >"$dir/state/role-passwords-renewed"
+        ok "database passwords renewed"
+    else
+        warn "The database passwords of $instance could not be renewed; the next run of install.sh tries again."
+    fi
+}
+
 dc_hint() { printf 'docker compose -p %s-%s --env-file %s/instance.conf -f %s/compose.yml' "$PROJECT_PREFIX" "$1" "$(instance_dir "$1")" "$(instance_dir "$1")"; }
 
 setup_link_of() {
@@ -1749,6 +1787,8 @@ install_instance() {
     ok "web on 127.0.0.1:$web_port, gateway on 127.0.0.1:$agent_port, remote session relay on 127.0.0.1:$relay_port"
 
     recreate_networks_if_diverged "$instance"
+    # The init script of this release leaves no password in the statement statistics: a new database has nothing to renew.
+    volume_exists "$PROJECT_PREFIX-${instance}_postgres-data" || date -u +%Y-%m-%dT%H:%M:%SZ >"$dir/state/role-passwords-renewed"
     step "Starting PostgreSQL"
     wait_for_postgres "$instance"
 
@@ -1784,8 +1824,8 @@ install_instance() {
 print_key_ceremony_reminder() {
     local dir="$1"
     printf '    %sKey ceremony, do this today:%s\n' "$C_BOLD" "$C_RESET"
-    info "1. Copy $dir/secrets/root.key and signer.key to offline storage (two copies, separate places)."
-    info "   Without them no backup of this instance can ever be restored."
+    info "1. Copy $dir/secrets/root.key, signer.key and web.key to offline storage (two copies, separate places)."
+    info "   Without the first two no backup of this instance can ever be restored; without web.key every user sets up two-factor again."
     info "2. On an offline machine, create the backup key pair: fleeto-tool backup keygen --out <folder>"
     info "   Keep backup.key offline; paste the public key into Settings, Backups during first-admin setup."
     info "3. Configure the backup destination in Settings, Backups. Until then backups exist on this VPS only."
@@ -1892,6 +1932,7 @@ rename_database_and_roles() {
     local instance="$1"
     dc_instance "$instance" exec -T postgres psql --no-psqlrc --set ON_ERROR_STOP=1 --username=postgres --dbname=postgres >/dev/null <<'SQL'
 \set QUIET on
+SET pg_stat_statements.track_utility = off;
 SELECT 'ALTER DATABASE fleetify RENAME TO fleeto'
 WHERE EXISTS (SELECT 1 FROM pg_database WHERE datname = 'fleetify') AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'fleeto')
 \gexec
@@ -2161,6 +2202,8 @@ update_instance() {
     ask_to_announce "$instance" "$fqdn" "$installed_version"
 
     wait_for_postgres "$instance"
+    # An earlier run stopped between the database and the files: until both agree no container can sign in.
+    if compgen -G "$dir/secrets/db-*.password.new" >/dev/null; then renew_role_passwords "$instance"; fi
     require_space_for_update "$instance"
     pull_release_images
     ensure_caddy "$version"
@@ -2216,6 +2259,15 @@ update_instance() {
 
     set_instance_version "$instance" "$version"
     set_instance_state "$instance" ok
+    if [[ ! -f "$dir/state/role-passwords-renewed" ]]; then
+        renew_role_passwords "$instance"
+        dc_instance "$instance" up -d --remove-orphans >/dev/null || true
+        if ! wait_for_instance_health "$instance"; then
+            show_unhealthy_logs "$instance"
+            die "$instance runs $version but did not become healthy after its database passwords were renewed." \
+                "Read the log lines above, fix the cause and run install.sh again."
+        fi
+    fi
     announce_update_end "$instance"
     remove_wal_archiving "$dir"
     update_caddy_routes

@@ -524,6 +524,11 @@ public sealed class TaskService
             return ServiceResult.Ok();
         }
 
+        if (enabled && await RestartProblemAsync(db, caller, task, cancellationToken) is { } restartProblem)
+        {
+            return ServiceResult.Fail(restartProblem);
+        }
+
         var now = _time.GetUtcNow().UtcDateTime;
         task.Enabled = enabled;
         task.UpdatedByName = Cut(caller.Name, 200);
@@ -678,6 +683,11 @@ public sealed class TaskService
             return ServiceResult.NotFound("task");
         }
 
+        if (link && await RestartProblemAsync(db, caller, task, cancellationToken) is { } restartProblem)
+        {
+            return ServiceResult.Fail(restartProblem);
+        }
+
         var template = await db.MonitoringTemplates.AsNoTracking().SingleOrDefaultAsync(t => t.Id == templateId, cancellationToken);
         if (template is null)
         {
@@ -719,6 +729,15 @@ public sealed class TaskService
         return ServiceResult.Ok();
     }
 
+    /// <summary>
+    /// Switching a task on or linking it makes it run, so a task with a restart step needs what running it by hand needs (0.9.1).
+    /// Returns a problem (cause and next step), or null.
+    /// </summary>
+    private static async Task<string?> RestartProblemAsync(FleetoDbContext db, Caller caller, AutomationTask task, CancellationToken cancellationToken) =>
+        !caller.Has(Permissions.EndpointsRestart) && (await TaskPlan.LoadAsync(db, task, cancellationToken)).HasRestart
+            ? "The task restarts endpoints, so switching it on or linking it needs the permission Restart endpoints. Ask an admin for it."
+            : null;
+
     private static async Task<IReadOnlyList<TaskTemplateLinkView>> TemplateLinksAsync(FleetoDbContext db, Guid taskId, CancellationToken cancellationToken) =>
         await (
                 from l in db.MonitoringTemplateAutomationTasks
@@ -742,6 +761,11 @@ public sealed class TaskService
         if (task is null)
         {
             return ServiceResult.NotFound("task");
+        }
+
+        if (link && await RestartProblemAsync(db, caller, task, cancellationToken) is { } restartProblem)
+        {
+            return ServiceResult.Fail(restartProblem);
         }
 
         Guid clientId;

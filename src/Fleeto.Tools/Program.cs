@@ -299,13 +299,13 @@ root.Subcommands.Add(backup);
 // ---------------------------------------------------------------------------------------------------------------
 var keys = new Command("keys", "Instance key files.");
 var keyFileOption = new Option<FileInfo>("--out") { Description = "Key file to write (refuses to overwrite).", Required = true };
-var keysGenerate = new Command("generate", "Write a new random 32-byte key (root key or signer key) as base64.") { keyFileOption };
+var keysGenerate = new Command("generate", "Write a new random 32-byte key (root key, signer key or web key) as base64.") { keyFileOption };
 keysGenerate.SetAction(parse =>
 {
     var file = parse.GetValue(keyFileOption)!;
     if (file.Exists)
     {
-        Console.Error.WriteLine($"{file.FullName} already exists. Replacing an instance key makes its data unreadable; rotate instead.");
+        Console.Error.WriteLine($"{file.FullName} already exists. Replacing an instance key makes its data unreadable, so it is never overwritten. See deploy/README.md (Key ceremony).");
         return 1;
     }
 

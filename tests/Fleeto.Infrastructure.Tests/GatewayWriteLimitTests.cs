@@ -69,11 +69,9 @@ public sealed partial class GatewayWriteLimitTests
             Assert.True(performed.Contains(action) == (asTechnician is null || asGateway is null), $"{action}: performed by the gateway {performed.Contains(action)}");
         }
 
-        // The other containers write their own actions as before.
-        foreach (var role in new[] { Hosting.DatabaseRoles.Web, Hosting.DatabaseRoles.Signer, Hosting.DatabaseRoles.Workers })
-        {
-            Assert.Null(await SigningBindingTests.AsRoleAsync(_db, role, InsertSql, clientId, "User", userId, "Tess", AuditActions.ApiKeyCreated, "ApiKey", "x"));
-        }
+        // Web writes the actions of its users; the workers and the signer: RoleWriteLimitTests.
+        Assert.Null(await SigningBindingTests.AsRoleAsync(_db, Hosting.DatabaseRoles.Web, InsertSql, clientId, "User", userId, "Tess",
+            AuditActions.ApiKeyCreated, "ApiKey", "x"));
     }
 
     [Fact]
@@ -108,6 +106,7 @@ public sealed partial class GatewayWriteLimitTests
         await using (var insert = new NpgsqlCommand("""
             DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fleeto_gateway') THEN CREATE ROLE fleeto_gateway NOLOGIN; END IF; END $$;
             GRANT INSERT ON "AuditEntries" TO fleeto_gateway;
+            GRANT USAGE ON SEQUENCE "AuditEntries_Id_seq" TO fleeto_gateway;
             SET LOCAL ROLE fleeto_gateway;
             INSERT INTO "AuditEntries" ("Time", "ActorType", "ActorId", "ActorName", "Action", "TargetType", "TargetId", "DetailsJson")
             VALUES (now() + interval '1 year', 'System', 'fleeto-gateway', 'fleeto-gateway', 'agent_release.installed', 'AgentRelease', 'time-test', '{}');

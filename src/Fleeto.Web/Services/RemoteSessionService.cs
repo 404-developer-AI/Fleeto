@@ -305,6 +305,11 @@ public sealed partial class RemoteSessionService
             }), now));
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
+            if (!await SignInSession.HoldAsync(db, caller, cancellationToken))
+            {
+                return ServiceResult<RemoteTicket>.Fail(SignInSession.EndedProblem);
+            }
+
             // Holds the claim until the connection is there, or finds that the sessions of the user ended after it was taken
             // (AccessChanges.RevokeAllAsync).
             if (claim is not null && await db.RemoteSessionClaims.Where(c => c.Id == claim.Id && c.ExpiresAt == claim.ExpiresAt)

@@ -27,7 +27,7 @@ public sealed class WatchdogCertificateHandler : ISigningRequestHandler
         "The certificate signing request is invalid: it must use an ECDSA P-256 key and be signed with that key. The agent will retry later.";
     public const string NoAgentCertificateReason =
         "The endpoint has no valid agent certificate, so it cannot get a watchdog certificate. Enroll the agent again with a new enrollment token.";
-    public const string SameKeyReason = "The watchdog must have its own key; this key belongs to the agent. The agent will retry with a new key.";
+    public const string SameKeyReason = "The watchdog must have a new key of its own; this key was used before. The agent will retry with a new key.";
     public const string TooManyReason = "Too many watchdog certificates were issued for this endpoint in the last 24 hours. The agent retries later.";
     public const string NotVouchedReason =
         "The agent of this endpoint did not sign this watchdog request with its certificate key. Update the agent to 0.3.0-alpha.17 or later; it requests the watchdog certificate again.";
@@ -120,7 +120,8 @@ public sealed class WatchdogCertificateHandler : ISigningRequestHandler
             return SigningOutcome.Refused(NotVouchedReason);
         }
 
-        if (certificates.Any(c => c.Role == AgentComponent.Agent && SecureCompare.HexEquals(c.PublicKeyFingerprint, csrKeyFingerprint)))
+        // The agent makes a new key for every watchdog certificate, so a known key, also of a replaced certificate, is a request sent again.
+        if (certificates.Any(c => SecureCompare.HexEquals(c.PublicKeyFingerprint, csrKeyFingerprint)))
         {
             return SigningOutcome.Refused(SameKeyReason);
         }

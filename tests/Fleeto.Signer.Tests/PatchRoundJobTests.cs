@@ -348,6 +348,48 @@ public sealed class PatchRoundJobTests
         await RefusedAsync(classOverride: EndpointClass.Server);
     }
 
+    [Fact]
+    public async Task A_round_is_signed_once_per_endpoint_also_when_its_job_and_deployment_are_deleted()
+    {
+        var (endpoint, policy) = await ScopeAsync();
+        var first = await SignAsync(await RoundAsync(endpoint, policy));
+        Assert.Equal(JobState.Queued, first.State);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Jobs.Where(j => j.Id == first.Id).ExecuteDeleteAsync();
+            await db.PatchDeployments.Where(d => d.Id == first.PatchDeploymentId).ExecuteDeleteAsync();
+        }
+
+        var again = await SignAsync(await RoundAsync(endpoint, policy));
+
+        Assert.Equal((JobState.Refused, JobHandler.RoundSignedReason), (again.State, again.RefusalReason));
+    }
+
+    [Fact]
+    public async Task A_new_version_of_Windows_is_tried_three_times_in_ninety_days_whatever_became_of_the_jobs()
+    {
+        async Task<Job> AfterAsync(int attempts, int daysAgo)
+        {
+            var (endpoint, job) = await FeatureRoundAsync();
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            for (var i = 0; i < attempts; i++)
+            {
+                db.SignedPatchRounds.Add(new SignedPatchRound
+                {
+                    JobId = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, PatchPolicyId = Guid.NewGuid(), RoundAt = _fixture.Now,
+                    FeatureUpdate = true, Attempt = 1, SignedAt = _fixture.Now.AddDays(-daysAgo)
+                });
+            }
+
+            await db.SaveChangesAsync();
+            return await SignAsync(job);
+        }
+
+        Assert.Equal(JobState.Queued, (await AfterAsync(2, 10)).State);
+        Assert.Equal(FeatureUpdateRules.AttemptsNote, (await AfterAsync(3, 10)).RefusalReason);
+        Assert.Equal(JobState.Queued, (await AfterAsync(3, 95)).State);
+    }
+
     /// <summary>Ends the first job of a round as interrupted and writes the second one; a scan arrived <paramref name="scanMinutes"/> after that.</summary>
     private async Task<Job> SecondAttemptAsync(Endpoint endpoint, PatchPolicy policy, int? scanMinutes)
     {

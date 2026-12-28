@@ -83,6 +83,10 @@ public sealed class WatchdogCertificateTests
         var second = await _fixture.ProcessAsync(SigningRequestKind.WatchdogCertificate, agent.ClientId, agent.EndpointId, Vouched(agent, SignerFixture.Csr(secondKey)));
         Assert.Equal(SigningRequestState.Completed, second.State);
 
+        // The request of the replaced certificate, sent again.
+        var again = await _fixture.ProcessAsync(SigningRequestKind.WatchdogCertificate, agent.ClientId, agent.EndpointId, Vouched(agent, SignerFixture.Csr(watchdogKey)));
+        Assert.Equal((SigningRequestState.Refused, WatchdogCertificateHandler.SameKeyReason), (again.State, again.RefusalReason));
+
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         var certificates = await db.AgentCertificates.AsNoTracking().Where(c => c.EndpointId == agent.EndpointId).ToListAsync();
         var agentCertificate = Assert.Single(certificates, c => c.Role == AgentComponent.Agent);

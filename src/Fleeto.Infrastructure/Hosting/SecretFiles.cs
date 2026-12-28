@@ -24,6 +24,8 @@ public sealed class SecretFiles
 {
     public const string RootKeyFile = "root.key";
     public const string SignerKeyFile = "signer.key";
+    /// <summary>Mounted in fleeto-web alone (0.9.1), see <see cref="Security.WebKey"/>.</summary>
+    public const string WebKeyFile = "web.key";
 
     public SecretFiles(IOptions<SecretsOptions> options)
     {

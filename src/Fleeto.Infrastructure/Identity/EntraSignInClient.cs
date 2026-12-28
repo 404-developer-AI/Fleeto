@@ -1,5 +1,6 @@
 using Fleeto.Core.Domain;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -115,7 +116,8 @@ public sealed class EntraSignInClient : IDisposable
             Claim(token, "preferred_username") ?? Claim(token, "upn") ?? Claim(token, "email"),
             Claim(token, "name"),
             Claim(token, "acr"),
-            Strings(token, "acrs"));
+            Strings(token, "acrs"),
+            Time(token, "auth_time"));
     }
 
     /// <summary>A claim that is an array of strings, or a single string, as a list; empty when the token does not have it.</summary>
@@ -130,6 +132,13 @@ public sealed class EntraSignInClient : IDisposable
             ? values
             : token.TryGetPayloadValue<string>(type, out var value) && value is not null ? [value] : [];
     }
+
+    /// <summary>A claim that is a number of seconds since 1970; null when the token does not have it or it is no usable time.</summary>
+    private static DateTimeOffset? Time(JsonWebToken token, string type) =>
+        long.TryParse(Claim(token, type), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) &&
+        seconds <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+            : null;
 
     private static string? Claim(JsonWebToken token, string type) => token.TryGetClaim(type, out var claim) ? claim.Value : null;
 

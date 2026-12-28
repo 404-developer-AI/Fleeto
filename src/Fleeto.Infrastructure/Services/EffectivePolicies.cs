@@ -12,6 +12,16 @@ namespace Fleeto.Infrastructure.Services;
 /// </summary>
 public static class EffectivePolicies
 {
+    /// <summary>Key of the lock that puts changes to effective policies in order ("FlPolicy").</summary>
+    private const long ChangeLockKey = 0x466C506F6C696379;
+
+    /// <summary>
+    /// Lets changes to what decides an effective policy (links, policies, client templates, the site, client or class of an endpoint) take
+    /// turns until the end of the transaction, so each judges what the one before it left. Take it before any row of the change.
+    /// </summary>
+    public static Task LockAsync(FleetoDbContext db, CancellationToken cancellationToken) =>
+        db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({ChangeLockKey})", cancellationToken);
+
     // A link or policy counts for an endpoint when it is for every endpoint, or for the endpoint's class:
     // x == All || ((x == Server) == (class == Server)).
     public static IQueryable<EffectivePolicyRow> Query(FleetoDbContext db) =>

@@ -136,7 +136,7 @@ public sealed class AgentRecoveryTests
             await db.SaveChangesAsync();
         }
 
-        var (_, token, row) = await CreateEndpointTokenAsync(agent);
+        var (_, token, row) = await CreateEndpointTokenAsync(agent, creator: (await _fixture.Database.CreateUserAsync(FleetoRoles.Technician)).Id);
         using var newKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, agent.ClientId, null,
             SignerFixture.EnrollPayload(token, SignerFixture.Csr(newKey), "WS-NEW", isServer: true), "gateway:198.51.100.20");
@@ -179,6 +179,31 @@ public sealed class AgentRecoveryTests
         Assert.Equal(AgentEnrollmentHandler.UsedUpTokenReason, again.RefusalReason);
     }
 
+    [Theory]
+    [InlineData("read-only")]
+    [InlineData("group")]
+    [InlineData("deleted")]
+    public async Task An_endpoint_is_not_taken_over_in_the_name_of_a_user_who_may_no_longer(string change)
+    {
+        var agent = await _fixture.EnrollAsync("WS-STAYS");
+        var creator = change == "deleted" ? Guid.NewGuid()
+            : (await _fixture.Database.CreateUserAsync(change == "read-only" ? FleetoRoles.ReadOnly : FleetoRoles.Technician)).Id;
+        if (change == "group")
+        {
+            await using var groups = _fixture.Database.DbFactory.CreateSystem();
+            await groups.UserGroupMembers.Where(m => m.UserId == creator).ExecuteDeleteAsync();
+        }
+
+        var (_, token, _) = await CreateEndpointTokenAsync(agent, creator: creator);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = await _fixture.ProcessAsync(SigningRequestKind.AgentEnrollment, agent.ClientId, null,
+            SignerFixture.EnrollPayload(token, SignerFixture.Csr(key)));
+
+        Assert.Equal(AgentEnrollmentHandler.CreatorReason, request.RefusalReason);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.Null((await db.AgentCertificates.AsNoTracking().SingleAsync(c => c.EndpointId == agent.EndpointId)).RevokedAt);
+    }
+
     [Fact]
     public async Task A_token_of_the_first_format_no_longer_takes_an_endpoint_over()
     {
@@ -193,14 +218,14 @@ public sealed class AgentRecoveryTests
         Assert.Null((await db.AgentCertificates.AsNoTracking().SingleAsync(c => c.EndpointId == agent.EndpointId)).RevokedAt);
     }
 
-    private async Task<(Site Site, string Token, EnrollmentToken Row)> CreateEndpointTokenAsync(EnrolledAgent agent, bool firstFormat = false)
+    private async Task<(Site Site, string Token, EnrollmentToken Row)> CreateEndpointTokenAsync(EnrolledAgent agent, bool firstFormat = false, Guid? creator = null)
     {
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         var site = await db.Sites.AsNoTracking().SingleAsync(s => s.Id == db.Endpoints.Where(e => e.Id == agent.EndpointId).Select(e => e.SiteId).Single());
         var (token, row) = await _fixture.Database.CreateEnrollmentTokenAsync(site, firstFormat: firstFormat);
         await db.EnrollmentTokens.Where(t => t.Id == row.Id).ExecuteUpdateAsync(s => s
             .SetProperty(t => t.EndpointId, agent.EndpointId)
-            .SetProperty(t => t.CreatedByUserId, Guid.NewGuid()));
+            .SetProperty(t => t.CreatedByUserId, creator ?? Guid.NewGuid()));
         row.EndpointId = agent.EndpointId;
         row.CreatedByUserId = (await db.EnrollmentTokens.AsNoTracking().SingleAsync(t => t.Id == row.Id)).CreatedByUserId;
         return (site, token, row);

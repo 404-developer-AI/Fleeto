@@ -59,7 +59,8 @@ public static class DatabaseGrants
             // The workers delete only endpoints that wait for approval, after 14 days (0.9.0); a trigger refuses any other deletion of theirs.
             ["Endpoints"] = Grants(web: ReadWrite, gateway: "SELECT, UPDATE", signer: "SELECT, INSERT, UPDATE", workers: "SELECT, UPDATE, DELETE"),
             // The signer revokes the earlier certificates of an endpoint that enrolls again (0.2.0).
-            ["AgentCertificates"] = Grants(web: "SELECT, UPDATE", gateway: Read, signer: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
+            // Web only revokes, and a revocation is final (RoleWriteLimitSql, 0.9.1).
+            ["AgentCertificates"] = Grants(web: """SELECT, UPDATE ("RevokedAt", "RevokedByUserId", "RevokedReason")""", gateway: Read, signer: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
             ["EnrollmentTokens"] = Grants(web: ReadWrite, gateway: Read, signer: "SELECT, UPDATE", workers: "SELECT, DELETE"),
             // The signer reads the Action1 agent of the inventory for the patch engine of a configuration (0.9.0).
             ["InventorySnapshots"] = Grants(web: Read, gateway: "SELECT, INSERT, UPDATE", signer: Read, workers: Read),
@@ -170,6 +171,10 @@ public static class DatabaseGrants
             // Who may request which kind is also enforced by trigger TR_SigningRequests_Origin (migration SigningRequestOrigin).
             // Web requests job signatures (0.2.0), the gateway certificates, the workers configurations.
             ["SigningRequests"] = Grants(web: "SELECT, INSERT", gateway: "SELECT, INSERT", signer: "SELECT, UPDATE", workers: "SELECT, INSERT, DELETE"),
+            // What the signer signed (0.9.1): nobody else writes or deletes it, or a step or round could be signed twice.
+            ["SignedTaskSteps"] = Grants(signer: "SELECT, INSERT, DELETE"),
+            ["SignedPatchRounds"] = Grants(signer: "SELECT, INSERT, DELETE"),
+            ["EnrolledKeys"] = Grants(signer: "SELECT, INSERT"),
             ["EndpointConfigs"] = Grants(web: Read, gateway: Read, signer: "SELECT, INSERT, UPDATE", workers: Read),
             ["ConfigChangeEvents"] = Grants(web: "SELECT, INSERT", workers: ReadWrite),
 
@@ -401,8 +406,34 @@ public static class DatabaseGrants
         }
 
         // The workers stage the vulnerability feed imports in temporary tables (0.8.0). The role script revokes everything on the
-        // database from PUBLIC, TEMPORARY included, and only runs on a fresh database, so the grant is applied here on every update.
+        // database from PUBLIC, TEMPORARY included, and only runs on a fresh database, so both are applied here on every update: a
+        // database made by hand for a restore starts with the rights PostgreSQL gives PUBLIC (0.9.1).
         // current_database() so the restore database of install.sh gets it too. The other roles keep CONNECT only.
+        sql.AppendLine("DO $$ BEGIN EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database()); END $$;");
+        foreach (var role in DatabaseRoles.Application)
+        {
+            sql.AppendLine($"DO $$ BEGIN EXECUTE format('GRANT CONNECT ON DATABASE %I TO {role}', current_database()); END $$;");
+        }
+
+        // Granted by the role script and install.sh; missing on a database made by hand, and the role may not exist in development.
+        sql.AppendLine($"""
+            DO $$ BEGIN
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{DatabaseRoles.Backup}') THEN
+                EXECUTE format('GRANT CONNECT ON DATABASE %I TO {DatabaseRoles.Backup}', current_database());
+              END IF;
+            END $$;
+            """);
+
+        // A temporary table comes before a table of the schema in every lookup, so the rules in triggers name the schema first
+        // (0.9.1). Applied here, because replacing a function in a later migration drops the setting.
+        sql.AppendLine("""
+            DO $$ DECLARE f regprocedure; BEGIN
+              FOR f IN SELECT p.oid::regprocedure FROM pg_proc p
+                       WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fleeto\_%' AND p.prorettype = 'trigger'::regtype
+                         AND p.prosrc ~ '(FROM|JOIN|INTO|UPDATE)\s+"' AND p.proconfig IS NULL
+              LOOP EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, public, pg_temp', f); END LOOP;
+            END $$;
+            """);
         sql.AppendLine($"""
             DO $$ BEGIN EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO {DatabaseRoles.Workers}', current_database()); END $$;
             """);

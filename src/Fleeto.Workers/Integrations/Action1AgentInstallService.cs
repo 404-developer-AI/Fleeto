@@ -55,7 +55,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
     public const string RemovedReason = "The Action1 agent was removed from this endpoint through Fleeto.";
 
     public const string NoInstallerReason =
-        "There is no Action1 agent installer link for this client yet. Fleeto reads it from Action1 every hour, or add it in Settings, Integrations.";
+        "There is no Action1 agent installer link for this client yet. Fleeto reads it from Action1 every hour; the credentials in Settings, Integrations need the permission manage_endpoints.";
 
     public const string OfflineReason = "No Action1 agent is installed on this endpoint. Fleeto installs it as soon as the endpoint is online.";
 

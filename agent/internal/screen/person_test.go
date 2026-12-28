@@ -305,3 +305,51 @@ func TestAConsentPromptThatDoesNotReadTheQuestionEnds(t *testing.T) {
 		t.Fatal("the question waits for the prompt")
 	}
 }
+
+// A technician that never asks for the screen gets no clipboard of somebody who was not asked.
+func TestTheClipboardWithoutTheScreenAsksTheNextPerson(t *testing.T) {
+	clip := append([]byte{FrameClipboard}, "from the technician"...)
+	noClipboard := func(t *testing.T, h *sessionsHarness, n int) {
+		t.Helper()
+		time.Sleep(50 * time.Millisecond)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if len(h.clipboard) != n {
+			t.Fatalf("%d clipboard processes started, want %d", len(h.clipboard), n)
+		}
+	}
+	options := func(o *JoinOptions) { o.ConsentRequired, o.ClipboardEnabled = true, true }
+
+	t.Run("after a session on the sign-in screen", func(t *testing.T) {
+		h, who, asked, answers := personHarness(t)
+		who.users[1].Store("")
+		tech := h.join("p1", "Tom", options)
+		eventually(t, "the session to be granted", func() bool { return strings.Contains(string(tech.next(FrameConsent)), `"granted"`) })
+		who.users[1].Store(`ACME\anna`)
+		tech.p.Handle(t.Context(), clip)
+		expectAsked(t, asked, `ACME\anna about Tom`)
+		noClipboard(t, h, 0)
+		answers <- ConsentAllowed
+		eventually(t, "the clipboard of anna", func() bool {
+			tech.p.Handle(t.Context(), clip)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return len(h.clipboard) == 1
+		})
+	})
+
+	t.Run("while the clipboard of the person before runs", func(t *testing.T) {
+		h, who, asked, answers := personHarness(t)
+		answers <- ConsentAllowed
+		tech := h.join("p1", "Tom", options)
+		expectAsked(t, asked, `ACME\anna about Tom`)
+		eventually(t, "the session to be granted", func() bool { return strings.Contains(string(tech.next(FrameConsent)), `"granted"`) })
+		tech.p.Handle(t.Context(), clip)
+		first := h.clipboardHelper(0)
+		who.console.Store(2)
+		eventually(t, "the clipboard of anna to stop", func() bool { return first.closed.Load() })
+		tech.p.Handle(t.Context(), clip)
+		expectAsked(t, asked, `ACME\bob about Tom`)
+		noClipboard(t, h, 1)
+	})
+}

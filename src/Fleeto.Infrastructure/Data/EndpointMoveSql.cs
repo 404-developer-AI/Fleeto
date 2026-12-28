@@ -40,6 +40,7 @@ public static class EndpointMoveSql
     public static readonly IReadOnlyList<string> DeletedTables =
     [
         "AutomationTaskStepRetries", "AutomationTaskRunTargets", "PatchDeploymentTargets", "EndpointRestarts", "Jobs",
+        "SignedTaskSteps", "SignedPatchRounds",
         "RemoteSessionClaims", "RemoteSessionActions", "RemoteSessionParticipants", "RemoteSessions", "AlertActivities", "Alerts",
         "CheckRunRequests", "PatchRequests", "PatchScanRequests", "StorageScanRequests", "EnrollmentTokens", "StatusComponentEndpoints"
     ];

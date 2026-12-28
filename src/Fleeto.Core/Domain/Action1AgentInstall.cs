@@ -26,13 +26,14 @@ public static class Action1AgentInstall
     public const long MaxOutputBytes = 1024 * 1024;
 
     /// <summary>
-    /// True when a link is safe to put in a job: https, on Action1's own domain, ending in an MSI, and free of anything
-    /// that could end the quoted string it is placed in. An admin pastes this link by hand, so it is never trusted.
+    /// True when a link is safe to put in a job: https, on Action1's own domain, ending in an MSI, and made only of characters that
+    /// mean nothing in the quoted string it is placed in: PowerShell also ends one at typographic quotes, so what is allowed is listed
+    /// and not what is refused. The link comes from outside Fleeto, so it is never trusted.
     /// </summary>
     public static bool IsValidInstallerUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || url.Length > 500 ||
-            url.Any(c => c is '\'' or '"' or '`' or '$' or ';' || char.IsWhiteSpace(c) || char.IsControl(c)))
+            !url.All(c => char.IsAsciiLetterOrDigit(c) || c is ':' or '/' or '.' or '-' or '_' or '~' or '%' or '?' or '=' or '&' or '+' or ',' or '@' or '(' or ')'))
         {
             return false;
         }
@@ -141,7 +142,7 @@ public static class Action1AgentInstall
             "The endpoint could not download the Action1 installer. Check that it reaches the Action1 region of this instance over HTTPS, also through a proxy or firewall.",
         1603 => "The Action1 installer failed on the endpoint (msiexec 1603, a fatal error during installation). See the job output on the Jobs tab and the Windows event log.",
         1618 => "Another installation was running on the endpoint at the same time (msiexec 1618).",
-        1619 => "Windows could not open the downloaded Action1 installer (msiexec 1619). Check the installer link in Settings, Integrations.",
+        1619 => "Windows could not open the downloaded Action1 installer (msiexec 1619). Test the connection in Settings, Integrations, so Fleeto reads the link again, and try again.",
         1625 => "A policy on the endpoint forbids installing software (msiexec 1625). Allow the installation, or install the agent by hand.",
         1633 => "The Action1 installer does not support this version of Windows (msiexec 1633).",
         _ => $"The installation ended with exit code {exitCode.ToString(CultureInfo.InvariantCulture)}. See the job output on the Jobs tab."

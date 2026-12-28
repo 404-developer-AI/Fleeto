@@ -115,8 +115,8 @@ public class IntegrationMapping
     public string ExternalTenantName { get; set; } = string.Empty;
 
     /// <summary>
-    /// Where the installer of the product's own agent for this tenant is downloaded (0.4.0 step 3). The workers read it
-    /// from the product when it hands it out and an admin can paste it from the product's console; empty means Fleeto
+    /// Where the installer of the product's own agent for this tenant is downloaded (0.4.0 step 3). Only the
+    /// workers read it from the product (a trigger keeps web from writing it, 0.9.1); empty means Fleeto
     /// cannot install that agent for this client, and says so instead of pushing a job that would fail.
     /// </summary>
     public string AgentInstallerUrl { get; set; } = string.Empty;

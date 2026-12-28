@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
@@ -56,11 +58,13 @@ public sealed class SettingsService
     private readonly SettingsStore _settings;
     private readonly TimeProvider _time;
     private readonly INotificationBus _bus;
+    private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SettingsService> _logger;
 
     public SettingsService(IFleetoDbContextFactory dbFactory, SettingsStore settings, TimeProvider time, INotificationBus bus,
-        ILogger<SettingsService> logger)
+        IServiceScopeFactory scopeFactory, ILogger<SettingsService> logger)
     {
+        _scopeFactory = scopeFactory;
         _dbFactory = dbFactory;
         _settings = settings;
         _time = time;
@@ -312,6 +316,13 @@ public sealed class SettingsService
 
         var current = await _settings.GetAsync<SmtpSettings>(SettingKeys.Smtp, cancellationToken) ?? new SmtpSettings();
         var passwordChanged = input.ClearPassword || !string.IsNullOrEmpty(input.NewPassword);
+        if (!passwordChanged && !string.IsNullOrEmpty(current.Password) &&
+            (!string.Equals(host, current.Host, StringComparison.OrdinalIgnoreCase) || input.Port != current.Port || input.Security != current.Security))
+        {
+            // The stored password is write-only: it never goes along to a server, port or security mode it was not entered for.
+            return ServiceResult.Fail("The mail server, port or security changed, so the stored password is not used for it. Enter the password again, or remove it.");
+        }
+
         var updated = new SmtpSettings
         {
             Host = host,
@@ -392,8 +403,15 @@ public sealed class SettingsService
             backup.IsExternal ? backup.ExternalDescription : null);
     }
 
-    /// <summary>Saves the backup destination and public key. The S3 secret is write-only: blank keeps the current one.</summary>
-    public async Task<ServiceResult> SaveBackupAsync(Caller caller, BackupInput input, CancellationToken cancellationToken = default)
+    public const string BackupDestinationProblem =
+        "Only an admin can change where backups go and the key that opens them, because a backup holds the whole database. You can change the hour of the nightly backup and start one.";
+
+    /// <summary>
+    /// Saves the backup destination and public key. The S3 secret is write-only: blank keeps the current one. A backup holds every table,
+    /// so whoever chooses its destination and key can read what no permission gives: changing one needs an admin with a fresh code of the
+    /// Fleeto authenticator (0.9.1). The permission Backups is enough for the hour and to start a backup.
+    /// </summary>
+    public async Task<ServiceResult> SaveBackupAsync(Caller caller, BackupInput input, string? code = null, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.BackupsManage))
         {
@@ -435,8 +453,21 @@ public sealed class SettingsService
             }
         };
 
-        await _settings.SetAsync(SettingKeys.Backup, updated, encrypted: true, caller.UserId, cancellationToken);
         var secretChanged = !string.IsNullOrEmpty(input.NewS3SecretAccessKey);
+        if (secretChanged || updated with { ScheduleHourUtc = current.ScheduleHourUtc } != current)
+        {
+            if (!caller.IsAdmin)
+            {
+                return ServiceResult.Fail(BackupDestinationProblem);
+            }
+
+            if (await FreshTotp.VerifyAsync(_scopeFactory, caller, code, "Changing where backups go", _time.GetUtcNow()) is { } codeProblem)
+            {
+                return ServiceResult.Fail(codeProblem);
+            }
+        }
+
+        await _settings.SetAsync(SettingKeys.Backup, updated, encrypted: true, caller.UserId, cancellationToken);
         await WriteAuditAsync(caller, secretChanged ? AuditActions.CredentialChanged : AuditActions.SettingsChanged, "Setting", SettingKeys.Backup,
             new
             {
@@ -447,7 +478,9 @@ public sealed class SettingsService
                 updated.DirectoryPath,
                 updated.ScheduleHourUtc,
                 updated.ExternalDescription,
-                SecretChanged = secretChanged
+                SecretChanged = secretChanged,
+                KeyId = BackupKeyId(updated.PublicKey),
+                PreviousKeyId = BackupKeyId(current.PublicKey)
             }, cancellationToken);
 
         try
@@ -462,6 +495,11 @@ public sealed class SettingsService
 
         return ServiceResult.Ok();
     }
+
+    /// <summary>Names a backup public key in the audit log: the first 16 hex digits of its SHA-256.</summary>
+    internal static string? BackupKeyId(string? publicKey) => string.IsNullOrWhiteSpace(publicKey)
+        ? null
+        : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(publicKey.Trim())))[..16];
 
     internal static string? ValidateBackup(BackupInput input, string? effectiveSecret)
     {

@@ -564,6 +564,35 @@ relay="$(FLEETO_ROOT="$work/root" bash -c "source '$repo_root/deploy/install.sh'
 [[ "$relay" == 29999 ]] || fail "an instance lost its relay port"
 pass "Caddyfile generated for two instances and for none, with the relay route where an instance has a relay port"
 
+# The database passwords are renewed once: the new ones take the place of the old ones only after the database has them, a run that
+# failed keeps them for the next one, and no password is on a command line.
+renewal="$work/renewal/rmm-a-example"
+mkdir -p "$renewal/secrets" "$renewal/state"
+for role in migrator web gateway signer workers backup; do printf 'old-%s' "$role" >"$renewal/secrets/db-$role.password"; done
+printf 'keep' >"$renewal/secrets/root.key"
+renew() {
+    FLEETO_ROOT="$work/renewal" CALLS="$work/renewal/calls" SQL="$work/renewal/sql" DATABASE_FAILS="$1" bash -c "source '$repo_root/deploy/install.sh'
+        chown() { :; }
+        dc_instance() {
+            printf '%s\n' \"\$*\" >>\"\$CALLS\"
+            case \"\$*\" in *--quiet*--dbname=postgres*) cat >\"\$SQL\"; [[ \"\$DATABASE_FAILS\" == no ]] ;; esac
+        }
+        renew_role_passwords rmm-a-example" >/dev/null 2>&1
+}
+renew yes
+[[ "$(cat "$renewal/secrets/db-web.password")" == old-web && ! -f "$renewal/state/role-passwords-renewed" ]] || fail "a failed renewal changed a password"
+pending="$(cat "$renewal/secrets/db-web.password.new")"
+renew no
+[[ "$(cat "$renewal/secrets/db-web.password")" == "$pending" && -f "$renewal/state/role-passwords-renewed" ]] || fail "the renewal did not continue with the same passwords"
+[[ "$(grep -c '^ALTER ROLE fleeto_' "$work/renewal/sql")" -eq 6 && "$(head -n 1 "$work/renewal/sql")" == "SET pg_stat_statements.track_utility = off;" ]] \
+    || fail "the renewal did not set six passwords outside the statement statistics"
+if grep -q "$pending" "$work/renewal/calls"; then fail "a database password is on a command line"; fi
+grep -q 'pg_stat_statements_reset' "$work/renewal/calls" || fail "the recorded statements were not removed"
+if compgen -G "$renewal/secrets/*.new" >/dev/null; then fail "a new password file was left behind"; fi
+renew no
+[[ "$(cat "$renewal/secrets/db-web.password")" == "$pending" && "$(cat "$renewal/secrets/root.key")" == keep ]] || fail "a second run renewed again"
+pass "the database passwords are renewed once, and a failed renewal continues"
+
 # --- 5. Docker-based checks ------------------------------------------------------------------------------------------
 if [[ -z "$caddy_image" ]]; then
     echo "SKIP: Docker checks (no --caddy-image)"
@@ -595,7 +624,7 @@ pass "the health check of the proxy passes with and without instances"
 
 instance="$work/root/rmm-a-example"
 mkdir -p "$instance/secrets"
-for file in root.key signer.key db-postgres.password db-migrator.password db-web.password db-gateway.password db-signer.password db-workers.password db-backup.password; do
+for file in root.key signer.key web.key db-postgres.password db-migrator.password db-web.password db-gateway.password db-signer.password db-workers.password db-backup.password; do
     printf 'not-a-real-secret' >"$instance/secrets/$file"
 done
 cp "$repo_root/deploy/compose/compose.yml" "$instance/compose.yml"

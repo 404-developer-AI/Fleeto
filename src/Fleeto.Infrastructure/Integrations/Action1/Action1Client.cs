@@ -214,7 +214,7 @@ public sealed class Action1Client : IIntegration, IDisposable
     /// Action1 does not hand it out over the API. Action1's OpenAPI document names the call
     /// <c>GET /endpoints/agent-installation/{orgId}/WindowsMSI</c>, answering <c>download_URL</c>, and it needs
     /// <c>manage_endpoints</c>; before 0.6.0 Fleeto left out the install type and never got a link. A refusal is not an
-    /// error here: an admin can paste the link from the Action1 console instead, and Settings says so.
+    /// error here: Fleeto then cannot install that agent, and says so.
     /// </summary>
     public async Task<IntegrationResult<string>> GetAgentInstallerUrlAsync(string organizationId,
         CancellationToken cancellationToken = default)
@@ -236,7 +236,7 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
         catch (Action1Exception ex) when (ex.IsPermanent)
         {
-            // The route is not there, or these credentials may not read it: Fleeto asks the admin for the link instead.
+            // The route is not there, or these credentials may not read it: Fleeto has no link then.
             _logger.LogInformation("Action1 did not hand out an agent installer link for organization {Tenant}: {Message}",
                 organizationId, ex.Message);
             return IntegrationResult<string>.Success(string.Empty);

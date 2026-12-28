@@ -13,9 +13,9 @@ namespace Fleeto.Web.Services;
 /// flag off inside a policy is the obvious way; linking, unlinking, deleting a policy, narrowing or widening the endpoints a policy is
 /// for, moving an endpoint, overriding its class and changing a client template do the same and are judged here.
 /// <para>
-/// Use: <see cref="BeforeAsync"/> before the change, then the change inside a transaction and saved, then
+/// Use: <see cref="BeforeAsync"/> first in the transaction of the change, then the change, saved, then
 /// <see cref="LosesApprovalAsync"/> before the commit; when it is true, return <see cref="Problem"/> without committing. Both steps
-/// are one set-based statement over <see cref="EffectivePolicies"/>, and cost nothing for a caller that may approve scripts.
+/// are one set-based statement over <see cref="EffectivePolicies"/>; for a caller that may approve scripts only the lock is taken.
 /// </para>
 /// </summary>
 public static class ScriptApprovalGuard
@@ -30,6 +30,9 @@ public static class ScriptApprovalGuard
     public static async Task<List<Guid>?> BeforeAsync(FleetoDbContext db, Caller caller, Expression<Func<EffectivePolicyRow, bool>> affected,
         CancellationToken cancellationToken)
     {
+        // Two changes at once would each judge the policies without the other one, so they take turns, also one by a caller who may
+        // approve scripts (0.9.1).
+        await EffectivePolicies.LockAsync(db, cancellationToken);
         if (caller.Has(Permissions.ScriptsApprove))
         {
             return null;

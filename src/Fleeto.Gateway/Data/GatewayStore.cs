@@ -218,6 +218,8 @@ public sealed partial class GatewayStore
               "IsOnline" = true, "LastSeenAt" = @now, "AgentVersion" = @agentVersion, "Hostname" = @hostname,
               "OsPlatform" = @osPlatform, "OsName" = @osName, "OsVersion" = @osVersion, "Architecture" = @architecture,
               "ReportedClass" = @reportedClass, "UpdatedAt" = @now,
+              -- Above the version the database knows after a restore: the workers then ask for a new configuration (0.9.1).
+              "AppliedConfigVersion" = GREATEST("AppliedConfigVersion", @configVersion),
               "PublicIpAddress" = COALESCE(@publicIp, "PublicIpAddress"),
               "PublicIpSeenAt" = CASE WHEN @publicIp IS NULL THEN "PublicIpSeenAt" ELSE @now END
             WHERE "Id" = @id
@@ -227,6 +229,7 @@ public sealed partial class GatewayStore
             update.Parameters.Add(new NpgsqlParameter<Guid>("id", endpointId));
             update.Parameters.Add(new NpgsqlParameter<DateTime>("now", now));
             update.Parameters.Add(new NpgsqlParameter<string>("agentVersion", DbText.Clean(hello.AgentVersion, 50)));
+            update.Parameters.Add(new NpgsqlParameter<long>("configVersion", DbText.ClampToLong(agentConfigVersion)));
             update.Parameters.Add(new NpgsqlParameter("publicIp", NpgsqlDbType.Varchar) { Value = (object?)publicIpAddress ?? DBNull.Value });
             AddEndpointFacts(update, hello.Hostname, os);
             await using var reader = await update.ExecuteReaderAsync(cancellationToken);

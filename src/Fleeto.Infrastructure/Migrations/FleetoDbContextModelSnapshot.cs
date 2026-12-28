@@ -3368,6 +3368,30 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("EndpointVulnerabilitySummaries");
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.EnrolledKey", b =>
+                {
+                    b.Property<string>("KeyFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("EnrolledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("TokenId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("KeyFingerprint");
+
+                    b.HasIndex("ClientId");
+
+                    b.HasIndex("TokenId");
+
+                    b.ToTable("EnrolledKeys");
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.EnrollmentToken", b =>
                 {
                     b.Property<Guid>("Id")
@@ -7238,6 +7262,83 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("SignInExchanges");
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.SignedPatchRound", b =>
+                {
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempt")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EndpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("FeatureUpdate")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("PatchPolicyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("RoundAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("SignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("JobId");
+
+                    b.HasIndex("EndpointId", "ClientId");
+
+                    b.HasIndex("EndpointId", "PatchPolicyId", "RoundAt", "FeatureUpdate", "Attempt")
+                        .IsUnique();
+
+                    b.ToTable("SignedPatchRounds");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.SignedTaskStep", b =>
+                {
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EndpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RetryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("SignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("StepId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TaskId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("JobId");
+
+                    b.HasIndex("RetryId")
+                        .IsUnique()
+                        .HasFilter("\"RetryId\" IS NOT NULL");
+
+                    b.HasIndex("EndpointId", "ClientId");
+
+                    b.HasIndex("RunId", "EndpointId");
+
+                    b.HasIndex("EndpointId", "TaskId", "SignedAt");
+
+                    b.ToTable("SignedTaskSteps");
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.SigningRequest", b =>
                 {
                     b.Property<Guid>("Id")
@@ -7287,6 +7388,14 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasIndex("CreatedAt")
                         .HasDatabaseName("IX_SigningRequests_Pending")
                         .HasFilter("\"State\" = 'Pending'");
+
+                    b.HasIndex("CreatedAt", "Id")
+                        .HasDatabaseName("IX_SigningRequests_Waited")
+                        .HasFilter("\"State\" = 'Pending' AND \"Kind\" <> 'AgentConfig'");
+
+                    b.HasIndex("SubjectId", "CreatedAt")
+                        .HasDatabaseName("IX_SigningRequests_Configs")
+                        .HasFilter("\"Kind\" = 'AgentConfig'");
 
                     b.ToTable("SigningRequests");
                 });
@@ -9406,6 +9515,21 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.EnrolledKey", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Client", null)
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Fleeto.Core.Entities.EnrollmentToken", null)
+                        .WithMany()
+                        .HasForeignKey("TokenId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.EnrollmentToken", b =>
                 {
                     b.HasOne("Fleeto.Core.Entities.Endpoint", null)
@@ -9810,6 +9934,26 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasOne("Fleeto.Core.Entities.Script", null)
                         .WithMany("Versions")
                         .HasForeignKey("ScriptId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.SignedPatchRound", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Endpoint", null)
+                        .WithMany()
+                        .HasForeignKey("EndpointId", "ClientId")
+                        .HasPrincipalKey("Id", "ClientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.SignedTaskStep", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Endpoint", null)
+                        .WithMany()
+                        .HasForeignKey("EndpointId", "ClientId")
+                        .HasPrincipalKey("Id", "ClientId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

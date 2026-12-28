@@ -2,6 +2,7 @@ using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Security;
+using Fleeto.Infrastructure.Services;
 using Fleeto.Protocol;
 using Fleeto.Protocol.Agent.V1;
 using Fleeto.Signer.Keys;
@@ -41,6 +42,8 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
 
     public const string FirstFormatReason =
         "This enrollment token was made before an update of Fleeto and no longer enrolls an existing endpoint. Choose Enroll again on the endpoint and run the new install command.";
+    public const string CreatorReason =
+        "The user who created this install command may no longer add this endpoint. Ask somebody who may to choose Enroll again on the endpoint, and run the new install command.";
     public const string KnownKeyReason =
         "The key of this enrollment request already belongs to an endpoint. Run the install command again; the agent then makes a new key.";
 
@@ -130,7 +133,9 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
         }
 
         // The agent makes a new key for every enrollment, so a key that is known is a request sent a second time.
-        if (await db.AgentCertificates.IgnoreQueryFilters().AnyAsync(c => c.PublicKeyFingerprint == publicKeyFingerprint, cancellationToken))
+        // A deleted endpoint took its certificates along, so the keys that enrolled are remembered as long as the token exists.
+        if (await db.AgentCertificates.IgnoreQueryFilters().AnyAsync(c => c.PublicKeyFingerprint == publicKeyFingerprint, cancellationToken) ||
+            await db.EnrolledKeys.IgnoreQueryFilters().AnyAsync(k => k.KeyFingerprint == publicKeyFingerprint, cancellationToken))
         {
             return SigningOutcome.Refused(KnownKeyReason);
         }
@@ -140,6 +145,9 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
         {
             return SigningOutcome.Refused(MissingHostnameReason);
         }
+
+        // Saved with the endpoint; a refusal after this rolls it back.
+        db.EnrolledKeys.Add(new EnrolledKey { KeyFingerprint = publicKeyFingerprint, ClientId = token.ClientId, TokenId = token.Id, EnrolledAt = now });
 
         var os = attempt.Os;
         if (token.EndpointId is { } existingEndpointId)
@@ -276,6 +284,15 @@ public sealed class AgentEnrollmentHandler : ISigningRequestHandler
         if (endpoint is null || endpoint.ClientId != token.ClientId || endpoint.Source != EndpointSource.Agent)
         {
             return SigningOutcome.Refused(MissingEndpointReason);
+        }
+
+        // The token takes the place of the endpoint in the name of the user who made it, so that user must still be allowed to (0.9.1), as
+        // the initiator of a job must.
+        if (token.CreatedByUserId is not { } creator ||
+            !await ScriptCheckResolver.UserHasPermissionAsync(db, creator, Permissions.EndpointsEnroll, cancellationToken) ||
+            !await UserAccessResolver.MayReachAsync(db, creator, endpoint.ClientId, endpoint.SiteId, endpoint.Id, cancellationToken))
+        {
+            return SigningOutcome.Refused(CreatorReason);
         }
 
         var revoked = await db.AgentCertificates.IgnoreQueryFilters()

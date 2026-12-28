@@ -216,8 +216,7 @@ public sealed class IntegrationSyncService : WorkerLoop
     /// Keeps the link to the product's own agent installer current for one tenant (0.4.0 step 3), so an endpoint without
     /// that agent can be given one. It is read once a day at most, and once an hour while there is none (at once when an admin
     /// tests the connection): the link rarely
-    /// changes and every call counts against the request budget of the whole instance. A link an admin pasted is only replaced by one the product itself gives,
-    /// never cleared.
+    /// changes and every call counts against the request budget of the whole instance. A link is replaced by a newer one, never cleared.
     /// </summary>
     private async Task ReadAgentInstallerAsync(Action1Client client, IntegrationMapping mapping, DateTime now, bool force,
         CancellationToken cancellationToken)

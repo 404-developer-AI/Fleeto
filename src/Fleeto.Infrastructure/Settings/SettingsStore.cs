@@ -29,6 +29,9 @@ public static class SettingKeys
     /// <summary><see cref="Identity.EntraSignInSettings"/>, encrypted (client secret). Sign-in with Entra ID (0.5.0).</summary>
     public const string EntraSignIn = "auth.entra";
 
+    /// <summary>When web first started with its own key (0.9.1); it seals the second-factor secrets a day later.</summary>
+    public const string WebKeySince = "auth.web-key-since";
+
     /// <summary><see cref="BackupSettings"/>, encrypted (contains storage credentials).</summary>
     public const string Backup = "backup.settings";
 

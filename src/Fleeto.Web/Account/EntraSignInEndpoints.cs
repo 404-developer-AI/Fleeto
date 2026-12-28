@@ -1,4 +1,5 @@
 using Fleeto.Core.Domain;
+using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -35,7 +36,7 @@ public static class EntraSignInEndpoints
     public const string EntraRoute = "entra";
 
     /// <summary>Purpose of the data protector that seals the cookie; changing it invalidates sign-ins in flight.</summary>
-    private const string ProtectorPurpose = "Fleeto.Web.Account.EntraSignIn.v1";
+    private const string ProtectorPurpose = "Fleeto.Web.Account.EntraSignIn.v2";
 
     /// <summary>How often the row of a waiting sign-in is read while the workers finish it.</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
@@ -49,14 +50,39 @@ public static class EntraSignInEndpoints
         app.MapGet(EntraSignIn.CallbackPath, CallbackAsync)
             .AllowAnonymous().RequireRateLimiting(AccountEndpoints.AuthRateLimitPolicy).WithAnonymousPrincipal();
 
+        app.MapPost("/api/account/entra/confirm", ConfirmAsync)
+            .RequireAuthorization().RequireRateLimiting(AccountEndpoints.AuthRateLimitPolicy)
+            .ValidateAntiforgery("/account/setup-2fa?error=expired");
+
         return app;
     }
 
     private static async Task<IResult> StartAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
-        IDataProtectionProvider protection)
+        IDataProtectionProvider protection, TimeProvider time)
     {
         var form = await context.Request.ReadFormAsync();
-        var returnUrl = EndpointExtensions.SafeReturnUrl(form["ReturnUrl"].ToString());
+        return await SendToMicrosoftAsync(context, settings, dbFactory, protection, time, EndpointExtensions.SafeReturnUrl(form["ReturnUrl"].ToString()), null);
+    }
+
+    /// <summary>
+    /// Signs a linked user in with Microsoft again before it may set up a Fleeto authenticator (<see cref="AuthenticatorSetup"/>). It
+    /// starts no new session: the answer only proves that the person of this session is there.
+    /// </summary>
+    private static async Task<IResult> ConfirmAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
+        IDataProtectionProvider protection, SignInManager<ApplicationUser> signIn, TimeProvider time)
+    {
+        var user = await signIn.ValidateSecurityStampAsync(context.User);
+        if (user is null)
+        {
+            return Results.Redirect("/account/login");
+        }
+
+        return await SendToMicrosoftAsync(context, settings, dbFactory, protection, time, "/account/setup-2fa", user.Id);
+    }
+
+    private static async Task<IResult> SendToMicrosoftAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
+        IDataProtectionProvider protection, TimeProvider time, string returnUrl, Guid? confirms)
+    {
 
         var configured = await settings.GetAsync<EntraSignInSettings>(SettingKeys.EntraSignIn, context.RequestAborted);
         if (configured is null || !configured.IsUsable)
@@ -71,7 +97,8 @@ public static class EntraSignInEndpoints
         var state = EntraSignIn.NewRandomValue();
         var nonce = EntraSignIn.NewRandomValue();
         var verifier = EntraSignIn.NewRandomValue();
-        var started = string.Join('\n', state, nonce, verifier, returnUrl);
+        var started = string.Join('\n', state, nonce, verifier, returnUrl, confirms?.ToString("D") ?? string.Empty,
+            time.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
         var cookieValue = protection.CreateProtector(ProtectorPurpose).ToTimeLimitedDataProtector().Protect(started, EntraSignIn.ExchangeLifetime);
 
         context.Response.Cookies.Append(CookieName, cookieValue, new CookieOptions
@@ -85,7 +112,8 @@ public static class EntraSignInEndpoints
             MaxAge = EntraSignIn.ExchangeLifetime
         });
 
-        return Results.Redirect(EntraSignIn.AuthorizeUrl(configured, redirectUri, state, nonce, EntraSignIn.CodeChallenge(verifier)));
+        return Results.Redirect(EntraSignIn.AuthorizeUrl(configured, redirectUri, state, nonce, EntraSignIn.CodeChallenge(verifier),
+            signInAgain: confirms is not null));
     }
 
     private static async Task<IResult> CallbackAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
@@ -209,6 +237,29 @@ public static class EntraSignInEndpoints
             return Results.Redirect("/account/login?error=lockedout");
         }
 
+        if (pending.Confirms is { } confirms)
+        {
+            // Not a sign-in: the person of an open session proves to be there, before that session may set up an authenticator.
+            if (user.Id != confirms)
+            {
+                await FailAsync(failures, context, "Another account signed in than the one of the session", claims.Account);
+                return Results.Redirect("/account/setup-2fa?error=other");
+            }
+
+            if (!EntraSignIn.IsFresh(claims, pending.StartedAt))
+            {
+                await FailAsync(failures, context, claims.AuthenticatedAt is null
+                    ? "Microsoft did not say when the person signed in (the optional claim auth_time of the app registration)"
+                    : "The person did not sign in to Microsoft again", claims.Account);
+                return Results.Redirect("/account/setup-2fa?error=" + (claims.AuthenticatedAt is null ? "noauthtime" : "notfresh"));
+            }
+
+            // A key an earlier session saw is never the one that gets enrolled.
+            await AccountService.RemovePendingAuthenticatorKeyAsync(users, user);
+            AuthenticatorSetup.Allow(context, protection, user);
+            return Results.Redirect("/account/setup-2fa");
+        }
+
         // The tenant the sign-in proved, and the account name for Settings; the link itself stays the object id.
         if (user.EntraTenantId is null or "")
         {
@@ -307,7 +358,10 @@ public static class EntraSignInEndpoints
         try
         {
             var parts = protection.CreateProtector(ProtectorPurpose).ToTimeLimitedDataProtector().Unprotect(sealedValue).Split('\n');
-            return parts.Length == 4 ? new PendingSignIn(parts[0], parts[1], parts[2], EndpointExtensions.SafeReturnUrl(parts[3])) : null;
+            return parts.Length == 6 && long.TryParse(parts[5], NumberStyles.None, CultureInfo.InvariantCulture, out var started)
+                ? new PendingSignIn(parts[0], parts[1], parts[2], EndpointExtensions.SafeReturnUrl(parts[3]),
+                    Guid.TryParse(parts[4], out var confirms) ? confirms : null, DateTimeOffset.FromUnixTimeSeconds(started))
+                : null;
         }
         catch (CryptographicException)
         {
@@ -343,5 +397,6 @@ public static class EntraSignInEndpoints
         string.IsNullOrEmpty(value) ? null : SafeText.Cut(value, max);
 
     /// <summary>What the cookie of a started sign-in carries.</summary>
-    private sealed record PendingSignIn(string State, string Nonce, string Verifier, string ReturnUrl);
+    /// <param name="Confirms">The user whose open session asked for it, when the person only has to prove to be there.</param>
+    private sealed record PendingSignIn(string State, string Nonce, string Verifier, string ReturnUrl, Guid? Confirms, DateTimeOffset StartedAt);
 }

@@ -7,6 +7,7 @@ using Fleeto.Infrastructure.Identity;
 using Fleeto.Web.Security;
 using Fleeto.Web.Services;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -221,6 +222,13 @@ public static class AccountEndpoints
             return Results.Redirect("/account/login?error=twofactorexpired");
         }
 
+        if (!isRecoveryCode && await UsedTotpCodes.ContainsAsync(users, user, code, time.GetUtcNow()))
+        {
+            await failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context,
+                new { Route = route, Reason = "the two-factor code was already used", UserAgent = userAgent }));
+            return Results.Redirect("/account/two-factor?error=used");
+        }
+
         var wasLockedOut = await users.IsLockedOutAsync(user);
         var result = isRecoveryCode
             ? await signIn.TwoFactorRecoveryCodeSignInAsync(code)
@@ -228,6 +236,11 @@ public static class AccountEndpoints
 
         if (result.Succeeded)
         {
+            if (!isRecoveryCode)
+            {
+                await UsedTotpCodes.AddAsync(users, user, code, time.GetUtcNow());
+            }
+
             await RecordLoginAsync(users, user, time);
             await security.SucceededAsync(user.Id, context);
             await audit.WriteAsync(UserRecord(AuditActions.LoginSucceeded, user, context,
@@ -260,7 +273,7 @@ public static class AccountEndpoints
     }
 
     private static async Task<IResult> SetupTwoFactorAsync(HttpContext context, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users,
-        IAuditLog audit, FailedAttemptAudit failures, SignInSecurity security)
+        IAuditLog audit, FailedAttemptAudit failures, SignInSecurity security, IDataProtectionProvider protection, TimeProvider time)
     {
         // Only a session with the user's current security stamp may enrol an authenticator: a cookie from before an admin reset
         // two-factor authentication (or set a password) is still accepted by the cookie handler for up to five minutes, and
@@ -280,6 +293,11 @@ public static class AccountEndpoints
             return Results.Redirect("/");
         }
 
+        if (AuthenticatorSetup.NeedsNewSignIn(context, protection, context.User, user))
+        {
+            return Results.Redirect("/account/setup-2fa");
+        }
+
         var code = AccountService.NormalizeCode(form["Code"].ToString());
         var valid = code.Length is > 0 and <= 10 &&
                     await users.VerifyTwoFactorTokenAsync(user, users.Options.Tokens.AuthenticatorTokenProvider, code);
@@ -291,6 +309,8 @@ public static class AccountEndpoints
         }
 
         await users.SetTwoFactorEnabledAsync(user, true);
+        AuthenticatorSetup.Done(context);
+        await UsedTotpCodes.AddAsync(users, user, code, time.GetUtcNow());
         // The recovery codes are generated and shown once by the next page, so they never travel in a URL or cookie.
         await users.SetAuthenticationTokenAsync(user, AccountService.MarkerProvider, AccountService.RecoveryCodesPendingToken, "1");
         await audit.WriteAsync(UserRecord(AuditActions.TwoFactorEnabled, user, context));

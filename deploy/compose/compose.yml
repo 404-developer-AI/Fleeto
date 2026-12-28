@@ -10,6 +10,7 @@
 # them:
 #
 #   root.key                 web, workers, migrator
+#   web.key                  web only
 #   signer.key               signer, migrator
 #   db-<role>.password       that component and postgres
 #   db-postgres.password     postgres (superuser, local use only)
@@ -231,6 +232,8 @@ services:
       - web-logs:/app/logs
     secrets:
       - root.key
+      # The key of web alone (0.9.1): it seals the second factor of the users, which the root key of the workers must not open.
+      - web.key
       - db-web.password
     networks:
       - internal
@@ -279,6 +282,8 @@ secrets:
     file: ./secrets/root.key
   signer.key:
     file: ./secrets/signer.key
+  web.key:
+    file: ./secrets/web.key
   db-postgres.password:
     file: ./secrets/db-postgres.password
   db-migrator.password:

@@ -94,7 +94,7 @@ public sealed class CurrentUser
             ? SystemClientScope.Instance
             : await UserAccessResolver.ResolveAsync(db, user.Id, cancellationToken);
         _cached = new Caller(user.Id, string.IsNullOrWhiteSpace(user.DisplayName) ? user.Email ?? string.Empty : user.DisplayName,
-            user.Email ?? string.Empty, roles, scope, IpAddress, Granted: granted);
+            user.Email ?? string.Empty, roles, scope, IpAddress, Granted: granted, SecurityStamp: user.SecurityStamp);
         _cachedAt = now;
         return _cached;
     }

@@ -182,6 +182,14 @@ public sealed class MonitoringTemplateService
             return ServiceResult.Fail($"A monitoring template named {cleanName} already exists here. Choose another name.");
         }
 
+        // Another class starts its script checks on endpoints that did not run them, as a new link does (0.9.1).
+        if (appliesTo is { } wider && wider != template.AppliesTo && template.AppliesTo != CheckAppliesTo.All && !ScriptChecks.MayManage(caller) &&
+            await db.CheckDefinitions.IgnoreQueryFilters()
+                .AnyAsync(c => c.MonitoringTemplateId == template.Id && c.Type == CheckType.Script && c.Enabled, cancellationToken))
+        {
+            return ServiceResult.Fail(ScriptChecks.ClassProblem(template.Name));
+        }
+
         if (levels is not null && await LinkedWhereNotAllowedAsync(db, template.Id, levels, cancellationToken) is { } linked)
         {
             return ServiceResult.Fail(linked);

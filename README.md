@@ -46,7 +46,7 @@ pwsh tools/dev/setup-dev.ps1          # asks for the password of the PostgreSQL 
 
 The script is idempotent. It creates, outside the repository, `%LOCALAPPDATA%\Fleeto\dev` (on Linux
 `~/.local/share/Fleeto/dev`; below, `%LOCALAPPDATA%` stands for either) with the root key,
-signer key and database passwords (readable only by you), the PostgreSQL roles and the database `fleeto_dev`,
+signer key, web key and database passwords (readable only by you), the PostgreSQL roles and the database `fleeto_dev`,
 development license and release signing keys, a development license for `localhost`, and
 `Directory.Build.local.props` (public keys only, gitignored). It then builds the solution, applies the migrations and
 prints a one-time setup link for the first admin.

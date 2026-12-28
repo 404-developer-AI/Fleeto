@@ -378,7 +378,7 @@ Three kinds of tables:
   (`CheckSpec.script`): the current version, or where the endpoint's policy requires approval the newest
   version approved by a current admin with two-factor authentication who did not write it, so a check keeps
   running the approved body while a change waits for approval. A script of another client, a deleted script,
-  a policy without an approved version or more than 1 MiB of scripts in one configuration sends the check
+  a policy without an approved version or more than 768 KiB of scripts in one configuration (0.9.1; 1 MiB before) sends the check
   without a script and with the reason, which the agent reports as "could not run". A new version, an
   approval, a rename or a change to an approver's roles or two-factor authentication is a configuration
   change with scope `Script`: every managed endpoint with a check using the script gets a new configuration.
@@ -408,7 +408,8 @@ Three kinds of tables:
     certificate from it;
   - the **instance signing public key**, pinned at enrollment: jobs, policies, check
     definitions and remote control session tokens are accepted only with a valid instance
-    signature. A rotation to a new instance signing key must be signed by the old one.
+    signature. There is no rotation of this key: an agent trusts another one only after it enrolled again
+    (§5, After a leaked instance key).
 - **Agent identity**: the private key is generated on the endpoint and never leaves it.
   Where a TPM is available the key is non-exportable in the TPM, which also stops a cloned
   VM image from carrying a working identity; elsewhere it is a file readable only by
@@ -1827,7 +1828,7 @@ the file is encrypted on the VPS (ephemeral X25519 with the backup public key, H
 chunked AES-256-GCM; see §5 Backups) before it touches the network
 → uploaded to the off-VPS destination with write-only credentials → the destination's own
 lifecycle rule deletes backups after the retention period. The VPS can create backups but
-cannot read or delete them. A file above 128 MB goes to S3 as a multipart upload (0.6.0; one PutObject stops at 5 GB),
+cannot read or delete them; that it cannot overwrite one either takes versioning with Object Lock on the bucket (§5, Backups). A file above 128 MB goes to S3 as a multipart upload (0.6.0; one PutObject stops at 5 GB),
 in parts of 64 MB or more, each with its own attempts and time limit; the multipart calls need `s3:PutObject` only. The
 parts of a failed upload are aborted when the credentials allow it, otherwise a second lifecycle rule on the bucket
 removes incomplete uploads.
@@ -1846,7 +1847,9 @@ Per instance, on the VPS
     └─ wraps → data keys (DEKs)      in the DB, one per purpose
                   └─ encrypt →       integration credentials, SMTP, Microsoft Graph secret or certificate key,
                                      webhook URLs and signing secrets, Action1, backup destination credentials,
-                                     TOTP seeds, license document, the data protection key ring of web (0.6.0)
+                                     license document, the data protection key ring of web (0.6.0)
+  web key                            Docker secret, mounted in fleeto-web only (0.9.1)
+    └─ encrypts →                    TOTP seeds, hashes of the recovery codes
   signer key (KEK)                   Docker secret, mounted in fleeto-signer only
     └─ encrypts →                    instance signing key (ed25519): jobs, policies, check definitions, session tokens
                                      internal CA key: agent certificates, gateway server certificate
@@ -1858,6 +1861,12 @@ Per instance, on the VPS
   session. A key stored unencrypted by an earlier version is revoked and deleted when web starts; its sessions sign in again.
 - Hashed, not encrypted (verification only, high-entropy input): API key secrets and
   enrollment tokens, both SHA-256. User passwords: Argon2id.
+- **The web key** (0.9.1, `WebKey`, `SecondFactorSecrets`): the workers hold the root key and make the backup of the whole database, so a
+  data key under the root key does not keep the second factor of the users from them. A key that only web mounts does, and it also covers
+  the hashes of the recovery codes, which are too short to be safe as a hash alone. Each value is bound to its user. For 24 hours after the
+  first start with the key (setting `auth.web-key-since`) web writes these values as the release before did, so an image rollback leaves
+  nobody without a second factor; then `SecondFactorSealing` seals what is stored. Without the key (a restore that lost it) the passwords
+  still work, and the two-factor authentication of every user has to be reset.
 - **Lockout** (0.9.0): 5 wrong passwords or codes lock an account for 15 minutes. The attempts on one account go one at a time
   (`SignInGate`, in memory, at most 10 waiting), so a burst cannot outrun the count. A lockout stops new sign-ins and fresh TOTP codes and
   nothing else: anybody who knows an email address can cause one, so it never ends a session and fleeto-signer does not look at it. A new
@@ -1875,11 +1884,14 @@ Per instance, on the VPS
   one, and it is above what the rule for an attack on an account needs. The signals of the security monitor count every attempt.
 - Algorithms: AES-256-GCM for data and key wrapping, ed25519 for every signature, X25519
   for key agreement (remote control, backups), mTLS with per-agent certificates.
-- Rotation: DEK rotation re-encrypts the data of that purpose in the background; root key
-  and signer key rotation rewrap only what they protect, which takes seconds. The instance
-  signing key rotates by announcing the new public key to agents in a message signed by
-  the old key. All rotations are audited.
-- Decided: the root key and the signer key live in Docker secret files on the VPS,
+- **Rotation is not built** (the roadmap has it): not of the root key, the data keys, the signer key, the web key, the instance signing key or
+  the internal CA. The format allows it: data keys are wrapped, so another root key only rewraps them.
+- **After a leaked instance key** (the signer key, or the instance signing key or CA key it protects, for example through an image of the
+  VPS): agents pin both public keys, so the leaked key counts until every endpoint enrolled again. Install a new instance under a new FQDN,
+  or remove the old one first, with new secrets; enroll every endpoint again with its install command, which replaces what the agent pins;
+  and take the old instance off the network. Replacing `signer.key` in place does not help: the signer then cannot read its keys. After a
+  leaked root key, renew every credential stored in Settings as well.
+- Decided: the root key, the signer key and the web key live in Docker secret files on the VPS,
   generated by `install.sh`, each with an offline backup made during the key ceremony. Compose
   mounts file secrets as bind mounts that keep the host owner and mode, so the files are
   `0440 root:10001` (10001 is the container user) inside a `secrets/` directory with mode
@@ -1924,6 +1936,15 @@ container:
   it the endpoint (0.6.0; admins always), managed tier of every target (a fourth layer of tier enforcement), script approval, validity window, rate
   limits (3,000 jobs per minute). The UI runs a script on one endpoint at a time; notifying every
   admin about bulk jobs arrives with running a script on a selection of endpoints.
+- **What the signer signed is remembered where only the signer writes** (0.9.1): `SignedTaskSteps` (100 days) and `SignedPatchRounds`
+  hold the steps of tasks and the rounds it signed, and `EnrolledKeys` the certificate keys it certified at an enrollment. The
+  limits on task runs, one signature per step, round or planned restart and the refusal of an earlier enrollment do not depend on rows that
+  the workers or the gateway may change or remove. A task runs only for a recent moment and only with the current version of its scripts.
+- **One request never holds up the others** (0.9.1): the signer takes requests by id, configurations after everything else, and marks one it
+  cannot read as failed. Refusals are audited up to 300 a minute; the next entry says how many were left out.
+- **Every configuration that brings other script checks to an endpoint is in the audit log** (0.9.1, `agent_config.scripts_signed`), since
+  those scripts run as SYSTEM or root. The signer refuses a configuration larger than the agent accepts (1 MiB); web and the workers fit it
+  first by leaving out script checks above 768 KiB together, which then report an error.
 - Optional four-eyes approval for scripts per policy (see §4, Script approval).
 - **Accepted residual risk**: the signer decides on database content, and web can write to
   the database (what the other containers may change is limited by the triggers above). An attacker with full control of web can create jobs that pass the checks
@@ -1931,6 +1952,14 @@ container:
   already approved scripts. What the signer does guarantee: the key cannot be stolen from
   web, a bug in web cannot skip the rules, every signature goes through one audited choke
   point, and the attack ends when web is cleaned up rather than when every agent is re-keyed.
+- **Script approval does not hold against full control of web** (0.9.1, accepted risk): web checks the authenticator code and writes the
+  approval, so whoever controls web can write one for a script nobody approved. Approval protects against a colleague, a stolen session and
+  a mistake. To hold against web as well, the approver has to prove it to the signer directly, for example with a passkey whose public key
+  the signer knows; that is on the roadmap.
+- **What each container may change is limited in the database** (0.9.1, `RoleWriteLimitSql`), for the application roles only: a revoked
+  certificate stays revoked, web included; the workers cannot change the class, site or tier of an endpoint, the updates a user chose or a
+  signed job, and write no audit entry in the name of a user; only web does that. The audit log gives every entry its id and time itself.
+  Only the workers write the link of the Action1 installer. A new column or action has to be added there, or it is refused.
 
 ### What a compromised gateway cannot do (security review of 0.3.0 step 7)
 
@@ -2146,7 +2175,7 @@ still write a wrong moment or outcome in the audit log for a remote session some
   removing the agent is the one thing the instance may do there that it may not do otherwise. A compromised gateway can
   withhold or replay the command to the endpoint it was signed for, never forge one or send it to another endpoint.
 - **Backups made outside Fleeto (0.6.0), accepted risk.** An image of the VPS, for example by Veeam, holds the database
-  together with the root key and the signer key, so whoever reads it can read every secret of the instance and sign as it;
+  together with the root key, the signer key and the web key, so whoever reads it can read every secret of the instance and sign as it;
   a Fleeto backup holds only the database, encrypted to a public key whose private half is offline. The choice is an
   admin's, audited, and the form says that the image belongs in an encrypted repository with restricted access and needs a
   tested restore. Fleeto trusts the description and cannot check that a backup exists.
@@ -2199,6 +2228,10 @@ still write a wrong moment or outcome in the audit log for a remote session some
   (first-admin setup asks for it). Credentials are write-only (no read, no delete) and stored
   encrypted; retention is a lifecycle rule on the destination, which also covers the GDPR
   rule that backups expire on their own schedule.
+- **Versioning with Object Lock on the bucket is required** (0.9.1). The permission to write a file is also the permission to write it
+  again, so without versions somebody who controls the VPS can replace every earlier backup. With a lock for the retention period an
+  overwritten file keeps its earlier version. Fleeto cannot check it, because its credentials may not read the settings of the bucket; the
+  form and `deploy/README.md` say so. A directory as destination needs the same from the file system behind it.
 - Until a destination is configured the dashboard shows a warning tile and backups exist on
   the VPS only.
 - **Backups made outside Fleeto (0.6.0).** Instead of a destination an admin can choose "Made outside Fleeto" with a
@@ -2207,14 +2240,14 @@ still write a wrong moment or outcome in the audit log for a remote session some
   workers then make no nightly or manual backup and log no warning; instance health, the dashboard tile and the Backups
   page show the description and count the backups as healthy, because Fleeto cannot see them. The backup `install.sh`
   makes before an update is not affected. See the accepted risk in §5.
-- Restoring onto a fresh VPS needs three things kept offline: the backup private key, the
-  root key and the signer key, plus read credentials for the destination.
+- Restoring onto a fresh VPS needs four things kept offline: the backup private key, the
+  root key, the signer key and the web key, plus read credentials for the destination.
 
 ### Key ceremony (to be written before 0.1.0)
 
 - Steaan: generation and storage of the release signing key and the license signing key on
   hardware tokens, standby keys, who may sign, and the procedure when a key is compromised.
-- Per instance: generation of the root key and signer key on first install, their offline
+- Per instance: generation of the root key, signer key and web key on first install, their offline
   backups, generation of the backup key pair with the private half offline, who holds what.
 - A rehearsed restore of an instance backup onto a fresh VPS using those keys.
 
@@ -2294,6 +2327,13 @@ The flow is the authorization code flow with PKCE, split over two containers bec
 - **The sign-in page may send a form on to Microsoft.** "Sign in with Microsoft" posts to web, which answers with a redirect
   to `login.microsoftonline.com`; browsers apply the CSP `form-action` to that redirect as well, so the sign-in page, and only
   that page, adds `https://login.microsoftonline.com` to `form-action`. Every other page keeps `form-action 'self'`.
+- **Accepted risk: the workers are trusted for the sign-in with Microsoft** (0.9.1). They are the only container that can reach Microsoft, so
+  web believes the claims they write. Full control of the workers therefore gives a session of any linked user, also an admin. It does not
+  give the second factor when Fleeto asks its own code, which web alone can check (the web key), nor a local account. Letting web check
+  the signature of the token itself, with the keys of Microsoft, is on the roadmap. Leave "Microsoft handles the second factor" off for the
+  strongest protection.
+- **Enrolling an authenticator needs a new sign-in at Microsoft** (0.9.1): a linked user that sets one up is sent to Microsoft with
+  `prompt=login`, and only a token with a recent `auth_time` counts, so a session somebody left open cannot give itself a second factor.
 - Why a refusal stays vague in the browser: the page says the sign-in did not work and names the local account as the way in,
   while the reason (another tenant, a guest, no linked user) goes to the audit log. A precise message would tell an outsider
   which accounts exist in this instance.
@@ -2629,7 +2669,10 @@ container can publish a false status, and a public page shows an attacker what a
   encrypted secrets and does not mount the root key. On the database itself PUBLIC has nothing:
   every role gets `CONNECT`, and only `fleeto_workers` also `TEMPORARY`, because the imports of
   the vulnerability feeds stage their rows in temporary tables (granted by `10-fleeto-roles.sh` and
-  again by `DatabaseGrants` on every update, for `current_database()`).
+  again by `DatabaseGrants` on every update, for `current_database()`, which also takes from PUBLIC what a restore by hand gave it).
+- **No database password in the statement statistics** (0.9.1): `pg_stat_statements` keeps the text of a statement without parameters and the
+  workers may read it, so every script that sets a role password switches `track_utility` off first. An instance from before 0.9.1 gets new
+  role passwords once, at the end of its update (`renew_role_passwords`), and the recorded statements are removed.
 - Every privileged action writes an `AuditEntry`; the table has no update or delete path.
   Audit details never copy personal free text such as note bodies (only ids and lengths), so
   deleting an endpoint really removes that data.
@@ -2727,7 +2770,7 @@ New instance: ask for or take the FQDN → check that both the FQDN and `agents.
 resolve to this VPS (fail early with the DNS records to create; an address that is not on the VPS
 counts only after the operator confirms once that a firewall or NAT forwards TCP 80 and 443 on it) → derive the instance name
 from the FQDN → create `/opt/fleeto/<instance>/` with Compose files → generate the root
-key, signer key and DB passwords into `/opt/fleeto/<instance>/secrets/` (see Keys for
+key, signer key, web key and DB passwords into `/opt/fleeto/<instance>/secrets/` (see Keys for
 ownership and modes; never part of a backup) → verify the release manifest and pull images by
 digest → run migrations → start the stack → the signer creates the instance signing key and
 internal CA → regenerate the host Caddyfile from all instances: the layer4 module runs as a
@@ -2740,7 +2783,7 @@ no limit; the connection of an agent whose gateway side ended closes within 10 s
 X-Forwarded-For), except `/relay/*`, which goes to the gateway's relay port (0.3.0; `RELAY_PORT` in instance.conf, allocated
 from the top of the loopback range and kept; an instance from before 0.3.0 gets one at its next update) → print the URL, the one-time first-admin setup link
 and a reminder to run the key
-ceremony (offline copies of root key and signer key, backup key pair). First-admin setup
+ceremony (offline copies of root key, signer key and web key, backup key pair). First-admin setup
 asks for the backup destination and the backup public key.
 
 Update run for an instance: verify the new release manifest → detect installed version →
@@ -3042,7 +3085,7 @@ it, one when the product accepts it and one when it ends, with the counts per ou
 Fleeto can put it there as a job of type `Action1Agent`. It is the one job whose script nobody writes: **fleeto-signer
 composes the body itself** from the installer link of the client's organization (`IntegrationMapping.AgentInstallerUrl`,
 read from Action1 with `GET /endpoints/agent-installation/{orgId}/WindowsMSI` once a day, once an hour while there is
-none (apart from the refresh of the organizations) and at once on a connection test, which needs `manage_endpoints`; otherwise pasted by an admin in Settings), and signs that. Web
+none (apart from the refresh of the organizations) and at once on a connection test, which needs `manage_endpoints`; 0.9.1: nobody can enter one, because it decides what runs as SYSTEM, and only the workers may write it), and signs that. Web
 names the endpoint and binds the job to the body that link gives at that moment (its SHA-256 in `ScriptSha256`, which
 `TR_Jobs_Binding` freezes); the signer composes the body again and refuses when the link has changed since, so nothing
 runs that the technician did not ask for. A link is only accepted when it is https, on Action1's own domain and an MSI,

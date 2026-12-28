@@ -164,9 +164,14 @@
                             <MudTd>@context.ClientCode — @context.ClientName</MudTd>
                             <MudTd>@(string.IsNullOrEmpty(context.TenantName) ? context.TenantId : context.TenantName)</MudTd>
                             <MudTd>
-                                <MudTextField T="string" Value="@InstallerUrl(context)" ValueChanged="@(value => SaveInstallerUrlAsync(context.Id, value))"
-                                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="false" Disabled="_busy"
-                                              Placeholder="https://app.eu.action1.com/agent/…/Windows/agent.msi" Style="min-width:320px" />
+                                @if (string.IsNullOrEmpty(context.AgentInstallerUrl))
+                                {
+                                    <span class="muted">Not read from Action1 yet</span>
+                                }
+                                else
+                                {
+                                    <span style="overflow-wrap:anywhere">@context.AgentInstallerUrl</span>
+                                }
                             </MudTd>
                             <MudTd Style="text-align:right">
                                 <MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Disabled="_busy"
@@ -176,8 +181,8 @@
                     </MudTable>
                     <MudText Typo="Typo.caption" Class="muted d-block mt-2">
                         The installer link lets Fleeto install the Action1 agent on a Windows endpoint that patch management does not cover yet.
-                        Fleeto reads it from Action1 where Action1 offers it; otherwise copy it per organization from the Action1 console, under
-                        Endpoints, Add endpoints.
+                        Only Fleeto itself reads it, from Action1: every hour while there is none, and at once with Test connection. The credentials
+                        need the permission manage_endpoints for it.
                     </MudText>
                 }
 
@@ -365,25 +370,6 @@
         try
         {
             if (await RunAsync(caller => IntegrationSvc.SaveMappingAsync(caller, _mapClientId, _mapTenantId!, name), "The mapping was saved."))
-            {
-                await ReloadAsync();
-            }
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
-
-    private static string InstallerUrl(IntegrationMappingView mapping) => mapping.AgentInstallerUrl;
-
-    private async Task SaveInstallerUrlAsync(Guid mappingId, string? url)
-    {
-        _busy = true;
-        try
-        {
-            if (await RunAsync(caller => IntegrationSvc.SaveAgentInstallerUrlAsync(caller, mappingId, url),
-                    string.IsNullOrWhiteSpace(url) ? "The installer link was removed." : "The installer link was saved."))
             {
                 await ReloadAsync();
             }

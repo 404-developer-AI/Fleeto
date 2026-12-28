@@ -55,7 +55,7 @@ type ControllerOptions struct {
 	// SessionExists reports whether a Windows session is still there; nil means it is assumed to be.
 	SessionExists func(session uint32) bool
 	// MayShow reports whether the technicians may see and use the screen of a Windows session with the person who uses it now. It is asked
-	// before every start of a helper and at every ConsoleCheck; when it says no the screen stops at once, and whoever says no sends a Start
+	// before every start of a helper or a clipboard process, before Ctrl+Alt+Del and at every ConsoleCheck; when it says no the screen stops at once, and whoever says no sends a Start
 	// again once it is allowed. nil means always.
 	MayShow func(session uint32) bool
 	// SecureAttention sends Ctrl+Alt+Del, or says why it cannot.
@@ -76,15 +76,17 @@ type Controller struct {
 	helper    *child
 	clipboard *child
 	// held: the screen stopped because MayShow said no; the clipboard is not served either.
-	held       bool
-	clipTries  []time.Time
-	current    uint32
-	lastStart  []byte
-	lastBanner []byte
-	restarts   []time.Time
-	closed     bool
-	cancel     context.CancelFunc
-	watching   bool
+	held bool
+	// clipSession is the Windows session the clipboard process serves.
+	clipSession uint32
+	clipTries   []time.Time
+	current     uint32
+	lastStart   []byte
+	lastBanner  []byte
+	restarts    []time.Time
+	closed      bool
+	cancel      context.CancelFunc
+	watching    bool
 }
 
 // NewController returns a controller; nothing starts until the browser sends FrameStart.
@@ -109,6 +111,10 @@ func (c *Controller) Handle(ctx context.Context, frame []byte) {
 	started := false
 	switch frame[0] {
 	case FrameSecureAttention:
+		// Ctrl+Alt+Del is for the person who allowed the session, like every other key.
+		if session := c.CurrentSession(); c.opts.MayShow != nil && !c.opts.MayShow(session) {
+			return
+		}
 		if err := c.opts.SecureAttention(); err != nil {
 			c.notice(err.Error())
 		}
@@ -178,6 +184,14 @@ func (c *Controller) ensureClipboard(ctx context.Context) (*child, error) {
 		c.mu.Unlock()
 		return nil, errHeld
 	}
+	// The clipboard belongs to the person who uses the session now, also when the technician never asked for the screen: that person is
+	// asked first, and the watch stops the process when somebody else comes.
+	c.watchLocked(ctx)
+	if session := c.sessionLocked(); c.opts.MayShow != nil && !noSession(session) && !c.opts.MayShow(session) {
+		c.mu.Unlock()
+		c.closeClipboard()
+		return nil, errHeld
+	}
 	if c.clipboard != nil {
 		helper := c.clipboard
 		c.mu.Unlock()
@@ -201,7 +215,7 @@ func (c *Controller) ensureClipboard(ctx context.Context) (*child, error) {
 	}
 	session := c.sessionLocked()
 	c.mu.Unlock()
-	if session == 0 || session == 0xFFFFFFFF {
+	if noSession(session) {
 		return nil, errors.New(strings.TrimSuffix(noConsoleText(), ".") + ", so its clipboard cannot be used.")
 	}
 
@@ -226,7 +240,13 @@ func (c *Controller) ensureClipboard(ctx context.Context) (*child, error) {
 		_ = helper.Close()
 		return running, nil
 	}
-	c.clipboard = helper
+	if c.opts.MayShow != nil && !c.opts.MayShow(session) {
+		// Somebody else signed in on the session while the process started, so it may be theirs.
+		c.mu.Unlock()
+		_ = helper.Close()
+		return nil, errHeld
+	}
+	c.clipboard, c.clipSession = helper, session
 	c.mu.Unlock()
 	c.opts.Logger.Info("the clipboard of the Windows session is served by its signed-in user", "session", session)
 	safego.Go(c.opts.Logger, "remote control clipboard output", func() { c.pumpClipboard(helper) })
@@ -307,18 +327,40 @@ func (c *Controller) ensure(ctx context.Context) (bool, error) {
 	if c.helper != nil {
 		return false, nil
 	}
-	if !c.watching {
-		watchCtx, cancel := context.WithCancel(ctx)
-		c.cancel = cancel
-		c.watching = true
-		if c.opts.Session == 0 || c.opts.MayShow != nil {
-			safego.Go(c.opts.Logger, "remote control console watch", func() { c.watchConsole(watchCtx) })
-		}
-	}
+	c.watchLocked(ctx)
 	if err := c.startLocked(ctx); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// watchLocked starts the watch of the console and of who uses it, once.
+func (c *Controller) watchLocked(ctx context.Context) {
+	if c.watching {
+		return
+	}
+	watchCtx, cancel := context.WithCancel(ctx)
+	c.cancel = cancel
+	c.watching = true
+	if c.opts.Session == 0 || c.opts.MayShow != nil {
+		safego.Go(c.opts.Logger, "remote control console watch", func() { c.watchConsole(watchCtx) })
+	}
+}
+
+// noSession reports that no Windows session is attached to the console.
+func noSession(session uint32) bool { return session == 0 || session == 0xFFFFFFFF }
+
+// checkClipboard stops the clipboard process while no screen is shown, when the console moved to another session or somebody else uses it.
+func (c *Controller) checkClipboard(now uint32) {
+	c.mu.Lock()
+	alone, session := c.clipboard != nil && c.helper == nil && !c.closed, c.clipSession
+	c.mu.Unlock()
+	if !alone {
+		return
+	}
+	if now != session || (c.opts.MayShow != nil && !c.opts.MayShow(session)) {
+		c.closeClipboard()
+	}
 }
 
 func (c *Controller) startLocked(ctx context.Context) error {
@@ -477,6 +519,7 @@ func (c *Controller) watchConsole(ctx context.Context) {
 		current, running := c.current, c.helper != nil && !c.closed
 		c.mu.Unlock()
 		if !running {
+			c.checkClipboard(now)
 			continue
 		}
 		if now == current || now == 0 || now == 0xFFFFFFFF {

@@ -29,6 +29,12 @@ public class Action1AgentInstallTests
     [InlineData("https://app.eu.action1.com/a.msi'; Remove-Item C:\\ -Recurse; '")]
     [InlineData("https://app.eu.action1.com/a.msi; shutdown /r")]
     [InlineData("https://app.eu.action1.com/a.msi $(whoami)")]
+    // PowerShell ends a quoted string at a typographic quote as well.
+    [InlineData("https://app.eu.action1.com/a\u2018b.msi")]
+    [InlineData("https://app.eu.action1.com/a\u2019b.msi")]
+    [InlineData("https://app.eu.action1.com/a\u201Ab.msi")]
+    [InlineData("https://app.eu.action1.com/a\u201Bb.msi")]
+    [InlineData("https://app.eu.action1.com/a|b.msi")]
     public void Anything_else_is_refused(string? url) => Assert.False(Action1AgentInstall.IsValidInstallerUrl(url));
 
     [Fact]

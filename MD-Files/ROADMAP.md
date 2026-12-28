@@ -73,6 +73,14 @@ the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0
   - Open questions: passive mode or off (passive needs Defender for Endpoint onboarding to mean anything), whether a
     restart is needed, and whether Fleeto should touch Defender at all when a group policy manages it.
 
+- **Stronger proof between the containers** (from the security review of 0.9.0; accepted risks in `ARCHITECTURE.md` §5 until then):
+  - an approval of a script that the approver proves to fleeto-signer directly, for example with a passkey, so full control of web
+    cannot make one;
+  - web checks the signature of a Microsoft token itself, so full control of the workers gives no session. Open question: how web gets the
+    signing keys of the tenant without outbound access and without trusting the workers for them;
+  - rotation of the keys of an instance (root key, signer key, web key, instance signing key and CA), with agents that accept a new
+    signing key only with a proof that a leaked old key cannot give.
+
 - **An alert in Fleeto for a web site or internet line of a status page that is down** (left out of 0.9.0): the page and its incident show it,
   but `Alert.EndpointId` is required, so an alert without an endpoint needs a decision of the developer first (`STATUS-PAGES.md` §2).
 

@@ -1156,7 +1156,7 @@ public sealed class PatchService
         if (!Action1AgentInstall.IsValidInstallerUrl(installerUrl))
         {
             return ServiceResult.Fail(
-                "There is no Action1 agent installer link for this client. Add it in Settings, Integrations, next to the Action1 organization of this client.");
+                "There is no Action1 agent installer link for this client. Fleeto reads it from Action1 every hour; the credentials in Settings, Integrations need the permission manage_endpoints.");
         }
 
         var reported = await db.InventorySnapshots.AsNoTracking()

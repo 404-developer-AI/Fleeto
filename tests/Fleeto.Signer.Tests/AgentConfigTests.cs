@@ -290,6 +290,61 @@ public sealed class AgentConfigTests
         return (config, row);
     }
 
+    [Fact]
+    public async Task A_configuration_is_numbered_above_the_one_its_agent_runs_after_a_restore()
+    {
+        await _fixture.Database.LoadTestLicenseAsync(100);
+        var (endpoint, _) = await CreateEndpointWithTemplateAsync(EndpointTier.Managed);
+        var (first, _) = await SignConfigAsync(endpoint);
+        async Task<ulong> ReportAsync(long version)
+        {
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.AppliedConfigVersion, version));
+            return (ulong)(await SignConfigAsync(endpoint)).Config.Version;
+        }
+
+        Assert.Equal((ulong)first.Version, await ReportAsync((long)first.Version));
+        Assert.Equal(501ul, await ReportAsync(500));
+        Assert.Equal(501ul, await ReportAsync(long.MaxValue));
+    }
+
+    [Fact]
+    public async Task A_change_of_the_scripts_in_a_configuration_is_audited_once()
+    {
+        await _fixture.Database.LoadTestLicenseAsync(100);
+        var (endpoint, template) = await CreateEndpointWithTemplateAsync(EndpointTier.Managed);
+        var author = await _fixture.Database.CreateUserAsync(FleetoRoles.Admin);
+        var (script, version) = await _fixture.Database.CreateScriptAsync(null, author.Id);
+        await SignConfigAsync(endpoint);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        var query = db.AuditEntries.AsNoTracking().Where(a => a.Action == AuditActions.ConfigScriptsSigned && a.TargetId == endpoint.Id.ToString());
+        Assert.Empty(await query.ToListAsync());
+        db.CheckDefinitions.Add(Check(template, "Script", CheckType.Script, "{\"script\":\"" + script.Id + "\"}"));
+        await db.SaveChangesAsync();
+
+        var (config, _) = await SignConfigAsync(endpoint);
+        await SignConfigAsync(endpoint);
+
+        Assert.Contains(config.Checks, c => c.Script is not null);
+        Assert.Contains(version.Sha256, Assert.Single(await query.ToListAsync()).DetailsJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_configuration_leaves_out_its_largest_scripts_until_the_agent_accepts_its_size()
+    {
+        var config = new AgentConfig();
+        foreach (var size in new[] { 600, 300, 200 })
+        {
+            config.Checks.Add(new CheckSpec { Id = size.ToString(), Script = new ScriptJob { Body = new string('x', size * 1024) } });
+        }
+
+        Infrastructure.Services.AgentConfigBuilder.Fit(config);
+
+        Assert.True(config.CalculateSize() <= ScriptRules.MaxConfigBytes);
+        Assert.Equal(["300", "200"], config.Checks.Where(c => c.Script is not null).Select(c => c.Id));
+        Assert.Equal(Infrastructure.Services.ScriptCheckResolver.TooLargeReason, config.Checks[0].Parameters["unavailable"]);
+    }
+
     private async Task<(Endpoint Endpoint, MonitoringTemplate Template)> CreateEndpointWithTemplateAsync(EndpointTier tier)
     {
         var client = await _fixture.Database.CreateClientAsync();

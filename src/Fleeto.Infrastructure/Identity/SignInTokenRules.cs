@@ -13,6 +13,7 @@ namespace Fleeto.Infrastructure.Identity;
 /// <param name="AccountType">The <c>acct</c> claim: 0 for a member of the tenant, 1 for a guest.</param>
 /// <param name="AuthenticationClass">The <c>acr</c> claim, when the token has one.</param>
 /// <param name="AuthenticationContexts">The <c>acrs</c> claim: the Conditional Access authentication contexts the sign-in satisfied.</param>
+/// <param name="AuthenticatedAt">The <c>auth_time</c> claim, an optional claim of the app registration.</param>
 public sealed record SignInTokenFacts(
     string? Issuer,
     string? TenantId,
@@ -24,7 +25,8 @@ public sealed record SignInTokenFacts(
     string? Account,
     string? DisplayName,
     string? AuthenticationClass = null,
-    IReadOnlyList<string>? AuthenticationContexts = null);
+    IReadOnlyList<string>? AuthenticationContexts = null,
+    DateTimeOffset? AuthenticatedAt = null);
 
 /// <summary>Either the claims Fleeto keeps, or why the token is refused.</summary>
 public sealed record SignInTokenOutcome(SignInClaims? Claims, string? Refusal)
@@ -74,7 +76,8 @@ public static class SignInTokenRules
         {
             Methods = Names(facts.AuthenticationMethods),
             AuthenticationClass = Names(facts.AuthenticationClass is null ? [] : [facts.AuthenticationClass]).FirstOrDefault(),
-            AuthenticationContexts = Names(facts.AuthenticationContexts ?? [])
+            AuthenticationContexts = Names(facts.AuthenticationContexts ?? []),
+            AuthenticatedAt = facts.AuthenticatedAt
         });
     }
 

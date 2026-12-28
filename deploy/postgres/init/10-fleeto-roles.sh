@@ -16,6 +16,8 @@ done
 
 psql --no-psqlrc --set ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
 \set QUIET on
+-- The statement statistics keep the text of a statement without parameters: never one with a password in it.
+SET pg_stat_statements.track_utility = off;
 \set migrator_password `cat /run/secrets/db-migrator.password`
 \set web_password `cat /run/secrets/db-web.password`
 \set gateway_password `cat /run/secrets/db-gateway.password`

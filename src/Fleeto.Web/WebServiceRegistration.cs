@@ -41,6 +41,7 @@ public static class WebServiceRegistration
     public static IdentityBuilder AddFleetoIdentityStores(this IdentityBuilder builder)
     {
         builder.Services.AddScoped(sp => sp.GetRequiredService<IFleetoDbContextFactory>().CreateSystem());
+        builder.Services.AddSingleton<SecondFactorSecrets>();
         builder.Services.AddSingleton<IPasswordHasher<ApplicationUser>, Argon2idPasswordHasher>();
         return builder
             .AddUserStore<FleetoUserStore>()
@@ -52,6 +53,7 @@ public static class WebServiceRegistration
     public static IServiceCollection AddFleetoWebServices(this IServiceCollection services)
     {
         services.AddSingleton<TwoFactorGate>();
+        services.AddHostedService<SecondFactorSealing>();
         // The security monitor (0.7.0): sign-in signals and networks, and the blocked and allowed addresses in Settings.
         services.AddSingleton<SignInSecurity>();
         services.AddSingleton<SignInGate>();
