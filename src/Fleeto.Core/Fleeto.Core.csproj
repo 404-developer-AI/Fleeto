@@ -3,5 +3,6 @@
   <ItemGroup>
     <AssemblyMetadata Include="Fleeto.LicensePublicKeys" Value="$(FleetoLicensePublicKeys)" />
     <AssemblyMetadata Include="Fleeto.ReleasePublicKeys" Value="$(FleetoReleasePublicKeys)" />
+    <AssemblyMetadata Include="Fleeto.InstallPublicKey" Value="$(FleetoInstallPublicKey)" />
   </ItemGroup>
 </Project>

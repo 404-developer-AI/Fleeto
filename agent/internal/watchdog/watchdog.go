@@ -594,7 +594,7 @@ func (w *Watchdog) session(ctx context.Context) (renewed bool, err error) {
 				}
 			case *agentv1.ServerMessage_UpdateOffer:
 				w.updater.Offer(body.UpdateOffer.GetManifest(), body.UpdateOffer.GetSignature(), body.UpdateOffer.GetUpdateAllowed(),
-					body.UpdateOffer.GetRetryId())
+					body.UpdateOffer.GetRetryId(), body.UpdateOffer.GetPaused())
 			case *agentv1.ServerMessage_RemoteSessionOffer:
 				// In the background with the service's context: a session outlives a reconnect of this control connection.
 				offer := body.RemoteSessionOffer

@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # fleeto-web: Blazor Server UI (and later the public REST API) on HTTP 8080 behind the host Caddy. The image also
 # carries the agent binaries the instance hands out to endpoints (/app/agent). Build context: repository root.
 #
@@ -88,10 +86,13 @@ COPY src/Fleeto.Web/ src/Fleeto.Web/
 # Semicolon-separated base64 ed25519 keys; ';' is escaped as %3B for the MSBuild command line.
 ARG FLEETO_LICENSE_PUBLIC_KEYS=""
 ARG FLEETO_RELEASE_PUBLIC_KEYS=""
+# One base64 RSA 3072 key (DER SubjectPublicKeyInfo), which install commands and Intune packages check the first program with.
+ARG FLEETO_INSTALL_PUBLIC_KEY=""
 RUN dotnet publish src/Fleeto.Web/Fleeto.Web.csproj -c Release --no-restore -o /app \
         -p:UseAppHost=false \
         "-p:FleetoLicensePublicKeys=$(printf '%s' "$FLEETO_LICENSE_PUBLIC_KEYS" | sed 's/;/%3B/g')" \
         "-p:FleetoReleasePublicKeys=$(printf '%s' "$FLEETO_RELEASE_PUBLIC_KEYS" | sed 's/;/%3B/g')" \
+        "-p:FleetoInstallPublicKey=$FLEETO_INSTALL_PUBLIC_KEY" \
     && rm -f /app/appsettings.Development.json \
     && test -f /app/Fleeto.Web.dll \
     && test -f /app/wwwroot/_framework/blazor.web.js \

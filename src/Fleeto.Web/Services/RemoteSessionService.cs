@@ -311,12 +311,12 @@ public sealed partial class RemoteSessionService
                 return ServiceResult<RemoteTicket>.Fail(SignInSession.EndedProblem);
             }
 
-            // Holds the claim until the connection is there, or finds that the sessions of the user ended after it was taken
-            // (AccessChanges.RevokeAllAsync).
+            // Holds the claim until the connection is there, or finds that it was ended after it was taken: in its window
+            // (EndWebInterfaceAsync) or with every session of the user (AccessChanges.RevokeAllAsync).
             if (claim is not null && await db.RemoteSessionClaims.Where(c => c.Id == claim.Id && c.ExpiresAt == claim.ExpiresAt)
                     .ExecuteUpdateAsync(s => s.SetProperty(c => c.ExpiresAt, claim.ExpiresAt), cancellationToken) == 0)
             {
-                return ServiceResult<RemoteTicket>.Fail(RemoteSessionTokenProblem);
+                return ServiceResult<RemoteTicket>.Fail(EndedBeforeStartProblem);
             }
 
             await db.SaveChangesAsync(cancellationToken);
@@ -428,7 +428,7 @@ public sealed partial class RemoteSessionService
             .OrderByDescending(c => c.IssuedAt)
             .Select(c => c.PublicKeyFingerprint)
             .Distinct()
-            .Take(5)
+            .Take(RemoteSessionRules.MaxCertificateKeys)
             .ToListAsync(cancellationToken);
     }
 }

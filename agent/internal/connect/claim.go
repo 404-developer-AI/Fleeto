@@ -23,20 +23,26 @@ const ClaimPath = "/connect/v1/claim"
 // claimWait covers web waiting for fleeto-signer (20 seconds) with room.
 const claimWait = 45 * time.Second
 
-// Ticket is what web returns for a claim: the signed token of the session and the keys the agent may sign its session key with.
+// Ticket is what web returns for a claim: the token fleeto-signer signed, the public instance signing key and the relay. What Fleeto Connect
+// needs to know of the endpoint and the user is in the token, never beside it (0.9.1).
 type Ticket struct {
-	ParticipantID string   `json:"participantId"`
-	SessionID     string   `json:"sessionId"`
-	Token         string   `json:"token"`
-	Signature     string   `json:"signature"`
-	KeyID         string   `json:"keyId"`
-	Fingerprints  []string `json:"fingerprints"`
+	ParticipantID string `json:"participantId"`
+	SessionID     string `json:"sessionId"`
+	Token         string `json:"token"`
+	Signature     string `json:"signature"`
+	KeyID         string `json:"keyId"`
+	// SigningKey is the base64 of the raw ed25519 public key; pinned the first time, compared with the pinned one afterwards.
+	SigningKey string `json:"signingKey"`
 	// RelayURL is the relay address including the participant id.
 	RelayURL string `json:"relayUrl"`
-	// Endpoint is the host name of the endpoint, for messages and the local address.
-	Endpoint string `json:"endpoint"`
-	// EndpointID derives the loopback host name, so the Proxmox sign-in of one host never mixes with another's.
-	EndpointID string `json:"endpointId"`
+}
+
+// noRedirects is the client without following redirects: the claim and the relay are on the instance the technician allowed, and an answer
+// that points elsewhere would take the claim or the session there.
+func noRedirects(client *http.Client) *http.Client {
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &direct
 }
 
 type claimRequest struct {
@@ -68,7 +74,7 @@ func Claim(ctx context.Context, client *http.Client, link Link, version, platfor
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("User-Agent", "FleetoConnect/"+version)
-	response, err := client.Do(request)
+	response, err := noRedirects(client).Do(request)
 	if err != nil {
 		return nil, nil, fmt.Errorf("Fleeto Connect could not reach %s: %w", link.Instance, err)
 	}
@@ -88,7 +94,7 @@ func Claim(ctx context.Context, client *http.Client, link Link, version, platfor
 	if err := json.Unmarshal(data, &ticket); err != nil {
 		return nil, nil, fmt.Errorf("the answer of %s cannot be read: %w", link.Instance, err)
 	}
-	if !strings.EqualFold(ticket.ParticipantID, link.ClaimID) || ticket.Token == "" || ticket.Signature == "" || len(ticket.Fingerprints) == 0 {
+	if !strings.EqualFold(ticket.ParticipantID, link.ClaimID) || ticket.Token == "" || ticket.Signature == "" {
 		return nil, nil, fmt.Errorf("the answer of %s is not for this session", link.Instance)
 	}
 	if err := checkRelay(link, ticket.RelayURL); err != nil {

@@ -7,6 +7,14 @@
         <MudText Typo="Typo.h6">Install the agent</MudText>
     </TitleContent>
     <DialogContent>
+        @if (Created.Deployment is { ProgramChecked: false } || Created.InstallCommands is { ProgramChecked: false })
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                The first program is not checked. This version of Fleeto has no install key, so @(Created.Deployment is null ? "the command" : "the package")
+                runs the agent this web address gives without checking who made it. Updates of an installed agent are always checked.
+            </MudAlert>
+        }
+
         @if (Created.Deployment is { } package)
         {
             @* A deployment token (0.9.0): a package for Intune, with the token in a file so it never appears on a command line. *@
@@ -20,7 +28,13 @@
             <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy" Class="mb-3"
                        OnClick="@(() => CopyAsync(Created.Token))">Copy token</MudButton>
             <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">2. install.ps1</MudText>
-            <MudText Typo="Typo.body2" Class="muted mb-2">Downloads the agent from this instance and installs it with the token from token.txt.</MudText>
+            <MudText Typo="Typo.body2" Class="muted mb-2">
+                Downloads the agent from this instance and installs it with the token from token.txt.
+                @if (package.ProgramChecked)
+                {
+                    <text> It installs only an agent signed by Fleeto.</text>
+                }
+            </MudText>
             <div class="command-box mb-2" style="white-space:pre-wrap">@package.InstallScript</div>
             <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy" Class="mb-3"
                        OnClick="@(() => CopyAsync(package.InstallScript))">Copy script</MudButton>
@@ -43,14 +57,17 @@
             <MudText Typo="Typo.body2" Class="mb-2">This token is shown only once. Pick the operating system of the endpoint.</MudText>
             <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true">
                 <MudTabPanel Text="Windows">
-                    <MudText Typo="Typo.body2" Class="mt-3 mb-2">Run in an elevated PowerShell on the endpoint.</MudText>
+                    <MudText Typo="Typo.body2" Class="mt-3 mb-2">
+                        Paste it in a PowerShell window you opened as administrator on the endpoint. Do not start it with powershell -Command: every
+                        user of the endpoint could then read the token.
+                    </MudText>
                     <div class="command-box mb-3">@commands.Windows</div>
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy"
                                OnClick="@(() => CopyAsync(commands.Windows))">Copy command</MudButton>
                 </MudTabPanel>
                 <MudTabPanel Text="Linux">
                     <MudText Typo="Typo.body2" Class="mt-3 mb-2">
-                        Run in a shell on the endpoint. It uses sudo where sudo is installed, and runs as it is in a root shell without sudo, such as on Proxmox VE.
+                        Paste it in a shell on the endpoint. @(commands.ProgramChecked ? "It needs openssl to check the agent. " : string.Empty)It uses sudo where sudo is installed, and runs as it is in a root shell without sudo, such as on Proxmox VE.
                         On a Synology NAS, run it as root in DSM instead, so SSH can stay off: Control Panel, Task Scheduler, Create, Scheduled Task,
                         User-defined script, user root, the command as the script, then Run.
                     </MudText>

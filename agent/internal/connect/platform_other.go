@@ -71,6 +71,9 @@ func LogDir() (string, error) {
 	return filepath.Join(dir, "fleeto-connect"), nil
 }
 
+// forgetCommand is what makes Fleeto Connect forget an instance (App.Forget).
+func forgetCommand(instance string) string { return "fleeto-connect --forget " + instance }
+
 // Installed reports true: the .deb installs Fleeto Connect and registers its link.
 func Installed() bool { return true }
 

@@ -235,13 +235,10 @@ public static class InternalCertificateAuthority
                 if (tag.TagClass == TagClass.ContextSpecific && tag.TagValue == 6)
                 {
                     var uri = sequence.ReadCharacterString(UniversalTagNumber.IA5String, new Asn1Tag(TagClass.ContextSpecific, 6));
-                    // Certificates issued before the rename carry the legacy URI until they are renewed.
-                    foreach (var prefix in (ReadOnlySpan<string>)["urn:fleeto:endpoint:", LegacyNames.EndpointUriPrefix])
+                    const string prefix = "urn:fleeto:endpoint:";
+                    if (uri.StartsWith(prefix, StringComparison.Ordinal) && Guid.TryParse(uri[prefix.Length..], out var id))
                     {
-                        if (uri.StartsWith(prefix, StringComparison.Ordinal) && Guid.TryParse(uri[prefix.Length..], out var id))
-                        {
-                            return id;
-                        }
+                        return id;
                     }
                 }
                 else

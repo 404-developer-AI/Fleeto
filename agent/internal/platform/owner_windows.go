@@ -223,7 +223,7 @@ func TrustedOwner(sid *windows.SID) bool {
 }
 
 // CheckSystemOwned returns an error unless path exists, is no link and is owned by SYSTEM or Administrators. For what a service takes
-// from a location it did not create itself, such as the state of an agent from before the rename.
+// from a location where another account can have put something, such as the state an uninstall reads.
 func CheckSystemOwned(path string) error {
 	info, owner, err := inspect(path)
 	if err != nil {

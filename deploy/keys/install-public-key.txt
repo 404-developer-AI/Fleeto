@@ -1,0 +1,2 @@
+# Public half of the install key: base64 of the DER public key (RSA 3072), one line. The command that installs an agent checks the first
+# program with it, before that program runs (deploy/RELEASING.md, The install key). Without a key here the command makes no such check.

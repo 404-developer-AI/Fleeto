@@ -19,6 +19,8 @@
     <!-- Public verification keys. Empty unless CI or Directory.Build.local.props provides them. -->
     <FleetoLicensePublicKeys Condition="'$(FleetoLicensePublicKeys)' == ''"></FleetoLicensePublicKeys>
     <FleetoReleasePublicKeys Condition="'$(FleetoReleasePublicKeys)' == ''"></FleetoReleasePublicKeys>
+    <!-- One RSA 3072 key: base64 of the DER SubjectPublicKeyInfo. Install commands and Intune packages check the first program with it. -->
+    <FleetoInstallPublicKey Condition="'$(FleetoInstallPublicKey)' == ''"></FleetoInstallPublicKey>
   </PropertyGroup>
 
   <!--

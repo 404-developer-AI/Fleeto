@@ -16,11 +16,40 @@ and publishes the release. No private key is ever available to CI, a runner or a
 2. Set `deploy/release-rollback`:
    - `images` when the previous release runs on the new schema (expand/contract followed; the default);
    - `restore` when it does not. install.sh then asks for confirmation and restores the pre-update dump on failure.
-3. Make sure the repository variables `FLEETO_LICENSE_PUBLIC_KEYS` and `FLEETO_RELEASE_PUBLIC_KEYS` (named
-   `FLEETIFY_*` before 0.2.1) hold the
-   public keys (semicolon-separated base64, current key first, then standby keys). Test keys for a test VPS are made
-   with `fleeto-tool release keygen` and `license keygen`; production keys live on a hardware token.
-4. Merge to `main`, wait for CI, then tag: `git tag -a vX.Y.Z -m "Fleeto X.Y.Z" && git push origin vX.Y.Z`.
+3. Set `deploy/release-minimum-version`: the lowest version that runs on the schema of this release. Raise it to the version of this
+   release whenever step 2 says `restore`; otherwise leave it. An instance that skipped releases and is older gets the dump back on a
+   failed update, whatever step 2 says.
+4. Merge to `main`, wait until CI is green for that commit, then tag it: `git tag -a vX.Y.Z -m "Fleeto X.Y.Z" && git push origin vX.Y.Z`.
+
+The release workflows refuse a tag on a commit that is not on `main` or has not passed CI.
+
+### Public keys
+
+`deploy/keys/` holds the public keys that are compiled into a release, so a change is a commit somebody reviews and not a setting on
+GitHub:
+
+| File | Holds |
+|---|---|
+| `release-public-keys.txt` | Release keys: the current one first, then standby keys. install.sh, the agent and the watchdog trust all of them. |
+| `license-public-keys.txt` | License keys, in the same order. |
+| `install-public-key.txt` | The install key (below), or no key. |
+
+Test keys are made with `fleeto-tool release keygen` and `license keygen`; production keys live on a hardware token. With a standby key,
+also write both release keys, one per line and the current one first, to `trusted-release-keys.txt` next to the public key on the signing
+workstation: `sign-release.ps1` compares the release with that list, not only with the repository.
+
+### The install key
+
+The first `fleeto-agent` on an endpoint is downloaded from the instance and started by the install command, before any agent is there to
+check a signature. The command can check it itself, with an RSA key: Windows PowerShell 5.1 and openssl on every Linux know RSA, not
+ed25519. Until the key exists the command does not check the program and the page says so.
+
+1. On the signing workstation: `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -aes256 -out install-signing.key`, or a key
+   of that kind on the hardware token. Keep it with the release key; it never goes to CI or a VPS.
+2. `openssl pkey -in install-signing.key -pubout -outform DER | openssl base64 -A` prints the public half: the one line for
+   `deploy/keys/install-public-key.txt`.
+3. From the next release on `sign-release.ps1` asks for it (`-InstallKey <file>`), and the release holds `manifest.json.installsig`.
+4. Build the Intune packages of the clients again: a package made before has no check in it, and keeps working without one.
 
 ## 2. What the release workflow produces
 
@@ -33,36 +62,39 @@ GitHub release `vX.Y.Z` (marked pre-release for `-alpha.N` versions) with:
 
 ```
 install.sh        bundled: version, release public keys (PEM), embedded templates
-manifest.json     fleeto-tool release manifest: version, image digests, install.sh SHA-256, rollback, agent binaries
+manifest.json     fleeto-tool release manifest: version, image digests, install.sh SHA-256, rollback, lowest version, agent binaries
 SHA256SUMS
 ```
 
-The same files are kept as the workflow artifact `fleeto-X.Y.Z-unsigned` for 30 days. A draft is invisible to install.sh.
+The same files are kept as the workflow artifact `fleeto-X.Y.Z-unsigned` for 30 days; the signing script compares the draft with it. A draft is invisible to install.sh.
 
 ## 3. Sign and publish
 
-On the workstation that holds the release private key (a hardware token for production keys):
+On the workstation that holds the release private key (a hardware token for production keys), in a clean checkout of the tag:
 
 ```
+git fetch --tags && git checkout vX.Y.Z
 pwsh deploy/sign-release.ps1 -Version X.Y.Z -Key <path>/release-signing.key
+pwsh deploy/sign-release.ps1 -Version X.Y.Z -Key "pkcs11:object=steaan-release" -PublicKey <path>/release-signing.pub
 ```
 
-The script:
+The second form uses a hardware token through the `pkcs11` provider of OpenSSL, which asks for the PIN. The script needs the GitHub CLI
+and OpenSSL 3, and builds or runs nothing else from the repository while the key is in use. It:
 
-1. downloads `install.sh`, `manifest.json` and `SHA256SUMS` from the draft and checks the hashes;
-2. shows the manifest (rollback mode, the six digests and the SHA-256 of every agent binary) and checks that it names this
-   version, that install.sh has the hash it lists and that it lists agent binaries. Compare the digests and hashes with the
-   Release workflow log before confirming;
-3. checks that the key's public half is the first key in `FLEETO_RELEASE_PUBLIC_KEYS`, so the install.sh of this
-   release accepts the signatures;
-4. signs both files (`fleeto-tool release sign`; the signature is the raw 64-byte ed25519 signature in `<file>.sig`),
-   verifies them (`fleeto-tool release verify`), uploads `install.sh.sig` and `manifest.json.sig` and, after
-   confirmation, publishes the release.
+1. finds the commit of the tag and checks that it is on `main`, that CI passed for it, and that the checkout is exactly that commit;
+2. downloads the script and `manifest.json` from the draft and compares them with `SHA256SUMS` and with the artifact of the workflow run,
+   so a draft that was changed afterwards is refused;
+3. refuses a manifest with a field or value it does not know, and shows the rest with the SHA-256 of both files;
+4. checks that install.sh and `deploy/keys/` trust exactly the expected release keys, the one used here first, and shows the license and
+   install keys: compare them with the key ceremony record;
+5. asks for confirmation, signs both files with openssl (the raw 64-byte ed25519 signature in `<file>.sig`), and the manifest with the
+   install key when there is one, verifies the signatures, uploads them, writes the SHA-256 of the Fleeto Connect files in the release
+   notes and, after a second confirmation, publishes.
 
-With a hardware token, sign through OpenSSL instead and upload the signatures with `gh release upload`:
-`openssl pkeyutl -sign -rawin -provider pkcs11 -inkey "pkcs11:object=steaan-release" -in <file> -out <file>.sig`, then
-verify with `openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in <file> -sigfile <file>.sig` and publish
-with `gh release edit vX.Y.Z --draft=false`.
+A new manifest field is added to the script in the commit that adds it to `fleeto-tool release manifest`.
+
+On GitHub, protect `main` (no force push, CI required) and the tags `v*` and `status-host-v*` (only the release manager), so the checks
+above rest on more than the script.
 
 Then run `install.sh --check` on a test VPS, update a test instance, and only then update the customer instances.
 
@@ -85,15 +117,17 @@ stage of `src/Fleeto.Web/Dockerfile`: `windows-amd64/fleeto-connect.exe` (per-us
 `linux-amd64/fleeto-connect_amd64.deb` (built by `agent/packaging/fleeto-connect/build-deb.sh`), reproducibly like the agent. The Release
 workflow exports the stage, lists both files with SHA-256 and size under `connectFiles` in the signed manifest (agents and install.sh ignore
 the field), and checks `/app/connect` of the web image against them. `sign-release.ps1` shows them with the other hashes. Web serves them at
-`/connect/download/windows` and `/connect/download/ubuntu`, with the SHA-256 on the download page. The Windows exe is not
-Authenticode-signed until Steaan has a code signing certificate.
+`/connect/download/windows` and `/connect/download/ubuntu`, with the SHA-256 on the download page. That hash comes from the
+same instance as the file, so it only finds a broken download; the release notes on GitHub list the hashes of the release, for who wants to
+check a file against another source. The Windows exe is not Authenticode-signed (postponed 2026-12-28), so Windows does not name a publisher.
 
 ## Agent binaries
 
 The Windows agent and watchdog are built with the release public keys and the version compiled in, reproducibly
 (`-trimpath`, no VCS stamp, empty build id, pinned Go image), in the same Dockerfile stage of the web image (enrollment
 downloads) and the gateway image (agent updates, 0.2.1). The signed manifest lists each binary with its SHA-256 and size
-under `agentBinaries`; the binaries themselves carry no separate signature.
+under `agentBinaries`; the binaries themselves carry no separate signature. Base images, GitHub Actions and BuildKit are pinned by digest,
+and the Dockerfiles use the frontend built into BuildKit.
 
 - install.sh copies the manifest and its signature it verified to `/opt/fleeto/<instance>/release/` (restored with the
   previous release on a rollback). The gateway reads them read-only and offers them to agents.

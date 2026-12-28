@@ -84,6 +84,23 @@ When a third released version is added, the oldest entry moves to the top of
 - A deployment through Action1 that waited is checked again before it starts, and does not start more than a day after it was asked for.
 - A new client no longer takes over an Action1 organization that has the name of another client. Map it by hand when that is meant.
 - The dates of a task lie between 2000 and 2100.
+- install.sh no longer moves a VPS from the layout of before 0.2.1, and the first installation names the version: see `deploy/README.md`.
+- Web and the gateway of an instance publish no port on the VPS any more; the host proxy reaches them on a fixed address in the network of
+  the instance. The first update changes this by itself.
+- Every service has a memory limit and a limit on processes, adjustable in `instance.conf` and `caddy.conf` (`deploy/README.md`, Footprint).
+- The public keys compiled into a release are files in `deploy/keys/` instead of variables on GitHub.
+- The Windows install command is pasted into a PowerShell window opened as administrator and runs in that window. On Linux it needs
+  `openssl` when the release has an install key.
+- An agent from before 0.2.1 is no longer taken over: it is uninstalled and enrolled again.
+- Pausing an agent release also holds back endpoints it was rolled out to again; they continue when the release is resumed.
+- An agent update on Windows no longer stops the service when another program holds its files open; the endpoint shows which program it is.
+- An endpoint whose installed agent version cannot be read reports that.
+- **Install Fleeto Connect again**: this version needs Fleeto Connect 0.9.1, an older one is refused with the download. The first time it opens a
+  session of an instance it shows the user, the endpoint and the signing key id of the instance, and remembers them.
+- Every session of the Proxmox or Synology web interface has its own address, so you sign in to Proxmox VE or DSM in each session.
+- The download page of Fleeto Connect says where to compare its SHA-256 outside the instance: the release page on GitHub.
+- Ending the window while Fleeto Connect was starting the session is no longer lost, and a paused download no longer holds up the rest of the
+  web interface.
 
 ### Security
 
@@ -160,6 +177,25 @@ When a third released version is added, the oldest entry moves to the top of
   digest the mail server refuses are sent one by one.
 - A note that is nested too deeply is shown as plain text.
 - A role is judged by the name the user gets it under, also when two names look the same.
+- install.sh and the status host never go back to an older release because the list on GitHub names one, and refuse a release older than the
+  host proxy.
+- An update that was interrupted rolls back to the backup from before it. An instance that skipped releases is rolled back with its backup
+  when its version cannot run on the new database.
+- A host proxy that does not start after an update gives way to the one before it, and its routes follow an update or rollback at once.
+- An FQDN that clashes with the agent address of another instance is refused.
+- A release is signed only when it is exactly what the build of a tested commit on main made, and trusts exactly the expected keys. The
+  signing key is used by openssl alone, also on a hardware token.
+- A repository key file of Docker or PostgreSQL with more than one key is refused, and the build tools of a release are pinned.
+- The install command and the Intune package check the agent before they start it: only the agent of a release signed by Fleeto runs. In a
+  build without an install key, Add endpoints says that the first program is not checked. **Rebuild an existing Intune package** to get
+  the check.
+- Install commands no longer put the enrollment token on a command line that other users of the endpoint can read.
+- A missing watchdog is never installed from a release older than the agent.
+- Uninstalling an agent only removes the key that belongs to it.
+- Fleeto Connect takes the keys of the endpoint from the token fleeto-signer signs and refuses an instance whose signing key changed.
+- Fleeto Connect asks before it opens a link of another user of the instance.
+- After a session Fleeto Connect removes the sign-in from the browser. Its local address is stricter about which user, page and port it serves.
+- Decrypting a backup leaves no incomplete file behind and writes one that only its owner can read.
 
 ## [0.9.1] — 2026-12-22
 

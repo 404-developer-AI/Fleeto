@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # fleeto-caddy: the host-level reverse proxy, one per VPS. Caddy with the layer4 module (caddy-l4), so connections
 # for agents.<fqdn> are routed by TLS SNI to the instance gateway without being decrypted. Build context: this
 # directory (caddy-l4.patch is copied in). Released as ghcr.io/404-developer-ai/fleeto-caddy and pulled by digest.
@@ -37,9 +35,9 @@ COPY --from=build /out/caddy /usr/bin/caddy
 # Certificates and the ACME account live in /data (a volume); the generated Caddyfile is mounted read-only in
 # /etc/caddy. The admin API listens on a unix socket in /run/caddy only, never on TCP.
 ENV XDG_DATA_HOME=/data XDG_CONFIG_HOME=/config
-# The generated Caddyfile always contains a loopback-only health site on 127.0.0.1:2020. With an instance, port 443
+# The generated Caddyfile always contains a loopback-only health site on 127.0.0.1:1020. With an instance, port 443
 # must listen too (01BB, state 0A); looking it up makes no connection, which the log would show as an error.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD wget -q -O /dev/null http://127.0.0.1:2020/ && { ! grep -q 'servers :443' /etc/caddy/Caddyfile || grep -qE ':01BB [0-9A-F]+:0000 0A' /proc/net/tcp /proc/net/tcp6; }
+    CMD wget -q -O /dev/null http://127.0.0.1:1020/ && { ! grep -q 'servers :443' /etc/caddy/Caddyfile || grep -qE ':01BB [0-9A-F]+:0000 0A' /proc/net/tcp /proc/net/tcp6; }
 ENTRYPOINT ["caddy"]
 CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

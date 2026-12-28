@@ -6899,7 +6899,7 @@ func (x *WatchdogCertificateResponse) GetTemporary() bool {
 	return false
 }
 
-// The current release of the instance, sent after HelloAck and whenever update_allowed changes.
+// The current release of the instance, sent after HelloAck and whenever update_allowed or paused changes.
 type UpdateOffer struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The release manifest (manifest.json of the GitHub release), exact bytes.
@@ -6911,8 +6911,12 @@ type UpdateOffer struct {
 	UpdateAllowed bool `protobuf:"varint,3,opt,name=update_allowed,json=updateAllowed,proto3" json:"update_allowed,omitempty"`
 	// A user rolled this release out again to the endpoint (0.9.0): a GUID, empty when not. An installer handles each id once: it forgets
 	// that this version was rolled back and the wait for its next attempt, and installs it now without the random delay, also when
-	// update_allowed is false. The manifest is verified and the version must be newer than the installed one as always.
-	RetryId       string `protobuf:"bytes,4,opt,name=retry_id,json=retryId,proto3" json:"retry_id,omitempty"`
+	// update_allowed is false. The manifest is verified and the version must be newer than the installed one as always. Empty while the
+	// release is paused.
+	RetryId string `protobuf:"bytes,4,opt,name=retry_id,json=retryId,proto3" json:"retry_id,omitempty"`
+	// The release is paused: nothing replaces an installed binary by it, also not an installer that accepted a retry_id before the pause.
+	// That retry goes on when the release is resumed. An installer from before this field sees only update_allowed.
+	Paused        bool `protobuf:"varint,5,opt,name=paused,proto3" json:"paused,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6973,6 +6977,13 @@ func (x *UpdateOffer) GetRetryId() string {
 		return x.RetryId
 	}
 	return ""
+}
+
+func (x *UpdateOffer) GetPaused() bool {
+	if x != nil {
+		return x.Paused
+	}
+	return false
 }
 
 // Progress of installing a component, reported by the service that installs it.
@@ -7171,8 +7182,14 @@ type RemoteSessionToken struct {
 	ConsentMessage    string `protobuf:"bytes,20,opt,name=consent_message,json=consentMessage,proto3" json:"consent_message,omitempty"`
 	ConsentAllowLabel string `protobuf:"bytes,21,opt,name=consent_allow_label,json=consentAllowLabel,proto3" json:"consent_allow_label,omitempty"`
 	ConsentDenyLabel  string `protobuf:"bytes,22,opt,name=consent_deny_label,json=consentDenyLabel,proto3" json:"consent_deny_label,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// The web interface kinds only (0.9.1), for Fleeto Connect, which verifies the signature of this token with the instance signing key it
+	// pinned: the SHA-256 (32 bytes) of the SubjectPublicKeyInfo of every valid certificate of the serving service, read by the signer from
+	// the database. Fleeto Connect accepts the key of the endpoint only with one of these. The endpoint ignores both fields.
+	CertificateKeyFingerprints [][]byte `protobuf:"bytes,23,rep,name=certificate_key_fingerprints,json=certificateKeyFingerprints,proto3" json:"certificate_key_fingerprints,omitempty"`
+	// The host name of the endpoint as the instance knows it, for the question and the local address of Fleeto Connect.
+	EndpointHostname string `protobuf:"bytes,24,opt,name=endpoint_hostname,json=endpointHostname,proto3" json:"endpoint_hostname,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *RemoteSessionToken) Reset() {
@@ -7355,6 +7372,20 @@ func (x *RemoteSessionToken) GetConsentAllowLabel() string {
 func (x *RemoteSessionToken) GetConsentDenyLabel() string {
 	if x != nil {
 		return x.ConsentDenyLabel
+	}
+	return ""
+}
+
+func (x *RemoteSessionToken) GetCertificateKeyFingerprints() [][]byte {
+	if x != nil {
+		return x.CertificateKeyFingerprints
+	}
+	return nil
+}
+
+func (x *RemoteSessionToken) GetEndpointHostname() string {
+	if x != nil {
+		return x.EndpointHostname
 	}
 	return ""
 }
@@ -8344,12 +8375,13 @@ const file_agent_proto_rawDesc = "" +
 	"\x1bWatchdogCertificateResponse\x12'\n" +
 	"\x0fcertificate_der\x18\x01 \x01(\fR\x0ecertificateDer\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12\x1c\n" +
-	"\ttemporary\x18\x03 \x01(\bR\ttemporary\"\x89\x01\n" +
+	"\ttemporary\x18\x03 \x01(\bR\ttemporary\"\xa1\x01\n" +
 	"\vUpdateOffer\x12\x1a\n" +
 	"\bmanifest\x18\x01 \x01(\fR\bmanifest\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12%\n" +
 	"\x0eupdate_allowed\x18\x03 \x01(\bR\rupdateAllowed\x12\x19\n" +
-	"\bretry_id\x18\x04 \x01(\tR\aretryId\"\x95\x02\n" +
+	"\bretry_id\x18\x04 \x01(\tR\aretryId\x12\x16\n" +
+	"\x06paused\x18\x05 \x01(\bR\x06paused\"\x95\x02\n" +
 	"\fUpdateStatus\x128\n" +
 	"\tcomponent\x18\x01 \x01(\x0e2\x1a.fleeto.agent.v1.ComponentR\tcomponent\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x122\n" +
@@ -8361,7 +8393,7 @@ const file_agent_proto_rawDesc = "" +
 	"\x13SignedRemoteSession\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12\x15\n" +
-	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"\xe9\a\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"\xd8\b\n" +
 	"\x12RemoteSessionToken\x12%\n" +
 	"\x0eparticipant_id\x18\x01 \x01(\tR\rparticipantId\x12\x1d\n" +
 	"\n" +
@@ -8389,7 +8421,9 @@ const file_agent_proto_rawDesc = "" +
 	"\rconsent_title\x18\x13 \x01(\tR\fconsentTitle\x12'\n" +
 	"\x0fconsent_message\x18\x14 \x01(\tR\x0econsentMessage\x12.\n" +
 	"\x13consent_allow_label\x18\x15 \x01(\tR\x11consentAllowLabel\x12,\n" +
-	"\x12consent_deny_label\x18\x16 \x01(\tR\x10consentDenyLabel\"T\n" +
+	"\x12consent_deny_label\x18\x16 \x01(\tR\x10consentDenyLabel\x12@\n" +
+	"\x1ccertificate_key_fingerprints\x18\x17 \x03(\fR\x1acertificateKeyFingerprints\x12+\n" +
+	"\x11endpoint_hostname\x18\x18 \x01(\tR\x10endpointHostname\"T\n" +
 	"\x12RemoteSessionOffer\x12>\n" +
 	"\asession\x18\x01 \x01(\v2$.fleeto.agent.v1.SignedRemoteSessionR\asession\"S\n" +
 	"\x14RemoteSessionRefused\x12%\n" +

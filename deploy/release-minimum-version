@@ -1,0 +1,4 @@
+# The lowest version of Fleeto that runs on the database schema of the NEXT release, read by .github/workflows/release.yml. install.sh
+# goes back by restoring the backup when an instance older than this fails to update. Raise it to the version of the release itself
+# whenever deploy/release-rollback says restore; otherwise leave it.
+0.9.1

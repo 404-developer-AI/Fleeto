@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/platform"
 	"github.com/404-developer-AI/Fleeto/agent/internal/state"
@@ -47,6 +48,9 @@ type Key interface {
 
 // Create generates a new key as described by ref and returns the key plus the completed reference.
 func Create(dir string, ref state.KeyRef, access platform.Access) (Key, state.KeyRef, error) {
+	if err := checkFileName(ref); err != nil {
+		return nil, ref, err
+	}
 	switch ref.Kind {
 	case KindFile:
 		if ref.File == "" {
@@ -72,6 +76,9 @@ func Create(dir string, ref state.KeyRef, access platform.Access) (Key, state.Ke
 
 // Open loads an existing key.
 func Open(dir string, ref state.KeyRef) (Key, error) {
+	if err := checkFileName(ref); err != nil {
+		return nil, err
+	}
 	switch ref.Kind {
 	case KindFile:
 		return openFileKey(filepath.Join(dir, ref.File))
@@ -86,6 +93,9 @@ func Open(dir string, ref state.KeyRef) (Key, error) {
 
 // Delete removes the key from its store. A missing key is not an error.
 func Delete(dir string, ref state.KeyRef) error {
+	if err := checkFileName(ref); err != nil {
+		return err
+	}
 	switch ref.Kind {
 	case KindFile:
 		return deleteFileKey(filepath.Join(dir, ref.File))
@@ -96,6 +106,17 @@ func Delete(dir string, ref state.KeyRef) error {
 	default:
 		return fmt.Errorf("unknown key store %q", ref.Kind)
 	}
+}
+
+// checkFileName refuses a key file outside the state directory: the name comes from a state file, and Delete removes what it names.
+func checkFileName(ref state.KeyRef) error {
+	if ref.File == "" {
+		return nil
+	}
+	if ref.File == "." || !filepath.IsLocal(ref.File) || strings.ContainsAny(ref.File, `/\:`) {
+		return fmt.Errorf("the key file name %q is not a plain file name", ref.File)
+	}
+	return nil
 }
 
 // CreateCSR builds a PKCS#10 request signed by key. The subject is informational only: the signer sets subject and

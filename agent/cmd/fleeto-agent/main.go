@@ -51,7 +51,7 @@ Usage:
                      [--server <host:port> --token <fet2_...> --ca-fingerprint <sha256 hex>]
 
 Copy the install command from the site page in Fleeto. install and uninstall need administrator rights (root on Linux).
---token-file reads the token from a file instead of the command line, for a deployment token in an Intune package.
+--token-file reads the token from a file: every user of the endpoint can read the command line of a program, so prefer it to --token.
 run --foreground is for development: it needs no administrator rights and keeps its key in the state directory.
 `
 

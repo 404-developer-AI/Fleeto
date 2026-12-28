@@ -26,13 +26,14 @@ public static class RemoteSessionRules
     public const string MinimumSynologyAgentVersion = "0.8.0-alpha.9";
 
     /// <summary>
-    /// The oldest Fleeto Connect a claim is accepted from; an older one is refused with the download of the current one. Raised to
-    /// 0.8.0-alpha.16 because an older one cannot open the noVNC consoles of Proxmox (they opened wss:// on its plain HTTP address).
+    /// The oldest Fleeto Connect a claim is accepted from, for both web interfaces; an older one is refused with the download of the current
+    /// one, because it does not update itself. Raised to 0.9.1 because an older one takes the keys of the endpoint from the answer of web
+    /// instead of the signed token, and keeps the sign-in of one session for the next.
     /// </summary>
-    public const string MinimumConnectVersion = "0.8.0-alpha.16";
+    public const string MinimumConnectVersion = "0.9.1";
 
-    /// <summary>The oldest Fleeto Connect that shows the Synology web interface: an older one knows only the Proxmox web interface.</summary>
-    public const string MinimumSynologyConnectVersion = "0.8.0-alpha.9";
+    /// <summary>The most certificate keys of an endpoint a token or ticket names: more than one only around a renewal.</summary>
+    public const int MaxCertificateKeys = 5;
 
     /// <summary>
     /// How long the secret of a fleeto-connect: link can be claimed. Shorter than <see cref="MaxRequestAge"/> after the claim is written, so
@@ -101,17 +102,14 @@ public static class RemoteSessionRules
     public static bool AgentSupportsProxmoxWeb(string? agentVersion) =>
         SemanticVersion.TryParse(agentVersion, out _) && !SemanticVersion.IsOlder(agentVersion, MinimumProxmoxAgentVersion);
 
-    /// <summary>True when a claim of this Fleeto Connect version is accepted; a development build is accepted by a development instance only.</summary>
-    public static bool ConnectVersionAccepted(string? connectVersion, string instanceVersion) =>
-        ConnectVersionAccepted(connectVersion, instanceVersion, RemoteSessionKind.ProxmoxWeb);
-
     /// <summary>
-    /// True when a claim of this Fleeto Connect version is accepted for a web interface: the Synology web interface needs a Fleeto Connect that
-    /// knows it. A development build is accepted by a development instance only.
+    /// True when a claim of this Fleeto Connect version is accepted: not older than <see cref="MinimumConnectVersion"/>, or the one this
+    /// instance hands out itself (a test build of the version that raised the minimum counts as older than it). A development build is
+    /// accepted by a development instance only.
     /// </summary>
-    public static bool ConnectVersionAccepted(string? connectVersion, string instanceVersion, RemoteSessionKind kind) =>
+    public static bool ConnectVersionAccepted(string? connectVersion, string instanceVersion) =>
         SemanticVersion.TryParse(connectVersion, out _) &&
-        (!SemanticVersion.IsOlder(connectVersion, kind == RemoteSessionKind.SynologyWeb ? MinimumSynologyConnectVersion : MinimumConnectVersion) ||
+        (!SemanticVersion.IsOlder(connectVersion, MinimumConnectVersion) || connectVersion == instanceVersion ||
          (connectVersion!.StartsWith("0.0.0-", StringComparison.Ordinal) && instanceVersion.StartsWith("0.0.0-", StringComparison.Ordinal)));
 
     /// <summary>The Windows session id that stands for the console session: whichever session is attached to the screen.</summary>

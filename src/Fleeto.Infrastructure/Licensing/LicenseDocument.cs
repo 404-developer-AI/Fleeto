@@ -128,11 +128,19 @@ public static class TrustedKeys
     public static IReadOnlyList<byte[]> LicenseKeys { get; } = Read("Fleeto.LicensePublicKeys");
     public static IReadOnlyList<byte[]> ReleaseKeys { get; } = Read("Fleeto.ReleasePublicKeys");
 
+    /// <summary>
+    /// The install key as it was given to the build (base64 of a DER SubjectPublicKeyInfo, RSA), empty in a build without one. Install
+    /// commands and Intune packages carry it to check the first program.
+    /// </summary>
+    public static string InstallKey { get; } = ReadText("Fleeto.InstallPublicKey")?.Trim() ?? string.Empty;
+
+    private static string? ReadText(string name) => typeof(Core.Domain.LicenseStatus).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>()
+        .FirstOrDefault(a => a.Key == name)?.Value;
+
     private static IReadOnlyList<byte[]> Read(string name)
     {
-        var value = typeof(Core.Domain.LicenseStatus).Assembly
-            .GetCustomAttributes<AssemblyMetadataAttribute>()
-            .FirstOrDefault(a => a.Key == name)?.Value;
+        var value = ReadText(name);
 
         if (string.IsNullOrWhiteSpace(value))
         {

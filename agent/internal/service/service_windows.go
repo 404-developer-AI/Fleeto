@@ -118,10 +118,6 @@ func Install(ctx context.Context, opts InstallOptions, out io.Writer) (err error
 		s.Close()
 		return errors.New("the Fleeto Agent service is already installed; run 'fleeto-agent uninstall' first to install it again")
 	}
-	// An agent from before the rename to Fleeto (0.2.1) is taken over with its enrollment.
-	if taken, err := takeOverLegacyAgent(ctx, m, opts, out); err != nil || taken {
-		return err
-	}
 
 	// An enrollment without its service is not thrown away silently.
 	stateDir := platform.DefaultStateDir()
@@ -221,6 +217,19 @@ func systemOwnedState(stateDir string) bool {
 		}
 	}
 	return true
+}
+
+// storedKey is the key the state in stateDir names. A state another account wrote names whatever that account wants deleted, so then, and
+// without a state, it is the fixed key of the service.
+func storedKey(stateDir string, fixed state.KeyRef) state.KeyRef {
+	if !systemOwnedState(stateDir) {
+		return fixed
+	}
+	st, err := state.NewStore(stateDir, platform.AccessSystem).Load()
+	if err != nil {
+		return fixed
+	}
+	return st.Key
 }
 
 // createAndStartService creates the agent service (LocalSystem, automatic start, restart on failure) and waits until it runs. Removing
@@ -343,10 +352,7 @@ func Uninstall(out io.Writer) error {
 		fmt.Fprintln(out, "Watchdog service removed")
 	}
 	watchdogDir := platform.WatchdogStateDir()
-	watchdogKey := state.KeyRef{Kind: keystore.KindCNG, Name: agent.WatchdogKeyName, Machine: true}
-	if st, err := state.NewStore(watchdogDir, platform.AccessSystem).Load(); err == nil {
-		watchdogKey = st.Key
-	}
+	watchdogKey := storedKey(watchdogDir, state.KeyRef{Kind: keystore.KindCNG, Name: agent.WatchdogKeyName, Machine: true})
 	if err := keystore.Delete(watchdogDir, watchdogKey); err != nil {
 		errs = append(errs, fmt.Errorf("delete the watchdog key: %w", err))
 	}
@@ -389,10 +395,7 @@ func Uninstall(out io.Writer) error {
 	}
 
 	stateDir := platform.DefaultStateDir()
-	ref := state.KeyRef{Kind: keystore.KindCNG, Name: keystore.DefaultCNGName, Machine: true}
-	if st, err := state.NewStore(stateDir, platform.AccessSystem).Load(); err == nil {
-		ref = st.Key
-	}
+	ref := storedKey(stateDir, state.KeyRef{Kind: keystore.KindCNG, Name: keystore.DefaultCNGName, Machine: true})
 	if err := keystore.Delete(stateDir, ref); err != nil {
 		errs = append(errs, fmt.Errorf("delete the identity key: %w", err))
 	} else {

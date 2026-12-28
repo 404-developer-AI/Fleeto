@@ -23,6 +23,9 @@ public static class AccountEndpoints
     public const string AuthRateLimitPolicy = "auth";
     public const string DownloadRateLimitPolicy = "agent-download";
 
+    /// <summary>The release manifest and its install signature: two small files that go with every download of an agent.</summary>
+    public const string ManifestRateLimitPolicy = "agent-manifest";
+
     public static IEndpointRouteBuilder MapAccountEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost("/api/account/login", LoginAsync)
@@ -432,6 +435,23 @@ public static class OperationalEndpoints
             var contentType = windows ? "application/vnd.microsoft.portable-executable" : "application/octet-stream";
             return Results.File(path, contentType, fileName, enableRangeProcessing: true);
         }).AllowAnonymous().RequireRateLimiting(AccountEndpoints.DownloadRateLimitPolicy);
+
+        // What an install command checks that agent with: the manifest of the release and its signature by the install key. install.sh places
+        // both files; they are public, and web adds nothing to their trust.
+        foreach (var name in (string[])["manifest.json", "manifest.json.installsig"])
+        {
+            app.MapGet("/agent/download/" + name, (IConfiguration configuration, IWebHostEnvironment environment) =>
+            {
+                var configured = configuration["Release:Directory"];
+                var path = string.IsNullOrWhiteSpace(configured)
+                    ? null
+                    : Path.GetFullPath(Path.Combine(environment.ContentRootPath, configured, name));
+                return path is not null && File.Exists(path)
+                    ? Results.File(path, name.EndsWith(".json", StringComparison.Ordinal) ? "application/json" : "text/plain")
+                    : Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Not found",
+                        detail: "The signed list of programs of this release is not available on this server.");
+            }).AllowAnonymous().RequireRateLimiting(AccountEndpoints.ManifestRateLimitPolicy);
+        }
 
         return app;
 

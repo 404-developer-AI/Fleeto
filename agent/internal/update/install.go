@@ -65,11 +65,14 @@ type InstallRequest struct {
 	StartTimeout time.Duration
 	Logger       *slog.Logger
 	Now          func() time.Time
+	// Uninstalling reports whether Fleeto is being removed from this endpoint; default UninstallInProgress.
+	Uninstalling func() bool
 }
 
 // Install replaces the binary of a stopped service and starts it. The service is stopped, the installed binary is kept as .previous, the
 // staged binary is copied into place and verified again, and the service is started. When it does not start or does not become healthy,
-// the previous binary is restored and started. The detail of a failure or rollback states the cause.
+// the previous binary is restored and started. The detail of a failure or rollback states the cause. Before the stop it is checked that the
+// files can be replaced, so a program that holds one of them open never costs an interruption of the service.
 func Install(ctx context.Context, r InstallRequest) (Outcome, error) {
 	if r.Now == nil {
 		r.Now = time.Now
@@ -79,6 +82,9 @@ func Install(ctx context.Context, r InstallRequest) (Outcome, error) {
 	}
 	if r.StartTimeout <= 0 {
 		r.StartTimeout = 30 * time.Second
+	}
+	if r.Uninstalling == nil {
+		r.Uninstalling = UninstallInProgress
 	}
 	if err := VerifyFile(r.Staged, r.SHA256, r.Size); err != nil {
 		return Failed, err
@@ -98,6 +104,11 @@ func Install(ctx context.Context, r InstallRequest) (Outcome, error) {
 		return Failed, err
 	}
 
+	if err := checkReplaceable(r.Exe, previous, next); err != nil {
+		_ = os.Remove(next)
+		return Failed, fmt.Errorf("the %s service keeps running its installed version: %w", r.Service, err)
+	}
+
 	journal := Journal{Service: r.Service, Exe: r.Exe, Previous: previous, Version: r.Version, StartedAt: r.Now().UTC()}
 	if err := writeJournal(r.JournalDir, r.Access, journal); err != nil {
 		_ = os.Remove(next)
@@ -105,22 +116,42 @@ func Install(ctx context.Context, r InstallRequest) (Outcome, error) {
 	}
 	defer removeJournal(r.JournalDir)
 
+	if r.Uninstalling() {
+		_ = os.Remove(next)
+		return Failed, errUninstalling
+	}
+	// startAgain leaves a service alone that an uninstall is removing.
+	startAgain := func() {
+		if !r.Uninstalling() {
+			_ = r.Controller.Start(r.Service)
+		}
+	}
 	if err := r.Controller.Stop(ctx, r.Service, r.StopTimeout); err != nil {
 		_ = os.Remove(next)
 		// The service may be half stopped: ask for a start so it does not stay down because of this attempt.
-		_ = r.Controller.Start(r.Service)
+		startAgain()
 		return Failed, fmt.Errorf("the %s service did not stop: %w", r.Service, err)
+	}
+	// Stopping can take a while: what is put in place is compared with the manifest once more.
+	if err := VerifyFile(next, r.SHA256, r.Size); err != nil {
+		_ = os.Remove(next)
+		startAgain()
+		return Failed, err
 	}
 	_ = os.Remove(previous)
 	if err := os.Rename(r.Exe, previous); err != nil {
 		_ = os.Remove(next)
-		_ = r.Controller.Start(r.Service)
+		startAgain()
 		return Failed, fmt.Errorf("keep the installed binary as %s: %w", filepath.Base(previous), err)
 	}
 	if err := os.Rename(next, r.Exe); err != nil {
 		restoreErr := os.Rename(previous, r.Exe)
-		_ = r.Controller.Start(r.Service)
+		startAgain()
 		return Failed, errors.Join(fmt.Errorf("move the new binary into place: %w", err), restoreErr)
+	}
+	if r.Uninstalling() {
+		_ = os.Remove(r.Exe)
+		return Failed, errors.Join(errUninstalling, os.Rename(previous, r.Exe))
 	}
 
 	started := r.Now()
@@ -149,6 +180,9 @@ func Install(ctx context.Context, r InstallRequest) (Outcome, error) {
 	return RolledBack, err
 }
 
+// errUninstalling ends an installation without starting the service again.
+var errUninstalling = errors.New("Fleeto is being uninstalled from this endpoint, so nothing is installed")
+
 func rollback(ctx context.Context, r InstallRequest, previous string) error {
 	stopErr := r.Controller.Stop(ctx, r.Service, r.StopTimeout)
 	failed := r.Exe + ".failed"
@@ -160,8 +194,10 @@ func rollback(ctx context.Context, r InstallRequest, previous string) error {
 	if err := os.Rename(previous, r.Exe); err != nil {
 		errs = append(errs, fmt.Errorf("restore %s: %w", filepath.Base(r.Exe), err))
 	}
-	if err := r.Controller.Start(r.Service); err != nil {
-		errs = append(errs, fmt.Errorf("start the previous version: %w (stop: %v)", err, stopErr))
+	if !r.Uninstalling() {
+		if err := r.Controller.Start(r.Service); err != nil {
+			errs = append(errs, fmt.Errorf("start the previous version: %w (stop: %v)", err, stopErr))
+		}
 	}
 	_ = os.Remove(failed)
 	return errors.Join(errs...)

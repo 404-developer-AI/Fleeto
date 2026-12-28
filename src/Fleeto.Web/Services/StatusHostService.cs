@@ -65,7 +65,7 @@ public sealed partial class StatusHostService
         var url = $"https://github.com/404-developer-AI/Fleeto/releases/download/status-host-v{StatusProtocol.HostVersion}/status-host.sh";
         return $"cd \"$(mktemp -d)\" && curl -fsSL --proto '=https' -o status-host.sh {url} -o status-host.sh.sig {url}.sig && printf '%s\\n' "
             + string.Join(' ', key.Select(l => $"'{l}'")) + " > release.pub && openssl pkeyutl -verify -rawin -pubin -inkey release.pub -in status-host.sh -sigfile status-host.sh.sig"
-            + $" && sudo bash status-host.sh install{(fqdn.Length == 0 ? string.Empty : $" --fqdn {fqdn}")}";
+            + $" && sudo bash status-host.sh install --version {StatusProtocol.HostVersion}{(fqdn.Length == 0 ? string.Empty : $" --fqdn {fqdn}")}";
     }
 
     /// <summary>

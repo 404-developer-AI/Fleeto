@@ -120,6 +120,8 @@ if BAD_PROXY=1 run 'ARG_VERSION=1.0.0; ARG_FQDN=status.example.net; command_inst
 [[ ! -e "$work/opt/status-host.conf" ]] || fail "an installation that stopped halfway counts as installed"
 run 'ARG_VERSION=1.0.0; ARG_FQDN=Status.Example.net; command_install' >/dev/null || fail "the installation failed"
 grep -qx 'FQDN=status.example.net' "$work/opt/status-host.conf" || fail "the name was not stored"
+grep -q 'reverse_proxy 10.213.0.2:8080$' "$work/opt/caddy/Caddyfile" || fail "the proxy does not reach the service on its own address"
+if grep -qE '^[[:space:]]+ports:' "$work/opt/compose.yml"; then fail "the service publishes a port on the VPS"; fi
 grep -qx 'StatusHost__OwnAddresses__0=203.0.113.5' "$work/opt/app.env" || fail "the status host does not know its own address"
 cmp -s "$repo_root/deploy/status-host/compose.yml" "$work/opt/compose.yml" || fail "compose.yml differs from the source"
 [[ -f "$work/status-host" ]] || fail "the status-host command was not installed"
@@ -151,7 +153,10 @@ grep -qx 'VERSION=1.0.0' "$work/opt/status-host.conf" || fail "a failed update d
 SCRIPT_VERSION=1.1.0 run 'command_update' >/dev/null || fail "the update failed"
 grep -qx 'VERSION=1.1.0' "$work/opt/status-host.conf" || fail "the new version was not stored"
 [[ -f "$work/etc/instances/$a.json" ]] || fail "the update lost a linked instance"
-if run 'ARG_VERSION=1.0.0; command_update' >/dev/null 2>&1; then fail "the status host was downgraded"; fi
+# An older version is refused before its script runs as root.
+if SCRIPT_VERSION=1.1.0 run 'exec() { touch "$WORK/ran"; }; ARG_VERSION=1.0.0; command_update' >/dev/null 2>&1; then fail "the status host was downgraded"; fi
+[[ ! -e "$work/ran" ]] || fail "the script of an older version was started"
+if SCRIPT_VERSION=2.0.0 run 'command_update' >/dev/null 2>&1; then fail "a list of versions without the newest one was followed"; fi
 mkdir -p "$work/var/${a//-/}"
 run "ARG_YES=true; ARG_INSTANCE=$a; command_unlink" >/dev/null || fail "unlinking failed"
 [[ ! -e "$work/etc/instances/$a.json" && ! -e "$work/var/${a//-/}" ]] || fail "unlinking left something behind"
@@ -220,7 +225,7 @@ pass "the container runs without privileges and answers nothing but pages and si
 # The real Caddy with the configuration for a proxy of the owner; this test is the proxy, on 127.0.0.1.
 mkdir -p "$work/caddy"
 run 'PROXY=127.0.0.1; linked_domains() { echo uptime.a.example; }; generate_caddyfile status.example.net' \
-    | sed -E 's/^([a-z.]+\.example(\.net)?) \{$/\1:18443 {/; s/127\.0\.0\.1:8080/127.0.0.1:18080/' >"$work/caddy/Caddyfile"
+    | sed -E 's/^([a-z.]+\.example(\.net)?) \{$/\1:18443 {/; s/10\.213\.0\.2:8080/127.0.0.1:18080/' >"$work/caddy/Caddyfile"
 chmod 0755 "$work/caddy" && chmod 0644 "$work/caddy/Caddyfile"
 caddy_image="$(sed -n 's/^readonly CADDY_IMAGE="\(.*\)"$/\1/p' "$repo_root/deploy/status-host/status-host.sh")"
 caddy="$(docker run --detach --network host --cap-drop ALL --cap-add NET_BIND_SERVICE --read-only --user 0:0 --env XDG_DATA_HOME=/data --env XDG_CONFIG_HOME=/config \

@@ -37,8 +37,8 @@ public class StatusPageServiceTests
         var line = StatusHostService.InstallLine("status.example.net", [new byte[32]])!;
         Assert.DoesNotContain('\n', line);
         Assert.Contains("'-----BEGIN PUBLIC KEY-----' ", line);
-        Assert.True(line.IndexOf("&& openssl pkeyutl -verify", StringComparison.Ordinal) < line.IndexOf("&& sudo bash status-host.sh install --fqdn status.example.net", StringComparison.Ordinal));
-        Assert.EndsWith(" install", StatusHostService.InstallLine(string.Empty, [new byte[32]])!);
+        Assert.True(line.IndexOf("&& openssl pkeyutl -verify", StringComparison.Ordinal) < line.IndexOf($"&& sudo bash status-host.sh install --version {StatusProtocol.HostVersion} --fqdn status.example.net", StringComparison.Ordinal));
+        Assert.EndsWith($" install --version {StatusProtocol.HostVersion}", StatusHostService.InstallLine(string.Empty, [new byte[32]])!);
     }
 
     private StatusHostService Host => _fixture.Services.GetRequiredService<StatusHostService>();

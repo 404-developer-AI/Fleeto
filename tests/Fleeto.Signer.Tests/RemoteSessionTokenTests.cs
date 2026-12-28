@@ -425,10 +425,23 @@ public sealed class RemoteSessionTokenTests
                 .SetProperty(e => e.OsPlatform, "linux").SetProperty(e => e.OsName, "Proxmox VE 8.4.1 (Debian GNU/Linux 12)"));
         }
 
+        // Without a valid certificate there is no key to name.
+        var (_, noKey) = await SignAsync(await CreateParticipantAsync(proxmox, technicianId, kind: RemoteSessionKind.ProxmoxWeb,
+            component: AgentComponent.Agent));
+        Assert.Equal(RemoteSessionTokenHandler.CertificateReason, noKey.EndReason);
+        await AddCertificateAsync(proxmox, 'a');
+        await AddCertificateAsync(proxmox, 'b', issuedDaysAgo: 80);
+        await AddCertificateAsync(proxmox, 'c', revoked: true);
+        await AddCertificateAsync(proxmox, 'd', issuedDaysAgo: 91);
+        await AddCertificateAsync(proxmox, 'e', component: AgentComponent.Watchdog);
+
         var (request, signed) = await SignAsync(await CreateParticipantAsync(proxmox, technicianId, kind: RemoteSessionKind.ProxmoxWeb,
             component: AgentComponent.Agent));
         Assert.Equal(SigningRequestState.Completed, request.State);
         var token = RemoteSessionToken.Parser.ParseFrom(signed.TokenPayload);
+        // The keys of the valid certificates of the agent, and the name and user Fleeto Connect shows.
+        Assert.Equal([new string('a', 64), new string('b', 64)], token.CertificateKeyFingerprints.Select(f => Convert.ToHexStringLower(f.Span)));
+        Assert.Equal(("SRV-REMOTE", "Tess Tech", technicianId.ToString("D")), (token.EndpointHostname, token.TechnicianName, token.TechnicianId));
         Assert.Equal((Protocol.Agent.V1.RemoteSessionKind.ProxmoxWeb, Component.Agent), (token.Kind, token.Component));
 
         // Served by the agent only.
@@ -474,7 +487,20 @@ public sealed class RemoteSessionTokenTests
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
             .SetProperty(e => e.OsPlatform, "linux").SetProperty(e => e.OsName, osName));
+        await AddCertificateAsync(endpoint, 'a');
         return (endpoint, technicianId);
+    }
+
+    private async Task AddCertificateAsync(Endpoint endpoint, char key, AgentComponent component = AgentComponent.Agent, int issuedDaysAgo = 0, bool revoked = false)
+    {
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        db.AgentCertificates.Add(new AgentCertificate
+        {
+            Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Fingerprint = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)),
+            PublicKeyFingerprint = new string(key, 64), SerialNumber = "1", Role = component, IssuedAt = _fixture.Now.AddDays(-issuedDaysAgo),
+            ExpiresAt = _fixture.Now.AddDays(90 - issuedDaysAgo), RevokedAt = revoked ? _fixture.Now : null
+        });
+        await db.SaveChangesAsync();
     }
 
     [Fact]

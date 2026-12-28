@@ -44,7 +44,7 @@ public static class ConnectEndpoints
                 ? Results.Ok(new
                 {
                     participantId = ticket.ParticipantId, sessionId = ticket.SessionId, token = ticket.Token, signature = ticket.Signature, keyId = ticket.KeyId,
-                    fingerprints = ticket.Fingerprints, relayUrl = ticket.RelayUrl, endpoint = ticket.Endpoint, endpointId = ticket.EndpointId
+                    signingKey = ticket.SigningKey, relayUrl = ticket.RelayUrl
                 })
                 : Problem(result.Problem ?? ServiceSupport.GenericProblem);
         }).AllowAnonymous().DisableAntiforgery().RequireRateLimiting(ClaimRateLimitPolicy);
@@ -60,7 +60,7 @@ public static class ConnectEndpoints
                     detail: "Fleeto Connect is not available on this server for that operating system.");
             }
 
-            return Results.File(path, file.ContentType, file.DownloadName.Replace("{version}", FleetoVersion.Current, StringComparison.Ordinal),
+            return Results.File(path, file.ContentType, file.NameOf(FleetoVersion.Current),
                 enableRangeProcessing: true);
         }).RequireAuthorization(FleetoPolicies.AnyPermission(Permissions.RemoteProxmox, Permissions.RemoteSynology))
             .RequireRateLimiting(AccountEndpoints.DownloadRateLimitPolicy);

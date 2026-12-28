@@ -111,6 +111,7 @@ func newWatchdogManager(a *Agent, opts WatchdogOptions) (*watchdogManager, error
 			return ok && ok2 && release.Compare(own, target) >= 0
 		},
 		Provision:      m.provision,
+		OwnVersion:     version.Version,
 		Pause:          m.supervisor.Pause,
 		MaxDelay:       opts.UpdateMaxDelay,
 		TransientRetry: opts.UpdateTransientRetry,
@@ -203,6 +204,9 @@ func (m *watchdogManager) provision(ctx context.Context, staged string, manifest
 	if err := copyExecutable(staged, exe, binary); err != nil {
 		return err
 	}
+	if update.UninstallInProgress() {
+		return errors.New("the agent is being uninstalled")
+	}
 	if err := m.opts.Create(svcctl.Definition{
 		Name: WatchdogServiceName, DisplayName: WatchdogDisplayName, Description: WatchdogDescription, Executable: exe, Args: []string{"run"},
 	}); err != nil {
@@ -244,11 +248,18 @@ func (m *watchdogManager) repairIdentity(ctx context.Context) error {
 		return err
 	}
 	m.unreadable = 0
+	// Getting the certificate can take minutes, in which an uninstall may have begun.
+	if update.UninstallInProgress() {
+		return nil
+	}
 	if err := m.opts.Controller.Stop(ctx, WatchdogServiceName, time.Minute); err != nil {
 		m.a.logger.Warn("the watchdog did not stop for its new identity", "error", err)
 	}
 	if err := m.confirmIdentity(issued); err != nil {
 		return err
+	}
+	if update.UninstallInProgress() {
+		return nil
 	}
 	return m.opts.Controller.Start(WatchdogServiceName)
 }
@@ -405,7 +416,7 @@ func (m *watchdogManager) issueIdentity(ctx context.Context, problem error) (*st
 
 // offer hands a release offer to the watchdog updater.
 func (m *watchdogManager) offer(o *agentv1.UpdateOffer) {
-	m.updater.Offer(o.GetManifest(), o.GetSignature(), o.GetUpdateAllowed(), o.GetRetryId())
+	m.updater.Offer(o.GetManifest(), o.GetSignature(), o.GetUpdateAllowed(), o.GetRetryId(), o.GetPaused())
 }
 
 func (m *watchdogManager) certificateResponse(r *agentv1.WatchdogCertificateResponse) {

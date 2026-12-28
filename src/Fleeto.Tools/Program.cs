@@ -175,6 +175,10 @@ var versionOption = new Option<string>("--version") { Description = "Release ver
 var imageOption = new Option<string[]>("--image") { Description = "name=digest, repeatable, e.g. web=sha256:...", Required = true, AllowMultipleArgumentsPerToken = true };
 var installShOption = new Option<FileInfo>("--install-sh") { Description = "The install.sh of this release.", Required = true };
 var rollbackOption = new Option<string>("--rollback") { Description = "images (the previous release runs on the new schema) or restore.", DefaultValueFactory = _ => "images" };
+var rollbackMinimumOption = new Option<string>("--rollback-minimum-version")
+{
+    Description = "The lowest version that runs on the database schema of this release (deploy/release-minimum-version).", Required = true
+};
 var manifestOutOption = new Option<FileInfo>("--out") { Description = "Manifest file to write.", Required = true };
 var agentBinariesOption = new Option<DirectoryInfo?>("--agent-binaries")
 {
@@ -186,7 +190,7 @@ var connectFilesOption = new Option<DirectoryInfo?>("--connect-files")
 };
 var releaseManifest = new Command("manifest", "Write a release manifest with image digests and agent binaries. Sign it with 'release sign'.")
 {
-    versionOption, imageOption, installShOption, rollbackOption, manifestOutOption, agentBinariesOption, connectFilesOption
+    versionOption, imageOption, installShOption, rollbackOption, rollbackMinimumOption, manifestOutOption, agentBinariesOption, connectFilesOption
 };
 releaseManifest.SetAction(parse =>
 {
@@ -194,6 +198,15 @@ releaseManifest.SetAction(parse =>
     if (rollback is not ("images" or "restore"))
     {
         Console.Error.WriteLine("--rollback must be images or restore.");
+        return 2;
+    }
+
+    var minimum = parse.GetValue(rollbackMinimumOption)!;
+    if (!Fleeto.Core.Domain.SemanticVersion.TryParse(minimum, out var minimumVersion)
+        || !Fleeto.Core.Domain.SemanticVersion.TryParse(parse.GetValue(versionOption)!, out var releaseVersion)
+        || minimumVersion.CompareTo(releaseVersion) > 0)
+    {
+        Console.Error.WriteLine("--rollback-minimum-version must be a version that is not higher than --version.");
         return 2;
     }
 
@@ -219,6 +232,7 @@ releaseManifest.SetAction(parse =>
         images,
         installShSha256 = KeyIds.Sha256Hex(File.ReadAllBytes(parse.GetValue(installShOption)!.FullName)),
         rollback,
+        rollbackMinimumVersion = minimum,
         agentBinaries,
         // Read by people and the download page, never by an agent: older parsers ignore the field.
         connectFiles
@@ -286,9 +300,30 @@ backupDecrypt.SetAction(async (parse, cancellationToken) =>
 {
     var privateKey = BackupCipher.DecodePrivateKey(File.ReadAllText(parse.GetValue(backupKeyOption)!.FullName));
     await using var input = File.OpenRead(parse.GetValue(inOption)!.FullName);
-    await using var output = File.Create(parse.GetValue(outOption)!.FullName);
-    await BackupCipher.DecryptAsync(input, output, privateKey, cancellationToken);
-    Console.WriteLine("Backup decrypted and verified.");
+    // The dump holds everything of the instance: only its owner reads it, and a file that is not complete never gets the name asked for.
+    var target = parse.GetValue(outOption)!.FullName;
+    var partial = $"{target}.{Guid.NewGuid():N}.partial";
+    var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+    if (!OperatingSystem.IsWindows())
+    {
+        options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    }
+
+    try
+    {
+        await using (var output = new FileStream(partial, options))
+        {
+            await BackupCipher.DecryptAsync(input, output, privateKey, cancellationToken);
+        }
+
+        File.Move(partial, target, overwrite: true);
+    }
+    finally
+    {
+        File.Delete(partial);
+    }
+
+    Console.WriteLine("Backup decrypted and complete. This does not prove who made it or when: compare its upload time and versions in the backup storage before you restore it (deploy/README.md, Restore).");
     return 0;
 });
 backup.Subcommands.Add(backupDecrypt);

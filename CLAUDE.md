@@ -186,7 +186,9 @@ endpoints only, and only for users whose roles give that kind (admins and techni
   the session, and the prompt always names the technician. Remote background never prompts.
 - Audited per session, participant and action; never terminal content. Files are never stored on the server.
 - The agent connects the Proxmox web interface to `127.0.0.1:8006` and the Synology one to `127.0.0.1:5001`, and to nothing else (another
-  port is not supported and says so). Fleeto never sees the pages or the password.
+  port is not supported and says so). Fleeto never sees the pages or the password. Fleeto Connect takes the keys of the endpoint only from the
+  signed token, verified with the instance signing key it pinned at the first session (0.9.1): that key never changes without a new question on
+  every technician's PC.
 - Windows 10 and Server 2016 or newer, and Linux with X11. On Wayland, or without a graphical desktop, remote control is not offered or says
   so; remote background works. macOS is not supported for now (2026-09-15).
 - At most one remote control session per Windows session: opening another joins it. Remote background: up to 8 sessions per endpoint.
@@ -358,8 +360,12 @@ One script does both, on a fresh or an existing Ubuntu VPS: `install.sh`, per in
 
 - **Never `curl | sudo bash`.** `install.sh` is downloaded from the release with its signature and verified against the Steaan release public
   key before it runs. Every release carries a manifest with image digests, signed with the release key outside CI; `install.sh` verifies it
-  and pulls images by digest only.
-- `install.sh` is idempotent and safe to re-run; a failed update rolls back to the previous images. `--check` changes nothing.
+  and pulls images by digest only. A signature never says a release is the newest: install.sh and the status host refuse an older one before
+  anything of it runs (0.9.1).
+- **The public keys of a release are files in `deploy/keys/`** (0.9.1), never settings on GitHub. `deploy/sign-release.ps1` signs only what the
+  workflow run of a tested commit on `main` made; a new manifest field is added there in the same commit.
+- `install.sh` is idempotent and safe to re-run; a failed update rolls back to the previous images. `--check` changes nothing on the instances.
+  Web and the gateway publish no port on the VPS: the host Caddy reaches them on a fixed address in the edge network (0.9.1).
   It asks once per VPS for two read-only GitHub tokens and stores them root-only.
 - Agents are installed with a one-line command generated in the UI (it carries the instance FQDN, the site enrollment token and the instance
   CA fingerprint) and self-update from the server, staged by update ring per policy. The server only distributes binaries; the agent installs
@@ -392,7 +398,7 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
 - **Enrollment**: one-time enrollment token (per site, expiring, revocable, stored hashed) exchanged for a unique per-agent certificate (90
   days, auto-renewed, TPM-backed key where available). All agent traffic is mTLS. No shared API keys across agents. The agent never sends the
   token: it signs its request with a key derived from it, for its own certificate key alone, so the gateway never holds a token
-  (2026-12-26). An agent accepts no job or configuration signed before its own enrollment, the moment of which the instance CA signs.
+  (2026-12-26), and no install command puts it on a command line (`--token-file`). An agent accepts no job or configuration signed before its own enrollment, the moment of which the instance CA signs.
 - **Deployment tokens** (2026-11-30, 0.9.0, `MD-Files/fleeto-deployment-tokens.md`): for Intune and Autopilot a site can have an enrollment
   token without a limit on uses that never expires (or after one year), created with Add endpoints and the whole site, no fresh TOTP. Every
   endpoint that enrolls with it **waits for approval**: agent-only (a check constraint), so it gets nothing that runs code, until a user with
@@ -403,9 +409,10 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
 - **An installer built once keeps working** (2026-11-30): an Intune package or a saved install command holds no agent, only the instance
   address, the token and the CA fingerprint, and downloads the agent of the current release when it runs. So every later release keeps
   `fleeto-agent install --server --token --token-file --ca-fingerprint` with the same meaning, the download path
-  `/agent/download/<platform>-<architecture>` and the enrollment endpoints of the gateway (`/v1/ca`, `/v1/enroll`) working; a change that
+  `/agent/download/<platform>-<architecture>`, `/agent/download/manifest.json` with its `.installsig` and the enrollment endpoints of the gateway (`/v1/ca`, `/v1/enroll`) working; a change that
   breaks one of them is a breaking change and needs a decision recorded here. The package is rebuilt only when the token is revoked or
-  expires, the FQDN changes, or the instance CA is replaced (it lasts 10 years). **One exception** (decided 2026-12-26): a deployment token
+  expires, the FQDN changes, the instance CA is replaced (it lasts 10 years) or, for a package
+  that checks the first program, Steaan replaces the install key. **One exception** (decided 2026-12-26): a deployment token
   of the first format (`fet_`) has to be sent as it is, so it works for 30 days after the update that brought the second (`fet2_`), at most
   until its own expiry; Instance health and the token list say so, and its package is rebuilt once. Every other token of the first format
   keeps its own, short lifetime, except for Enroll again, which refuses it.
@@ -416,9 +423,12 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
   an uninstall command signed by fleeto-signer, only for an endpoint that no longer exists, deleted by a user who may delete endpoints or
   clients. Agent and watchdog verify it against the pinned instance key, also on an agent-only endpoint. Settings, Agent
   uninstalls lists them.
-- **Two signing keys, never mixed** (ed25519):
+- **Signing keys, never mixed** (ed25519, the install key RSA 3072):
   - the **Steaan release key** signs agent binaries, `install.sh` and the release manifest. It lives offline on a hardware token, never on a
     VPS or in CI secrets; its public keys are compiled into the agent and `install.sh`. A compromised instance cannot push an agent update.
+  - the **Steaan install key**, offline like the release key, signs the release manifest once more, only so that install commands and Intune
+    packages can check the first agent before they start it (0.9.1). A build without its public key says that it does not check; a build with
+    it never falls back.
   - the **instance signing key** signs jobs, policies, check definitions and remote control session tokens for one instance. It is held only by
     **fleeto-signer**, which re-checks the permission of the user, tier, script approval and validity before signing. Agents pin its public key
     at enrollment.

@@ -560,7 +560,7 @@ installer from a directory under `/opt`, because `/tmp` is mounted without exec 
 embeds the instance FQDN, the token and the SHA-256 fingerprint of the instance CA
 certificate. The command downloads the agent from the instance itself, `GET /agent/download/<platform>-<architecture>`
 (`windows-amd64`, `windows-arm64`, `linux-amd64`, `linux-arm64`), which the web image carries and serves without
-sign-in, rate limited. The agent installs and generates its key pair → fetches `GET /v1/ca` from
+sign-in, rate limited, and checks it before it runs it (see The first program is checked). The agent installs and generates its key pair → fetches `GET /v1/ca` from
 `agents.<fqdn>` without sending anything secret and keeps only the CA certificate whose SHA-256
 equals the install fingerprint (TLS stacks leave a self-signed root out of the handshake, so the
 CA cannot come from the chain) → opens a new connection verified normally against that CA as
@@ -578,6 +578,33 @@ compromised gateway could hand new agents a signing key of its own. The token
 is marked used; the endpoint appears in the site as **agent-only**. The only first-use
 trust is the install command itself, which the technician copies from the web UI over
 HTTPS; tokens expire and are single-use by default to limit a leaked command.
+
+**The first program is checked.** An installed agent verifies every update itself (§5), but the first one is started by the install command,
+as administrator or root. So the command, and `install.ps1` of an Intune package, carry the public **install key** (RSA 3072, §5) and
+download two more files: `/agent/download/manifest.json`, the release manifest, and `/agent/download/manifest.json.installsig`, its
+signature by that key (base64, PKCS#1 v1.5 with SHA-256). They start the downloaded agent only when that signature verifies, the manifest
+is one of Fleeto (`formatVersion` 1, no other `product`) and it lists the SHA-256 of the file for this platform and the component `agent`.
+Anything else ends with the cause and the next step, and nothing is started. `install.sh` places both files in the release folder of the
+instance, which web mounts read-only (`Release:Directory`, `/app/release`).
+- The files are in a new folder that only administrators can change (Windows: below Program Files, closed for everybody but SYSTEM and
+  Administrators before anything is written; Linux: `mktemp` below `/opt` with umask 077), so nobody swaps the agent between the check and
+  the start.
+- Windows calculates the signature in whole numbers (`BigInteger`, compared with the complete padded hash), because PowerShell writes a
+  script that names .NET cryptography to a log every user can read, and the command holds the token. Linux needs `openssl`; without it the
+  command refuses and names the package.
+- The key is compiled into web (`FleetoInstallPublicKey`, Docker build argument `FLEETO_INSTALL_PUBLIC_KEY`). A build **without** the key
+  gives commands and packages without the check, and the dialog says so. A build **with** the key never falls back: without the two
+  files on the server the command refuses, and a key that cannot be read gives no command at all.
+- What it does not do: a command proves that the agent is of a release of Fleeto, not that it is the newest one. Whoever controls the web
+  address can serve an older signed release; the installed agent then only updates to newer ones. And somebody who controls web when the
+  command is created controls the command itself; the check protects saved commands and packages, and a changed download.
+
+**The token is on no command line.** Every user of an endpoint can read the arguments of the programs on it, on Windows also afterwards in
+the log of PowerShell. So the Windows command runs in the PowerShell window it is pasted into, the Linux command goes to `sh` through its
+input (`printf` is part of the shell), and both write the token to a file in the closed folder for `--token-file`. It is still one paste, and
+the command may stay in the history of the administrator who pasted it (PSReadLine, `.bash_history`): only that user and administrators can read
+that. A group policy that logs every PowerShell script block or transcript records it as well, where every user may be able to read it: use a
+single-use token there, which is worthless after the installation. `--token` keeps working for commands made before.
 
 **The token is never sent.** A token of the second format, `fet2_<id>_<secret>`, is the seed of an ed25519 key (SHA-256 over the context
 `fleeto-enrollment-key-v1`, a zero byte and the 32 random bytes of the secret). Fleeto stores the public key with the hash (`EnrollmentTokens.PublicKey`), and the agent sends the id with
@@ -647,7 +674,8 @@ true across agent updates, so Intune never installs again. This is a compatibili
 platform names, the shape of `install.ps1` that older dialogs produced (32-bit PowerShell, `$PSScriptRoot\token.txt`, the exit code of
 the agent), and the gateway's `/v1/ca` and `/v1/enroll`. Breaking one is a breaking change that needs a decision in `CLAUDE.md`. A
 package has to be rebuilt only when its token is revoked or expires, the FQDN of the instance changes, or the instance CA is replaced
-(`InternalCertificateAuthority.CaLifetime`, 10 years). One exception (decided 2026-12-26): packages with a deployment token of the first format
+(`InternalCertificateAuthority.CaLifetime`, 10 years). A package that checks the first program also pins the install key, so replacing that
+key means building those packages again; packages and commands from before the check keep working without it. One exception (decided 2026-12-26): packages with a deployment token of the first format
 are rebuilt once, within 30 days after the update that brought the second (Enrollment, above).
 
 **Certificate renewal.** When two thirds of its lifetime has passed, the agent sends a new
@@ -815,7 +843,7 @@ offline and back, and the writes at rest.
 directory; the gateway reads it read-only (`Gateway:ReleaseDirectory`), verifies the signature against the release keys it
 was built with, checks every listed binary in its image (`Gateway:AgentBinariesDirectory`) against size and SHA-256, and
 records the release as current (`AgentRelease`, audited as `agent_release.installed`) → every agent and watchdog session
-gets an `UpdateOffer` with the manifest bytes, the signature and `update_allowed`: whether the ring of the endpoint's
+gets an `UpdateOffer` with the manifest bytes, the signature, `paused` and `update_allowed`: whether the ring of the endpoint's
 policy (§2, the most specific of endpoint, site and client, else the default policy) allows the release now. Preview installs at once, Standard 7 days and
 Delayed 14 days after the release was installed on the instance; an admin can pause the release (nobody installs it,
 installations already running finish) or release it to all rings at once (Settings, Agent updates). Offers are
@@ -835,8 +863,12 @@ it and reported "exit status 1", and the version was skipped for good); a timeou
 through that handle and holds it, shared for reading only, while the binary runs, so the file that runs is the file that was
 checked (0.9.0). The watchdog binary the agent installs is checked against the manifest again in the program folder before it
 is put in place.
+→ on Windows it checks that the installed file, the `.previous` next to it and the new copy can be replaced (a running program does not stand
+in the way, a program that holds the file open does; it waits 3 seconds for a virus scanner). If not, the target keeps running and
+the failure names the program with its process id and session; the installation is tried again after an hour. Fleeto never closes such a
+program: end it or restart the endpoint. An installed file whose version cannot be read is reported the same way after two attempts.
 → it writes `update-journal.json`, stops the target service, keeps the previous binary, puts the new one in place (hash
-checked again), starts the service and waits for `health.json` of the target to report the new version with a gateway
+checked again right before), starts the service and waits for `health.json` of the target to report the new version with a gateway
 connection made after the start: 5 minutes, not counting time the installer itself has no connection, at most 30.
 → healthy: the journal is removed and `installed` is reported. Not healthy: the previous binary is restored and started,
 `rolled_back` is reported and that version is never tried again on this endpoint (`update-state.json`). An installer that is
@@ -852,7 +884,9 @@ match the manifest or a failing service change is retried after an hour. After a
 restores the previous binary at its next start from the journal.
 → the watchdog installs the agent this way. The agent installs a missing watchdog from the offered release when the ring
 allows it or the agent already runs that release (without the random delay: it is a repair), and updates the watchdog
-only once it runs the release itself, so a new watchdog never supervises an older agent it was not released with. Neither
+only once it runs the release itself. A missing watchdog is never installed from a release older than the agent that installs it: there is no
+installed version to compare with, and an older signed release can hold a flaw that was fixed since; the refusal is reported. A pause does
+not stop the repair with the release the agent already runs. So a new watchdog never supervises an older agent it was not released with. Neither
 replaces the other while the other's own replacement runs (0.9.0-alpha.8): an `update-journal.json` younger than an hour in the
 state directory of the target postpones the installation by 30 seconds, checked before the download and again before the target
 is stopped. Found on WS-FIL-00 with 0.9.0-alpha.7: the new agent stopped the watchdog to update it while the watchdog still waited
@@ -875,7 +909,9 @@ every 5 minutes) and sends the offer of the release again with `retry_id` → ea
 random delay and also when `update_allowed` is false, until it is installed or rolled back again. Everything else is unchanged: the
 manifest is verified, the version must be newer than the installed one, and the probe and health checks run. Accepted: the offer is
 not signed by the instance, so a compromised gateway could send a retry id; that already holds for `update_allowed`, and either way
-only a binary of the Steaan-signed manifest installs.
+only a binary of the Steaan-signed manifest installs. **A pause holds back a retry too**: the gateway leaves `retry_id` out while the release is
+paused, and `paused` stops an installer that took the retry before the pause. The retry goes on when the release is resumed. An installer
+from before `paused` existed that already took the retry does not know the pause and still installs.
 
 **Recover agent (0.9.0).** A user with Recover agents restarts the agent or the watchdog of a managed endpoint from the right-click
 menu → web offers a service only while the other service is online and runs 0.9.0-alpha.14 or newer, and writes a job of type
@@ -1622,7 +1658,9 @@ connection. The flow for one technician (a participant):
 Fleeto Connect posts the claim with its own ephemeral key to `/connect/v1/claim`, and web writes the session, the participant and the signing
 request as in step 1 above, so steps 2 to 9 are the same. Inside the session the frames are tunnel channels (`0x20` to `0x23`), which the
 agent connects to `127.0.0.1:8006` on the Proxmox VE host and nothing else; Fleeto Connect speaks TLS to pveproxy over them, pinned to the
-certificate the agent read from pveproxy, and serves the browser on `http://<name>.localhost:<port>/` behind a one-time cookie. The browser
+certificate the agent read from pveproxy, and serves the browser on `http://<name>.localhost:<port>/`, a name of its own per session, behind
+a one-time cookie. Unlike the browser in step 6 it takes the certificate key fingerprints from the token, where the signer puts them for these
+two kinds with the host name of the endpoint, and verifies the token with the instance signing key it pinned (0.9.1). The browser
 shows the pages of Proxmox itself; Fleeto sees none of them. When nothing claims the link within 8 seconds the window proposes to install
 Fleeto Connect (Windows: a per-user exe; Ubuntu: a `.deb`), served by web from `/app/connect` of the web image and listed in the release
 manifest as `connectFiles`. Ending it in the window marks the participant revoked, which the gateway ends.
@@ -1910,13 +1948,17 @@ Per instance, on the VPS
 
 ### Signing: release key versus instance key
 
-Two keys with two jobs, strictly separated:
+Two keys with two jobs, strictly separated, and one that only guards the first installation:
 
 - The **release signing key** belongs to Steaan. Release builds run in CI; CI produces the
   artifacts and their hashes, and a Steaan release manager signs them from the hardware
   token. The public keys (current and standby) are compiled into the agent and into
   `install.sh`. A compromised instance, VPS or CI runner cannot produce an agent binary that
-  any endpoint will install.
+  an installed agent or watchdog will install.
+- The **install key** (RSA 3072) belongs to Steaan as well and is kept and used like the release key, outside CI. It signs the same release
+  manifest once more (`manifest.json.installsig`) for the install commands and Intune packages, because neither Windows PowerShell 5.1 nor every
+  openssl can verify ed25519. Web carries only the public key (§4, The first program is checked). In a build without it, the first program is not
+  checked: the web address then decides what a new endpoint runs. There is no standby key: a saved command or package holds one key.
 - The **instance signing key** belongs to one instance. It can sign jobs for that instance's
   managed endpoints and nothing else: it cannot sign binaries, and no other instance's agents
   trust it.
@@ -1924,8 +1966,8 @@ Two keys with two jobs, strictly separated:
   with its SHA-256 and size, and the agent and watchdog install one only after verifying that manifest against the release
   keys compiled into them. The instance distributes but adds no trust, so a compromised instance can withhold an update,
   hold back a ring or pause a release, and never install a binary of its own. Downgrades are refused (strictly newer
-  versions only), so an attacker cannot push an older signed release with a known flaw; a rolled back version is not tried
-  again. The release workflow builds the binaries reproducibly and fails when those in the web and gateway images differ
+  versions only, and a missing watchdog only from a release at least as new as the agent), so an attacker cannot push an older signed
+  release with a known flaw to an installed agent; a rolled back version is not tried again. The release workflow builds the binaries reproducibly and fails when those in the web and gateway images differ
   from the ones listed in the manifest. Authenticode signing of the Windows binaries is a separate, later step and does not
   replace this check.
 - **Accepted risk:** a release that installs and connects but misbehaves later is not rolled back automatically; pausing
@@ -2169,7 +2211,11 @@ still write a wrong moment or outcome in the audit log for a remote session some
   no frame names a host or port, so the session cannot become a way into the client's network. The token, relay, end-to-end encryption and
   tier checks are those of the remote sessions, with Fleeto Connect holding the key the browser holds there, and the TLS of pveproxy runs
   end to end between Fleeto Connect and the host, so the Proxmox password never reaches Fleeto. Fleeto Connect connects only to an instance
-  the technician allowed, accepts a relay on that instance's host only, and lets only the browser that used its one-time address in.
+  the technician allowed, accepts a relay on that instance's host only, and lets only the browser that used its one-time address in, on Linux
+  only of the same user. The keys of the endpoint are in the token fleeto-signer signs, and Fleeto Connect verifies it with the instance
+  signing key it pinned at the first session (0.9.1), so a compromised web container cannot pose as the endpoint afterwards.
+  **Limits**: the first use still trusts web, web can still open a session to another managed endpoint, and the download of Fleeto Connect and
+  the SHA-256 beside it both come from web (`PROXMOX-WEB.md` §1 and §5).
   **Accepted risk**: the secret of the claim is on the command line of Fleeto Connect for the moment it takes to claim it (one use, 50
   seconds, audited with the claiming address); another local user of a Linux PC could race for it, and would still need a Proxmox account.
 - **Remote terminal (0.3.0), accepted risk.** The interactive terminal (§3) is available to
@@ -2258,7 +2304,8 @@ still write a wrong moment or outcome in the audit log for a remote session some
 ### Key ceremony (to be written before 0.1.0)
 
 - Steaan: generation and storage of the release signing key and the license signing key on
-  hardware tokens, standby keys, who may sign, and the procedure when a key is compromised.
+  hardware tokens, standby keys, who may sign, and the procedure when a key is compromised. The same for the install key (RSA 3072,
+  0.9.1), which signs the manifest a second time for the command that installs an agent (`deploy/RELEASING.md`).
 - Per instance: generation of the root key, signer key and web key on first install, their offline
   backups, generation of the backup key pair with the private half offline, who holds what.
 - A rehearsed restore of an instance backup onto a fresh VPS using those keys.
@@ -2672,8 +2719,9 @@ container can publish a false status, and a public page shows an attacker what a
 - **Agent addresses behind the host proxy.** Caddy sends a PROXY protocol v2 header before the
   passed-through TLS connection. The gateway reads it in a connection middleware before TLS, and
   only from the trusted proxy (`Gateway:ProxyProtocol:TrustedNetworks`); from anywhere else the bytes go to TLS
-  unread. Since 0.9.0 (security review) that is one address: Caddy runs on the host network and reaches the published
-  loopback ports, which Docker forwards from the gateway address of the edge network, so `install.sh` gives the edge network
+  unread. Since 0.9.0 (security review) that is one address: Caddy runs on the host network and reaches web
+  and the gateway on their fixed address in the edge network (`.10` and `.11`, 0.9.1; published loopback ports before), always from the
+  gateway address of that network, so `install.sh` gives the edge network
   of every instance a fixed /24 from `10.211.0.0/16` (outside Docker's own pool `10.210.0.0/16`, kept in `instance.conf` as
   `EDGE_SUBNET` and `EDGE_GATEWAY`, the network recreated on the first update), and web (X-Forwarded-For and -Proto, never
   -Host: every absolute URL comes from the configured base URL) and the gateway (PROXY v2 and the X-Forwarded-For of the relay
@@ -2759,8 +2807,8 @@ with the release token, its signature is checked against the release public key 
 key ceremony record (never from GitHub), and only then run (`deploy/README.md`, First install).
 
 ```
-openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in install.sh -sigfile install.sh.sig
-sudo ./install.sh                                                    # asks for the FQDN and, once, the GitHub tokens
+openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in install.sh -sigfile install.sh.sig &&
+sudo ./install.sh --version 0.1.0                                    # asks for the FQDN and, once, the GitHub tokens
 sudo ./install.sh --fqdn rmm.customer.example --version 0.1.0        # pin a version for that instance
 sudo ./install.sh --fqdn rmm.customer.example --check                # show installed vs. latest, change nothing
 sudo ./install.sh --list                                             # instances on this VPS
@@ -2775,16 +2823,20 @@ token that has only `read:packages`; both are asked once and stored root-only un
 `/opt/fleeto/credentials/`, the registry login lives only in the run's temporary directory. The
 newest published release is the target; a pre-release only when no release exists yet or an
 instance on the VPS already runs a pre-release. The API decides nothing on its own: what it names
-is used only after its manifest verifies. Residual risk: the release token can read the source
+is used only after its manifest verifies. A signature says who made a release, not that it is the newest, so the list never moves a VPS
+back (0.9.1): without `--version` a release older than install.sh itself is refused, and always one older than the host proxy or the
+instance, before anything of it runs. The status host does the same. Residual risk: the release token can read the source
 code, so a root compromise of a VPS exposes the code (not the keys); GitHub serves the release files, there is no separate release host; tokens expire and are one
 pair per VPS (`deploy/README.md`, GitHub tokens).
 
 **Release manifest.** Every release carries a manifest listing the version, the image
 digests of every container, the hash of `install.sh` and (0.2.1) every agent and watchdog binary with its SHA-256 and
-size (`agentBinaries`), signed with the release key outside CI (`deploy/sign-release.ps1`). `install.sh` verifies the
+size (`agentBinaries`), signed with the release key outside CI. `deploy/sign-release.ps1` signs only what the workflow run of a commit on
+`main` that passed CI has made, and only a script that trusts the expected release keys (0.9.1, `deploy/RELEASING.md`). `install.sh` verifies the
 manifest, pulls images by digest only (never by tag) and replaces itself only with a version whose hash is in a verified
 manifest. It copies the verified manifest and its signature to `/opt/fleeto/<instance>/release/` (mounted read-only in
-the gateway, restored with the previous release on a rollback), so the gateway can offer that release to agents.
+the gateway and web, restored with the previous release on a rollback), so the gateway can offer that release to agents and web can hand it
+to the first installation of one.
 
 First run on a VPS: install Docker → install the host-level Caddy (pinned version with the
 layer4 module, admin API on a local socket) with an empty routing table → create
@@ -2799,13 +2851,13 @@ ownership and modes; never part of a backup) → verify the release manifest and
 digest → run migrations → start the stack → the signer creates the instance signing key and
 internal CA → regenerate the host Caddyfile from all instances: the layer4 module runs as a
 listener wrapper on Caddy's own :443 server, sends `tls sni agents.<fqdn>` untouched (after a
-PROXY protocol v2 header with the agent's address) to the gateway's loopback port and lets
+PROXY protocol v2 header with the agent's address) to the gateway's address in the edge network and lets
 everything else fall through to Caddy's TLS, which serves the FQDN with HSTS and proxies to the
-web's loopback port, over HTTP/1.1 and HTTP/2 only (0.9.1: HTTP/3 would pass the wrapper by) and with time limits (0.9.1: a request or
+web's address there, over HTTP/1.1 and HTTP/2 only (0.9.1: HTTP/3 would pass the wrapper by) and with time limits (0.9.1: a request or
 answer that stands still for a minute ends, and every one ends after an hour, enough for an agent download on a slow line; a WebSocket has
 no limit; the connection of an agent whose gateway side ended closes within 10 seconds) (no second internal hop; real client IPs reach the web through
-X-Forwarded-For), except `/relay/*`, which goes to the gateway's relay port (0.3.0; `RELAY_PORT` in instance.conf, allocated
-from the top of the loopback range and kept; an instance from before 0.3.0 gets one at its next update) → print the URL, the one-time first-admin setup link
+X-Forwarded-For), except `/relay/*`, which goes to the gateway's relay port (0.3.0). An instance on a release from before 0.9.1 is
+still reached on its loopback ports (`service_address` in install.sh), also after a rollback to one → print the URL, the one-time first-admin setup link
 and a reminder to run the key
 ceremony (offline copies of root key, signer key and web key, backup key pair). First-admin setup
 asks for the backup destination and the backup public key.
@@ -2813,7 +2865,7 @@ asks for the backup destination and the backup public key.
 Update run for an instance: verify the new release manifest → detect installed version →
 back up the database (kept locally, 0600, until the next successful update; the nightly
 off-VPS backup is separate) → pull the requested images by digest → run migrations →
-restart the stack → health check → on failure roll back to the previous images.
+restart the stack → regenerate the proxy routes → health check → on failure roll back to the previous images.
 `install.sh --all` updates every instance on the VPS in turn. Operational details (VPS
 requirements, DNS, networks, restore outline, per-instance footprint) are in `deploy/README.md`;
 release signing steps in `deploy/RELEASING.md`.
@@ -2846,44 +2898,25 @@ runs on the migrated schema, so migrations follow **expand/contract**:
   `fleeto_replaced`, which is dropped afterwards), so a restore that fails leaves the database it had. When a restore
   fails, the instance stays stopped in state `rollback-failed`, the backup moves to `backups/kept/`, and the next run
   starts the update again from the previous configuration.
+- **Which backup a rollback uses** (0.9.1): before the migrations install.sh writes `state/update.conf` with the version whose schema the
+  database gets and the dump from before it. A run after an interrupted update goes back to that dump, never to one it made itself after
+  the migrations, and refuses a version older than that schema. The record goes once the update or a restore is complete; after a rollback
+  of images only the schema version stays.
+- `rollbackMinimumVersion` in the manifest (`deploy/release-minimum-version`) is the lowest version that runs on the new schema. An older
+  instance, which skipped releases, is always rolled back by restoring.
+- The host proxy changes as a whole: image, Compose file and Caddyfile together, checked against the container that runs, and together back
+  when the new one does not become healthy.
 
 Agents self-update from their instance (0.2.1), staged by the update ring of the site policy: see §4, Agent update. The
 instance only distributes the binaries; the agent and watchdog install one only when the release manifest that lists it
 verifies against a Steaan release public key compiled into them.
 
-**Rename to Fleeto (0.2.1).** Until 0.2.1 the code, images, database and endpoint services used the internal name Fleetify.
-Everything now uses Fleeto (decided 2026-09-15, `MD-Files/branding-fleeto.md` §7). Installations from before the rename move
-once, without losing data or enrollments; the release is marked `rollback: restore`, because the previous release cannot
-run under the new names.
+**Rename to Fleeto (0.2.1).** Until 0.2.1 the code, images, database and endpoint services used the internal name Fleetify
+(`MD-Files/branding-fleeto.md` §7). The move of a VPS and of an endpoint from the old layout was removed in 0.9.1: no installation from
+before the rename exists any more. An agent from before it is uninstalled and enrolled again; a certificate
+that names its endpoint the old way is refused.
 
-- **VPS** (`install.sh`, section *Moving a VPS from the Fleetify layout*). The first run of a new install.sh copies the GitHub
-  tokens and confirmed public addresses from `/opt/fleetify`. Updating then moves the whole VPS at once, after confirmation
-  (`--yes`), because every instance's images only run under the new names:
-  1. per instance: a pre-rename `pg_dump`, stop, copy of its directory to `/opt/fleeto/<instance>` (`instance.conf` keys
-     `FLEETIFY_*` become `FLEETO_*`) and of its volumes to `fleeto-<instance>_*`, then, in the copy, database `fleetify`
-     becomes `fleeto` and every `fleetify_*` role its `fleeto_*` counterpart (SCRAM passwords survive a rename; they are set
-     again from the secret files anyway). A failure puts every instance back on the untouched old layout;
-  2. the host proxy moves to `fleeto-caddy` with a copy of its volumes, so no certificate is requested again; its routes
-     keep instances that are still in the old layout reachable (same loopback ports). The old install.sh is replaced by a stub;
-  3. each instance is updated to the release. The migrator renames the database functions and triggers (migration
-     `RenameToFleeto`, generic from the catalog, also for the role and channel names in function bodies and trigger
-     arguments; a function that a later migration already wrote under the new name is kept, and `RestoreSigningRequestOrigin`
-     repairs the signing request rule on instances moved before that was fixed), rewraps the data keys and seals the instance signing key and CA key again with the new associated data
-     labels (`LegacyRenameUpgrade`, before the signer starts), renames the recovery codes marker and has every endpoint
-     configuration signed again. An instance whose update fails runs again from the old layout and moves with the next run; one that succeeds
-     loses its old copy, and `/opt/fleetify` goes once no instance is left in it.
-- **Endpoints.** Agents from before the rename cannot update themselves (self-update arrives with this release). Until they are
-  replaced they stay connected and keep their last configuration, but refuse new configurations and jobs, which are signed
-  with the new contexts. Running the install command of the site again takes such an agent over without enrolling again,
-  when the service `fleetify-agent` exists, the folders `C:\ProgramData\Fleetify`, `Fleetify\Agent` and its state file belong
-  to SYSTEM or Administrators and are no links (0.9.0, so a state planted by a user is never taken over), and it is enrolled
-  with the same gateway and instance CA as the command: the service `fleetify-agent` is stopped, the state
-  directory moves from `C:\ProgramData\Fleetify\Agent` to `C:\ProgramData\Fleeto\Agent` (the identity key stays in the key
-  store under its old name, which the state records), the `fleeto-agent` service is created and started, and only then are
-  the old service, a legacy watchdog with its key and the old program files removed. The install token is not used. A revoked
-  agent, or one of another instance, is refused with the next step, with its full path because the old program folder is
-  not on the PATH (`& 'C:\Program Files\Fleetify\Agent\fleetify-agent.exe' uninstall` in PowerShell as administrator).
-- **Data read under the old names**, never written: agent certificates with `urn:fleetify:endpoint:` (until renewed), license
+- **Data read under the old names**, never written: license
   documents signed with `fleetify-license-v1`, backup files encrypted with the old HKDF salt, and key files with the old
   prefixes. `LegacyNames` holds these names; the branding check allows the old name only in the migration files. They are
   removed once no installation from before 0.2.1 exists.

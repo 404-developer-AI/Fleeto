@@ -479,14 +479,17 @@ public sealed partial class AgentSessionManager
         }
 
         var allowed = release.IsAllowed(session.Ring, _time.GetUtcNow().UtcDateTime);
-        // A user rolled this release out again to the endpoint (0.9.0): the installers act on the id once, also outside the ring.
-        var retryId = _updateRetries.TryGetValue(session.EndpointId, out var retry) && retry.Version == release.Version ? retry.Id.ToString("D") : string.Empty;
-        if (!force && session.LastOffer is { } last && last.Version == release.Version && last.Allowed == allowed && last.RetryId == retryId)
+        var paused = release.Control.PausedAt is not null;
+        // A user rolled this release out again to the endpoint (0.9.0): the installers act on the id once, also outside the ring. Not while
+        // the release is paused: older installers know only the id. It goes along again once the release is resumed.
+        var retryId = !paused && _updateRetries.TryGetValue(session.EndpointId, out var retry) && retry.Version == release.Version ? retry.Id.ToString("D") : string.Empty;
+        if (!force && session.LastOffer is { } last && last.Version == release.Version && last.Allowed == allowed && last.Paused == paused &&
+            last.RetryId == retryId)
         {
             return;
         }
 
-        session.LastOffer = (release.Version, allowed, retryId);
+        session.LastOffer = (release.Version, allowed, paused, retryId);
         session.Send(new ServerMessage
         {
             UpdateOffer = new UpdateOffer
@@ -494,7 +497,8 @@ public sealed partial class AgentSessionManager
                 Manifest = ByteString.CopyFrom(release.Manifest),
                 Signature = ByteString.CopyFrom(release.Signature),
                 UpdateAllowed = allowed,
-                RetryId = retryId
+                RetryId = retryId,
+                Paused = paused
             }
         });
     }

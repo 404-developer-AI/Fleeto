@@ -10,12 +10,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,18 +67,26 @@ type Proxy struct {
 
 	server    *http.Server
 	listeners []net.Listener
-	gate      string
-	cookie    string
-	gateMu    sync.Mutex
-	gateUsed  bool
-	product   string
-	plainWS   bool
-	logger    *slog.Logger
+	// host is the one Host the browser may name: the name of this session and the port.
+	host     string
+	gate     string
+	cookie   string
+	gateMu   sync.Mutex
+	gateUsed bool
+	ended    atomic.Bool
+	product  string
+	plainWS  bool
+	// peer says why a connection is refused for the user of the PC it comes from (checkPeer); replaced in tests.
+	peer   func(net.Conn) error
+	logger *slog.Logger
 }
 
-// NewProxy listens on 127.0.0.1 with a port the system chooses, under a host name of the endpoint below localhost (the browser resolves
-// *.localhost to loopback, treats it as a secure context and keeps the cookies of every host name apart), and forwards to pveproxy over
-// TLS that accepts only the certificate with the given SHA-256.
+// peerKey is the context key of the check of the connection a request came in on.
+type peerKey struct{}
+
+// NewProxy listens on 127.0.0.1 and [::1] with a port the system chooses, under a host name of this session below localhost (the browser
+// resolves *.localhost to loopback, treats it as a secure context and keeps the cookies of every host name apart), and forwards to pveproxy
+// over TLS that accepts only the certificate with the given SHA-256.
 func NewProxy(dial Dialer, certificate, hostLabel string, target Target, logger *slog.Logger) (*Proxy, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
@@ -85,19 +95,14 @@ func NewProxy(dial Dialer, certificate, hostLabel string, target Target, logger 
 	if err != nil || len(pin) != sha256.Size {
 		return nil, errors.New("the endpoint reported no valid certificate of " + target.Product)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listeners, port, err := listenLoopback(net.Listen)
 	if err != nil {
-		return nil, fmt.Errorf("Fleeto Connect could not open a local address: %w", err)
+		return nil, err
 	}
-	p := &Proxy{listeners: []net.Listener{listener}, gate: randomToken(), cookie: randomToken(), product: target.Product,
-		plainWS: target.Upstream == upstreamHost, logger: logger}
+	p := &Proxy{listeners: listeners, host: fmt.Sprintf("%s.localhost:%d", hostLabel, port), gate: randomToken(), cookie: randomToken(),
+		product: target.Product, plainWS: target.Upstream == upstreamHost, peer: checkPeer, logger: logger}
 	upstream := target.Upstream
-	port := listener.Addr().(*net.TCPAddr).Port
-	// Browsers try ::1 first for a name below localhost; without IPv6 they use 127.0.0.1 alone.
-	if v6, err := net.Listen("tcp", fmt.Sprintf("[::1]:%d", port)); err == nil {
-		p.listeners = append(p.listeners, v6)
-	}
-	p.Base = fmt.Sprintf("http://%s.localhost:%d/", hostLabel, port)
+	p.Base = "http://" + p.host + "/"
 	p.URL = p.Base + strings.TrimPrefix(gatePath, "/") + p.gate
 
 	transport := &http.Transport{
@@ -155,6 +160,11 @@ func NewProxy(dial Dialer, certificate, hostLabel string, target Target, logger 
 			}
 			r.Out.Header.Del("X-Forwarded-For")
 		},
+		ModifyResponse: func(r *http.Response) error {
+			// A service worker would go on answering for this address after the session (see guard).
+			r.Header.Del("Service-Worker-Allowed")
+			return nil
+		},
 		Transport:     transport,
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -162,7 +172,11 @@ func NewProxy(dial Dialer, certificate, hostLabel string, target Target, logger 
 			http.Error(w, "Fleeto Connect could not reach "+target.Product+": "+err.Error(), http.StatusBadGateway)
 		},
 	}
-	p.server = &http.Server{Handler: p.guard(reverse), ReadHeaderTimeout: 30 * time.Second}
+	p.server = &http.Server{Handler: p.guard(reverse), ReadHeaderTimeout: 30 * time.Second,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			// Checked once per connection, at its first request.
+			return context.WithValue(ctx, peerKey{}, sync.OnceValue(func() error { return p.peer(conn) }))
+		}}
 	return p, nil
 }
 
@@ -182,12 +196,39 @@ func (p *Proxy) Serve() error {
 // Close stops the local address and every connection through it.
 func (p *Proxy) Close() error { return p.server.Close() }
 
+// End keeps the local address after the session, but answers every request with a page that says so and removes the sign-in of the session
+// from the browser. A tab that stays open would otherwise send its cookies to whoever gets the port next.
+func (p *Proxy) End() { p.ended.Store(true) }
+
 // guard lets in only the browser that opened the one-time address: other local users and programs get 403.
 func (p *Proxy) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(strings.ToLower(hostOnly(r.Host)), ".localhost") {
-			// A name that is not ours (DNS rebinding) never reaches the host.
+		check, ok := r.Context().Value(peerKey{}).(func() error)
+		if !ok {
 			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		if err := check(); err != nil {
+			p.logger.Warn("a connection to the local address was refused", "error", err)
+			http.Error(w, "Refused: "+err.Error()+".", http.StatusForbidden)
+			return
+		}
+		if !strings.EqualFold(r.Host, p.host) {
+			// A name that is not that of this session (DNS rebinding, an address of an earlier session) never reaches the host.
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		if p.ended.Load() {
+			sessionEnded(w, r, p.product)
+			return
+		}
+		if !p.ownOrigin(r) {
+			http.Error(w, "This request came from another page than "+p.product+" and was refused.", http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("Service-Worker") != "" {
+			// A service worker stays in the browser after the session and could answer for this address.
+			http.Error(w, "Fleeto Connect does not allow service workers on this address.", http.StatusForbidden)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, gatePath) {
@@ -224,6 +265,37 @@ func consoleWithoutEncrypt(r *http.Request) bool {
 	return q.Get("novnc") == "1" && q.Has("console") && !q.Has("encrypt")
 }
 
+// ownOrigin reports whether a request that names its origin comes from a page of this address. Cookies do not depend on the port, so a page
+// of another local program could otherwise use the one of the browser. A form of a page that sends no referrer names "null"; the browser says
+// apart from that whether it is of the same origin.
+func (p *Proxy) ownOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		return true
+	}
+	if len(origins) > 1 {
+		return false
+	}
+	return strings.EqualFold(origins[0], "http://"+p.host) || (origins[0] == "null" && r.Header.Get("Sec-Fetch-Site") == "same-origin")
+}
+
+// sessionEnded answers a request after the session: a short page, and the browser removes what it kept for this address. The cookies are
+// also expired one by one, for a browser that does not know Clear-Site-Data.
+func sessionEnded(w http.ResponseWriter, r *http.Request, product string) {
+	for _, c := range r.Cookies() {
+		// Secure, because the web interfaces set their cookies so and only such an answer replaces those.
+		http.SetCookie(w, &http.Cookie{Name: c.Name, Path: "/", MaxAge: -1, Secure: c.Name != cookieName, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	}
+	header := w.Header()
+	header.Set("Clear-Site-Data", `"cache", "cookies", "storage"`)
+	header.Set("Cache-Control", "no-store")
+	header.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	header.Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusGone)
+	_, _ = io.WriteString(w, "<!DOCTYPE html><html lang=\"en\"><head><title>Session ended - Fleeto Connect</title></head><body><h1>The session ended</h1>"+
+		"<p>Close this tab. Open "+product+" from Fleeto again to go on; do not sign in on this address.</p></body></html>")
+}
+
 func (p *Proxy) open(w http.ResponseWriter, r *http.Request) {
 	given := strings.TrimPrefix(r.URL.Path, gatePath)
 	p.gateMu.Lock()
@@ -251,13 +323,6 @@ func removeCookie(r *http.Request) {
 	}
 }
 
-func hostOnly(host string) string {
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		return h
-	}
-	return host
-}
-
 func randomToken() string {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -266,8 +331,9 @@ func randomToken() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// HostLabel is the host name of an endpoint below localhost: its name made safe, then a part of its id, so two endpoints with the same
-// name never share the cookies of their sign-in. fallback is the name used when the endpoint has no usable one.
+// HostLabel is the host name of one session below localhost: the name of the endpoint made safe, a part of its id, and a random part. The
+// browser keeps cookies per name and not per port, so with a name of its own a session never shares its sign-in with another endpoint, nor
+// with a tab that was left open from an earlier session. fallback is the name used when the endpoint has no usable one.
 func HostLabel(hostname, endpointID, fallback string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(hostname) {
@@ -289,5 +355,9 @@ func HostLabel(hostname, endpointID, fallback string) string {
 	if len(id) > 8 {
 		id = id[:8]
 	}
-	return label + "-" + id
+	session := make([]byte, 6)
+	if _, err := rand.Read(session); err != nil {
+		panic(err)
+	}
+	return label + "-" + id + "-" + hex.EncodeToString(session)
 }

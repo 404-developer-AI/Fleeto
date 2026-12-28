@@ -27,20 +27,24 @@ public class EnrollmentTests
     public void Windows_install_command_contains_the_fingerprint_agent_address_and_token_in_single_quotes()
     {
         var (token, _, _, _) = EnrollmentTokens.Create();
-        var command = InstallCommand.Build("https://rmm.example.com/", "agents.rmm.example.com", 443, token, Fingerprint.ToUpperInvariant()).Windows;
+        var command = InstallCommand.Build("https://rmm.example.com/", "agents.rmm.example.com", 443, token, Fingerprint.ToUpperInvariant(), null).Windows;
 
-        Assert.StartsWith("powershell -NoProfile -ExecutionPolicy Bypass -Command '", command);
-        Assert.Contains("-Uri (''https://rmm.example.com/agent/download/windows-'' + $a) -OutFile", command);
-        Assert.Contains("''ARM64''", command);
+        // It runs in the PowerShell it is pasted into: a process of its own would have the token on its command line.
+        Assert.StartsWith("& { ", command);
+        Assert.EndsWith(" }", command);
+        Assert.DoesNotContain("powershell ", command);
+        Assert.DoesNotContain('\n', command);
+        Assert.Contains("$u = 'https://rmm.example.com/agent/download/'", command);
+        Assert.Contains("'ARM64'", command);
         AssertStagesInAFolderOfAdministrators(command);
-        Assert.Contains("--server ''agents.rmm.example.com:443''", command);
-        Assert.Contains($"--token ''{token}''", command);
-        Assert.Contains($"--ca-fingerprint ''{Fingerprint}''", command);
-        Assert.EndsWith("'", command);
+        Assert.Contains($"[IO.File]::WriteAllText($t, '{token}')", command);
+        Assert.Contains($"install --server 'agents.rmm.example.com:443' --token-file $t --ca-fingerprint '{Fingerprint}'", command);
+        // Only administrators can read the folder before the token is written to it.
+        Assert.True(command.IndexOf("Set-Acl", StringComparison.Ordinal) is > 0 and var acl && acl < command.IndexOf(token, StringComparison.Ordinal));
 
-        Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com", "agents'; calc", 443, token, Fingerprint));
-        Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com", "agents.example.com", 443, token, "not-hex"));
-        Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com/'; rm -rf /", "agents.example.com", 443, token, Fingerprint));
+        Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com", "agents'; calc", 443, token, Fingerprint, null));
+        Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com", "agents.example.com", 443, token, "not-hex", null));
+        Assert.Throws<ArgumentException>(() => InstallCommand.Build("https://rmm.example.com/'; rm -rf /", "agents.example.com", 443, token, Fingerprint, null));
     }
 
     /// <summary>
@@ -59,16 +63,19 @@ public class EnrollmentTests
     public void Linux_install_command_picks_the_architecture_and_runs_the_installer_outside_tmp()
     {
         var (token, _, _, _) = EnrollmentTokens.Create();
-        var command = InstallCommand.Build("https://rmm.example.com", "agents.rmm.example.com", 443, token, Fingerprint).Linux;
+        var command = InstallCommand.Build("https://rmm.example.com", "agents.rmm.example.com", 443, token, Fingerprint, null).Linux;
 
         // Through sudo where it exists, as is where it does not (Proxmox VE: root without sudo); not root without sudo is refused.
-        Assert.StartsWith("$(command -v sudo) sh -c '", command);
-        Assert.Contains("if [ \"$(id -u)\" != 0 ]; then echo \"Run this as root or with sudo.\" >&2; exit 1; fi;", command);
-        Assert.EndsWith("'", command);
-        // The command is one single-quoted shell argument, so nothing in it may be quoted with a single quote.
-        Assert.Equal(2, command.Count(c => c == '\''));
+        // printf is part of the shell, so the token on its line is on no command line another user can read.
+        Assert.StartsWith("printf '%s\\n' '", command);
+        Assert.EndsWith("' | $(command -v sudo) sh", command);
+        Assert.Contains("if [ \"$(id -u)\" != 0 ]; then stop \"Run this as root or with sudo.\"; fi;", command);
+        // The script is one single-quoted shell argument, so nothing in it may be quoted with a single quote.
+        Assert.Equal(4, command.Count(c => c == '\''));
+        Assert.DoesNotContain('\n', command);
         Assert.Contains("x86_64) a=amd64;; aarch64|arm64) a=arm64;;", command);
-        Assert.Contains("https://rmm.example.com/agent/download/linux-$a", command);
+        Assert.Contains("u=\"https://rmm.example.com/agent/download/\"", command);
+        Assert.Contains("fetch \"${u}linux-$a\"", command);
         // /tmp is mounted without exec permission on hardened endpoints, so the installer runs from /opt.
         Assert.Contains("mktemp -d /opt/.fleeto-install.", command);
         // Synology DSM has no /opt; the command creates it before it needs it.
@@ -76,7 +83,7 @@ public class EnrollmentTests
             mkdir < command.IndexOf("mktemp -d /opt/", StringComparison.Ordinal));
         Assert.Contains("curl -fsS", command);
         Assert.Contains("wget -q", command);
-        Assert.Contains($"install --server agents.rmm.example.com:443 --token {token} --ca-fingerprint {Fingerprint}", command);
+        Assert.Contains($"install --server agents.rmm.example.com:443 --token-file \"$d/token\" --ca-fingerprint {Fingerprint}", command);
     }
 
     [Fact]

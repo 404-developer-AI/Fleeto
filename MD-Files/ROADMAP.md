@@ -84,9 +84,9 @@ the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0
 - **An alert in Fleeto for a web site or internet line of a status page that is down** (left out of 0.9.0): the page and its incident show it,
   but `Alert.EndpointId` is required, so an alert without an endpoint needs a decision of the developer first (`STATUS-PAGES.md` §2).
 
-- A code signing certificate for Fleeto Connect on Windows. Until Steaan has one, SmartScreen warns on its first run; its
-  integrity comes from the signed release manifest (decided 2026-10-27; moved out of
-  0.8.0 on 2026-11-04, because it waits on Steaan and blocks no release).
+- A code signing certificate for Fleeto Connect on Windows. Until Steaan has one, SmartScreen warns on its first run, and only
+  a technician who compares its SHA-256 with the release page on GitHub knows that it is the released program (`PROXMOX-WEB.md` §1; decided
+  2026-10-27, confirmed 2026-12-28; moved out of 0.8.0 on 2026-11-04, because it waits on Steaan and blocks no release).
 
 - The integrations other than Action1 (planned as 0.5.0, moved here on 2026-09-23): Sophos Central (endpoint health,
   detections), Veeam (backup job status), Proxmox VE and VMware vCenter (host and VM inventory and health), and

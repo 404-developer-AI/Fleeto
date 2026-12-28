@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # fleeto-gateway: agent endpoint (HTTPS 8443, TLS passed through untouched by the host Caddy) and health endpoint
 # (HTTP 8081, container-internal). It also carries the agent and watchdog binaries it serves for agent updates (/app/agent, 0.2.1), built
 # exactly as in the web image. Build context: repository root.

@@ -144,8 +144,11 @@ must not be on the command line.
    - `install.ps1`: downloads the agent from the instance for the architecture of Windows (Intune runs 32-bit PowerShell, so the
      script reads `PROCESSOR_ARCHITEW6432`), runs `fleeto-agent.exe install --server <agents host>:<port> --token-file
      (Join-Path $PSScriptRoot 'token.txt') --ca-fingerprint <fingerprint>` and ends with the exit code of the agent. It downloads to
-     a new folder below Program Files and removes it afterwards. A package made with 0.9.1 or older keeps working, but downloads to
+     a new folder below Program Files that only administrators can open, checks the agent with the install key before it starts it
+     (`ARCHITECTURE.md` §4, The first program is checked; without an install key in the build the dialog says that it does not), and
+     removes the folder afterwards. A package made with 0.9.1 or older keeps working, but downloads to
      the temp folder, which every user of the device can write: rebuild it with the new script.
+     A package that checks the agent holds the install key, so it has to be built again when Steaan replaces that key.
    - `IntuneWinAppUtil.exe -c .\source -s install.ps1 -o .\output -q`
 3. Intune → Win32 app:
    - Install command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1`
@@ -154,12 +157,15 @@ must not be on the command line.
    - Assignment: required, for example to the group of the Autopilot devices
 4. A new device appears under **Waiting for approval** → check serial number and model → **Approve** (optionally to another site
    and managed) or **Reject**.
+   When a device reports that the list of programs is not signed by Fleeto, do not bypass the check: the web address served something else.
 5. Rotation: create a new deployment token, rebuild the package once, upload it, then revoke the old token.
 
 ## 12. Security considerations
 
 - The token is still a secret on the device during installation (in the Intune content cache). Accepted: its power is limited to
   creating waiting endpoints, capped by `MaxPending`, visible, rejected after 14 days, and revocable.
+- `install.ps1` runs as SYSTEM and starts a program from the web address of the instance for as long as the package exists. With the install
+  key it starts only the agent of a release Steaan signed; an older signed release is not refused.
 - No shared API keys across agents: every agent still gets its own certificate; the token only starts a waiting identity.
 - Approval is a privileged action: a permission of its own, the whole site, and an audit entry. No fresh TOTP (decided by the
   developer): somebody who takes over a technician's session can approve an endpoint of their own and switch it to managed, which
@@ -178,6 +184,8 @@ must not be on the command line.
   trigger per database role.
 - Web (`DeploymentTokenTests`): the Intune package reads the token from a file and holds no token; creating a deployment token;
   listing and approving only with the permission and the whole site, never into another client; revoking a token rejects what waits.
+- Web (`InstallScriptTests`): the real script in Windows PowerShell with valid, changed, unsigned and foreign releases; only the agent of the
+  signed list starts, and the exit code of the agent is the one Intune gets.
 - Workers (`EndpointApprovalLoopTests`): every waiting endpoint is announced once to the channels that chose it and route its client.
 - Agent (`tokenfile_test.go`): `--token-file` with plain text, a byte order mark and UTF-16; refusals without the content.
 - Updated: the default dashboard keeps its tiles plus Waiting for approval; the gateway may change none of the new endpoint columns.

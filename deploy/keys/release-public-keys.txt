@@ -1,0 +1,4 @@
+# Public halves of the Steaan release keys: base64 of the raw ed25519 key, one per line, the current key first, then standby keys.
+# Compiled into the images, the agent and install.sh, which trust every key listed here. A change needs the key ceremony record
+# (deploy/RELEASING.md); deploy/sign-release.ps1 refuses a release whose install.sh trusts another set.
+VVTWagXU2SO39Tc2k7lIIZT9FLGtHievYFzjouGwEdY=

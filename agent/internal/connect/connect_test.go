@@ -20,6 +20,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,9 @@ const (
 	keyID         = "a1b2c3d4e5f60718"
 )
 
+// largeAnswer is how many times the large answer of the fake pveproxy repeats its six bytes.
+const largeAnswer = 1 << 20
+
 // fakePveproxy answers like pveproxy: a page that sets a cookie, the headers it received, and a WebSocket that echoes (the consoles).
 type fakePveproxy struct {
 	server *httptest.Server
@@ -59,6 +63,10 @@ func newFakePveproxy(t *testing.T) *fakePveproxy {
 		f.mu.Unlock()
 		http.SetCookie(w, &http.Cookie{Name: "PVEAuthCookie", Value: "ticket", Path: "/"})
 		_, _ = io.WriteString(w, "pve ok")
+	})
+	mux.HandleFunc("/worker", func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Service-Worker-Allowed", "/") })
+	mux.HandleFunc("/large", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("fleeto", largeAnswer))
 	})
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -179,22 +187,37 @@ type harness struct {
 	session *Session
 	agent   chan string
 	relay   *relay
+	token   *remote.ConnectToken
 }
 
-// start runs an agent session of kind Proxmox web interface with the tunnel to the fake pveproxy, and opens the Fleeto Connect side.
+// start opens a session as startUnread does and reads its frames.
 func start(t *testing.T, kind agentv1.RemoteSessionKind, tunnel func(*fakePveproxy) *remote.Tunnel) (*harness, error) {
+	t.Helper()
+	h, err := startUnread(t, kind, tunnel)
+	if err == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go h.session.Run(ctx)
+	}
+	return h, err
+}
+
+// startUnread runs an agent session of kind Proxmox web interface with the tunnel to the fake pveproxy, and opens the Fleeto Connect side.
+func startUnread(t *testing.T, kind agentv1.RemoteSessionKind, tunnel func(*fakePveproxy) *remote.Tunnel) (*harness, error) {
 	t.Helper()
 	pve := newFakePveproxy(t)
 	signingPublic, signingKey, _ := ed25519.GenerateKey(rand.Reader)
 	trust := signedconfig.Trust{SigningKey: signingPublic, KeyID: keyID, InstanceID: instanceID, EndpointID: endpointID}
 	helperKey, _ := ecdh.X25519().GenerateKey(rand.Reader)
 	certificateKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	spki, _ := x509.MarshalPKIXPublicKey(&certificateKey.PublicKey)
+	certificateSum := sha256.Sum256(spki)
 	now := time.Now()
 	payload, _ := proto.Marshal(&agentv1.RemoteSessionToken{
 		ParticipantId: participantID, SessionId: sessionID, InstanceId: instanceID, EndpointId: endpointID, Kind: kind,
 		Component: agentv1.Component_COMPONENT_AGENT, TechnicianId: "7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d", TechnicianName: "Tess Tech",
 		BrowserPublicKey: helperKey.PublicKey().Bytes(), IssuedAt: timestamppb.New(now), ValidUntil: timestamppb.New(now.Add(time.Minute)),
-		IdleTimeoutSeconds: 1800,
+		IdleTimeoutSeconds: 1800, EndpointHostname: "pve-01", CertificateKeyFingerprints: [][]byte{certificateSum[:]},
 	})
 	signature := ed25519.Sign(signingKey, append(append([]byte(remote.TokenContext), 0), payload...))
 	token, err := remote.VerifyToken(&agentv1.SignedRemoteSession{Payload: payload, Signature: signature, KeyId: keyID}, trust,
@@ -206,9 +229,6 @@ func start(t *testing.T, kind agentv1.RemoteSessionKind, tunnel func(*fakePvepro
 	if err != nil {
 		t.Fatal(err)
 	}
-	spki, _ := x509.MarshalPKIXPublicKey(&certificateKey.PublicKey)
-	sum := sha256.Sum256(spki)
-
 	r := newRelay()
 	t.Cleanup(r.close)
 	agentSession, err := remote.NewSession(remote.SessionOptions{
@@ -231,14 +251,17 @@ func start(t *testing.T, kind agentv1.RemoteSessionKind, tunnel func(*fakePvepro
 	}()
 	ticket := &Ticket{
 		ParticipantID: participantID, Token: base64.StdEncoding.EncodeToString(payload), Signature: base64.StdEncoding.EncodeToString(signature),
-		KeyID: keyID, Fingerprints: []string{hex.EncodeToString(sum[:])}, Endpoint: "pve-01", EndpointID: endpointID,
+		KeyID: keyID, SigningKey: base64.StdEncoding.EncodeToString(signingPublic),
 	}
-	session, err := Open(ctx, connectSide{r}, ticket, helperKey)
+	verified, err := verify(Link{Instance: "rmm.customer.example", ClaimID: participantID}, ticket, helperKey.PublicKey().Bytes(), pinned{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := Open(ctx, connectSide{r}, ticket, verified, helperKey)
 	if err != nil {
 		return nil, err
 	}
-	go session.Run(ctx)
-	return &harness{pve: pve, session: session, agent: agentDone, relay: r}, nil
+	return &harness{pve: pve, session: session, agent: agentDone, relay: r, token: verified}, nil
 }
 
 func pveTunnel(pve *fakePveproxy) *remote.Tunnel {
@@ -264,11 +287,14 @@ func browser(t *testing.T) *http.Client {
 	}}
 }
 
-func serve(t *testing.T, h *harness, certificate string) *Proxy {
+func serve(t *testing.T, h *harness, certificate string, change ...func(*Proxy)) *Proxy {
 	t.Helper()
 	proxy, err := NewProxy(h.session.Dial, certificate, HostLabel("PVE-01.lab", endpointID, "proxmox"), mustTarget(t, "proxmox_web"), nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, c := range change {
+		c(proxy)
 	}
 	go func() { _ = proxy.Serve() }()
 	t.Cleanup(func() { _ = proxy.Close() })
@@ -295,7 +321,7 @@ func TestTheWebInterfaceOpensThroughTheSessionForTheBrowserThatOpenedTheLinkOnly
 		t.Fatalf("hello = %+v", h.session.Hello)
 	}
 	proxy := serve(t, h, h.session.Hello.TunnelCertificate)
-	if !strings.HasPrefix(proxy.Base, "http://pve-01-lab-0b6a4e2c.localhost:") {
+	if !regexp.MustCompile(`^http://pve-01-lab-0b6a4e2c-[0-9a-f]{12}\.localhost:\d+/$`).MatchString(proxy.Base) {
 		t.Fatalf("base = %s", proxy.Base)
 	}
 
@@ -436,14 +462,20 @@ func TestLinksAndInstances(t *testing.T) {
 }
 
 type fakeUI struct {
-	answer bool
-	asked  int
-	errors []string
+	answer    bool
+	asked     int
+	questions []string
+	errors    []string
 }
 
-func (u *fakeUI) Confirm(string, string) bool { u.asked++; return u.answer }
-func (u *fakeUI) Error(_, message string)     { u.errors = append(u.errors, message) }
-func (u *fakeUI) OpenBrowser(string) error    { return errors.New("no browser in tests") }
+func (u *fakeUI) Confirm(_, message string) bool {
+	u.asked++
+	u.questions = append(u.questions, message)
+	return u.answer
+}
+
+func (u *fakeUI) Error(_, message string)  { u.errors = append(u.errors, message) }
+func (u *fakeUI) OpenBrowser(string) error { return errors.New("no browser in tests") }
 
 func TestAnInstanceIsUsedOnlyAfterTheTechnicianAllowedIt(t *testing.T) {
 	var claims int
@@ -503,7 +535,7 @@ func TestTheSynologyWebInterfaceReachesDSMOnItsDefaultHTTPSAddress(t *testing.T)
 	}
 	go func() { _ = proxy.Serve() }()
 	t.Cleanup(func() { _ = proxy.Close() })
-	if !strings.HasPrefix(proxy.Base, "http://synology-0b6a4e2c.localhost:") {
+	if !regexp.MustCompile(`^http://synology-0b6a4e2c-[0-9a-f]{12}\.localhost:\d+/$`).MatchString(proxy.Base) {
 		t.Fatalf("base = %s", proxy.Base)
 	}
 	client := browser(t)

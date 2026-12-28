@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -29,13 +30,20 @@ type Health struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
-// WriteHealth replaces the health file atomically.
+// WriteHealth replaces the health file atomically. The other service reads the file while it waits, and Windows refuses to replace a file
+// that is being read, so it tries a few times: a missed write would leave "connected" behind after the connection ended.
 func WriteHealth(dir string, access platform.Access, h Health) error {
 	data, err := json.Marshal(h)
 	if err != nil {
 		return err
 	}
-	return platform.WriteFileAtomic(filepath.Join(dir, HealthFileName), data, access)
+	for attempt := 1; ; attempt++ {
+		err = platform.WriteFileAtomic(filepath.Join(dir, HealthFileName), data, access)
+		if err == nil || attempt == 10 || !errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // ReadHealth reads the health file of a service. A missing file returns os.ErrNotExist.

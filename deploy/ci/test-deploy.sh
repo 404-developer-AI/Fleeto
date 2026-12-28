@@ -4,7 +4,8 @@
 #   2. serves a signed manifest as a fake GitHub release and checks that install.sh picks the right release, accepts a
 #      correctly signed manifest and rejects tampering,
 #   3. checks that an unbundled install.sh refuses to verify anything,
-#   4. generates the host Caddyfile for two fake instances (and for none), and moves a fake VPS from the Fleetify layout,
+#   4. generates the host Caddyfile for two fake instances (and for none), and runs updates, rollbacks and a change of the
+#      proxy against stand-ins,
 #   5. with Docker: validates both Caddyfiles with the fleeto-caddy image and renders the instance Compose file.
 #
 # Usage: deploy/ci/test-deploy.sh [--caddy-image <image>]   (without --caddy-image the Docker steps are skipped)
@@ -223,7 +224,8 @@ docker() {
         *) return 1 ;;
     esac
 }
-ip() { printf 'default via 203.0.113.1 dev eth0\n%s dev eth0 proto kernel scope link\n' "$HOST_ROUTE"; }
+# The unreachable route is the one install.sh adds itself.
+ip() { printf 'default via 203.0.113.1 dev eth0\nunreachable 10.211.0.0/16 metric 4294967295\n%s dev eth0 proto kernel scope link\n' "$HOST_ROUTE"; }
 mkdir -p "$FLEETO_ROOT/edge-example" "$FLEETO_ROOT/other-example"
 printf 'EDGE_SUBNET=10.211.0.0/24\n' >"$FLEETO_ROOT/other-example/instance.conf"
 case "$CASE" in
@@ -280,102 +282,197 @@ for case in allocate keep invalid same older rollback absent overlap allow; do
 done
 pass "install.sh gives every instance a fixed edge subnet that clashes with nothing, and recreates networks when it differs"
 
-# --- 3d. Moving a VPS from the Fleetify layout ---------------------------------------------------------------------
-# Docker is a stand-in that records every call; the steps are checked for what they change on disk and what they ask Docker to do.
-cat >"$work/legacy.sh" <<'EOF'
+# --- 3d. Which release may be installed ------------------------------------------------------------------------------
+cat >"$work/older.sh" <<'EOF'
+source "$SITE/install.sh"
+set +e
+trap - ERR
+mkdir -p "$FLEETO_ROOT/rmm-a-example" "$FLEETO_ROOT/caddy"
+printf 'FLEETO_FQDN=rmm.a.example\nFLEETO_VERSION=9.9.9\n' >"$FLEETO_ROOT/rmm-a-example/instance.conf"
+refused() { ( refuse_older_release "$1" ) >/dev/null 2>&1 && exit "$2"; return 0; }
+allowed() { ( refuse_older_release "$1" ) >/dev/null 2>&1 || exit "$2"; }
+# The list of releases names an older one than this script; only a version typed by hand may be older.
+refused 9.9.8 1
+allowed 9.9.9 2
+ARG_VERSION=9.9.8
+allowed 9.9.8 3
+ARG_FQDN=rmm.a.example
+refused 9.9.8 4
+ARG_FQDN=""
+printf 'CADDY_RELEASE=9.9.9\n' >"$FLEETO_ROOT/caddy/caddy.conf"
+refused 9.9.8 5
+# The lowest version that runs on the schema of the release.
+MANIFEST_ROLLBACK=images; MANIFEST_MINIMUM_VERSION=9.9.5
+[[ "$(rollback_mode_for 9.9.4)" == restore && "$(rollback_mode_for 9.9.5)" == images ]] || exit 6
+MANIFEST_MINIMUM_VERSION=""
+[[ "$(rollback_mode_for 9.9.4)" == images ]] || exit 7
+# Two names with one instance name, and a name that is the agent address of another instance.
+for fqdn in rmm-a.example agents.rmm.a.example; do ( refuse_conflicting_fqdn "$fqdn" ) >/dev/null 2>&1 && exit 8; done
+( refuse_conflicting_fqdn rmm.a.example && refuse_conflicting_fqdn rmm.b.example ) >/dev/null 2>&1 || exit 9
+( require_instance rmm-a.example ) >/dev/null 2>&1 && exit 10
+( require_instance rmm.a.example ) >/dev/null 2>&1 || exit 11
+# The answer of a web service is only used as far as it is an address.
+detected_host_addresses() { printf '203.0.113.5\n<html>10.0.0.1</html>\n* A 1\n2001:DB8::5\n999.1.1.1\n203.0.113.5 A=1\n:::::\nfe80::12345\n'; }
+[[ "$(host_addresses | tr '\n' ' ')" == "2001:db8::5 203.0.113.5 " ]] || exit 12
+exit 0
+EOF
+mkdir -p "$work/older"
+FLEETO_ROOT="$work/older" SITE="$work/site" bash "$work/older.sh" </dev/null || fail "which release may be installed (exit $?)"
+pass "an older release, a clashing name and an answer that is no address are refused"
+
+# A key file with a second key: apt would trust both.
+cat >"$work/docker-key.sh" <<'EOF'
+source "$REPO/deploy/install.sh"
+set +e
+trap - ERR
+docker() { return 1; }
+systemctl() { :; }
+download() { printf 'keys' >"$2"; }
+install() { [[ "${*: -1}" == /etc/* ]] && exit 90; command install -d "${*: -1}"; }
+gpg() {
+    [[ "$*" == *--show-keys* ]] || exit 91
+    printf 'pub:x\nfpr:::::::::%s:\n' "$DOCKER_APT_KEY_FINGERPRINT"
+    [[ -z "$SECOND" ]] || printf 'pub:x\nfpr:::::::::OTHER:\n'
+}
+( ensure_docker ) >/dev/null 2>&1
+exit $?
+EOF
+status=0; SECOND="" REPO="$repo_root" FLEETO_ROOT="$work/older" bash "$work/docker-key.sh" || status=$?
+[[ "$status" == 90 ]] || fail "the right repository key of Docker was refused ($status)"
+status=0; SECOND=yes REPO="$repo_root" FLEETO_ROOT="$work/older" bash "$work/docker-key.sh" || status=$?
+[[ "$status" == 1 ]] || fail "a repository key file with two keys was trusted ($status)"
+pass "a repository key file with a second key is refused"
+
+# --- 3d2. Updates that stop halfway ----------------------------------------------------------------------------------
+# Everything that needs a server is a stand-in; what counts is which backup a rollback uses and what is written when.
+cat >"$work/update.sh" <<'EOF'
 source "$REPO/deploy/install.sh"
 set +e
 trap - ERR
 install() { local args=() skip=false a; for a in "$@"; do if $skip; then skip=false; elif [[ "$a" == -o || "$a" == -g ]]; then skip=true; else args+=("$a"); fi; done; command install "${args[@]}"; }
-docker() {
-    printf '%s\n' "$*" >>"$CALLS"
-    case "$1 $2" in
-        "volume inspect") [[ " ${EXISTING_VOLUMES:-} " == *" $3 "* ]]; return ;;
-    esac
-    [[ "$*" == *"exec -T postgres psql"* ]] && cat >>"$SQL"
-    return 0
-}
-wait_for_postgres() { :; }
-wait_for_instance_health() { printf 'health %s-%s\n' "$PROJECT_PREFIX" "$1" >>"$CALLS"; }
-backup_database() { printf 'backup %s %s\n' "$DB_NAME" "$2" >>"$CALLS"; }
-legacy_root="$FLEETO_LEGACY_ROOT"
-mkdir -p "$legacy_root/rmm-a-example/secrets" "$legacy_root/rmm-a-example/state/previous" "$legacy_root/rmm-a-example/postgres/init" "$legacy_root/credentials"
-printf 'FLEETIFY_INSTANCE=rmm-a-example\nFLEETIFY_FQDN=rmm.a.example\nFLEETIFY_VERSION=0.2.0-alpha.5\nFLEETIFY_STATE=ok\nWEB_PORT=20000\nAGENT_PORT=20001\n' \
-    >"$legacy_root/rmm-a-example/instance.conf"
-printf 'secret' >"$legacy_root/rmm-a-example/secrets/root.key"
-printf 'old' >"$legacy_root/rmm-a-example/postgres/init/10-fleetify-roles.sh"
-printf 'token' >"$legacy_root/credentials/github-releases.token"
-printf '172.32.0.189\n' >"$legacy_root/public-addresses"
-
+chown() { :; }
+ip() { :; }
+log() { printf '%s\n' "$*" >>"$CALLS"; }
+for f in ask_to_announce wait_for_postgres require_space_for_update pull_release_images create_instance_directories generate_instance_secrets \
+    announce_update_start announce_update_end write_instance_templates ensure_query_statistics renew_role_passwords remove_wal_archiving \
+    remove_unused_release_images show_unhealthy_logs recreate_networks_if_diverged confirm ensure_caddy; do eval "$f() { :; }"; done
+instance_networks_diverge() { return 1; }
+allocate_edge_subnet() { printf '10.211.5.0/24'; }
+backup_database() { LAST_BACKUP_FILE="$dir/backups/pre-update-fresh.dump"; printf 'fresh' >"$LAST_BACKUP_FILE"; }
+run_migrator() { [[ -f "$dir/state/update.conf" ]] || exit 80; [[ "${INTERRUPT:-}" != yes ]] || exit 81; [[ "${FAIL:-}" != migrate ]]; }
+dc_instance() { log "compose ${*:2:2}"; }
+update_caddy_routes() { log "routes $(service_address "$dir/instance.conf" web)"; }
+wait_for_instance_health() { log health; [[ "${FAIL:-}" != health || "$(conf_get "$dir/instance.conf" FLEETO_STATE)" == rolled-back ]]; }
+restore_database() { log "restore $(basename "$2")"; [[ "${FAIL_RESTORE:-}" != yes ]]; }
+dir="$FLEETO_ROOT/rmm-a-example"
+mkdir -p "$dir/postgres" "$dir/state" "$dir/backups" "$dir/release"
+touch "$dir/state/role-passwords-renewed"
+printf 'FLEETO_FQDN=rmm.a.example\nFLEETO_VERSION=9.9.8\nFLEETO_STATE=ok\nWEB_PORT=20000\nAGENT_PORT=20001\nWEB_MEMORY_LIMIT=5g\n' >"$dir/instance.conf"
+printf 'services: {}\n' >"$dir/compose.yml"
+make_work_dir
+MANIFEST_VERSION=9.9.9 MANIFEST_ROLLBACK=restore
+for i in caddy gateway signer tool web workers; do MANIFEST_IMAGES[$i]="image/$i"; done
+printf '{}' >"$WORK_DIR/manifest-9.9.9.json"; printf 's' >"$WORK_DIR/manifest-9.9.9.json.sig"; printf 'i' >"$WORK_DIR/manifest-9.9.9.json.installsig"
+update() { ( update_instance rmm-a-example "${1:-9.9.9}" ) >/dev/null 2>&1; }
+calls() { tr '\n' ',' <"$CALLS"; : >"$CALLS"; }
+: >"$CALLS"
 case "$CASE" in
-    settings)
-        adopt_legacy_settings
-        [[ "$(cat "$FLEETO_ROOT/credentials/github-releases.token")" == token ]] || exit 40
-        grep -qx '172.32.0.189' "$FLEETO_ROOT/public-addresses" || exit 41
-        printf 'new' >"$FLEETO_ROOT/credentials/github-releases.token"
-        adopt_legacy_settings
-        [[ "$(cat "$FLEETO_ROOT/credentials/github-releases.token")" == new ]] || exit 42
-        running_pre_release || exit 43
-        legacy_vps || exit 44
+    finished)
+        update || exit 1
+        # The proxy learns the new address before the health check, and nothing is left for a later run.
+        [[ "$(calls)" == *"compose up -d,routes 10.211.5.10:8080,health,"* ]] || exit 2
+        [[ ! -e "$dir/state/update.conf" ]] || exit 3
+        grep -qx 'GATEWAY_ADDRESS=10.211.5.11' "$dir/instance.conf" && ! grep -q '_PORT=' "$dir/instance.conf" || exit 4
+        grep -qx 'WEB_MEMORY_LIMIT=5g' "$dir/instance.conf" && grep -qx 'SIGNER_MEMORY_LIMIT=512m' "$dir/instance.conf" || exit 5
+        [[ "$(cat "$dir/release/manifest.json.installsig")" == i ]] || exit 6
+        rm "$WORK_DIR/manifest-9.9.9.json.installsig"
+        write_release_manifest "$dir" && [[ ! -e "$dir/release/manifest.json.installsig" ]] || exit 7
         ;;
-    routes)
-        mkdir -p "$FLEETO_ROOT/rmm-b-example" "$legacy_root/rmm-c-example"
-        printf 'FLEETO_FQDN=rmm.b.example\nWEB_PORT=20002\nAGENT_PORT=20003\n' >"$FLEETO_ROOT/rmm-b-example/instance.conf"
-        printf 'FLEETIFY_FQDN=rmm.c.example\nWEB_PORT=20004\nAGENT_PORT=20005\n' >"$legacy_root/rmm-c-example/instance.conf"
-        mkdir -p "$FLEETO_ROOT/rmm-a-example"
-        cp "$legacy_root/rmm-a-example/instance.conf" "$FLEETO_ROOT/rmm-a-example/instance.conf"
-        sed -i 's/^FLEETIFY_/FLEETO_/' "$FLEETO_ROOT/rmm-a-example/instance.conf"
-        caddyfile="$(generate_caddyfile)"
-        for fqdn in rmm.a.example rmm.b.example rmm.c.example; do
-            [[ "$(grep -c "^$fqdn {" <<<"$caddyfile")" == 1 ]] || { echo "$fqdn routed $(grep -c "^$fqdn {" <<<"$caddyfile") times" >&2; exit 45; }
-            grep -q "tls sni agents.$fqdn" <<<"$caddyfile" || exit 46
-        done
-        ;;
-    copy)
-        EXISTING_VOLUMES="fleetify-rmm-a-example_postgres-data fleetify-rmm-a-example_web-keys"
-        ( copy_legacy_instance rmm-a-example ) >/dev/null || exit 50
-        dir="$FLEETO_ROOT/rmm-a-example"
-        grep -qx 'FLEETO_VERSION=0.2.0-alpha.5' "$dir/instance.conf" || exit 51
-        grep -q '^FLEETIFY_' "$dir/instance.conf" && exit 52
-        [[ "$(cat "$dir/secrets/root.key")" == secret && -f "$dir/compose.yml" && -f "$dir/postgres/init/10-fleeto-roles.sh" ]] || exit 53
-        [[ -e "$dir/postgres/init/10-fleetify-roles.sh" || -e "$dir/state/previous" ]] && exit 54
-        [[ -f "$legacy_root/rmm-a-example/postgres/init/10-fleetify-roles.sh" ]] || exit 55
-        grep -q '^backup fleetify pre-rename-0.2.0-alpha.5$' "$CALLS" || exit 56
-        grep -q -- '--project-name fleetify-rmm-a-example .* down' "$CALLS" || exit 57
-        grep -q 'volume create --label com.docker.compose.project=fleeto-rmm-a-example --label com.docker.compose.volume=postgres-data fleeto-rmm-a-example_postgres-data' "$CALLS" || exit 58
-        grep -q 'volume create .*web-logs' "$CALLS" && exit 59
-        grep -q 'ALTER DATABASE fleetify RENAME TO fleeto' "$SQL" || exit 60
-        grep -q "ALTER ROLE fleeto_gateway PASSWORD :'gateway_password'" "$SQL" || exit 61
-        [[ "$(grep -n -- 'fleetify-rmm-a-example .* down' "$CALLS" | cut -d: -f1)" -lt "$(grep -n 'volume create' "$CALLS" | head -1 | cut -d: -f1)" ]] || exit 62
-        ;;
-    fallback)
-        ( copy_legacy_instance rmm-a-example ) >/dev/null || exit 70
+    interrupted)
+        printf 'original' >"$dir/backups/pre-update-first.dump"
+        backup_first() { LAST_BACKUP_FILE="$dir/backups/pre-update-first.dump"; }
+        ( backup_database() { backup_first; }; INTERRUPT=yes update ) && exit 10
+        [[ "$(conf_get "$dir/instance.conf" FLEETO_STATE)" == updating && "$(update_record rmm-a-example BACKUP)" == *first.dump ]] || exit 11
+        # An older release than the one whose migrations may have run is refused.
+        update 9.9.8 && exit 12
         : >"$CALLS"
-        LEGACY_FALLBACK_INSTANCE=rmm-a-example
-        ( rollback_instance rmm-a-example 0.2.0-alpha.5 9.9.9 restore "" "the health check failed" ) >/dev/null 2>&1 && exit 71
-        [[ -d "$FLEETO_ROOT/rmm-a-example" ]] && exit 72
-        grep -q -- '--project-name fleeto-rmm-a-example .* down' "$CALLS" || exit 73
-        grep -q -- '--project-name fleetify-rmm-a-example .* up -d' "$CALLS" || exit 74
-        grep -q '^health fleetify-rmm-a-example$' "$CALLS" || exit 75
-        grep -q 'pg_restore\|DROP DATABASE' "$CALLS" && exit 76
-        [[ -f "$legacy_root/rmm-a-example/instance.conf" ]] || exit 77
+        FAIL=health update && exit 13
+        [[ "$(calls)" == *"restore pre-update-first.dump,"* ]] || exit 14
+        [[ -f "$dir/backups/pre-update-fresh.dump" && ! -e "$dir/state/update.conf" ]] || exit 15
         ;;
-    finish)
-        finish_legacy_instance rmm-a-example
-        [[ -e "$legacy_root/rmm-a-example" ]] && exit 80
-        grep -q 'volume rm fleetify-rmm-a-example_postgres-data' "$CALLS" || exit 81
-        remove_legacy_root >/dev/null
-        [[ -e "$legacy_root" ]] && exit 82
+    restore-failed)
+        FAIL=migrate FAIL_RESTORE=yes update && exit 20
+        [[ "$(update_record rmm-a-example BACKUP)" == "$dir/backups/kept/pre-update-fresh.dump" ]] || exit 21
+        ;;
+    images)
+        MANIFEST_ROLLBACK=images
+        FAIL=health update && exit 30
+        [[ "$(calls)" == *",routes 127.0.0.1:20000,health," ]] || exit 31
+        # The schema stays, the backup is no longer the way back.
+        [[ "$(update_record rmm-a-example SCHEMA_VERSION)" == 9.9.9 && -z "$(update_record rmm-a-example BACKUP)" ]] || exit 32
+        update 9.9.8 && exit 33
+        update || exit 34
+        ;;
+    rotation)
+        unset -f backup_database
+        source <(sed -n '/^backup_database() {/,/^}/p' "$REPO/deploy/install.sh")
+        dc_instance() { printf 'PGDMP'; }
+        for n in 1 2 3 4 5 6 7 8; do printf 'x' >"$dir/backups/pre-update-$n.dump"; touch -d "2026-01-0$n" "$dir/backups/pre-update-$n.dump"; done
+        write_update_record rmm-a-example 9.9.9 "$dir/backups/pre-update-1.dump"
+        backup_database rmm-a-example pre-update-new >/dev/null 2>&1
+        [[ -f "$dir/backups/pre-update-1.dump" && ! -f "$dir/backups/pre-update-2.dump" && -f "$LAST_BACKUP_FILE" ]] || exit 40
+        [[ "$(find "$dir/backups" -name '*.dump' | wc -l)" -eq $((PRE_UPDATE_BACKUPS_KEPT + 1)) ]] || exit 41
         ;;
 esac
 exit 0
 EOF
-for case in settings routes copy fallback finish; do
-    mkdir -p "$work/move-$case/fleeto"
-    FLEETO_ROOT="$work/move-$case/fleeto" FLEETO_LEGACY_ROOT="$work/move-$case/fleetify" CALLS="$work/move-$case/calls" SQL="$work/move-$case/sql" \
-        REPO="$repo_root" CASE="$case" bash "$work/legacy.sh" </dev/null || fail "moving from the Fleetify layout, case $case (exit $?)"
+for case in finished interrupted restore-failed images rotation; do
+    mkdir -p "$work/update-$case"
+    FLEETO_ROOT="$work/update-$case" CALLS="$work/update-$case.calls" REPO="$repo_root" CASE="$case" bash "$work/update.sh" </dev/null \
+        || fail "an update that stops halfway, case $case (exit $?)"
 done
-pass "install.sh moves a VPS from the Fleetify layout: settings, routes, copies with renamed database, fallback and cleanup"
+pass "an interrupted update goes back to the backup from before its migrations, and the proxy follows the addresses at once"
+
+# --- 3d3. The host proxy ----------------------------------------------------------------------------------------------
+cat >"$work/proxy.sh" <<'EOF'
+source "$REPO/deploy/install.sh"
+set +e
+trap - ERR
+install() { local args=() skip=false a; for a in "$@"; do if $skip; then skip=false; elif [[ "$a" == -o || "$a" == -g ]]; then skip=true; else args+=("$a"); fi; done; command install "${args[@]}"; }
+chown() { :; }
+pull_image() { :; }
+caddy_adapt() { return "${ADAPT_STATUS:-0}"; }
+# The proxy runs the image of caddy.conf after `up`; $BROKEN never becomes healthy.
+docker() {
+    case "$*" in
+        *" up -d"*) conf_get "$CADDY_DIR/caddy.conf" CADDY_IMAGE >"$FLEETO_ROOT/running" ;;
+        "inspect -f {{.Config.Image}}"*) printf '%s running/%s\n' "$(cat "$FLEETO_ROOT/running" 2>/dev/null)" "$(healthy && echo healthy || echo unhealthy)" ;;
+    esac
+}
+healthy() { [[ "$(cat "$FLEETO_ROOT/running" 2>/dev/null)" != "${BROKEN:-none}" ]]; }
+wait_for_container_health() { healthy; }
+MANIFEST_IMAGES[caddy]=image/one
+( ensure_caddy 9.9.8 ) >/dev/null 2>&1 || exit 1
+[[ "$(cat "$FLEETO_ROOT/running")" == image/one ]] || exit 2
+MANIFEST_IMAGES[caddy]=image/two
+printf 'old compose' >"$CADDY_DIR/compose.yml"; printf 'old routes' >"$CADDY_DIR/config/Caddyfile"
+( ADAPT_STATUS=1; ensure_caddy 9.9.9 ) >/dev/null 2>&1 && exit 3
+[[ "$(conf_get "$CADDY_DIR/caddy.conf" CADDY_RELEASE)" == 9.9.8 ]] || exit 4
+# A new proxy that does not start: image, compose.yml and Caddyfile go back together.
+( BROKEN=image/two; ensure_caddy 9.9.9 ) >/dev/null 2>&1 && exit 5
+[[ "$(conf_get "$CADDY_DIR/caddy.conf" CADDY_RELEASE)" == 9.9.8 && "$(cat "$FLEETO_ROOT/running")" == image/one ]] || exit 6
+[[ "$(cat "$CADDY_DIR/compose.yml")" == "old compose" && "$(cat "$CADDY_DIR/config/Caddyfile")" == "old routes" ]] || exit 7
+( ensure_caddy 9.9.9 ) >/dev/null 2>&1 || exit 8
+grep -q '127.0.0.1:1020 {' "$CADDY_DIR/config/Caddyfile" || exit 9
+# caddy.conf names the release, but an earlier run stopped before the container was replaced.
+printf 'image/one' >"$FLEETO_ROOT/running"
+( ensure_caddy 9.9.9 ) >/dev/null 2>&1 || exit 10
+[[ "$(cat "$FLEETO_ROOT/running")" == image/two ]] || exit 11
+exit 0
+EOF
+mkdir -p "$work/proxy"
+FLEETO_ROOT="$work/proxy" REPO="$repo_root" bash "$work/proxy.sh" </dev/null || fail "changing the host proxy (exit $?)"
+pass "a new host proxy that does not start gives way to the one before it, and a half finished change is finished"
 
 # --- 3e. Restore and disk space before an update --------------------------------------------------------------------
 # Docker is a stand-in: psql input goes to $SQL, every call to $CALLS. A failed restore must never touch the instance database.
@@ -530,7 +627,7 @@ printf 'WEB_IMAGE=ghcr.io/404-developer-ai/fleeto-web@sha256:new\nPOSTGRES_IMAGE
 printf 'WEB_IMAGE=ghcr.io/404-developer-ai/fleeto-web@sha256:old\n' >"$work/prune/fleeto/rmm-a-example/state/previous/instance.conf"
 printf 'CADDY_RELEASE=9.9.9\nCADDY_IMAGE=ghcr.io/404-developer-ai/fleeto-caddy@sha256:one\n' >"$work/prune/fleeto/caddy/caddy.conf"
 : >"$work/prune/calls"
-PATH="$work/prune/bin:$PATH" FLEETO_ROOT="$work/prune/fleeto" FLEETO_LEGACY_ROOT="$work/prune/fleetify" CALLS="$work/prune/calls" \
+PATH="$work/prune/bin:$PATH" FLEETO_ROOT="$work/prune/fleeto" CALLS="$work/prune/calls" \
     REPO="$repo_root" bash -c 'source "$REPO/deploy/install.sh"; remove_unused_release_images' </dev/null >/dev/null \
     || fail "removing images of earlier releases failed (exit $?)"
 [[ "$(cat "$work/prune/calls")" == "image rm sha256:web-older" ]] \
@@ -539,30 +636,33 @@ pass "install.sh removes only the release images nothing refers to any more"
 
 # --- 4. Caddyfile generation -----------------------------------------------------------------------------------------
 mkdir -p "$work/root/rmm-a-example" "$work/root/rmm-b-example" "$work/empty" "$work/caddy-two" "$work/caddy-empty"
-printf 'FLEETO_INSTANCE=rmm-a-example\nFLEETO_FQDN=rmm.a.example\nWEB_PORT=20000\nAGENT_PORT=20001\nRELAY_PORT=29999\n' >"$work/root/rmm-a-example/instance.conf"
-# An instance from before 0.3.0: no relay port yet, so no relay route.
+printf 'FLEETO_INSTANCE=rmm-a-example\nFLEETO_FQDN=rmm.a.example\nEDGE_SUBNET=10.211.7.0/24\nFIXED_ADDRESSES=true\nWEB_ADDRESS=10.211.7.10\nGATEWAY_ADDRESS=10.211.7.11\n' >"$work/root/rmm-a-example/instance.conf"
+# An instance on a release from before 0.9.1: ports on 127.0.0.1, and from before 0.3.0 no relay port, so no relay route.
 printf 'FLEETO_INSTANCE=rmm-b-example\nFLEETO_FQDN=rmm.b.example\nWEB_PORT=20002\nAGENT_PORT=20003\n' >"$work/root/rmm-b-example/instance.conf"
 FLEETO_ROOT="$work/root" bash -c "source '$repo_root/deploy/install.sh'; generate_caddyfile" >"$work/caddy-two/Caddyfile"
 FLEETO_ROOT="$work/empty" bash -c "source '$repo_root/deploy/install.sh'; generate_caddyfile" >"$work/caddy-empty/Caddyfile"
 grep -q 'tls sni agents.rmm.b.example' "$work/caddy-two/Caddyfile" || fail "SNI route missing"
-grep -q 'proxy 127.0.0.1:20003' "$work/caddy-two/Caddyfile" || fail "gateway upstream missing"
+grep -q 'proxy 127.0.0.1:20003 ' "$work/caddy-two/Caddyfile" || fail "gateway upstream missing"
+grep -q 'proxy 10.211.7.11:8443 ' "$work/caddy-two/Caddyfile" || fail "the gateway is not reached on its own address"
 grep -q '^[[:space:]]*protocols h1 h2$' "$work/caddy-two/Caddyfile" || fail "HTTP/3 is not switched off"
 for limit in 'read_header 15s' 'read_body 1h' 'read_body_idle 1m' 'write 1h' 'write_idle 1m'; do
     grep -q "^[[:space:]]*$limit$" "$work/caddy-two/Caddyfile" || fail "the time limit '$limit' is missing"
 done
 [[ "$(grep -c 'half_close_timeout 10s' "$work/caddy-two/Caddyfile")" == 2 ]] || fail "an agent route has no limit for half closed connections"
 grep -q 'proxy_protocol v2' "$work/caddy-two/Caddyfile" || fail "PROXY protocol towards the gateway missing"
-grep -q 'reverse_proxy 127.0.0.1:20000' "$work/caddy-two/Caddyfile" || fail "web upstream missing"
+grep -q 'reverse_proxy 10.211.7.10:8080$' "$work/caddy-two/Caddyfile" || fail "web upstream missing"
 grep -qF 'handle /relay/* {' "$work/caddy-two/Caddyfile" || fail "remote session relay route missing"
-grep -q 'reverse_proxy 127.0.0.1:29999' "$work/caddy-two/Caddyfile" || fail "remote session relay upstream missing"
+grep -q 'reverse_proxy 10.211.7.11:8082$' "$work/caddy-two/Caddyfile" || fail "remote session relay upstream missing"
 [[ "$(grep -cF 'handle /relay/' "$work/caddy-two/Caddyfile")" -eq 1 ]] || fail "a relay route was generated for an instance without a relay port"
 grep -q 'reverse_proxy 127.0.0.1:20002' "$work/caddy-two/Caddyfile" || fail "web upstream of the instance without a relay port missing"
-# A new relay port comes from the top of the range and is never one in use; an instance keeps the port it has.
-relay="$(FLEETO_ROOT="$work/root" bash -c "source '$repo_root/deploy/install.sh'; ss() { :; }; allocate_relay_port")"
-[[ "$relay" == 29998 ]] || fail "allocate_relay_port chose $relay instead of 29998"
-relay="$(FLEETO_ROOT="$work/root" bash -c "source '$repo_root/deploy/install.sh'; allocate_relay_port 29999")"
-[[ "$relay" == 29999 ]] || fail "an instance lost its relay port"
-pass "Caddyfile generated for two instances and for none, with the relay route where an instance has a relay port"
+mkdir -p "$work/wrong/rmm-a-example"
+printf 'FLEETO_FQDN=rmm.a.example\nEDGE_SUBNET=192.0.2.0/24\nFIXED_ADDRESSES=true\n' >"$work/wrong/rmm-a-example/instance.conf"
+if FLEETO_ROOT="$work/wrong" bash -c "source '$repo_root/deploy/install.sh'; generate_caddyfile" >/dev/null 2>&1; then fail "a route to an address outside the edge networks was generated"; fi
+# What the network of an instance is for: nothing is published on the VPS, and every service has its limits.
+if grep -qE '^[[:space:]]+ports:' "$repo_root/deploy/compose/compose.yml"; then fail "a service publishes a port on the VPS"; fi
+[[ "$(grep -cE '^    image:' "$repo_root/deploy/compose/compose.yml")" == "$(grep -cE '^    mem_limit:' "$repo_root/deploy/compose/compose.yml")" ]] || fail "a service has no memory limit"
+grep -q '127.0.0.1:1020' "$repo_root/deploy/caddy/Dockerfile" || fail "the image checks another health address than the proxy has"
+pass "Caddyfile generated for two instances and for none, on their own addresses or on the ports of an older release"
 
 # The database passwords are renewed once: the new ones take the place of the old ones only after the database has them, a run that
 # failed keeps them for the next one, and no password is on a command line.
@@ -637,12 +737,13 @@ SIGNER_IMAGE=ghcr.io/404-developer-ai/fleeto-signer@$digest
 GATEWAY_IMAGE=ghcr.io/404-developer-ai/fleeto-gateway@$digest
 WORKERS_IMAGE=ghcr.io/404-developer-ai/fleeto-workers@$digest
 WEB_IMAGE=ghcr.io/404-developer-ai/fleeto-web@$digest
-EDGE_SUBNET=10.211.7.0/24
 EDGE_GATEWAY=10.211.7.1
 CONF
 docker compose --project-name fleeto-rmm-a-example --project-directory "$instance" --env-file "$instance/instance.conf" \
     -f "$instance/compose.yml" config >"$work/rendered.yml" || fail "docker compose rejected compose.yml"
-grep -q '127.0.0.1' "$work/rendered.yml" || fail "published ports are not bound to loopback"
+if grep -q 'published:' "$work/rendered.yml"; then fail "a port is published on the VPS"; fi
+grep -q 'ipv4_address: 10.211.7.10' "$work/rendered.yml" && grep -q 'ipv4_address: 10.211.7.11' "$work/rendered.yml" || fail "web and the gateway have no fixed address"
+[[ "$(grep -c '^    mem_limit:' "$work/rendered.yml")" -eq 6 && "$(grep -c '^    pids_limit:' "$work/rendered.yml")" -eq 6 ]] || fail "a service has no limit on memory or processes"
 grep -q 'subnet: 10.211.7.0/24' "$work/rendered.yml" || fail "the edge network does not use EDGE_SUBNET"
 grep -q 'ReverseProxy__KnownNetworks__0: 10.211.7.1/32' "$work/rendered.yml" || fail "web does not trust exactly the edge gateway"
 grep -q 'Gateway__ProxyProtocol__TrustedNetworks__0: 10.211.7.1/32' "$work/rendered.yml" || fail "the gateway does not trust exactly the edge gateway"

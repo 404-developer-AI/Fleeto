@@ -1185,7 +1185,7 @@ message WatchdogCertificateResponse {
   bool temporary = 3;
 }
 
-// The current release of the instance, sent after HelloAck and whenever update_allowed changes.
+// The current release of the instance, sent after HelloAck and whenever update_allowed or paused changes.
 message UpdateOffer {
   // The release manifest (manifest.json of the GitHub release), exact bytes.
   bytes manifest = 1;
@@ -1196,8 +1196,12 @@ message UpdateOffer {
   bool update_allowed = 3;
   // A user rolled this release out again to the endpoint (0.9.0): a GUID, empty when not. An installer handles each id once: it forgets
   // that this version was rolled back and the wait for its next attempt, and installs it now without the random delay, also when
-  // update_allowed is false. The manifest is verified and the version must be newer than the installed one as always.
+  // update_allowed is false. The manifest is verified and the version must be newer than the installed one as always. Empty while the
+  // release is paused.
   string retry_id = 4;
+  // The release is paused: nothing replaces an installed binary by it, also not an installer that accepted a retry_id before the pause.
+  // That retry goes on when the release is resumed. An installer from before this field sees only update_allowed.
+  bool paused = 5;
 }
 
 // Progress of installing a component, reported by the service that installs it.
@@ -1298,6 +1302,12 @@ message RemoteSessionToken {
   string consent_message = 20;
   string consent_allow_label = 21;
   string consent_deny_label = 22;
+  // The web interface kinds only (0.9.1), for Fleeto Connect, which verifies the signature of this token with the instance signing key it
+  // pinned: the SHA-256 (32 bytes) of the SubjectPublicKeyInfo of every valid certificate of the serving service, read by the signer from
+  // the database. Fleeto Connect accepts the key of the endpoint only with one of these. The endpoint ignores both fields.
+  repeated bytes certificate_key_fingerprints = 23;
+  // The host name of the endpoint as the instance knows it, for the question and the local address of Fleeto Connect.
+  string endpoint_hostname = 24;
 }
 
 enum RemoteSessionKind {
