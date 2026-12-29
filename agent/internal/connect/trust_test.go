@@ -221,6 +221,37 @@ func TestAnInstanceAllowedByAnEarlierVersionIsAskedAboutOnce(t *testing.T) {
 	}
 }
 
+func TestTheRelayGetsTheHTTPSAddressOfTheInstanceAsOrigin(t *testing.T) {
+	origins := make(chan string, 1)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origins <- r.Header.Get("Origin")
+		http.Error(w, "no relay in this test", http.StatusTeapot)
+	})
+	for name, start := range map[string]func(http.Handler) *httptest.Server{"wss": httptest.NewTLSServer, "ws": httptest.NewServer} {
+		t.Run(name, func(t *testing.T) {
+			server := start(handler)
+			defer server.Close()
+			// A development instance: web on https, its relay on another port, without TLS in the second case.
+			link, err := ParseLink("fleeto-connect://open?instance=localhost:7100&claim=" + participantID + "." + strings.Repeat("A", 43))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, address, _ := strings.Cut(server.URL, "://")
+			if _, err := DialRelay(context.Background(), server.Client(), link, &Ticket{RelayURL: name + "://" + address + "/relay/"}); err == nil {
+				t.Fatal("the test relay accepted the session")
+			}
+			select {
+			case origin := <-origins:
+				if origin != "https://localhost:7100" {
+					t.Fatalf("Origin = %q", origin)
+				}
+			default:
+				t.Fatal("the relay got no request")
+			}
+		})
+	}
+}
+
 func TestTheClaimAndTheRelayFollowNoRedirect(t *testing.T) {
 	var elsewhere int
 	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere++ }))

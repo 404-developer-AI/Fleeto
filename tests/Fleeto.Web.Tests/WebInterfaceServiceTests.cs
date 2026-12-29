@@ -206,11 +206,17 @@ public sealed class WebInterfaceServiceTests
             Assert.Null((await db.RemoteSessionParticipants.AsNoTracking().SingleAsync(p => p.Id == start.ClaimId)).RevokedAt);
         }
 
+        Assert.DoesNotContain(start.ClaimId.ToString(), _fixture.Database.Bus.PayloadsFor(NotificationChannels.RemoteParticipantEnded));
+
         await Service.EndWebInterfaceAsync(technician, start.ClaimId);
         await using (var db = _fixture.Database.DbFactory.CreateSystem())
         {
             Assert.NotNull((await db.RemoteSessionParticipants.AsNoTracking().SingleAsync(p => p.Id == start.ClaimId)).RevokedAt);
         }
+
+        // The gateway hears it at once; the other open pages of the user do not reload, because its rights did not change.
+        Assert.Single(_fixture.Database.Bus.PayloadsFor(NotificationChannels.RemoteParticipantEnded), start.ClaimId.ToString());
+        Assert.Equal(0, ConnectedParticipants.AccessNotifications(_fixture.Database, technician.UserId));
     }
 
     [Theory]

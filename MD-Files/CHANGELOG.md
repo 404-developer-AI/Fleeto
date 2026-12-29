@@ -102,6 +102,12 @@ When a third released version is added, the oldest entry moves to the top of
 - Ending the window while Fleeto Connect was starting the session is no longer lost, and a paused download no longer holds up the rest of the
   web interface.
 
+### Fixed
+
+- Ending a Proxmox or Synology web interface session in Fleeto no longer reloads the other open pages of that user, which lost a form that was
+  not saved yet.
+- Fleeto Connect works with an instance in local development again: the relay refused it (HTTP 403).
+
 ### Security
 
 - An installation on Windows uses nothing that another account put in the data folder of Fleeto before it, and that account keeps no access

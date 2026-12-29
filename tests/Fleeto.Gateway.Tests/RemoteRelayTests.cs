@@ -492,6 +492,39 @@ public sealed partial class RemoteRelayTests
     }
 
     [Fact]
+    public async Task A_connection_its_user_ended_in_fleeto_ends_at_once_and_the_others_of_that_user_stay()
+    {
+        await using var scope = await ScopeAsync();
+        var ended = await SignedParticipantAsync(scope.Endpoint);
+        var other = await SignedParticipantAsync(scope.Endpoint);
+        var browsers = new List<BrowserClient>();
+        foreach (var participant in new[] { ended, other })
+        {
+            var browser = StartBrowser(scope, participant.ParticipantId);
+            await browser.SendHelloAsync(participant);
+            await WaitForOfferAsync(scope, participant);
+            await ConnectEndpointAsync(scope, participant.ParticipantId);
+            Assert.Equal("ready", (await browser.ReadTextAsync()).GetProperty("type").GetString());
+            browsers.Add(browser);
+        }
+
+        // Only a notification: a connection that is not marked revoked stays.
+        await _fixture.Database.Bus.PublishAsync(NotificationChannels.RemoteParticipantEnded, ended.ParticipantId.ToString());
+        Assert.Equal(2, scope.Relay.Count);
+
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.RemoteSessionParticipants.Where(p => p.Id == ended.ParticipantId)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.RevokedAt, DateTime.UtcNow));
+        }
+
+        await _fixture.Database.Bus.PublishAsync(NotificationChannels.RemoteParticipantEnded, ended.ParticipantId.ToString());
+        await browsers[0].Relay.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(browsers[1].Relay.IsCompleted);
+        Assert.Null((await ReadParticipantAsync(other.ParticipantId)).EndReason);
+    }
+
+    [Fact]
     public async Task The_endpoint_reports_background_actions_for_the_audit_log()
     {
         await using var scope = await ScopeAsync();

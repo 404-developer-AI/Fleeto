@@ -96,10 +96,11 @@ remote sessions.
     the watchdog refuses the kind.
 11. **End.** The session ends when the technician chooses "End session" in the window or closes it (web stops a link that is not a
     connection yet, also while Fleeto Connect is claiming it, and marks the participant revoked, which the gateway ends at once by
-    notification and otherwise within a minute), when Fleeto Connect is stopped, when no request reached the host for the idle timeout of
-    the policy (default 30 minutes; the Proxmox page polls while it is open, so an open tab counts as activity), and in every case a remote
-    session ends (revocation, agent-only, gateway restart). Audited as `remote_session.requested`, `.claimed`, `.signed`, `.joined` and
-    `.left`; never a URL, a request or a page.
+    notification (`fleeto_remote_participant_ended`; the other open pages of the user stay as they are) and otherwise within a minute),
+    when Fleeto Connect is stopped, when no request reached the host for the idle timeout of the policy (default 30 minutes; the Proxmox
+    page polls while it is open, so an open tab counts as activity), and in every case a remote session ends (revocation, agent-only,
+    gateway restart). Audited as `remote_session.requested`, `.claimed`, `.signed`, `.joined` and `.left`; never a URL, a request or a
+    page.
 12. **After the session (0.9.1).** Fleeto Connect keeps the port for 5 minutes and answers every request with a short "The session ended" page
     that clears the site data of the address (`Clear-Site-Data`, and every cookie the request carried expired by name), so a tab left open
     does not hand its sign-in to whoever gets the port next. Then it stops by itself. When it is stopped earlier (the technician signs out of

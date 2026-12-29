@@ -137,6 +137,12 @@ public static class NotificationChannels
     /// </summary>
     public const string UserAccess = "fleeto_user_access";
 
+    /// <summary>
+    /// Payload: RemoteSessionParticipant id. A user ended its own connection in Fleeto and web marked it as revoked (0.9.1); the gateway ends
+    /// it. The rights of the user did not change, so no page reloads.
+    /// </summary>
+    public const string RemoteParticipantEnded = "fleeto_remote_participant_ended";
+
     /// <summary>Payload: endpoint id. The gateway stored a storage scan of the endpoint; the workers evaluate folder growth (0.6.0).</summary>
     public const string StorageScans = "fleeto_storage_scans";
 

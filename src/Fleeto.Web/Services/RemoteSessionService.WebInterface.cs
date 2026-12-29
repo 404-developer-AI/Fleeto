@@ -233,7 +233,8 @@ public sealed partial class RemoteSessionService
         {
             try
             {
-                await _bus.PublishAsync(NotificationChannels.UserAccess, caller.UserId.ToString(), cancellationToken);
+                // Not UserAccess: that reloads every open page of the user, and its rights did not change.
+                await _bus.PublishAsync(NotificationChannels.RemoteParticipantEnded, claimId.ToString(), cancellationToken);
             }
             catch (Exception ex)
             {

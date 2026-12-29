@@ -64,6 +64,7 @@ public sealed class RemoteRelay : BackgroundService
     private readonly PartitionedRateLimiter<string> _connectLimiter;
     private readonly IDisposable _statusSubscription;
     private readonly IDisposable _accessSubscription;
+    private readonly IDisposable _endedSubscription;
     private volatile RelayTrust? _trust;
     private volatile bool _ready;
 
@@ -84,6 +85,7 @@ public sealed class RemoteRelay : BackgroundService
         _sessions.RemoteSessionRefused += OnRefused;
         _statusSubscription = _bus.Subscribe(NotificationChannels.EndpointStatus, OnEndpointStatusAsync);
         _accessSubscription = _bus.Subscribe(NotificationChannels.UserAccess, OnUserAccessAsync);
+        _endedSubscription = _bus.Subscribe(NotificationChannels.RemoteParticipantEnded, OnParticipantEndedAsync);
     }
 
     public int Count => _pairings.Count;
@@ -837,6 +839,10 @@ public sealed class RemoteRelay : BackgroundService
             ? CloseRevokedAsync(cancellationToken)
             : Task.CompletedTask;
 
+    /// <summary>A user ended its own connection in Fleeto (0.9.1). A resync is handled with the one of the user access.</summary>
+    private Task OnParticipantEndedAsync(string payload, CancellationToken cancellationToken) =>
+        Guid.TryParse(payload, out var participantId) && _pairings.ContainsKey(participantId) ? CloseRevokedAsync(cancellationToken) : Task.CompletedTask;
+
     /// <summary>
     /// Ends the connections web marked as revoked (0.6.0): the user may no longer reach the endpoint. Also run every minute,
     /// so a lost notification only delays it.
@@ -966,6 +972,7 @@ public sealed class RemoteRelay : BackgroundService
         _sessions.RemoteSessionRefused -= OnRefused;
         _statusSubscription.Dispose();
         _accessSubscription.Dispose();
+        _endedSubscription.Dispose();
         _connectLimiter.Dispose();
         base.Dispose();
     }

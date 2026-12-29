@@ -43,14 +43,11 @@ type Transport interface {
 	Close(reason string) error
 }
 
-// DialRelay opens the relay WebSocket of a ticket with the instance's web URL as Origin, as the gateway requires.
+// DialRelay opens the relay WebSocket of a ticket with the instance's web URL as Origin, as the gateway requires. That URL is always https,
+// also of a development instance, whose relay has no TLS of its own.
 func DialRelay(ctx context.Context, client *http.Client, link Link, ticket *Ticket) (Transport, error) {
-	scheme := "https://"
-	if link.isLocal() && len(ticket.RelayURL) > 3 && ticket.RelayURL[:3] == "ws:" {
-		scheme = "http://"
-	}
 	conn, response, err := websocket.Dial(ctx, ticket.RelayURL, &websocket.DialOptions{
-		HTTPClient: noRedirects(client), HTTPHeader: http.Header{"Origin": {scheme + link.Instance}},
+		HTTPClient: noRedirects(client), HTTPHeader: http.Header{"Origin": {"https://" + link.Instance}},
 	})
 	if err != nil {
 		if response != nil {
