@@ -23,20 +23,26 @@ public sealed class EndpointApprovalLoop : WorkerLoop
 
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly EndpointApprovalService _approvals;
+    private readonly ClockGuard _clock;
 
-    public EndpointApprovalLoop(IFleetoDbContextFactory dbFactory, EndpointApprovalService approvals, WorkerHeartbeat heartbeat, TimeProvider time,
+    public EndpointApprovalLoop(IFleetoDbContextFactory dbFactory, EndpointApprovalService approvals, ClockGuard clock, WorkerHeartbeat heartbeat, TimeProvider time,
         ILogger<EndpointApprovalLoop> logger)
         : base("endpoint-approval", heartbeat, time, logger)
     {
         _dbFactory = dbFactory;
         _approvals = approvals;
+        _clock = clock;
     }
 
     protected override TimeSpan Interval => TimeSpan.FromMinutes(1);
 
-    protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
+    protected override Task<bool> RunOnceAsync(CancellationToken cancellationToken) => RunAsync(cancellationToken);
+
+    /// <summary>One pass, as the loop runs it.</summary>
+    internal async Task<bool> RunAsync(CancellationToken cancellationToken)
     {
-        var rejected = await _approvals.RejectExpiredAsync(cancellationToken);
+        // Rejecting deletes the endpoint for good, so not on the word of a clock that suddenly is days later.
+        var rejected = (await _clock.CheckAsync(cancellationToken)).Trusted ? await _approvals.RejectExpiredAsync(cancellationToken) : 0;
         if (rejected > 0)
         {
             Logger.LogInformation("Rejected {Count} endpoint(s) that waited for approval longer than {Days} days", rejected,

@@ -118,6 +118,7 @@ public sealed class DigestSelection(int max)
         }
     }
 
+    /// <summary>The lines, in that order.</summary>
     public IReadOnlyList<DigestLine> Lines()
     {
         Reduce();
@@ -127,11 +128,6 @@ public sealed class DigestSelection(int max)
     // A line that is left out here would be left out of all lines together too: every line that goes before it is kept.
     private void Reduce()
     {
-        if (_lines.Count <= max)
-        {
-            return;
-        }
-
         var kept = _lines.GroupBy(l => (Rank(l), l.EndpointUrl))
             .SelectMany(g => g.OrderByDescending(l => l.At).Select((line, turn) => (Line: line, Rank: g.Key.Item1, Turn: turn)))
             .OrderByDescending(l => l.Rank).ThenBy(l => l.Turn).ThenByDescending(l => l.Line.At)

@@ -356,7 +356,8 @@ public sealed class EndpointTextTests : IAsyncLifetime
             {
                 var installed = await db.InventorySnapshots.Where(i => i.EndpointId == first.Id).Select(i => i.SoftwareJson).SingleAsync();
                 await db.InventorySnapshots.Where(i => i.EndpointId == first.Id)
-                    .ExecuteUpdateAsync(s => s.SetProperty(i => i.Hash, "gone" + round).SetProperty(i => i.SoftwareJson, "[]"));
+                    .ExecuteUpdateAsync(s => s.SetProperty(i => i.Hash, "gone" + round)
+                        .SetProperty(i => i.SoftwareJson, """[{"name": "bash", "version": "5.1-6", "origin": "Ubuntu"}]"""));
                 Assert.Equal(1, await matcher.MatchDueAsync(CancellationToken.None));
                 await db.InventorySnapshots.Where(i => i.EndpointId == first.Id)
                     .ExecuteUpdateAsync(s => s.SetProperty(i => i.Hash, "back" + round).SetProperty(i => i.SoftwareJson, installed));

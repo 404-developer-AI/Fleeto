@@ -1961,6 +1961,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(i => i.CredentialName).HasMaxLength(200);
             entity.Property(i => i.StatusMessage).HasMaxLength(1000);
             entity.Property(i => i.FollowMessage).HasMaxLength(1000);
+            entity.Property(i => i.RemovalRequestedByName).HasMaxLength(200);
             entity.Property(i => i.TenantsJson).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb");
             // One enterprise per product per instance (0.4.0): its organizations map to clients.
             entity.HasIndex(i => i.Type).IsUnique();
@@ -1974,11 +1975,14 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(m => m.ExternalTenantId).HasMaxLength(200);
             entity.Property(m => m.ExternalTenantName).HasMaxLength(200);
             entity.Property(m => m.AgentInstallerUrl).HasMaxLength(500);
+            entity.Property(m => m.AgentInstallerConfirmedSha256).HasMaxLength(64);
+            entity.Property(m => m.AgentInstallerConfirmedByName).HasMaxLength(200);
             // A tenant belongs to one client, and a client to one tenant of that integration: patch state can never land
             // under another client, and a client's compliance is never composed from two organizations.
             entity.HasIndex(m => new { m.IntegrationId, m.ExternalTenantId }).IsUnique();
             entity.HasIndex(m => new { m.IntegrationId, m.ClientId }).IsUnique();
             entity.Property(m => m.SyncedName).HasMaxLength(200);
+            entity.Property(m => m.PatchReadError).HasMaxLength(1000);
             entity.Property(m => m.OtherAutomationsJson).HasColumnType("jsonb").HasDefaultValue("[]");
             entity.HasOne<Client>().WithMany().HasForeignKey(m => m.ClientId).OnDelete(DeleteBehavior.Cascade);
             ClientOwned(entity);
@@ -2026,6 +2030,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(o => o.Name).HasMaxLength(200);
             entity.Property(o => o.LastError).HasMaxLength(1000);
             entity.Property(o => o.ConfirmedByName).HasMaxLength(200);
+            entity.Ignore(o => o.IsStopped);
             entity.HasIndex(o => new { o.IntegrationId, o.NextAttemptAt });
             entity.HasIndex(o => o.TargetClientId);
             entity.HasOne<Integration>().WithMany().HasForeignKey(o => o.IntegrationId).OnDelete(DeleteBehavior.Cascade);
@@ -2242,6 +2247,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
         {
             entity.HasKey(s => s.EndpointId);
             entity.Property(s => s.Coverage).HasConversion<string>().HasMaxLength(30);
+            entity.Property(s => s.NotChecked).HasConversion<string>().HasMaxLength(20);
             entity.Property(s => s.Distribution).HasMaxLength(50);
             entity.Property(s => s.Release).HasMaxLength(50);
             entity.Property(s => s.PackageLists).HasMaxLength(20);

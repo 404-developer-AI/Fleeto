@@ -87,6 +87,50 @@ public sealed class PatchRoundServiceTests
     }
 
     [Fact]
+    public async Task A_round_missed_while_the_policy_was_off_does_not_start_when_it_is_switched_on()
+    {
+        var (_, policy) = await ScopeAsync();
+        var rounds = _fixture.PatchRounds();
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        async Task SwitchAsync(bool on)
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.PatchPolicies.Where(p => p.Id == policy.Id).ExecuteUpdateAsync(s => s.SetProperty(p => p.Enabled, on));
+        }
+
+        await SwitchAsync(false);
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(2));
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        await SwitchAsync(true);
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        Assert.Null(await RoundOfAsync(policy));
+
+        // The next one starts as always.
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(23));
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        Assert.NotNull(await RoundOfAsync(policy));
+    }
+
+    [Fact]
+    public async Task A_policy_that_was_looked_at_until_a_time_in_the_future_counts_from_now()
+    {
+        var (_, policy) = await ScopeAsync();
+        var rounds = _fixture.PatchRounds();
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.PatchRoundStates.Where(s => s.PatchPolicyId == policy.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.CheckedUntil, _fixture.Now.AddDays(40)));
+        }
+
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(2));
+        await rounds.StartRoundsAsync(CancellationToken.None);
+        Assert.NotNull(await RoundOfAsync(policy));
+    }
+
+    [Fact]
     public async Task An_endpoint_whose_agent_cannot_install_or_whose_scan_found_nothing_is_answered_at_once()
     {
         var (old, oldPolicy) = await ScopeAsync(agentVersion: "0.8.0");

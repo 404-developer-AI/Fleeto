@@ -339,13 +339,26 @@ func parseLivepatch(data []byte) (bool, []string) {
 // maxSoftware bounds the packages in one inventory; a Linux endpoint with a desktop has a few thousand.
 const maxSoftware = 5000
 
+// packagesUnreadable tells the server not to take the list for what is installed: reading it failed, or it is empty, which no Linux
+// distribution is.
+func packagesUnreadable(software []*agentv1.SoftwareItem, err error) bool {
+	return err != nil || len(software) == 0
+}
+
+// dpkgInstalled reads ${db:Status-Abbrev}: the wanted state, the state the package is in, and an error flag. Only the second says
+// whether it is installed: "ii", but also "hi" for a package on hold. A package whose files are in place while its configuration or a
+// trigger is still waiting (U, F, W, t) is installed as well: its version is the one that runs.
+func dpkgInstalled(status string) bool {
+	return len(status) >= 2 && strings.IndexByte("iUFWt", status[1]) >= 0
+}
+
 // parseDpkg reads the dpkg-query output: status, package, version, maintainer and, from 0.8.0, the source package with its
-// version and the architecture per line. Only installed packages ("ii") count.
+// version and the architecture per line. Only installed packages count.
 func parseDpkg(out string) []*agentv1.SoftwareItem {
 	var items []*agentv1.SoftwareItem
 	for line := range strings.SplitSeq(out, "\n") {
 		fields := strings.Split(strings.TrimRight(line, "\r"), "\t")
-		if len(fields) < 4 || !strings.HasPrefix(strings.TrimSpace(fields[0]), "ii") || fields[1] == "" {
+		if len(fields) < 4 || !dpkgInstalled(fields[0]) || fields[1] == "" {
 			continue
 		}
 		if len(items) >= maxSoftware {

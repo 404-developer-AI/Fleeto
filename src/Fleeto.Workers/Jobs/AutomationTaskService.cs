@@ -122,6 +122,10 @@ public sealed class AutomationTaskService : WorkerLoop
         await using var db = _dbFactory.CreateSystem();
         var now = Time.GetUtcNow().UtcDateTime;
         var tasks = await db.AutomationTasks.AsNoTracking().Where(t => t.Enabled).OrderBy(t => t.CreatedAt).ToListAsync(cancellationToken);
+        var ids = tasks.Select(t => t.Id).ToList();
+        // A task that is switched off forgets how far it was looked at: switched on again it counts from then, and what it missed in
+        // between (its schedule, alerts, endpoints switched to managed) does not start it.
+        await db.AutomationTaskStates.Where(s => !ids.Contains(s.AutomationTaskId)).ExecuteDeleteAsync(cancellationToken);
         if (tasks.Count == 0)
         {
             return 0;
@@ -157,7 +161,7 @@ public sealed class AutomationTaskService : WorkerLoop
     }
 
     /// <summary>Starts the runs of one task that are due and saves them with its state. Returns the number of runs written.</summary>
-    private static async Task<int> StartRunsOfAsync(FleetoDbContext db, AutomationTask task, TaskPlan plan, Dictionary<Guid, AutomationTaskState> states,
+    private async Task<int> StartRunsOfAsync(FleetoDbContext db, AutomationTask task, TaskPlan plan, Dictionary<Guid, AutomationTaskState> states,
         LicenseStatus license, DateTime now, HashSet<Guid> touched, CancellationToken cancellationToken)
     {
         var hash = AutomationTasks.ScheduleHash(task);
@@ -179,6 +183,18 @@ public sealed class AutomationTaskService : WorkerLoop
             // An edited schedule counts from the edit: the old one's occurrences no longer apply.
             state.ScheduleHash = hash;
             state.LastOccurrenceAt = now;
+            state.NextOccurrenceAt = AutomationTasks.Next(task, now);
+            state.UpdatedAt = now;
+            touched.Add(task.Id);
+        }
+
+        if (StoredTimes.IsInFuture(state.LastOccurrenceAt ?? now, now) || StoredTimes.IsInFuture(state.AlertsSeenUntil, now) ||
+            StoredTimes.IsInFuture(state.ManagedSeenUntil, now))
+        {
+            Logger.LogWarning("Task {TaskId} was looked at until a time in the future: the clock was wrong. It counts from now", task.Id);
+            state.LastOccurrenceAt = now;
+            state.AlertsSeenUntil = now;
+            state.ManagedSeenUntil = now;
             state.NextOccurrenceAt = AutomationTasks.Next(task, now);
             state.UpdatedAt = now;
             touched.Add(task.Id);
@@ -960,6 +976,13 @@ public sealed class AutomationTaskService : WorkerLoop
     private static async Task<string?> StartNextAsync(FleetoDbContext db, AutomationTask task, TaskPlan plan, AutomationTaskStep next, AutomationTaskRun run,
         AutomationTaskRunTarget target, LicenseStatus license, List<Job> started, DateTime now, CancellationToken cancellationToken)
     {
+        // Steps that changed place during the run can make a step that already ran the next one. It never runs twice in a run.
+        if (await db.Jobs.AnyAsync(j => j.TaskRunId == target.RunId && j.EndpointId == target.EndpointId && j.TaskStepId == next.Id && j.TaskRetryId == null,
+                cancellationToken))
+        {
+            return StepsChangedReason;
+        }
+
         var label = AutomationTasks.StepLabel(next.Position, next.Kind, plan.ScriptOf(next)?.Name);
         var endpoints = await AutomationTaskTargets.LoadAsync(db, task, plan, license, [target.EndpointId], cancellationToken);
         if (endpoints.Count == 0)

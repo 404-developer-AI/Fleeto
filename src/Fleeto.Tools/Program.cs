@@ -7,6 +7,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Hosting;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Security;
+using Fleeto.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -63,6 +64,19 @@ migrate.SetAction(async (parse, cancellationToken) =>
     return 0;
 });
 root.Subcommands.Add(migrate);
+
+var afterRestore = new Command("after-restore",
+    "After a restore, before the containers start: ends the jobs, tasks, installations and restarts the backup still had open. Safe to run again.");
+afterRestore.SetAction(async (_, cancellationToken) =>
+{
+    using var host = BuildHost(args);
+    await using var db = host.Services.GetRequiredService<IFleetoDbContextFactory>().CreateSystem();
+    var settled = await RestoreSettlement.RunAsync(db, DateTime.UtcNow, cancellationToken);
+    Console.WriteLine($"Ended what the backup still had open: {settled.Jobs} job(s), {settled.TaskRuns} task run(s), {settled.StepsAgain} step(s) to run again, " +
+                      $"{settled.Installations} installation(s) and {settled.Restarts} planned restart(s). Tasks and patch policies count from now.");
+    return 0;
+});
+root.Subcommands.Add(afterRestore);
 
 // ---------------------------------------------------------------------------------------------------------------
 // license

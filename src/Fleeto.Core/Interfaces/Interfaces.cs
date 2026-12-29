@@ -246,6 +246,9 @@ public static class AuditActions
     public const string Logout = "user.logout";
     public const string TwoFactorEnabled = "user.2fa_enabled";
     public const string TwoFactorReset = "user.2fa_reset";
+
+    /// <summary>A code for a linked user to set up its first authenticator (after 0.9.1). The code itself is never in the entry.</summary>
+    public const string AuthenticatorSetupCodeCreated = "user.2fa_setup_code_created";
     public const string UserCreated = "user.created";
     public const string UserUpdated = "user.updated";
     public const string UserDeleted = "user.deleted";
@@ -544,6 +547,15 @@ public static class AuditActions
     public const string IntegrationOperationDismissed = "integration.operation_dismissed";
     public const string IntegrationMoveConfirmed = "integration.move_confirmed";
 
+    /// <summary>An admin asked to remove an integration; the workers delete its automations in the product first (0.9.1).</summary>
+    public const string IntegrationRemovalRequested = "integration.removal_requested";
+
+    /// <summary>An admin confirmed the agent installer link of one client, which Fleeto installs from then on (0.9.1).</summary>
+    public const string IntegrationInstallerConfirmed = "integration.installer_confirmed";
+
+    /// <summary>An admin decided that a new client gets a tenant of its own although one with its name exists (0.9.1).</summary>
+    public const string IntegrationNewTenantChosen = "integration.new_tenant_chosen";
+
     /// <summary>The Entra ID sign-in of the instance was configured, changed or turned off (0.5.0).</summary>
     public const string SignInConfigured = "sign_in.configured";
 
@@ -574,4 +586,7 @@ public static class AuditActions
 
     /// <summary>A library script was sent to run in a remote background terminal (0.6.0): the script, its version and hash, never its body.</summary>
     public const string RemoteSessionScript = "remote_session.script";
+
+    /// <summary>The instance was restored from a backup and the work the backup still held was ended (0.9.1): how much of each kind.</summary>
+    public const string InstanceRestored = "instance.restored";
 }

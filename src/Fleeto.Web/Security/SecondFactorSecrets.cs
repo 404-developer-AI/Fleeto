@@ -1,4 +1,5 @@
 using System.Globalization;
+using Fleeto.Core.Domain;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Security;
@@ -109,12 +110,22 @@ public sealed class SecondFactorSealing(IFleetoDbContextFactory dbFactory, Setti
         return true;
     }
 
+    /// <summary>
+    /// Whether the period for a rollback has passed. Its start is written once and never again: a time that cannot be read, or that lies ahead
+    /// of the clock, ends the period at once instead of keeping the secrets as they were for longer.
+    /// </summary>
     private async Task<bool> PeriodOverAsync(CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow().UtcDateTime;
-        if (DateTime.TryParse(await settings.GetStringAsync(SettingKeys.WebKeySince, cancellationToken), CultureInfo.InvariantCulture,
-                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var since) && since <= now)
+        if (await settings.GetStringAsync(SettingKeys.WebKeySince, cancellationToken) is { } stored)
         {
+            if (!DateTime.TryParse(stored, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal,
+                    out var since) || StoredTimes.IsInFuture(since, now))
+            {
+                logger.LogWarning("The time web started with its own key cannot be used; the second-factor secrets are sealed now");
+                return true;
+            }
+
             return now - since >= SecondFactorSecrets.RollbackPeriod;
         }
 

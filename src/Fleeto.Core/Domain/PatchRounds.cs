@@ -444,6 +444,18 @@ public static class PatchRounds
             : [.. PatchScanRules.WindowsClassifications.Where(c => policy.UpdateTypes.Contains(PatchScanRules.WindowsUpdateType(c), StringComparer.Ordinal))];
 
     /// <summary>
+    /// The update types of a filtered policy as the agent checks them in its own search: the classifications of
+    /// <see cref="RepeatClassifications"/>, and "Unknown" for every other one when the policy selects it. Empty when it filters on no type.
+    /// </summary>
+    public static IReadOnlyList<string> LimitClassifications(PatchPolicy policy)
+    {
+        var unknown = PatchScanRules.WindowsUpdateType(null);
+        return policy.UpdateTypes.Contains(unknown, StringComparer.Ordinal)
+            ? [.. RepeatClassifications(policy) ?? [], unknown]
+            : RepeatClassifications(policy) ?? [];
+    }
+
+    /// <summary>
     /// An update released before this moment is old enough for the wait after release of the policy, exactly as <see cref="Allows"/> judges a
     /// release date; null without a wait.
     /// </summary>

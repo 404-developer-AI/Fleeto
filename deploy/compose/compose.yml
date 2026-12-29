@@ -279,6 +279,8 @@ networks:
           gateway: ${EDGE_GATEWAY:?EDGE_GATEWAY must be set in instance.conf}
   egress:
     driver: bridge
+    # A rehearsal of a restore (install.sh --rehearsal) has no way out: it holds the credentials and the open messages of the real instance.
+    internal: ${REHEARSAL:-false}
     driver_opts:
       com.docker.network.driver.mtu: "${NETWORK_MTU:-1500}"
 

@@ -105,6 +105,45 @@ internal static class Action1Claims
             $"Action1 agent before {owner.Hostname} did, so Fleeto does not move it on the word of one agent. {next}", true);
     }
 
+    /// <summary>
+    /// Why Fleeto must not remove an Action1 endpoint for one of its own endpoints, or null when it may. Removing it uninstalls the agent of
+    /// whichever machine runs it, and the id is only the word of an agent: as long as any other endpoint of any client, managed or not and
+    /// online or not, reports the same id or holds its patch state, the agent may be the one of that machine. Asked right before every removal.
+    /// </summary>
+    /// <param name="own">The endpoint the removal is for; null when it is not known, and it may be deleted already.</param>
+    /// <param name="ownClientId">The client the reason is shown for; null when it is not known.</param>
+    public static async Task<string?> RemovalProblemAsync(FleetoDbContext db, string externalId, Guid? own, Guid? ownClientId,
+        CancellationToken cancellationToken)
+    {
+        var other = (await HoldersAsync(db, externalId, cancellationToken)).Where(h => h.EndpointId != own)
+            .OrderByDescending(h => h.ClientId == ownClientId).ThenBy(h => h.Hostname, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+        if (other is null)
+        {
+            return null;
+        }
+
+        // The people of one client never read the name of a machine of another.
+        var name = other.ClientId == ownClientId ? $"Endpoint {other.Hostname}" : "An endpoint of another client";
+        return $"{name} has the same Action1 agent, so nothing was removed: it would take the agent from that machine. Check which machine " +
+               "runs this Action1 agent, delete the endpoint in Fleeto that does not, and remove the agent again or in the Action1 console.";
+    }
+
+    /// <summary>An endpoint that reports an Action1 id, or holds the patch state of it.</summary>
+    public sealed record IdHolder(Guid EndpointId, Guid ClientId, string Hostname);
+
+    /// <summary>Every endpoint that reports the Action1 id, or holds the patch state of it.</summary>
+    public static async Task<IReadOnlyList<IdHolder>> HoldersAsync(FleetoDbContext db, string externalId,
+        CancellationToken cancellationToken)
+    {
+        var key = externalId.ToLowerInvariant();
+        return [.. (await db.Endpoints.AsNoTracking()
+                .Where(e => db.InventorySnapshots.Any(i => i.EndpointId == e.Id && i.Action1AgentId.ToLower() == key) ||
+                            db.EndpointPatchStates.Any(s => s.EndpointId == e.Id && s.ExternalEndpointId.ToLower() == key))
+                .Select(e => new { e.Id, e.ClientId, e.Hostname })
+                .ToListAsync(cancellationToken))
+            .Select(e => new IdHolder(e.Id, e.ClientId, e.Hostname))];
+    }
+
     /// <summary>One endpoint of a client that reports an Action1 id. <see cref="HoldsSince"/> is set when it has the patch state of that id.</summary>
     public sealed record Reporter(Endpoint Endpoint, DateTime ReceivedAt, DateTime? HoldsSince);
 

@@ -622,6 +622,34 @@ public sealed class SettingsService
         return ServiceResult.Ok();
     }
 
+    /// <summary>Months resolved alerts are kept (0.9.1).</summary>
+    public async Task<int> GetAlertRetentionAsync(Caller caller, CancellationToken cancellationToken = default)
+    {
+        caller.Ensure(Permissions.NotificationsManage);
+        return AlertRetention.Months(await _settings.GetStringAsync(SettingKeys.RetentionResolvedAlertsMonths, cancellationToken));
+    }
+
+    /// <summary>Saves how long resolved alerts are kept; the workers delete older ones, never an alert that is not resolved.</summary>
+    public async Task<ServiceResult> SaveAlertRetentionAsync(Caller caller, int months, CancellationToken cancellationToken = default)
+    {
+        if (!caller.Has(Permissions.NotificationsManage))
+        {
+            return ServiceResult.Forbidden();
+        }
+
+        if (months is < AlertRetention.MinMonths or > AlertRetention.MaxMonths)
+        {
+            return ServiceResult.Fail($"Keep resolved alerts between {AlertRetention.MinMonths} and {AlertRetention.MaxMonths} months.");
+        }
+
+        var before = AlertRetention.Months(await _settings.GetStringAsync(SettingKeys.RetentionResolvedAlertsMonths, cancellationToken));
+        await _settings.SetStringAsync(SettingKeys.RetentionResolvedAlertsMonths, months.ToString(CultureInfo.InvariantCulture), encrypted: false,
+            caller.UserId, cancellationToken);
+        await WriteAuditAsync(caller, AuditActions.SettingsChanged, "Setting", SettingKeys.RetentionResolvedAlertsMonths,
+            new { Before = before, After = months }, cancellationToken);
+        return ServiceResult.Ok();
+    }
+
     private async Task WriteAuditAsync(Caller caller, string action, string targetType, string targetId, object details, CancellationToken cancellationToken)
     {
         await using var db = _dbFactory.CreateSystem();

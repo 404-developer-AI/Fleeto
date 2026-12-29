@@ -21,6 +21,9 @@ public sealed class AdvisoryFeedService : WorkerLoop
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(5);
 
+    /// <summary>How long one feed may take to download, so a slow source does not use up the time of the others.</summary>
+    private static readonly TimeSpan DownloadLimit = TimeSpan.FromMinutes(1);
+
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly HttpClient _http;
     private readonly Dictionary<string, CircuitBreaker> _breakers = new(StringComparer.Ordinal);
@@ -58,15 +61,25 @@ public sealed class AdvisoryFeedService : WorkerLoop
         }
 
         var fetched = new List<string>();
+        Exception? failure = null;
         foreach (var source in sources.Where(s => AdvisoryRules.IsDue(s.LastAttemptAt, now)))
         {
-            if (await RefreshAsync(source, cancellationToken))
+            try
             {
-                fetched.Add(source.Key);
+                if (await RefreshAsync(source, cancellationToken))
+                {
+                    fetched.Add(source.Key);
+                }
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Not even its state could be written: the other sources still get their turn, and the run counts as failed.
+                Logger.LogError(ex, "Refreshing the advisories of {Source} failed", source.Key);
+                failure ??= ex;
             }
         }
 
-        return fetched;
+        return failure is null ? fetched : throw new InvalidOperationException("Not every source of advisories could be handled.", failure);
     }
 
     private async Task<bool> RefreshAsync(AdvisorySource source, CancellationToken cancellationToken)
@@ -85,6 +98,12 @@ public sealed class AdvisoryFeedService : WorkerLoop
             return false;
         }
 
+        // Before the feed is read: whatever it does to this process, a restart does not fetch it again at once.
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            await db.AdvisorySources.Where(s => s.Key == source.Key).ExecuteUpdateAsync(s => s.SetProperty(x => x.LastAttemptAt, now), cancellationToken);
+        }
+
         try
         {
             var parsed = AdvisoryFeedParser.Parse(info, await DownloadAsync(info.FeedUrl, cancellationToken));
@@ -98,7 +117,7 @@ public sealed class AdvisoryFeedService : WorkerLoop
 
             return true;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or InvalidDataException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             breaker.RecordFailure();
             var problem = ex switch
@@ -107,6 +126,8 @@ public sealed class AdvisoryFeedService : WorkerLoop
                     $"{info.Name} refused the request (403). Fleeto tries again every hour; the advisories fetched before stay.",
                 HttpRequestException { StatusCode: { } status } => $"{info.Name} answered {(int)status}. Fleeto tries again every hour; the advisories fetched before stay.",
                 InvalidDataException => ex.Message,
+                not (HttpRequestException or OperationCanceledException or IOException) =>
+                    $"Fleeto could not handle the feed of {info.Name}. It tries again every hour; the advisories fetched before stay. If it goes on, check the log of the workers.",
                 _ => $"{info.Name} could not be reached in time. Fleeto tries again every hour; the advisories fetched before stay."
             };
             await WriteStateAsync(source.Key, now, problem, cancellationToken);
@@ -115,8 +136,12 @@ public sealed class AdvisoryFeedService : WorkerLoop
         }
     }
 
-    private async Task<string> DownloadAsync(string url, CancellationToken cancellationToken)
+    private async Task<string> DownloadAsync(string url, CancellationToken runToken)
     {
+        // The timeout of the client ends at the headers; the body gets a limit too.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(runToken);
+        limit.CancelAfter(DownloadLimit);
+        var cancellationToken = limit.Token;
         using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if ((int)response.StatusCode is >= 300 and < 400)
         {
@@ -206,10 +231,12 @@ public sealed class AdvisoryFeedService : WorkerLoop
 
     private async Task WriteStateAsync(string key, DateTime now, string problem, CancellationToken cancellationToken)
     {
+        // A start of failing in the future, stored while the clock was ahead, would keep the source out of instance health.
+        var latest = now + StoredTimes.Tolerance;
         await using var db = _dbFactory.CreateSystem();
         await db.AdvisorySources.Where(s => s.Key == key).ExecuteUpdateAsync(s => s
             .SetProperty(x => x.LastAttemptAt, now)
-            .SetProperty(x => x.FailingSince, x => x.FailingSince ?? now)
+            .SetProperty(x => x.FailingSince, x => x.FailingSince == null || x.FailingSince > latest ? now : x.FailingSince)
             .SetProperty(x => x.Problem, SafeText.Cut(problem, 1000)), cancellationToken);
     }
 

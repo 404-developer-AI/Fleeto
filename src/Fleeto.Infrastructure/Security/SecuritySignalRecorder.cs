@@ -16,12 +16,30 @@ namespace Fleeto.Infrastructure.Security;
 /// <summary>
 /// Counts what web and the gateway see of attacks (0.7.0, security monitor): per minute, per kind, per attacker network and
 /// optional subject. Nothing here writes to the database: <see cref="SecuritySignalFlusher"/> takes the window once a minute and
-/// writes it in one batch, so a flood of requests never becomes a flood of writes. A window holds at most
-/// <see cref="MaxKeysPerMinute"/> distinct keys; beyond that new keys are dropped and counted, existing ones still count.
+/// writes it in one batch, so a flood of requests never becomes a flood of writes. A window holds a limited number of distinct keys, and no
+/// caller can use them all up: one line (an IPv4 address, an IPv6 /48) gets <see cref="MaxKeysPerLine"/> and counts as a whole beyond that,
+/// and failed sign-ins and revoked certificates have room of their own that other signals never take. What is still too much is dropped
+/// and counted, and that number is stored too, so the monitor can say that it misses signals.
 /// </summary>
 public sealed class SecuritySignalRecorder
 {
+    /// <summary>The room for the signals that anybody can cause in any number: paths, limits, handshakes that broke off.</summary>
     public const int MaxKeysPerMinute = 5000;
+
+    /// <summary>The room of its own for failed sign-ins and invalid API keys.</summary>
+    public const int MaxSignInKeysPerMinute = 1000;
+
+    /// <summary>The room of its own for revoked agent certificates: only who holds one can cause them.</summary>
+    public const int MaxRevokedKeysPerMinute = 500;
+
+    /// <summary>So many keys of one line are counted apart; more of them count for its attacker networks, or for the line as a whole.</summary>
+    public const int MaxKeysPerLine = 250;
+
+    /// <summary>
+    /// From so many /64 networks in a minute on, what is over <see cref="MaxKeysPerLine"/> counts for the whole /48: as many as it takes to
+    /// block a /48 (<see cref="SecurityRules.BlocksPerPrefix"/>), so the signals of one /64 alone never count for its neighbours.
+    /// </summary>
+    public const int NetworksPerWholeLine = SecurityRules.BlocksPerPrefix;
 
     /// <summary>Longest subject kept; a longer one is cut.</summary>
     public const int MaxSubjectLength = 100;
@@ -62,7 +80,7 @@ public sealed class SecuritySignalRecorder
             subject = SafeText.Cut(subject, MaxSubjectLength);
         }
 
-        Volatile.Read(ref _window).Add(new SignalKey(kind, network, subject));
+        Volatile.Read(ref _window).Add(new SignalKey(kind, network, subject), IpNetworks.LineNetwork(address));
     }
 
     /// <summary>Starts a new window for <paramref name="minute"/> and returns the one that ends, for the flusher.</summary>
@@ -76,6 +94,9 @@ public sealed class SecuritySignalRecorder
 
     internal sealed class Window(DateTime minute)
     {
+        private readonly Lock _admission = new();
+        private readonly Dictionary<IPNetwork, Line> _lines = [];
+        private readonly int[] _keys = new int[3];
         private int _dropped;
 
         public DateTime Minute { get; } = minute;
@@ -84,16 +105,82 @@ public sealed class SecuritySignalRecorder
 
         public int Dropped => Volatile.Read(ref _dropped);
 
-        public void Add(SignalKey key)
+        public void Add(SignalKey key, IPNetwork line)
         {
-            if (Counts.TryGetValue(key, out _) || Counts.Count < MaxKeysPerMinute)
+            if (!Counts.ContainsKey(key))
             {
-                Counts.AddOrUpdate(key, 1, (_, count) => count + 1);
+                if (Admit(key, line) is not { } admitted)
+                {
+                    Interlocked.Increment(ref _dropped);
+                    return;
+                }
+
+                key = admitted;
             }
-            else
+
+            Counts.AddOrUpdate(key, 1, (_, count) => count + 1);
+        }
+
+        /// <summary>The key a new signal counts under, or null when there is no room for it.</summary>
+        private SignalKey? Admit(SignalKey key, IPNetwork network)
+        {
+            var (room, limit) = RoomOf(key.Kind);
+            lock (_admission)
             {
-                Interlocked.Increment(ref _dropped);
+                var known = _lines.TryGetValue(network, out var line);
+                line ??= new Line();
+                if (line.Networks.Count < NetworksPerWholeLine)
+                {
+                    line.Networks.Add(key.Network);
+                }
+
+                if (line.Keys >= MaxKeysPerLine)
+                {
+                    // Without the subject, except the one that keeps a signal from blocking.
+                    key = new SignalKey(key.Kind, line.Networks.Count >= NetworksPerWholeLine ? network : key.Network,
+                        key.Subject == SecuritySignal.CrossSiteSubject ? key.Subject : null);
+                }
+
+                if (Counts.ContainsKey(key))
+                {
+                    return key;
+                }
+
+                if (_keys[room] >= limit)
+                {
+                    return null;
+                }
+
+                // Reserved here, so the count of a key another thread is about to write is never exceeded.
+                if (!Counts.TryAdd(key, 0))
+                {
+                    return key;
+                }
+
+                _keys[room]++;
+                line.Keys++;
+                if (!known)
+                {
+                    _lines[network] = line;
+                }
+
+                return key;
             }
+        }
+
+        private static (int Room, int Limit) RoomOf(SecuritySignalKind kind) => kind switch
+        {
+            SecuritySignalKind.AgentCertificateRevoked => (0, MaxRevokedKeysPerMinute),
+            SecuritySignalKind.SignInFailed or SecuritySignalKind.TwoFactorSetupFailed or SecuritySignalKind.SetupTokenInvalid
+                or SecuritySignalKind.ApiKeyInvalid => (1, MaxSignInKeysPerMinute),
+            _ => (2, MaxKeysPerMinute)
+        };
+
+        private sealed class Line
+        {
+            public int Keys { get; set; }
+
+            public HashSet<IPNetwork> Networks { get; } = [];
         }
     }
 }
@@ -182,12 +269,20 @@ public sealed class SecuritySignalFlusher : BackgroundService
                 await writer.WriteAsync(count, NpgsqlDbType.Integer, cancellationToken);
             }
 
-            await writer.CompleteAsync(cancellationToken);
-            if (window.Dropped > 0)
+            if (window.Dropped is > 0 and var dropped)
             {
-                _logger.LogWarning("{Dropped} security signals of {Minute:HH:mm} were not stored: more than {Max} addresses in one minute",
-                    window.Dropped, window.Minute, SecuritySignalRecorder.MaxKeysPerMinute);
+                await writer.StartRowAsync(cancellationToken);
+                await writer.WriteAsync(window.Minute, NpgsqlDbType.TimestampTz, cancellationToken);
+                await writer.WriteAsync(_recorder.Component, NpgsqlDbType.Varchar, cancellationToken);
+                await writer.WriteAsync(nameof(SecuritySignalKind.Lost), NpgsqlDbType.Varchar, cancellationToken);
+                await writer.WriteAsync(SecuritySignal.NoNetwork, NpgsqlDbType.Varchar, cancellationToken);
+                await writer.WriteNullAsync(cancellationToken);
+                await writer.WriteAsync(dropped, NpgsqlDbType.Integer, cancellationToken);
+                _logger.LogWarning("{Dropped} security signals of {Minute:HH:mm} were not counted: too many addresses in one minute",
+                    dropped, window.Minute);
             }
+
+            await writer.CompleteAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or InvalidOperationException)
         {

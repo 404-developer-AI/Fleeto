@@ -70,8 +70,9 @@ public sealed record EndpointRowExtras(IReadOnlyList<string> IpAddresses, string
     DateTime? BootTime, EndpointRowPatches? Patches);
 
 /// <param name="Engine">Who reported the state (0.9.0): Action1, or a scan of the Fleeto agent.</param>
+/// <param name="NotCurrentReason">Why the state says nothing about now (after 0.9.1, <see cref="PatchStateRules"/>); null when it does.</param>
 public sealed record EndpointRowPatches(PatchCoverage Coverage, int MissingCritical, int MissingOther, bool RebootRequired,
-    PatchEngine Engine = PatchEngine.Action1);
+    PatchEngine Engine = PatchEngine.Action1, string? NotCurrentReason = null);
 
 /// <summary>
 /// One page of the endpoint list. Counts cover the whole scope and filters; <see cref="Rows"/> holds at most
@@ -293,13 +294,14 @@ public sealed class EndpointService
                     i.NetworkInterfacesJson))
                 .ToDictionaryAsync(i => i.EndpointId, cancellationToken)
             : [];
+        var action1Enabled = patches && await PatchService.Action1EnabledAsync(db, cancellationToken);
+        var now = _time.GetUtcNow().UtcDateTime;
         var states = patches
             // A Fleeto patch state whose scans never read the updates (0.9.0) is not shown as up to date.
             ? await db.EndpointPatchStates.AsNoTracking()
                 .Where(p => ids.Contains(p.EndpointId) && (p.Engine == PatchEngine.Action1 || p.ProductLastSeenAt != null))
-                .Select(p => new { p.EndpointId, p.Coverage, p.MissingCritical, p.MissingOther, p.RebootRequired, p.Engine })
-                .ToDictionaryAsync(p => p.EndpointId, p => new EndpointRowPatches(p.Coverage, p.MissingCritical, p.MissingOther, p.RebootRequired, p.Engine),
-                    cancellationToken)
+                .ToDictionaryAsync(p => p.EndpointId, p => new EndpointRowPatches(p.Coverage, p.MissingCritical, p.MissingOther, p.RebootRequired, p.Engine,
+                    PatchStateRules.NotCurrentReason(p, action1Enabled, now)), cancellationToken)
             : [];
         var result = new Dictionary<Guid, EndpointRowExtras>();
         foreach (var id in ids)

@@ -179,17 +179,26 @@ public sealed class BackupDestinations
         }, cancellationToken);
     }
 
+    /// <summary>Every request to the storage has a limit, so a server that stops answering never holds the backups.</summary>
+    private CancellationTokenSource RequestTimeout(CancellationToken cancellationToken)
+    {
+        var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(Math.Max(1, _options.UploadTimeoutMinutes)));
+        return timeout;
+    }
+
     private async Task UploadToS3InPartsAsync(BackupSettings settings, string localFile, string objectKey, CancellationToken cancellationToken)
     {
         var fileSize = new FileInfo(localFile).Length;
         var (partSize, parts) = PlanParts(fileSize, PartSize);
         using var client = _createS3(settings, S3Config(settings));
+        using var startTimeout = RequestTimeout(cancellationToken);
         var upload = await client.InitiateMultipartUploadAsync(new InitiateMultipartUploadRequest
         {
             BucketName = settings.S3Bucket,
             Key = objectKey,
             ContentType = "application/octet-stream"
-        }, cancellationToken);
+        }, startTimeout.Token);
 
         try
         {
@@ -201,8 +210,7 @@ public sealed class BackupDestinations
                 var part = number;
                 var response = await Retry.WithBackoffAsync(async ct =>
                     {
-                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        timeout.CancelAfter(TimeSpan.FromMinutes(Math.Max(1, _options.UploadTimeoutMinutes)));
+                        using var timeout = RequestTimeout(ct);
                         return await client.UploadPartAsync(new UploadPartRequest
                         {
                             BucketName = settings.S3Bucket,
@@ -221,13 +229,14 @@ public sealed class BackupDestinations
                 etags.Add(new PartETag(part, response.ETag));
             }
 
+            using var endTimeout = RequestTimeout(cancellationToken);
             await client.CompleteMultipartUploadAsync(new CompleteMultipartUploadRequest
             {
                 BucketName = settings.S3Bucket,
                 Key = objectKey,
                 UploadId = upload.UploadId,
                 PartETags = etags
-            }, cancellationToken);
+            }, endTimeout.Token);
             _logger.LogInformation("Uploaded {ObjectKey} in {Parts} parts ({Bytes} bytes)", objectKey, parts, fileSize);
         }
         catch

@@ -1639,21 +1639,25 @@
                 $"Fleeto reports vulnerabilities on Ubuntu, Debian, Proxmox VE and AlmaLinux. {release} is not covered, so nothing is known about its packages.",
             VulnerabilityCoverage.ReleaseNotSupported =>
                 $"{release} gets no security fixes any more{(summary.Distribution == Vulnerabilities.Ubuntu ? " without Ubuntu Pro" : "")}, so its packages are not checked. Upgrade to a supported release.",
+            VulnerabilityCoverage.FeedsPending when summary.NotChecked == VulnerabilityNotChecked.Packages =>
+                "The list of installed packages could not be read on this endpoint, so its packages are not checked. Fleeto tries again with the next inventory; if this stays, the agent log says why.",
             VulnerabilityCoverage.FeedsPending =>
-                $"The security data of {release} has not been fetched yet. If this stays, an admin finds the reason in Settings, Vulnerabilities.",
+                $"The security data of {release} has not been fetched yet, so this endpoint is not checked. This takes up to an hour; if it stays, an admin finds the reason in Settings, Vulnerabilities.",
             _ => null
         };
-        if (summary.Coverage == VulnerabilityCoverage.AgentTooOld)
+        // What was found before stays listed while an endpoint cannot be checked, with the reason above it.
+        var known = summary.Coverage is VulnerabilityCoverage.FeedsPending or VulnerabilityCoverage.AgentTooOld && view.Groups.Count + view.NotOpen.Count > 0;
+        if (summary.Coverage == VulnerabilityCoverage.AgentTooOld && !known)
         {
             <EmptyState Icon="@Icons.Material.Outlined.Update" Title="Update the agent to see vulnerabilities"
                         Text="This agent does not report what vulnerability matching needs. Agent 0.8.0 or newer does; it updates through its update ring." />
             return;
         }
 
-        if (coverageText is not null)
+        if (coverageText is not null && !known)
         {
             <EmptyState Icon="@Icons.Material.Outlined.GppMaybe"
-                        Title="@(summary.Coverage switch { VulnerabilityCoverage.ReleaseNotSupported => "Release no longer supported", VulnerabilityCoverage.FeedsPending => "Security data not fetched yet", _ => "Not covered" })"
+                        Title="@(summary.Coverage switch { VulnerabilityCoverage.ReleaseNotSupported => "Release no longer supported", VulnerabilityCoverage.FeedsPending => summary.NotChecked == VulnerabilityNotChecked.Packages ? "Packages not checked" : "Security data not fetched yet", _ => "Not covered" })"
                         Text="@coverageText" />
             return;
         }
@@ -1662,6 +1666,20 @@
         <MudText Typo="Typo.body2" Class="muted mb-2">
             @release · security data updated @(view.FeedsUpdatedAt is { } updated ? Time.Relative(updated) : "not yet") · matched @Time.Relative(summary.MatchedAt)
         </MudText>
+        @if (known)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
+                @(coverageText ?? "The agent no longer reports the packages of this endpoint, so they are not checked. Update the agent.")
+                The vulnerabilities below are the ones found before.
+            </MudAlert>
+        }
+        else if (summary.NotChecked == VulnerabilityNotChecked.Kernel)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
+                The running kernel is not checked: it is not a kernel Fleeto knows of @release, or its security data has not been fetched yet, which
+                takes up to an hour. Kernel vulnerabilities found before stay listed. In a container the kernel is the one of its host.
+            </MudAlert>
+        }
         @if (summary.PackageLists is "missing" or "unreadable")
         {
             <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
@@ -1690,7 +1708,7 @@
                 <StatusChip Text="@($"{exploited} actively exploited")" Kind="StatusKind.Error"
                             Title="Vulnerabilities that CISA (or ENISA) lists as exploited in the wild. Fix these first." />
             }
-            @if (summary.Fixable == 0)
+            @if (summary.Fixable == 0 && summary.NotChecked is null)
             {
                 <StatusChip Text="No fixable vulnerabilities" Kind="StatusKind.Ok" />
             }
@@ -1720,8 +1738,9 @@
 
         @if (view.Groups.Count == 0)
         {
-            <EmptyState Icon="@Icons.Material.Outlined.VerifiedUser" Title="No open vulnerabilities"
-                        Text="@($"The security data of {release} lists no open vulnerability for the packages of this endpoint.")" />
+            <EmptyState Icon="@(summary.NotChecked is null ? Icons.Material.Outlined.VerifiedUser : Icons.Material.Outlined.GppMaybe)"
+                        Title="@(summary.NotChecked is null ? "No open vulnerabilities" : "No open vulnerabilities in what was checked")"
+                        Text="@($"The security data of {release} lists no open vulnerability for the packages of this endpoint{(summary.NotChecked is null ? "" : ". Its running kernel is not checked")}.")" />
         }
         else
         {
@@ -1962,8 +1981,8 @@
         else
         {
             <div class="d-flex gap-4 flex-wrap align-center mb-3">
-                <StatusChip Text="@(state.Coverage == PatchCoverage.Inactive ? "Not patched" : state.IsCompliant ? "Up to date" : "Updates missing")"
-                            Kind="@(state.Coverage == PatchCoverage.Inactive ? StatusKind.Error : state.IsCompliant ? StatusKind.Ok : StatusKind.Warning)" />
+                <StatusChip Text="@(state.Coverage == PatchCoverage.Inactive ? "Not patched" : !state.IsCompliant ? "Updates missing" : patches.NotCurrentReason is null ? "Up to date" : "Unknown")"
+                            Kind="@(state.Coverage == PatchCoverage.Inactive ? StatusKind.Error : !state.IsCompliant ? StatusKind.Warning : patches.NotCurrentReason is null ? StatusKind.Ok : StatusKind.Neutral)" />
                 @if (state.RebootRequired)
                 {
                     <StatusChip Text="Restart pending" Kind="StatusKind.Active" />
@@ -1983,6 +2002,12 @@
             {
                 <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
                     Action1 does not patch this endpoint. Endpoints above the licensed number of the Action1 subscription become inactive.
+                </MudAlert>
+            }
+            else if (patches.NotCurrentReason is { } notCurrent)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                    This patch state is not current. @notCurrent
                 </MudAlert>
             }
 
@@ -2032,7 +2057,13 @@
 
             @if (patches.Missing.Count == 0)
             {
-                @if (state.IsCompliant)
+                @if (state.IsCompliant && patches.NotCurrentReason is not null)
+                {
+                    <MudText Typo="Typo.body2" Class="muted">
+                        No missing updates are known, but the patch state of this endpoint is not current.
+                    </MudText>
+                }
+                else if (state.IsCompliant)
                 {
                     <EmptyState Icon="@Icons.Material.Outlined.CheckCircle" Title="Nothing missing"
                                 Text="Action1 reports no missing updates for this endpoint." />

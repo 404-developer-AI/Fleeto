@@ -59,6 +59,9 @@ public sealed class IntegrationSyncService : WorkerLoop
 
     protected override TimeSpan Interval => TimeSpan.FromMinutes(1);
 
+    /// <summary>The installer link of every new client is asked for within the budget of 20 requests a minute.</summary>
+    protected override TimeSpan MaxRunDuration => TimeSpan.FromMinutes(30);
+
     protected override void OnStarting() =>
         _subscription = _bus.Subscribe(NotificationChannels.Integrations, (_, _) =>
         {
@@ -74,17 +77,21 @@ public sealed class IntegrationSyncService : WorkerLoop
         return false;
     }
 
-    /// <summary>Runs the work of one pass: every integration that was asked for, or whose tenants are stale.</summary>
+    /// <summary>
+    /// Runs the work of one pass: every integration that was asked for, or whose tenants are stale. Each result is stored right after its
+    /// call and on its own (0.9.1), so an answer Fleeto cannot store never undoes what the others said, and is shown as a failure instead
+    /// of being read again every minute.
+    /// </summary>
     public async Task SyncAsync(CancellationToken cancellationToken)
     {
         await using var db = _dbFactory.CreateSystem();
-        var integrations = await db.Integrations.ToListAsync(cancellationToken);
+        var integrations = await db.Integrations.AsNoTracking().ToListAsync(cancellationToken);
         var now = Time.GetUtcNow().UtcDateTime;
 
         foreach (var integration in integrations)
         {
             var requested = integration.SyncRequestedAt is not null;
-            var stale = integration.Enabled && (integration.TenantsUpdatedAt is null || now - integration.TenantsUpdatedAt >= RefreshInterval);
+            var stale = integration.Enabled && StoredTimes.IsDue(integration.TenantsUpdatedAt, RefreshInterval, now);
             if (!integration.Enabled && !requested)
             {
                 continue;
@@ -97,147 +104,167 @@ public sealed class IntegrationSyncService : WorkerLoop
                 continue;
             }
 
-            if (requested || stale)
+            try
             {
-                await SyncOneAsync(db, integration, cancellationToken);
+                if (requested || stale)
+                {
+                    await SyncOneAsync(db, integration, now, cancellationToken);
+                }
+                else
+                {
+                    // Between two refreshes of the tenants, a link that is due is still read on its own: a tenant without one
+                    // is asked every hour, not only with the tenants every four.
+                    await ReadAgentInstallersAsync(db, integration, now, cancellationToken);
+                }
             }
-            else
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                // Between two refreshes of the tenants, a link that is due is still read on its own: a tenant without one
-                // is asked every hour, not only with the tenants every four.
-                await ReadAgentInstallersAsync(db, integration, now, cancellationToken);
+                _logger.LogError(ex, "Reading {Type} failed", integration.Type);
+                Failed(integration);
+                await StoreFailureAsync(db, integration, "Fleeto could not read or store what the product answered. It tries again; the log of the workers says why.",
+                    now, cancellationToken);
             }
         }
-
-        await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task SyncOneAsync(FleetoDbContext db, Integration integration, CancellationToken cancellationToken)
+    private async Task SyncOneAsync(FleetoDbContext db, Integration integration, DateTime now, CancellationToken cancellationToken)
     {
-        var now = Time.GetUtcNow().UtcDateTime;
-        var requested = integration.SyncRequestedAt is not null;
-        integration.SyncRequestedAt = null;
-        integration.LastAttemptAt = now;
-
         using var client = _clients.TryCreate(integration);
         if (client is null)
         {
-            integration.Status = IntegrationStatus.Failing;
-            integration.StatusMessage = "The stored credentials could not be read. Enter the client id and client secret again.";
+            await StoreFailureAsync(db, integration, "The stored credentials could not be read. Enter the client id and client secret again.", now, cancellationToken);
             return;
         }
 
-        IntegrationResult<IReadOnlyList<ExternalTenant>> result;
-        try
-        {
-            result = await client.ListTenantsAsync(cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogError(ex, "Reading the tenants of {Type} failed", integration.Type);
-            _breaker.RecordFailure();
-            integration.Status = IntegrationStatus.Failing;
-            integration.StatusMessage = "Fleeto could not reach the product. It tries again.";
-            return;
-        }
-
+        var result = await client.ListTenantsAsync(cancellationToken);
         if (!result.Ok)
         {
-            if (_breaker.RecordFailure())
-            {
-                _logger.LogWarning("{Type} failed repeatedly; pausing until {OpenUntil}", integration.Type, _breaker.OpenUntil);
-            }
-
-            integration.Status = IntegrationStatus.Failing;
-            integration.StatusMessage = Trim(result.Message);
+            Failed(integration);
+            await StoreFailureAsync(db, integration, result.Message, now, cancellationToken);
             return;
         }
 
+        var tenants = ExternalTenants.Clean(result.Value ?? []);
+        var json = JsonSerializer.Serialize(tenants, Json);
+        // The connection works, but the patch state of an organization may not: that failure stays in sight until the patch sync reads it again.
+        var unread = await db.IntegrationMappings.AsNoTracking().Where(m => m.IntegrationId == integration.Id && m.PatchReadError != null)
+            .OrderBy(m => m.PatchReadFailingSince).Select(m => new { m.ExternalTenantName, m.PatchReadError }).FirstOrDefaultAsync(cancellationToken);
+        var status = unread is null ? IntegrationStatus.Ok : IntegrationStatus.Failing;
+        var message = unread is null ? null : Trim($"The patch state of organization {unread.ExternalTenantName} could not be read: {unread.PatchReadError}");
+        await db.Integrations.Where(i => i.Id == integration.Id).ExecuteUpdateAsync(u => u
+            .SetProperty(i => i.SyncRequestedAt, i => i.SyncRequestedAt == integration.SyncRequestedAt ? null : i.SyncRequestedAt)
+            .SetProperty(i => i.LastAttemptAt, now)
+            .SetProperty(i => i.LastSuccessAt, now)
+            .SetProperty(i => i.Status, status)
+            .SetProperty(i => i.StatusMessage, message)
+            .SetProperty(i => i.TenantsUpdatedAt, now)
+            .SetProperty(i => i.TenantsJson, json), cancellationToken);
         _breaker.RecordSuccess();
-        var tenants = result.Value ?? [];
-        integration.Status = IntegrationStatus.Ok;
-        integration.StatusMessage = null;
-        integration.LastSuccessAt = now;
-        integration.TenantsUpdatedAt = now;
-        integration.TenantsJson = JsonSerializer.Serialize(tenants, Json);
 
         // Names change in the product; the mapping follows them so an admin sees what they picked.
-        var byId = tenants.ToDictionary(t => t.Id, t => t.Name);
-        foreach (var mapping in await db.IntegrationMappings.Where(m => m.IntegrationId == integration.Id).ToListAsync(cancellationToken))
+        var byId = tenants.ToDictionary(t => t.Id, t => t.Name, StringComparer.Ordinal);
+        var mappings = await db.IntegrationMappings.AsNoTracking().Where(m => m.IntegrationId == integration.Id).ToListAsync(cancellationToken);
+        foreach (var mapping in mappings)
         {
             if (byId.TryGetValue(mapping.ExternalTenantId, out var name) && name != mapping.ExternalTenantName)
             {
-                mapping.ExternalTenantName = name;
+                await db.IntegrationMappings.Where(m => m.Id == mapping.Id && m.ExternalTenantId == mapping.ExternalTenantId)
+                    .ExecuteUpdateAsync(u => u.SetProperty(m => m.ExternalTenantName, name), cancellationToken);
             }
-
-            // A connection test an admin asked for also asks again for every link that is missing, so a role that just got
-            // manage_endpoints shows at once.
-            await ReadAgentInstallerAsync(client, mapping, now, force: requested, cancellationToken);
         }
 
+        // A connection test an admin asked for also asks again for every link that is missing, so a role that just got
+        // manage_endpoints shows at once.
+        await ReadAgentInstallersAsync(db, client, mappings, now, force: integration.SyncRequestedAt is not null, cancellationToken);
         _logger.LogInformation("{Type}: {Count} tenants read", integration.Type, tenants.Count);
     }
 
-    /// <summary>Reads the agent installer links that are due, without reading the tenants again.</summary>
-    private async Task ReadAgentInstallersAsync(FleetoDbContext db, Integration integration, DateTime now,
-        CancellationToken cancellationToken)
+    private void Failed(Integration integration)
     {
-        var mappings = await db.IntegrationMappings.Where(m => m.IntegrationId == integration.Id).ToListAsync(cancellationToken);
-        var due = mappings.Where(m => AgentInstallerDue(m, now)).ToList();
-        if (due.Count == 0)
+        if (_breaker.RecordFailure())
+        {
+            _logger.LogWarning("{Type} failed repeatedly; pausing until {OpenUntil}", integration.Type, _breaker.OpenUntil);
+        }
+    }
+
+    /// <summary>
+    /// Shows why the integration could not be read, and closes the request of the admin that was answered with it; one made since stays.
+    /// </summary>
+    private static Task StoreFailureAsync(FleetoDbContext db, Integration integration, string message, DateTime now, CancellationToken cancellationToken)
+    {
+        var shown = Trim(message);
+        return db.Integrations.Where(i => i.Id == integration.Id).ExecuteUpdateAsync(u => u
+            .SetProperty(i => i.SyncRequestedAt, i => i.SyncRequestedAt == integration.SyncRequestedAt ? null : i.SyncRequestedAt)
+            .SetProperty(i => i.LastAttemptAt, now)
+            .SetProperty(i => i.Status, IntegrationStatus.Failing)
+            .SetProperty(i => i.StatusMessage, shown), cancellationToken);
+    }
+
+    /// <summary>Reads the agent installer links that are due, without reading the tenants again.</summary>
+    private async Task ReadAgentInstallersAsync(FleetoDbContext db, Integration integration, DateTime now, CancellationToken cancellationToken)
+    {
+        var mappings = await db.IntegrationMappings.AsNoTracking().Where(m => m.IntegrationId == integration.Id).ToListAsync(cancellationToken);
+        if (!mappings.Any(m => AgentInstallerDue(m, now)))
         {
             return;
         }
 
         using var client = _clients.TryCreate(integration);
-        if (client is null)
+        if (client is not null)
         {
-            return;
+            await ReadAgentInstallersAsync(db, client, mappings, now, force: false, cancellationToken);
         }
+    }
 
-        try
+    private async Task ReadAgentInstallersAsync(FleetoDbContext db, Action1Client client, IReadOnlyList<IntegrationMapping> mappings, DateTime now, bool force,
+        CancellationToken cancellationToken)
+    {
+        var failures = new PassFailures();
+        foreach (var mapping in mappings.Where(m => AgentInstallerDue(m, now) || (force && m.AgentInstallerUrl.Length == 0)))
         {
-            foreach (var mapping in due)
+            var result = await ReadAgentInstallerAsync(db, client, mapping, now, cancellationToken);
+            failures.Record(result.Ok, result.Permanent);
+            if (failures.Stop)
             {
-                await ReadAgentInstallerAsync(client, mapping, now, force: false, cancellationToken);
+                return;
             }
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Reading the agent installer links of {Type} failed; they are read again later", integration.Type);
         }
     }
 
     private static bool AgentInstallerDue(IntegrationMapping mapping, DateTime now) =>
-        mapping.AgentInstallerReadAt is not { } read ||
-        now - read >= (mapping.AgentInstallerUrl.Length == 0 ? MissingAgentInstallerInterval : AgentInstallerInterval);
+        StoredTimes.IsDue(mapping.AgentInstallerReadAt, mapping.AgentInstallerUrl.Length == 0 ? MissingAgentInstallerInterval : AgentInstallerInterval, now);
 
     /// <summary>
-    /// Keeps the link to the product's own agent installer current for one tenant (0.4.0 step 3), so an endpoint without
-    /// that agent can be given one. It is read once a day at most, and once an hour while there is none (at once when an admin
-    /// tests the connection): the link rarely
-    /// changes and every call counts against the request budget of the whole instance. A link is replaced by a newer one, never cleared.
+    /// Keeps the link to the product's own agent installer current for one tenant (0.4.0 step 3), so an endpoint without that agent can be
+    /// given one. It is read once a day at most, and once an hour while there is none (at once when an admin tests the connection): the link
+    /// rarely changes and every call counts against the request budget of the whole instance. A link is replaced by a newer one, never
+    /// cleared. The call can take minutes, so the answer is stored only while the client is still mapped to the organization it was asked
+    /// for (0.9.1): a link of another organization would register the endpoints of the client there.
     /// </summary>
-    private async Task ReadAgentInstallerAsync(Action1Client client, IntegrationMapping mapping, DateTime now, bool force,
+    private async Task<IntegrationResult> ReadAgentInstallerAsync(FleetoDbContext db, Action1Client client, IntegrationMapping mapping, DateTime now,
         CancellationToken cancellationToken)
     {
-        if (!AgentInstallerDue(mapping, now) && !(force && mapping.AgentInstallerUrl.Length == 0))
+        var asked = mapping.ExternalTenantId;
+        var result = await client.GetAgentInstallerUrlAsync(asked, cancellationToken);
+        var still = db.IntegrationMappings.Where(m => m.Id == mapping.Id && m.ExternalTenantId == asked);
+        if (result is { Ok: true, Value: { Length: > 0 } url } && url != mapping.AgentInstallerUrl)
         {
-            return;
+            var stored = url.Length <= 500 && SafeText.Cut(url, 500) == url ? url : string.Empty;
+            var changed = await still.ExecuteUpdateAsync(u => u.SetProperty(m => m.AgentInstallerUrl, stored).SetProperty(m => m.AgentInstallerReadAt, now),
+                cancellationToken);
+            _logger.LogInformation(changed == 0
+                ? "The client of tenant {Tenant} was mapped to another one while its agent installer link was read; the link is not used"
+                : "The agent installer link of tenant {Tenant} was read from the product", asked);
+            return result;
         }
 
-        var result = await client.GetAgentInstallerUrlAsync(mapping.ExternalTenantId, cancellationToken);
-        mapping.AgentInstallerReadAt = now;
-        if (result.Ok && result.Value is { Length: > 0 } url && url != mapping.AgentInstallerUrl)
+        await still.ExecuteUpdateAsync(u => u.SetProperty(m => m.AgentInstallerReadAt, now), cancellationToken);
+        if (!result.Ok)
         {
-            mapping.AgentInstallerUrl = url.Length <= 500 ? url : string.Empty;
-            _logger.LogInformation("The agent installer link of tenant {Tenant} was read from the product", mapping.ExternalTenantId);
+            _logger.LogWarning("Reading the agent installer link of tenant {Tenant} failed: {Message}", asked, result.Message);
         }
-        else if (!result.Ok)
-        {
-            _logger.LogWarning("Reading the agent installer link of tenant {Tenant} failed: {Message}", mapping.ExternalTenantId,
-                result.Message);
-        }
+
+        return result;
     }
 
     private static string? Trim(string? value, int max = 1000) =>

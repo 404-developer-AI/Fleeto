@@ -133,7 +133,7 @@ the tenant boundary inside an instance: every query is scoped by client, and del
 - **Maintenance** needs a reason. Its endpoints open and escalate no alerts; open alerts stay open and still resolve.
 - **Alerts**: "on hold" (at most 7 days) is never called snooze or mute, and the alert itself stays real. Acknowledging, putting on hold and
   resolving an alert by hand need a comment. During a flood only email, Slack and Teams get digests: a generic webhook always gets every
-  notification on its own.
+  notification on its own. Resolved alerts are kept 13 months by default (0.9.1); one that is not resolved is never deleted.
 - **Tags**: at most 10 per client; one name is one tag with one color across the instance. Admins rename, recolor
   and delete them.
 - **Instance health** (0.6.0): a problem of the instance is not an alert: it belongs to no client or endpoint. The diagnostics report never
@@ -215,6 +215,8 @@ Every user signs in with two factors: local accounts with a password (Argon2id) 
   hand over the account with it.
 - The second factor of a linked user is the customer's choice (Fleeto's own TOTP by default); switching "Microsoft handles the second factor" off
   ends the sessions of linked users. Switching it on needs an admin with a fresh code. Local accounts always keep TOTP.
+  Only that switch skips the code of Fleeto, never what the token says; while it is off, a linked user without an authenticator sets one up with
+  a one-time setup code of an admin (0.9.1).
 - **Sign out ends the session**: every tab of that browser and every copy of its cookie; a page resolves its caller again for every read (`FleetoPageBase`).
 - **A linked user has no local password**: one way in, one place to disable an account, and the password form answers a
   linked account as it answers a wrong password. At least one admin keeps a password and TOTP as the
@@ -346,6 +348,14 @@ Action1 (0.4.0 and later):
   result back. The rule for every integration.
 - **Polling stays under Action1's budget**: Action1 recommends fewer than 30 requests a minute per enterprise; the workers hold one token bucket
   at 20 a minute for all clients together, honour `details.retry_after` from a 429, and fall back to the circuit breaker.
+- **An installer link counts only after an admin confirmed it** (0.9.1, fresh code): web stores a hash of client, organization and link that only
+  web may write, and web, the workers and fleeto-signer install nothing without it. An organization is taken over without a question only when
+  it carries `[CODE] Name`.
+- **Never repeat a request to make something in Action1 whose outcome is unknown**: save that it was sent, put the id of Fleeto's row in the name
+  and look it up; a listing that is `Partial` never proves that something is gone. Removing the integration deletes the automations of Fleeto
+  first; switched off, Action1 goes on with them, and the UI says so.
+- **What Action1 leaves out or cannot be read is unknown and never good** (`PatchStateRules`, 0.9.1): it keeps an open alert open and counts nowhere
+  as compliant. An Action1 agent is removed only while no other endpoint of any client has the same Action1 id.
 - An endpoint Action1 no longer patches (above its license quota) opens an alert, so an unpatched endpoint never looks compliant.
 
 When working on:
@@ -445,7 +455,7 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
   of web, enforces the rules and rate limits, and is the single audited choke point (`MD-Files/ARCHITECTURE.md` §5).
 - **What a container may write is limited in the database** (`RoleWriteLimitSql`, 0.9.1): a new column of an endpoint, job, certificate or
   signing request, or a new audit action, decides there which role writes it. What the signer must be able to trust is in a table only the
-  signer writes. Only web writes audit entries in the name of a user, except those of the gateway about a remote session.
+  signer writes. A setting the workers write is added to `RoleWriteLimitSql.Settings`, or the database refuses it. Only web writes audit entries in the name of a user, except those of the gateway about a remote session.
 - **Command authorization**: every job records who initiated it, when, on which endpoints, with what payload. Immutable audit log for all
   privileged actions (script run, script approval, patch, remote control session, credential change, API key change, license change, login,
   permission change, certificate revocation, client or site deletion).
@@ -521,6 +531,8 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
   accepted until point-in-time recovery is built.
 - Health endpoints on every container; Compose restart policies; every instance self-recovers from a VPS reboot with no manual steps.
 - Clock skew tolerance: never trust agent timestamps for ordering; stamp on ingest.
+- **A stored time in the future is never believed** (`StoredTimes`), and work that deletes for good asks `ClockGuard` first (0.9.1): the clock of
+  the VPS can be wrong for a while. A workers loop that can take longer than 5 minutes sets its own `MaxRunDuration`; past it the run is cancelled.
 - A remote control session that drops reconnects on its own; a dropped session never leaves input stuck (keys released) on the endpoint.
 
 ## Performance requirements

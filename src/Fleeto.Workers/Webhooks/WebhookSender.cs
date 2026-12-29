@@ -35,9 +35,18 @@ public interface IWebhookSender
 public sealed class HttpWebhookSender : IWebhookSender, IDisposable
 {
     private readonly HttpClient _client;
+    private readonly Func<string, CancellationToken, Task<IPAddress[]>> _resolve;
 
     public HttpWebhookSender(IOptions<WebhookOptions> options)
+        : this(options, Dns.GetHostAddressesAsync)
     {
+    }
+
+    /// <param name="options">The timeout.</param>
+    /// <param name="resolve">Resolves a host name; a test gives its own answers.</param>
+    internal HttpWebhookSender(IOptions<WebhookOptions> options, Func<string, CancellationToken, Task<IPAddress[]>> resolve)
+    {
+        _resolve = resolve;
         var timeout = TimeSpan.FromSeconds(Math.Clamp(options.Value.TimeoutSeconds, 5, 60));
         var handler = new SocketsHttpHandler
         {
@@ -108,13 +117,16 @@ public sealed class HttpWebhookSender : IWebhookSender, IDisposable
         }
     }
 
-    private static async ValueTask<Stream> ConnectToPublicAddressAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+    private async ValueTask<Stream> ConnectToPublicAddressAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
     {
         var host = context.DnsEndPoint.Host;
         IPAddress[] addresses;
+        var isAddress = IPAddress.TryParse(host.Trim('[', ']'), out var literal);
+        // Always this machine, whatever DNS says, so it never becomes a public address.
+        var isLocal = isAddress || host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
         try
         {
-            addresses = IPAddress.TryParse(host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(host, cancellationToken);
+            addresses = isAddress ? [literal!] : await _resolve(host, cancellationToken);
         }
         catch (SocketException ex)
         {
@@ -124,8 +136,11 @@ public sealed class HttpWebhookSender : IWebhookSender, IDisposable
         var allowed = addresses.Where(NetworkAddressPolicy.IsPublic).ToArray();
         if (allowed.Length == 0)
         {
-            throw new WebhookDeliveryException(
-                $"{host} resolves to a private or local address. Fleeto only sends webhooks to public addresses.", permanent: true);
+            // Never connected to. A DNS answer can be wrong for a while, so only an address in the URL itself ends the delivery.
+            throw new WebhookDeliveryException(isLocal
+                ? $"{host} is a private or local address. Fleeto only sends webhooks to public addresses."
+                : $"{host} resolves to a private or local address, and Fleeto only sends webhooks to public addresses. Fleeto tries again; check the DNS records of the name if it goes on.",
+                permanent: isLocal);
         }
 
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };

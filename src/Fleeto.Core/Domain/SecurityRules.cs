@@ -97,6 +97,7 @@ public static class SecurityRules
         [Interfaces.AuditActions.RoleUpdated] = "changed the permissions of a role",
         [Interfaces.AuditActions.UserCreated] = "created a user",
         [Interfaces.AuditActions.TwoFactorReset] = "reset the two-factor authentication of a user",
+        [Interfaces.AuditActions.AuthenticatorSetupCodeCreated] = "created a code to set up the authenticator of a user",
         [Interfaces.AuditActions.ApiKeyCreated] = "created an API key",
         [Interfaces.AuditActions.SignInConfigured] = "changed the sign-in with Microsoft Entra ID",
         [Interfaces.AuditActions.UserLinked] = "linked a user to Microsoft Entra ID",
@@ -138,7 +139,19 @@ public static class SecurityRules
     private static void AddSignalFindings(SecurityEvidence evidence, List<SecurityFinding> findings)
     {
         // Grouped once: one caller with an IPv6 prefix can appear as tens of thousands of networks, and a pass has to stay short.
-        foreach (var group in evidence.Signals.GroupBy(s => s.Network, StringComparer.Ordinal))
+        var lost = Sum(evidence.Signals, c => c.Last10Minutes, SecuritySignalKind.Lost);
+        if (lost > 0)
+        {
+            // Of the kind of a flood: the release before this one could not read a kind it does not know after a rollback.
+            findings.Add(new SecurityFinding("signals-lost", SecurityIncidentKind.RateLimitFlood, AlertSeverity.Critical,
+                "The security monitor cannot count every signal",
+                $"{Count(lost, "signal")} of the last 10 minutes came from more addresses than Fleeto counts in a minute, so an attack can go on " +
+                "unseen behind them. Check Settings, Security for the networks they come from and block those by hand, and ask the provider of " +
+                "the server to filter the traffic if it goes on. Failed sign-ins stay in the audit log.",
+                null, lost));
+        }
+
+        foreach (var group in evidence.Signals.Where(s => s.Kind != SecuritySignalKind.Lost).GroupBy(s => s.Network, StringComparer.Ordinal))
         {
             var network = group.Key;
             var s = group.ToList();

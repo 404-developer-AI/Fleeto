@@ -19,7 +19,7 @@ public sealed class EndpointApprovalLoopTests
     public EndpointApprovalLoopTests(WorkersFixture fixture) => _fixture = fixture;
 
     private EndpointApprovalLoop Loop() => new(_fixture.Db.DbFactory, new EndpointApprovalService(_fixture.Db.DbFactory, _fixture.Db.Bus, _fixture.Db.Time),
-        _fixture.Heartbeat(), _fixture.Db.Time, NullLogger<EndpointApprovalLoop>.Instance);
+        _fixture.Clock(), _fixture.Heartbeat(), _fixture.Db.Time, NullLogger<EndpointApprovalLoop>.Instance);
 
     [Fact]
     public async Task Waiting_endpoints_are_announced_once_to_the_channels_that_chose_it()

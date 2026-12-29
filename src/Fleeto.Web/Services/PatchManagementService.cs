@@ -28,7 +28,7 @@ public enum Action1RemovalStatus
     /// <summary>The job ended well; the Fleeto agent reports the change with its next inventory.</summary>
     JobSucceeded,
 
-    /// <summary>The job failed, was refused or expired; it can be tried again.</summary>
+    /// <summary>The job failed, was refused or expired, or Fleeto did not ask Action1 for the reason named; it can be tried again.</summary>
     JobFailed,
 
     /// <summary>Fleeto cannot remove it.</summary>
@@ -54,8 +54,9 @@ public sealed record PatchManagementView(PatchManager Manager, DateTime? Changed
 /// <summary>What choosing <paramref name="Target"/> changes, for the confirmation.</summary>
 /// <param name="Automations">The Action1 automations Fleeto made that the workers remove.</param>
 /// <param name="FollowClients">True when Action1 follows clients and sites now and stops doing so.</param>
+/// <param name="IntegrationOff">The integration is switched off, so the workers delete no automation and Action1 goes on with them (0.9.1).</param>
 public sealed record PatchManagerPreview(PatchManager Target, IReadOnlyList<PatchPolicyConversionView> Policies, int Automations, bool FollowClients,
-    IReadOnlyList<Action1AgentEndpointView> Agents);
+    IReadOnlyList<Action1AgentEndpointView> Agents, bool IntegrationOff = false);
 
 /// <summary>What a choice or a removal started: the removals per way, and the endpoints that need a removal by hand.</summary>
 public sealed record Action1RemovalsStarted(int ThroughAction1, int ByJob, int ByHand);
@@ -131,8 +132,9 @@ public sealed class PatchManagementService
         }).ToList();
         var automations = await db.IntegrationAutomations.AsNoTracking().CountAsync(cancellationToken);
         var follow = await db.Integrations.AsNoTracking().AnyAsync(i => i.Type == IntegrationType.Action1 && i.FollowClients, cancellationToken);
+        var off = await db.Integrations.AsNoTracking().AnyAsync(i => i.Type == IntegrationType.Action1 && !i.Enabled, cancellationToken);
         return ServiceResult<PatchManagerPreview>.Ok(new PatchManagerPreview(target, conversions, automations, follow,
-            await AgentsAsync(db, true, cancellationToken)));
+            await AgentsAsync(db, true, cancellationToken), off));
     }
 
     /// <summary>
@@ -332,10 +334,10 @@ public sealed class PatchManagementService
             .ToListAsync(cancellationToken);
         var pendingOperations = (await db.IntegrationOperations.AsNoTracking()
                 .Where(o => o.Kind == IntegrationOperationKind.RemoveEndpoint)
-                .Select(o => new { o.ExternalEndpointId, o.LastError, o.Attempts })
+                .Select(o => new { o.ExternalEndpointId, o.LastError, o.Attempts, Stopped = o.NextAttemptAt >= IntegrationOperation.Never, o.CreatedAt, o.ClaimedByEndpointId })
                 .ToListAsync(cancellationToken))
             .GroupBy(o => o.ExternalEndpointId.ToLowerInvariant())
-            .ToDictionary(g => g.Key, g => g.First());
+            .ToDictionary(g => g.Key, g => g.OrderBy(o => o.Stopped).ThenByDescending(o => o.CreatedAt).ToList());
         var pendingRequests = (await db.PatchRequests.AsNoTracking()
                 .Where(r => ids.Contains(r.EndpointId) && r.Kind == PatchRequestKind.RemoveAgent && r.CompletedAt == null)
                 .Select(r => r.EndpointId)
@@ -370,7 +372,15 @@ public sealed class PatchManagementService
             var way = PatchManagement.RemovalWay(action1Knows, managed, windows);
             jobs.TryGetValue(e.Id, out var job);
             var (status, detail) = (Action1RemovalStatus.NotStarted, (string?)null);
-            if (agentId.Length > 0 && pendingOperations.TryGetValue(agentId.ToLowerInvariant(), out var operation))
+            var operation = agentId.Length == 0 || !pendingOperations.TryGetValue(agentId.ToLowerInvariant(), out var operations)
+                ? null
+                : operations.FirstOrDefault(o => !o.Stopped) ?? operations.FirstOrDefault(o => o.ClaimedByEndpointId is null || o.ClaimedByEndpointId == e.Id);
+            if (operation is { Stopped: true })
+            {
+                // Fleeto did not carry it out, so it can be asked again once the reason is gone.
+                (status, detail) = (Action1RemovalStatus.JobFailed, operation.LastError);
+            }
+            else if (operation is not null)
             {
                 (status, detail) = (Action1RemovalStatus.WaitingForAction1, integrationRow is { Enabled: false }
                     ? "The Action1 integration is switched off. Switch it on in Settings, Integrations so the workers can ask Action1."
@@ -402,7 +412,7 @@ public sealed class PatchManagementService
             }
 
             result.Add(new Action1AgentEndpointView(e.Id, e.ClientId, e.Code, e.Hostname, e.Class, managed, way, status,
-                detail is null ? null : SafeText.Cut(detail, 300)));
+                detail is null ? null : SafeText.Cut(detail, 400)));
         }
 
         return [.. result.OrderByDescending(a => a.Managed).ThenBy(a => a.ClientCode, StringComparer.Ordinal)

@@ -1,9 +1,12 @@
 package inventory
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 )
 
 // An InRelease file of the Ubuntu archive as apt stores it: the signature header and an empty line before the fields.
@@ -147,5 +150,34 @@ func TestParseLivepatchReadsThePatchedCvesOfTheRunningKernel(t *testing.T) {
 	}
 	if active, _ := parseLivepatch([]byte(`{"Status": [{"Running": true, "Livepatch": {"State": "nothing-to-apply"}}]}`)); active {
 		t.Error("nothing applied is not active")
+	}
+}
+
+func TestDpkgListsEveryInstalledPackageAlsoOnHold(t *testing.T) {
+	out := "ii \topenssl\t3.0.2-0ubuntu1.18\tUbuntu\n" +
+		"hi \tnginx\t1.18.0-6ubuntu14.4\tUbuntu\n" + // on hold: installed, and it gets no updates
+		"iU \tcurl\t7.81.0-1ubuntu1.18\tUbuntu\n" + // its files are in place, its configuration waits
+		"rc \told-kernel\t5.15.0-1\tUbuntu\n" + // removed, only its configuration is left
+		"un \tnever\t\tUbuntu\n" +
+		"hc \theld-and-removed\t1.0\tUbuntu\n"
+	var names []string
+	for _, item := range parseDpkg(out) {
+		names = append(names, item.GetName())
+	}
+	if !slices.Equal(names, []string{"openssl", "nginx", "curl"}) {
+		t.Fatalf("installed packages: %v", names)
+	}
+}
+
+func TestAPackageListThatFailedOrIsEmptyIsReportedAsUnreadable(t *testing.T) {
+	some := []*agentv1.SoftwareItem{{Name: "bash", Version: "5.1"}}
+	for _, c := range []struct {
+		items []*agentv1.SoftwareItem
+		err   error
+		want  bool
+	}{{some, nil, false}, {nil, errors.New("dpkg-query timed out"), true}, {some, errors.New("dpkg-query timed out"), true}, {nil, nil, true}} {
+		if got := packagesUnreadable(c.items, c.err); got != c.want {
+			t.Fatalf("%v, %v: %v", c.items, c.err, got)
+		}
 	}
 }

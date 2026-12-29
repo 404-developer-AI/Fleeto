@@ -453,17 +453,17 @@ public sealed class PatchDeploymentTests
         var (client, _) = await SeedAsync("PDA" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
         var endpoint = await CreateEndpointAsync(client, "DEPLOY-10");
         var deployment = await RequestAsync(client, endpoint, Guid.NewGuid().ToString());
-        var handler = new StubHandler { StartStatus = HttpStatusCode.ServiceUnavailable };
+        var handler = new StubHandler { Lose = "unreachable" };
 
         await Service(handler).RunAsync(CancellationToken.None);
         await Service(handler).RunAsync(CancellationToken.None);
 
-        Assert.Single(handler.Started);
+        Assert.Equal(1, handler.Unreachable);
         Assert.Equal(PatchDeploymentState.Requested, (await ReadAsync(deployment.Id)).State);
 
         await MakePollDueAsync(deployment.Id);
         await Service(handler).RunAsync(CancellationToken.None);
-        Assert.Equal(2, handler.Started.Count);
+        Assert.Equal(2, handler.Unreachable);
     }
 
     [Fact]
@@ -526,6 +526,156 @@ public sealed class PatchDeploymentTests
         Assert.Equal(0, result.Value);
     }
 
+    /// <summary>Moves the last call for a deployment, and the attempt to start it, back in time.</summary>
+    private async Task EarlierAsync(Guid id, TimeSpan by)
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        await db.PatchDeployments.Where(d => d.Id == id).ExecuteUpdateAsync(u => u
+            .SetProperty(d => d.PolledAt, d => d.PolledAt - by).SetProperty(d => d.StartAttemptedAt, d => d.StartAttemptedAt - by));
+    }
+
+    [Theory]
+    [InlineData("error")]
+    [InlineData("lost")]
+    [InlineData("nameless")]
+    [InlineData("stopped")]
+    public async Task A_deployment_whose_answer_was_lost_is_found_again_and_never_started_twice(string how)
+    {
+        var (client, _) = await SeedAsync("PLO" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var endpoint = await CreateEndpointAsync(client, "LOST-01");
+        var deployment = await RequestAsync(client, endpoint, "lost-1");
+        var handler = new StubHandler { Lose = how };
+
+        if (how == "stopped")
+        {
+            // Fleeto stops while it waits for the answer: the pass ends without a word about the deployment.
+            using var stopping = new CancellationTokenSource();
+            handler.OnStarted = stopping.Cancel;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service(handler).RunAsync(stopping.Token));
+        }
+        else
+        {
+            await Service(handler).RunAsync(CancellationToken.None);
+            var waiting = await ReadAsync(deployment.Id);
+            Assert.Equal(PatchDeploymentState.Requested, waiting.State);
+            Assert.Contains("does not start it a second time", waiting.StatusMessage);
+        }
+
+        var sent = JsonDocument.Parse(Assert.Single(handler.Started).Body).RootElement.GetProperty("name").GetString()!;
+        Assert.Contains(deployment.Id.ToString("N"), sent);
+        handler.Runs = [("other-run", "Somebody else"), ("run-77", sent)];
+        await EarlierAsync(deployment.Id, TimeSpan.FromMinutes(2));
+
+        await Service(handler).RunAsync(CancellationToken.None);
+
+        Assert.Single(handler.Started);
+        var found = await ReadAsync(deployment.Id);
+        Assert.Equal((PatchDeploymentState.Running, "run-77"), (found.State, found.ExternalDeploymentId));
+    }
+
+    [Fact]
+    public async Task A_lost_deployment_Action1_does_not_know_ends_as_unknown_and_not_as_nothing_happened()
+    {
+        var (client, _) = await SeedAsync("PLU" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var endpoint = await CreateEndpointAsync(client, "LOST-02");
+        var deployment = await RequestAsync(client, endpoint, "lost-2");
+        var handler = new StubHandler { Lose = "lost" };
+
+        await Service(handler).RunAsync(CancellationToken.None);
+        await EarlierAsync(deployment.Id, TimeSpan.FromMinutes(2));
+        await Service(handler).RunAsync(CancellationToken.None);
+        Assert.Equal(PatchDeploymentState.Requested, (await ReadAsync(deployment.Id)).State);
+
+        await EarlierAsync(deployment.Id, PatchDeploymentService.LookupFor);
+        await Service(handler).RunAsync(CancellationToken.None);
+
+        Assert.Single(handler.Started);
+        var ended = await ReadAsync(deployment.Id);
+        Assert.Equal(PatchDeploymentState.Abandoned, ended.State);
+        Assert.Contains("may have installed the updates", ended.StatusMessage);
+        Assert.Equal(PatchDeploymentTargetState.Unknown, Assert.Single(ended.Targets).State);
+    }
+
+    [Fact]
+    public async Task A_deployment_that_never_reached_Action1_is_started_again()
+    {
+        var (client, _) = await SeedAsync("PLN" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var endpoint = await CreateEndpointAsync(client, "LOST-03");
+        var deployment = await RequestAsync(client, endpoint, "lost-3");
+        var handler = new StubHandler { Lose = "unreachable" };
+
+        await Service(handler).RunAsync(CancellationToken.None);
+        Assert.Null((await ReadAsync(deployment.Id)).StartAttemptedAt);
+        handler.Lose = null;
+        await EarlierAsync(deployment.Id, TimeSpan.FromMinutes(2));
+        await Service(handler).RunAsync(CancellationToken.None);
+
+        Assert.Equal(PatchDeploymentState.Running, (await ReadAsync(deployment.Id)).State);
+    }
+
+    [Fact]
+    public async Task A_started_deployment_keeps_its_id_when_a_later_one_in_the_pass_fails_to_be_stored()
+    {
+        var (client, _) = await SeedAsync("PLS" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var endpoint = await CreateEndpointAsync(client, "LOST-04");
+        var first = await RequestAsync(client, endpoint, "first", requestedAt: _fixture.Now.AddMinutes(-2));
+        var second = await RequestAsync(client, endpoint, "second", requestedAt: _fixture.Now.AddMinutes(-1));
+        using var stopping = new CancellationTokenSource();
+        var handler = new StubHandler();
+        handler.OnStarted = () =>
+        {
+            if (handler.Started.Count == 2)
+            {
+                stopping.Cancel();
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service(handler).RunAsync(stopping.Token));
+
+        Assert.Equal((PatchDeploymentState.Running, StubHandler.DeploymentId), ((await ReadAsync(first.Id)).State, (await ReadAsync(first.Id)).ExternalDeploymentId));
+        Assert.NotNull((await ReadAsync(second.Id)).StartAttemptedAt);
+    }
+
+    [Fact]
+    public async Task Histories_that_cannot_be_read_end_the_pass_and_wait_their_turn()
+    {
+        var (client, _) = await SeedAsync("PHF" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var endpoint = await CreateEndpointAsync(client, "HIST-01");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.PatchDeploymentTargets.ExecuteUpdateAsync(u => u.SetProperty(t => t.StepsReadAt, _fixture.Now));
+        }
+
+        var ids = new List<Guid>();
+        for (var i = 0; i < PatchDeploymentService.MaxStepReadsPerPass + 5; i++)
+        {
+            ids.Add((await RequestAsync(client, endpoint, "h" + i, state: PatchDeploymentState.Running, externalId: "history-" + i)).Id);
+        }
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.PatchDeployments.Where(d => ids.Contains(d.Id)).ExecuteUpdateAsync(u => u.SetProperty(d => d.State, PatchDeploymentState.Completed));
+            await db.PatchDeploymentTargets.Where(t => ids.Contains(t.DeploymentId))
+                .ExecuteUpdateAsync(u => u.SetProperty(t => t.State, PatchDeploymentTargetState.Succeeded).SetProperty(t => t.StepsReadAt, (DateTime?)null));
+        }
+
+        var handler = new StubHandler { StepStatus = HttpStatusCode.InternalServerError };
+        var service = Service(handler);
+
+        // More wait than one pass reads, but Action1 does not answer: asking the loop to run again at once would only spend its requests.
+        Assert.False(await service.RunAsync(CancellationToken.None));
+        Assert.Equal(2, handler.StepReads.Count);
+
+        await service.RunAsync(CancellationToken.None);
+        Assert.Equal(4, handler.StepReads.Distinct().Count());
+
+        // Three failed passes pause the reading; the pass after that asks nothing.
+        await service.RunAsync(CancellationToken.None);
+        var reads = handler.StepReads.Count;
+        await service.RunAsync(CancellationToken.None);
+        Assert.Equal(reads, handler.StepReads.Count);
+    }
+
     private async Task<Endpoint> CreateEndpointAsync(Client client, string hostname)
     {
         var site = await _fixture.Db.CreateSiteAsync(client.Id, "Site " + Guid.NewGuid().ToString("N")[..6]);
@@ -542,6 +692,18 @@ public sealed class PatchDeploymentTests
         public IReadOnlyList<(string Time, string Action, string Status, string Description)> Steps { get; set; } = [];
         public List<string> StepReads { get; } = [];
         public HttpStatusCode StartStatus { get; set; } = HttpStatusCode.OK;
+        public HttpStatusCode StepStatus { get; set; } = HttpStatusCode.OK;
+
+        /// <summary>What happens to the answer when a deployment is started: error, lost, nameless, or unreachable (it never arrived).</summary>
+        public string? Lose { get; set; }
+
+        /// <summary>How often a connection for a start was tried and never made.</summary>
+        public int Unreachable { get; private set; }
+
+        public Action? OnStarted { get; set; }
+
+        /// <summary>The runs of the organization: id and name.</summary>
+        public IReadOnlyList<(string Id, string Name)> Runs { get; set; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -553,7 +715,25 @@ public sealed class PatchDeploymentTests
 
             if (request.Method == HttpMethod.Post)
             {
+                if (Lose == "unreachable")
+                {
+                    Unreachable++;
+                    throw new HttpRequestException(HttpRequestError.ConnectionError);
+                }
+
                 Started.Add((path, await request.Content!.ReadAsStringAsync(cancellationToken)));
+                OnStarted?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
+                switch (Lose)
+                {
+                    case "error":
+                        return new HttpResponseMessage(HttpStatusCode.BadGateway);
+                    case "lost":
+                        throw new TaskCanceledException("timeout");
+                    case "nameless":
+                        return Json("{}");
+                }
+
                 return StartStatus == HttpStatusCode.OK
                     ? Json($$"""{"id":"{{DeploymentId}}","status":"Running"}""")
                     : new HttpResponseMessage(StartStatus)
@@ -562,9 +742,19 @@ public sealed class PatchDeploymentTests
                     };
             }
 
+            if (path.Contains("/automations/instances/", StringComparison.Ordinal) && !path.EndsWith("/details", StringComparison.Ordinal))
+            {
+                return Json(JsonSerializer.Serialize(new { items = Runs.Select(r => new { id = r.Id, name = r.Name }), total_items = Runs.Count }));
+            }
+
             if (path.EndsWith("/details", StringComparison.Ordinal))
             {
                 StepReads.Add(path);
+                if (StepStatus != HttpStatusCode.OK)
+                {
+                    return new HttpResponseMessage(StepStatus);
+                }
+
                 var steps = Steps.Select(s =>
                     $$"""{"time":"{{s.Time}}","action_name":"{{s.Action}}","status":"{{s.Status}}","description":"{{s.Description}}"}""");
                 return Json($$"""{"items":[{{string.Join(",", steps)}}],"total_items":{{Steps.Count}}}""");

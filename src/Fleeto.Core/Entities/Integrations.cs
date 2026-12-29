@@ -92,6 +92,15 @@ public class Integration
     /// </summary>
     public string? FollowMessage { get; set; }
 
+    /// <summary>
+    /// When somebody asked to remove the integration (0.9.1) while the product still holds automations of Fleeto: the workers delete those
+    /// first and then this row. Written only by web, and the workers delete an integration only while it is set (trigger). Null otherwise.
+    /// </summary>
+    public DateTime? RemovalRequestedAt { get; set; }
+
+    /// <summary>Who asked for the removal, for the page and the audit log.</summary>
+    public string? RemovalRequestedByName { get; set; }
+
     public List<IntegrationMapping> Mappings { get; set; } = [];
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
@@ -125,6 +134,17 @@ public class IntegrationMapping
     public DateTime? AgentInstallerReadAt { get; set; }
 
     /// <summary>
+    /// The link an admin confirmed for this client and tenant (0.9.1), as
+    /// <see cref="Fleeto.Core.Domain.Action1AgentInstall.ConfirmationHash"/>. Nothing in the answer of the product proves that a link belongs
+    /// to the tenant it was asked for, so fleeto-signer signs an installation only while this matches the link. Written only by web
+    /// (trigger); another link, tenant or client no longer matches and waits for a new confirmation.
+    /// </summary>
+    public string? AgentInstallerConfirmedSha256 { get; set; }
+
+    public DateTime? AgentInstallerConfirmedAt { get; set; }
+    public string? AgentInstallerConfirmedByName { get; set; }
+
+    /// <summary>
     /// The tenant name Fleeto last brought the tenant in step with (0.6.0). While <see cref="Integration.FollowClients"/> is
     /// on, the tenant is renamed when the name made of the client code and name (<c>[ACME] Acme Corporation</c>) differs
     /// from it. Set to the tenant's own name when the mapping is made, so a tenant mapped by hand gets that name too.
@@ -140,6 +160,15 @@ public class IntegrationMapping
 
     /// <summary>When the workers last read <see cref="OtherAutomationsJson"/>; null while never read.</summary>
     public DateTime? OtherAutomationsReadAt { get; set; }
+
+    /// <summary>When the workers last read and stored the patch state of the whole tenant (after 0.9.1); null while they never did.</summary>
+    public DateTime? PatchReadAt { get; set; }
+
+    /// <summary>Cause and next step of the last failure to read the patch state of the tenant (after 0.9.1); null when the last read worked.</summary>
+    public string? PatchReadError { get; set; }
+
+    /// <summary>Since when reading the patch state of the tenant fails (after 0.9.1); null when the last read worked.</summary>
+    public DateTime? PatchReadFailingSince { get; set; }
 
     public DateTime CreatedAt { get; set; }
 }
@@ -166,6 +195,15 @@ public class IntegrationAutomation
 
     /// <summary>The id of the automation in the product; null until it was created.</summary>
     public string? ExternalAutomationId { get; set; }
+
+    /// <summary>
+    /// When Fleeto last asked the product to create the automation without knowing the outcome (0.9.1); null once it does. While it is set
+    /// Fleeto looks the automation up by its name, which holds the id of this row, before it asks again.
+    /// </summary>
+    public DateTime? CreateStartedAt { get; set; }
+
+    /// <summary>When deleting the automation last failed (0.9.1), so it waits its turn and does not hold back the others.</summary>
+    public DateTime? RemovalFailedAt { get; set; }
 
     /// <summary>A hash of what Fleeto last sent (settings and targets); a different one is written again.</summary>
     public string SyncedHash { get; set; } = string.Empty;
@@ -221,7 +259,11 @@ public class IntegrationSiteGroup
 /// <summary>What the product has to do for Fleeto that cannot be read from the current state (0.6.0).</summary>
 public enum IntegrationOperationKind
 {
-    /// <summary>Create a tenant for a new client and map it, or map the unmapped tenant that has its name.</summary>
+    /// <summary>
+    /// Create a tenant for a new client and map it, or map the unmapped tenant that has exactly the name Fleeto gives it
+    /// (<c>[ACME] Acme Corporation</c>). An unmapped tenant with only the name of the client waits for an admin (0.9.1):
+    /// <see cref="IntegrationOperation.ExternalTenantId"/> holds it, and <see cref="IntegrationOperation.ConfirmedAt"/> means "create a new one".
+    /// </summary>
     CreateTenant,
 
     /// <summary>Remove the tenant of a deleted client. Action1 refuses while the organization still holds endpoints.</summary>
@@ -261,7 +303,10 @@ public class IntegrationOperation
     /// </summary>
     public Guid? TargetClientId { get; set; }
 
-    /// <summary>The tenant to delete, or that holds the group to delete.</summary>
+    /// <summary>
+    /// The tenant to delete, or that holds the group to delete. For <see cref="IntegrationOperationKind.CreateTenant"/>: the unmapped tenant
+    /// with the name of the client an admin decides about (0.9.1), set by the workers; empty otherwise.
+    /// </summary>
     public string ExternalTenantId { get; set; } = string.Empty;
 
     /// <summary>The group to delete.</summary>
@@ -281,13 +326,24 @@ public class IntegrationOperation
     public DateTime NextAttemptAt { get; set; }
     public DateTime CreatedAt { get; set; }
 
+    /// <summary>The <see cref="NextAttemptAt"/> of an operation Fleeto decided not to carry out (after 0.9.1).</summary>
+    public static readonly DateTime Never = new(9999, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     /// <summary>
-    /// The Fleeto endpoint a move between clients is for. The workers set it once an admin can confirm the move, and the confirmation holds
+    /// True when Fleeto did not carry out the operation and does not try again (after 0.9.1): <see cref="LastError"/> says why, until an admin dismisses it.
+    /// </summary>
+    public bool IsStopped => NextAttemptAt >= Never;
+
+    /// <summary>
+    /// The Fleeto endpoint a removal is for (after 0.9.1; empty on older ones), also after it was deleted, or the one a move between clients is for. The workers set it once an admin can confirm the move, and the confirmation holds
     /// for this endpoint alone: when another endpoint claims the Action1 agent, they clear it and an admin decides again.
     /// </summary>
     public Guid? ClaimedByEndpointId { get; set; }
 
-    /// <summary>When an admin confirmed the move of an endpoint to another client; null while it waits for one.</summary>
+    /// <summary>
+    /// When an admin confirmed the move of an endpoint to another client, or decided that a new client gets a tenant of its own although one
+    /// with its name exists (0.9.1); null while it waits for one.
+    /// </summary>
     public DateTime? ConfirmedAt { get; set; }
     public Guid? ConfirmedByUserId { get; set; }
     public string? ConfirmedByName { get; set; }

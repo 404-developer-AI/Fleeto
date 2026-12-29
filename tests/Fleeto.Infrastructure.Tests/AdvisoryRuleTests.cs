@@ -131,4 +131,24 @@ public sealed class AdvisoryRuleTests
         Assert.Contains("CCB answered 503.", finding.Detail);
         Assert.Contains("ccb.belgium.be", finding.Detail);
     }
+
+    [Fact]
+    public void A_feed_that_is_nested_too_deep_is_refused_before_its_text_is_read()
+    {
+        // Deep enough to be no feed, not deep enough to run out of stack when the check is missing.
+        var nested = string.Concat(Enumerable.Repeat("<a>", 200)) + "x" + string.Concat(Enumerable.Repeat("</a>", 200));
+        var text = $"<rss><channel><item><title>{nested}</title></item></channel></rss>";
+
+        var error = Assert.Throws<InvalidDataException>(() => AdvisoryFeedParser.Parse(AdvisorySources.Find(AdvisorySources.Ccb)!, text));
+
+        Assert.Contains("nested deeper", error.Message);
+    }
+
+    [Fact]
+    public void A_source_is_due_when_its_last_attempt_is_in_the_future()
+    {
+        var now = new DateTime(2026, 12, 29, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True(AdvisoryRules.IsDue(now.AddDays(400), now));
+        Assert.False(AdvisoryRules.IsDue(now.AddMinutes(-1), now));
+    }
 }

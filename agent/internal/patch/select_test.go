@@ -190,3 +190,91 @@ func stringOf(r rune, n int) string {
 	}
 	return string(out)
 }
+
+func TestTheListOfTheServerNeverBringsInWhatTheLimitsOfThePolicyLeaveOut(t *testing.T) {
+	now := time.Now()
+	cu, defender, driver, net := "11111111-1111-1111-1111-111111111111:200", "22222222-2222-2222-2222-222222222222:1",
+		"33333333-3333-3333-3333-333333333333:1", "55555555-5555-5555-5555-555555555555:3"
+	odd := "66666666-6666-6666-6666-666666666666:1"
+	report := windowsReport(now)
+	report.Updates = append(report.Updates, &agentv1.PatchUpdate{Id: odd, Name: "Something else", Classification: "Hotfix", Severity: "Severe",
+		ReleasedAt: timestamppb.New(now.AddDate(0, 0, -40))})
+	everything := []string{cu, defender, driver, net, odd}
+	cases := []struct {
+		name    string
+		limits  *agentv1.PatchInstallLimits
+		targets []string
+	}{
+		{"a job of an earlier server", nil, everything},
+		{"no limits", &agentv1.PatchInstallLimits{}, everything},
+		{"classifications", &agentv1.PatchInstallLimits{Classifications: []string{"Security Updates", "Drivers"}}, []string{cu, driver}},
+		{"an unknown classification", &agentv1.PatchInstallLimits{Classifications: []string{"Unknown"}}, []string{odd}},
+		{"severities", &agentv1.PatchInstallLimits{Severities: []string{"Unspecified"}}, []string{defender, driver, net, odd}},
+		{"names", &agentv1.PatchInstallLimits{ExcludedPatterns: []string{"*defender*", "intel*"}}, []string{cu, net, odd}},
+		{"the wait after release; an update without a date passes", &agentv1.PatchInstallLimits{ReleasedBefore: timestamppb.New(now.AddDate(0, 0, -25))},
+			[]string{driver, net, odd}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			job := withRestart(&agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING, Limits: c.limits,
+				Filter: &agentv1.PatchInstallFilter{RestrictToIds: true, AllowedIds: everything, IncludeDrivers: true}})
+			if err := ValidateInstallJob(job, EngineWindowsUpdate); err != nil {
+				t.Fatal(err)
+			}
+			sel := Select(job, report)
+			if got := targetIDs(sel); !reflect.DeepEqual(got, c.targets) {
+				t.Errorf("targets %v, want %v", got, c.targets)
+			}
+			if len(sel.Outcomes) != len(everything)-len(c.targets) {
+				t.Errorf("every update left out is reported, got %v", sel.Outcomes)
+			}
+		})
+	}
+
+	linux := withRestart(&agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING,
+		Filter: &agentv1.PatchInstallFilter{RestrictToIds: true, AllowedIds: []string{"libssl3:amd64", "curl:amd64"}},
+		Limits: &agentv1.PatchInstallLimits{ExcludedPatterns: []string{"libssl*"}}})
+	if err := ValidateInstallJob(linux, EngineApt); err != nil {
+		t.Fatal(err)
+	}
+	if got := targetIDs(Select(linux, linuxReport())); !reflect.DeepEqual(got, []string{"curl:amd64"}) {
+		t.Errorf("Linux targets %v", got)
+	}
+}
+
+func TestAFeatureUpdateOfARoundIsJudgedByItsOwnTitle(t *testing.T) {
+	const id = "44444444-4444-4444-4444-444444444444:1"
+	limits := &agentv1.FeatureUpdateLimits{Product: 11, MaxVersion: "26H2", ExcludedPatterns: []string{"*preview*"}}
+	for _, c := range []struct {
+		title   string
+		feature bool
+		limits  *agentv1.FeatureUpdateLimits
+		want    bool
+	}{
+		{"Windows 11, version 26H2", true, limits, true},
+		{"Funktionsupdate f\u00fcr windows 11, Version 25h2", true, limits, true},
+		{"Windows 11, version 27H2", true, limits, false},
+		{"Windows 10, version 22H2", true, limits, false},
+		{"Upgrade Windows 10 to Windows 11, version 25H2", true, limits, false},
+		{"Windows 11", true, limits, false},
+		{"Windows 11, version 25H2 to 26H2", true, limits, false},
+		{"Windows 11, version 26H2 (Preview)", true, limits, false},
+		{"2026-12 Cumulative Update for Windows 11, version 26H2", false, limits, false},
+		// Chosen by a user, or signed by an earlier server.
+		{"Windows 11, version 27H2", true, nil, true},
+	} {
+		job := withRestart(&agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_SPECIFIED, FeatureUpdate: true,
+			Updates: []*agentv1.PatchInstallUpdate{{Id: id, Title: "Windows 11, version 26H2"}}, FeatureUpdateLimits: c.limits})
+		if err := ValidateInstallJob(job, EngineWindowsUpdate); err != nil {
+			t.Fatal(err)
+		}
+		sel := Select(job, &agentv1.PatchScanReport{Engine: EngineWindowsUpdate, Updates: []*agentv1.PatchUpdate{
+			{Id: id, Name: c.title, Classification: "Upgrades", IsFeatureUpdate: c.feature}}})
+		if got := len(sel.Targets) == 1; got != c.want {
+			t.Errorf("%q: installed %v, want %v", c.title, got, c.want)
+		}
+		if !c.want && (len(sel.Refused) != 1 || sel.Refused[0].Title != c.title || sel.RefusedReason != problemFeatureUpdateLimits) {
+			t.Errorf("%q: refused %+v, %q", c.title, sel.Refused, sel.RefusedReason)
+		}
+	}
+}

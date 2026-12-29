@@ -6,6 +6,7 @@ using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
+using Fleeto.Infrastructure.Integrations;
 using Fleeto.Infrastructure.Integrations.Action1;
 using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
@@ -17,7 +18,8 @@ namespace Fleeto.Workers.Integrations;
 /// <summary>
 /// Keeps Action1 in step with the clients and sites of Fleeto while the integration follows them (0.6.0).
 /// <list type="bullet">
-/// <item>A new client gets an organization, or the unmapped organization that already has its name, and is mapped to it.</item>
+/// <item>A new client gets an organization and is mapped to it. An unmapped organization with exactly the name Fleeto gives it, with the
+/// client code, is taken over; one with only the name or only the code of the client waits for an admin in Settings, Integrations.</item>
 /// <item>The organization of every mapped client is named <c>[CODE] Name</c>, see <see cref="Action1Client.OrganizationName"/>.</item>
 /// <item>Every site of a mapped client gets an endpoint group whose members are the endpoints of the site Action1 reports.</item>
 /// <item>A renamed client or site renames its organization or group; a deleted one removes it.</item>
@@ -63,7 +65,16 @@ public sealed class IntegrationFollowService : WorkerLoop
     /// </summary>
     private readonly Dictionary<Guid, RefusedItem> _refused = [];
 
-    private sealed record RefusedItem(string Value, DateTime Until, string Problem);
+    /// <summary>The items that failed without a refusal, kept past their wait so the next failure waits longer; gone after a success.</summary>
+    private readonly Dictionary<Guid, RefusedItem> _failed = [];
+
+    /// <param name="Problem">What Settings shows; null while a failure may still pass by itself.</param>
+    /// <param name="Failures">How often in a row it failed without a refusal.</param>
+    private sealed record RefusedItem(string Value, DateTime Until, string? Problem, int Failures = 0);
+
+    /// <summary>After this many passing failures in a row, an item is treated as refused: it waits as long and shows in Settings.</summary>
+    public const int FailuresUntilRefused = 4;
+
     private DateTime _membersCheckedAt = DateTime.MinValue;
     private volatile bool _woken;
 
@@ -132,11 +143,18 @@ public sealed class IntegrationFollowService : WorkerLoop
         }
         catch (TransientException)
         {
-            // Already recorded on the breaker; what is done so far is saved below.
+            // Action1 does not answer; what is done so far is saved below.
         }
 
         // What is still refused or paused stays in Settings until it is solved, also in the passes that leave it alone.
-        pass.Problem ??= _pauseProblem ?? _refused.Values.OrderBy(r => r.Until).FirstOrDefault()?.Problem;
+        pass.Problem ??= _pauseProblem ?? _refused.Values.OrderBy(r => r.Until).FirstOrDefault(r => r.Problem is not null)?.Problem;
+        if (pass.Failures.RecordOn(_breaker))
+        {
+            Logger.LogWarning("Following clients in Action1 failed repeatedly; pausing until {OpenUntil}", _breaker.OpenUntil);
+            pass.Problem = "Action1 failed several times in a row, so clients and sites are not followed at the moment. Fleeto tries again by itself every 15 minutes. " +
+                           $"The last answer: {pass.LastFailure}";
+        }
+
         if (pass.Problem is null && !pass.Transient)
         {
             integration.FollowMessage = null;
@@ -152,10 +170,6 @@ public sealed class IntegrationFollowService : WorkerLoop
         }
 
         await db.SaveChangesAsync(cancellationToken);
-        if (!pass.Transient)
-        {
-            _breaker.RecordSuccess();
-        }
     }
 
     private async Task RunOperationsAsync(Pass pass, CancellationToken cancellationToken)
@@ -189,7 +203,7 @@ public sealed class IntegrationFollowService : WorkerLoop
 
             operation.Attempts++;
             operation.LastError = Cut(result.Message, 1000);
-            if (result.Permanent)
+            if (result.Permanent || result.ItemRefused)
             {
                 operation.NextAttemptAt = pass.Now + RefusedRetry;
                 Logger.LogWarning("Action1 refused {Kind} for {Name}: {Message}", operation.Kind, operation.Name, result.Message);
@@ -197,15 +211,18 @@ public sealed class IntegrationFollowService : WorkerLoop
             else
             {
                 operation.NextAttemptAt = pass.Now + TimeSpan.FromMinutes(Math.Min(60, Math.Pow(2, Math.Min(operation.Attempts, 6))));
-                Transient(pass);
-                return;
+                pass.Transient = true;
+                if (pass.Failures.Stop)
+                {
+                    throw new TransientException();
+                }
             }
         }
     }
 
     /// <summary>
-    /// Maps the new client to the unmapped organization with its name, or creates one. Returns null when the operation is
-    /// done (and removes it), else the failure.
+    /// Creates an organization for a new client and maps it, or maps the unmapped one that has exactly the name Fleeto gives it. Returns null
+    /// when the operation is done (and removes it) or waits for an admin, else the failure.
     /// </summary>
     private async Task<IntegrationResult?> CreateTenantAsync(Pass pass, IntegrationOperation operation, CancellationToken cancellationToken)
     {
@@ -227,15 +244,33 @@ public sealed class IntegrationFollowService : WorkerLoop
             return tenants;
         }
 
-        // An unmapped organization that already carries the name, with or without the client code, is taken over; one
-        // without the code gets it from the rename below.
+        // Fleeto takes an organization over by itself only when it has the whole name it would give it, "[ACME] Acme Corporation": one it made
+        // before, or one an admin named for this client. The endpoints in an organization come under the client with it, so the name or the code
+        // alone, which a former client can have had as well, is a question for an admin (0.9.1).
         var mapped = mappings.Select(m => m.ExternalTenantId).ToHashSet(StringComparer.Ordinal);
         var wanted = Action1Client.OrganizationName(target.Code, target.Name);
         // An organization that carries the name of another client is left alone, whoever that client is: mapping it is a decision of somebody
         // who may manage the integration, never of who creates a client.
         var others = await db.Clients.AsNoTracking().Where(c => c.Id != target.Id).Select(c => new { c.Code, c.Name }).ToListAsync(cancellationToken);
         var unmapped = pass.Tenants.Where(t => !mapped.Contains(t.Id) && !others.Any(o => BelongsTo(t.Name, o.Code, o.Name))).ToList();
-        var existing = unmapped.FirstOrDefault(t => SameName(t.Name, wanted)) ?? unmapped.FirstOrDefault(t => SameName(t.Name, target.Name));
+        var existing = unmapped.FirstOrDefault(t => SameName(t.Name, wanted));
+        if (existing is null && operation.ConfirmedAt is null && unmapped.FirstOrDefault(t => BelongsTo(t.Name, target.Code, target.Name)) is { } proposed)
+        {
+            operation.ExternalTenantId = proposed.Id;
+            operation.LastError = Cut(
+                $"Action1 already has an organization {proposed.Name} that is mapped to no client. Fleeto does not map it by itself, because its endpoints would " +
+                "come under this client. Map it, or let Fleeto create a new organization.", 1000);
+            operation.NextAttemptAt = pass.Now + RefusedRetry;
+            Logger.LogWarning("Client {Code} is not mapped: Action1 organization {Tenant} has its name and waits for an admin", target.Code, proposed.Id);
+            return null;
+        }
+
+        if (existing is null && pass.TenantsPartial)
+        {
+            return IntegrationResult.Fail("Action1 listed organizations Fleeto could not read, so it cannot tell whether this client already has one. " +
+                "Fleeto tries again; map the client in Settings, Integrations when this stays.");
+        }
+
         string tenantId;
         string tenantName;
         bool created;
@@ -246,7 +281,7 @@ public sealed class IntegrationFollowService : WorkerLoop
         else
         {
             tenantName = wanted;
-            var result = await pass.Client.CreateOrganizationAsync(tenantName, $"Created by Fleeto for client {target.Code}.", cancellationToken);
+            var result = pass.Seen(await pass.Client.CreateOrganizationAsync(tenantName, $"Created by Fleeto for client {target.Code}.", cancellationToken));
             if (!result.Ok)
             {
                 return result;
@@ -269,7 +304,7 @@ public sealed class IntegrationFollowService : WorkerLoop
         });
         db.IntegrationOperations.Remove(operation);
         Audit(db, created ? AuditActions.IntegrationTenantCreated : AuditActions.IntegrationMappingChanged, pass, target.Id,
-            new { Type = IntegrationType.Action1.ToString(), target.Code, TenantId = tenantId, TenantName = tenantName, Change = created ? "created" : "mapped by name" });
+            new { Type = IntegrationType.Action1.ToString(), target.Code, TenantId = tenantId, TenantName = tenantName, Change = created ? "created" : "mapped by name and code" });
 
         try
         {
@@ -305,7 +340,7 @@ public sealed class IntegrationFollowService : WorkerLoop
             return null;
         }
 
-        var result = await pass.Client.DeleteOrganizationAsync(operation.ExternalTenantId, cancellationToken);
+        var result = pass.Seen(await pass.Client.DeleteOrganizationAsync(operation.ExternalTenantId, cancellationToken));
         if (!result.Ok)
         {
             return result.Permanent
@@ -333,7 +368,7 @@ public sealed class IntegrationFollowService : WorkerLoop
             return null;
         }
 
-        var result = await pass.Client.DeleteGroupAsync(operation.ExternalTenantId, operation.ExternalGroupId, cancellationToken);
+        var result = pass.Seen(await pass.Client.DeleteGroupAsync(operation.ExternalTenantId, operation.ExternalGroupId, cancellationToken));
         if (!result.Ok)
         {
             return result;
@@ -390,8 +425,8 @@ public sealed class IntegrationFollowService : WorkerLoop
             return null;
         }
 
-        var result = await pass.Client.MoveEndpointAsync(operation.ExternalTenantId, operation.ExternalEndpointId, target.ExternalTenantId,
-            cancellationToken);
+        var result = pass.Seen(await pass.Client.MoveEndpointAsync(operation.ExternalTenantId, operation.ExternalEndpointId, target.ExternalTenantId,
+            cancellationToken));
         if (!result.Ok)
         {
             return result;
@@ -439,7 +474,7 @@ public sealed class IntegrationFollowService : WorkerLoop
                 return;
             }
 
-            var result = await pass.Client.RenameOrganizationAsync(item.Mapping.ExternalTenantId, item.Name, cancellationToken);
+            var result = pass.Seen(await pass.Client.RenameOrganizationAsync(item.Mapping.ExternalTenantId, item.Name, cancellationToken));
             if (!result.Ok)
             {
                 if (Refused(pass, result, $"Fleeto could not rename Action1 organization {item.Mapping.ExternalTenantName}.", item.Mapping.Id, item.Name))
@@ -450,6 +485,7 @@ public sealed class IntegrationFollowService : WorkerLoop
                 return;
             }
 
+            _failed.Remove(item.Mapping.Id);
             item.Mapping.SyncedName = item.Name;
             item.Mapping.ExternalTenantName = item.Name;
             pass.RenameTenant(item.Mapping.ExternalTenantId, item.Name);
@@ -478,13 +514,16 @@ public sealed class IntegrationFollowService : WorkerLoop
             .Select(s => new { s.Id, s.ClientId, s.Name, ClientCode = s.Client!.Code })
             .ToListAsync(cancellationToken);
         var existing = mappings.Values.Select(m => m.Id).Concat(sites.Select(s => s.Id)).Concat(groups.Select(g => g.Id)).ToHashSet();
-        foreach (var gone in _refused.Keys.Where(id => !existing.Contains(id)).ToList())
+        foreach (var gone in _refused.Keys.Concat(_failed.Keys).Where(id => !existing.Contains(id)).ToList())
         {
             _refused.Remove(gone);
+            _failed.Remove(gone);
         }
 
         var bySite = groups.ToDictionary(g => g.SiteId);
         var existingGroups = new Dictionary<string, List<ExternalTenant>>(StringComparer.Ordinal);
+        var unreadable = new HashSet<string>(StringComparer.Ordinal);
+        var partial = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var site in sites)
         {
@@ -502,7 +541,7 @@ public sealed class IntegrationFollowService : WorkerLoop
                     return;
                 }
 
-                var renamed = await pass.Client.RenameGroupAsync(tenantId, group.ExternalGroupId, site.Name, cancellationToken);
+                var renamed = pass.Seen(await pass.Client.RenameGroupAsync(tenantId, group.ExternalGroupId, site.Name, cancellationToken));
                 if (!renamed.Ok)
                 {
                     if (Refused(pass, renamed, $"Fleeto could not rename the Action1 endpoint group of site {site.Name}.", site.Id, site.Name))
@@ -513,7 +552,13 @@ public sealed class IntegrationFollowService : WorkerLoop
                     return;
                 }
 
+                _failed.Remove(site.Id);
                 group.SyncedName = site.Name;
+                continue;
+            }
+
+            if (unreadable.Contains(tenantId))
+            {
                 continue;
             }
 
@@ -526,16 +571,24 @@ public sealed class IntegrationFollowService : WorkerLoop
             // leaves a second group behind.
             if (!existingGroups.TryGetValue(tenantId, out var known))
             {
-                var listed = await pass.Client.ListGroupsAsync(tenantId, cancellationToken);
+                var listed = pass.Seen(await pass.Client.ListGroupsAsync(tenantId, cancellationToken));
                 if (!listed.Ok)
                 {
                     if (Refused(pass, listed, $"Fleeto could not read the endpoint groups of Action1 organization {mappings[site.ClientId].ExternalTenantName}.",
                             site.Id, site.Name))
                     {
+                        // Its other sites would ask the same question again.
+                        unreadable.Add(tenantId);
                         continue;
                     }
 
                     return;
+                }
+
+                if (listed.Partial)
+                {
+                    // The group of a site may be the one that could not be read, and creating it again would leave two.
+                    partial.Add(tenantId);
                 }
 
                 known = [.. listed.Value!];
@@ -544,11 +597,18 @@ public sealed class IntegrationFollowService : WorkerLoop
 
             var followed = groups.Select(g => g.ExternalGroupId).ToHashSet(StringComparer.Ordinal);
             var groupId = known.FirstOrDefault(g => !followed.Contains(g.Id) && SameName(g.Name, site.Name))?.Id;
+            if (groupId is null && partial.Contains(tenantId))
+            {
+                Refused(pass, IntegrationResult.Fail("Action1 listed endpoint groups Fleeto could not read.") with { ItemRefused = true },
+                    $"Fleeto cannot tell whether the Action1 endpoint group of site {site.Name} exists, so it does not create it.", site.Id, site.Name);
+                continue;
+            }
+
             if (groupId is null)
             {
-                var created = await pass.Client.CreateGroupAsync(tenantId, site.Name,
+                var created = pass.Seen(await pass.Client.CreateGroupAsync(tenantId, site.Name,
                     $"Site {site.Name} of client {site.ClientCode} in Fleeto. Fleeto keeps its members equal to the endpoints of the site.",
-                    cancellationToken);
+                    cancellationToken));
                 if (!created.Ok)
                 {
                     if (Refused(pass, created, $"Fleeto could not create the Action1 endpoint group of site {site.Name}.", site.Id, site.Name))
@@ -563,6 +623,7 @@ public sealed class IntegrationFollowService : WorkerLoop
                 known.Add(new ExternalTenant(groupId, site.Name));
             }
 
+            _failed.Remove(site.Id);
             var row = new IntegrationSiteGroup
             {
                 Id = Guid.NewGuid(),
@@ -617,7 +678,7 @@ public sealed class IntegrationFollowService : WorkerLoop
                 return;
             }
 
-            var current = await pass.Client.ListGroupMembersAsync(group.ExternalTenantId, group.ExternalGroupId, cancellationToken);
+            var current = pass.Seen(await pass.Client.ListGroupMembersAsync(group.ExternalTenantId, group.ExternalGroupId, cancellationToken));
             if (!current.Ok)
             {
                 if (Refused(pass, current, $"Fleeto could not read the members of the Action1 endpoint group {group.SyncedName}.", group.Id, hash))
@@ -641,7 +702,7 @@ public sealed class IntegrationFollowService : WorkerLoop
             var remove = current.Value.Where(m => m.Manual && !wantedSet.Contains(m.EndpointId)).Select(m => m.EndpointId).ToList();
             if (add.Count > 0 || remove.Count > 0)
             {
-                var changed = await pass.Client.ChangeGroupMembersAsync(group.ExternalTenantId, group.ExternalGroupId, add, remove, cancellationToken);
+                var changed = pass.Seen(await pass.Client.ChangeGroupMembersAsync(group.ExternalTenantId, group.ExternalGroupId, add, remove, cancellationToken));
                 if (!changed.Ok)
                 {
                     if (Refused(pass, changed, $"Fleeto could not change the members of the Action1 endpoint group {group.SyncedName}.", group.Id, hash))
@@ -653,27 +714,22 @@ public sealed class IntegrationFollowService : WorkerLoop
                 }
             }
 
+            _failed.Remove(group.Id);
             group.MembersHash = hash;
             group.MembersSyncedAt = pass.Now;
         }
     }
 
     /// <summary>
-    /// Records a failure while comparing state. A refusal of this one item leaves only that item alone, until it changes or
-    /// <see cref="RefusedRetry"/> passed, and gives true: the others go on. A missing permission is shown in Settings and pauses this part
-    /// for every client; a passing failure counts on the breaker and ends the pass.
+    /// Records a failure while comparing state, and gives true when the pass goes on with the other items. A refusal of this one item leaves
+    /// only that item alone, until it changes or <see cref="RefusedRetry"/> passed. A failure that may pass does the same for minutes, longer
+    /// each time, and after <see cref="FailuresUntilRefused"/> times it counts as a refusal (0.9.1): an item Action1 fails on every time must
+    /// not keep the others from being followed. A missing permission is shown in Settings and pauses this part for every client; an Action1
+    /// that does not answer ends the pass.
     /// </summary>
     private bool Refused(Pass pass, IntegrationResult result, string what, Guid itemId, string value)
     {
-        if (result.ItemRefused)
-        {
-            _refused[itemId] = new RefusedItem(value, pass.Now + RefusedRetry,
-                $"{what} {result.Message} The others are followed as usual. Change the name in Fleeto, or check it in the Action1 console; it is tried again after 6 hours.");
-            Logger.LogWarning("{What} {Message}", what, result.Message);
-            return true;
-        }
-
-        if (result.Permanent)
+        if (result.Permanent && !result.ItemRefused)
         {
             _pauseProblem = pass.Problem = $"{what} {result.Message} Check that the role of the API credentials may manage organizations and endpoints.";
             _statePausedUntil = pass.Now + StatePause;
@@ -681,8 +737,19 @@ public sealed class IntegrationFollowService : WorkerLoop
             return false;
         }
 
-        Transient(pass);
-        throw new TransientException();
+        Logger.LogWarning("{What} {Message}", what, result.Message);
+        var failures = result.ItemRefused ? 0 : (_failed.TryGetValue(itemId, out var before) && before.Value == value ? before.Failures : 0) + 1;
+        if (result.ItemRefused || failures >= FailuresUntilRefused)
+        {
+            _failed.Remove(itemId);
+            _refused[itemId] = new RefusedItem(value, pass.Now + RefusedRetry,
+                $"{what} {result.Message} The others are followed as usual. Change the name in Fleeto, or check it in the Action1 console; it is tried again after 6 hours.");
+            return true;
+        }
+
+        pass.Transient = true;
+        _refused[itemId] = _failed[itemId] = new RefusedItem(value, pass.Now + TimeSpan.FromMinutes(Math.Pow(2, failures)), null, failures);
+        return pass.Failures.Stop ? throw new TransientException() : true;
     }
 
     /// <summary>True while Action1 refused exactly this value for the item less than <see cref="RefusedRetry"/> ago.</summary>
@@ -699,15 +766,6 @@ public sealed class IntegrationFollowService : WorkerLoop
 
         _refused.Remove(itemId);
         return synced != name;
-    }
-
-    private void Transient(Pass pass)
-    {
-        pass.Transient = true;
-        if (_breaker.RecordFailure())
-        {
-            Logger.LogWarning("Following clients in Action1 failed repeatedly; pausing until {OpenUntil}", _breaker.OpenUntil);
-        }
     }
 
     private IntegrationOperation NewOperation(Pass pass, IntegrationOperationKind kind, Guid? clientId, string tenantId, string groupId,
@@ -755,7 +813,28 @@ public sealed class IntegrationFollowService : WorkerLoop
         public bool Transient { get; set; }
         public bool TenantsChanged { get; set; }
         public bool TenantsLoaded { get; private set; }
+
+        /// <summary>Organizations were left out of the list, so one that is not in it may exist.</summary>
+        public bool TenantsPartial { get; private set; }
+
         public List<ExternalTenant> Tenants { get; private set; } = ReadStored(integration);
+
+        public PassFailures Failures { get; } = new();
+
+        /// <summary>What Action1 said about the last call that failed in a way that may pass.</summary>
+        public string? LastFailure { get; private set; }
+
+        /// <summary>Counts the outcome of one call, so one item that fails is told apart from a product that is down.</summary>
+        public T Seen<T>(T result) where T : IntegrationResult
+        {
+            Failures.Record(result.Ok, result.Permanent || result.ItemRefused);
+            if (result is { Ok: false, Permanent: false, ItemRefused: false })
+            {
+                LastFailure = result.Message;
+            }
+
+            return result;
+        }
 
         public bool Spend() => ++_work <= MaxWorkPerPass;
 
@@ -767,14 +846,15 @@ public sealed class IntegrationFollowService : WorkerLoop
                 return IntegrationResult.Success();
             }
 
-            var result = await Client.ListTenantsAsync(cancellationToken);
+            var result = Seen(await Client.ListTenantsAsync(cancellationToken));
             if (!result.Ok)
             {
                 return result;
             }
 
-            Tenants = [.. result.Value!];
+            Tenants = ExternalTenants.Clean(result.Value!);
             TenantsLoaded = true;
+            TenantsPartial = result.Partial;
             TenantsChanged = true;
             Integration.TenantsUpdatedAt = Now;
             return IntegrationResult.Success();

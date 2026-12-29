@@ -362,7 +362,8 @@ Choices made while mapping the design onto the code:
 - **Announcing an update**: `install.sh` runs `fleeto-workers announce-update check|start|end` in the workers container that is there
   (exit code 0 done, 1 failed, 3 nothing to announce). It never fails an update, and is not used on an instance older than
   0.9.0-alpha.32, whose workers do not know the command. `--announce` and `--no-announce` answer the question; without a terminal and
-  without an option nothing is announced.
+  without an option nothing is announced. A start that fails, also because its 45 seconds are up, is taken back, so the pages keep getting
+  snapshots (0.9.1).
 
 ## 5. The status host on its VPS
 

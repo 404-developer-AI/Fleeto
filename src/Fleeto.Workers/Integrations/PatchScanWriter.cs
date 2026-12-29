@@ -163,8 +163,7 @@ public sealed class PatchScanWriter : WorkerLoop
                 transitions.AddRange(await MissingUpdateChecks.ForgetAsync(db, [endpointId], now, cancellationToken));
             }
 
-            await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
-            await db.SaveChangesAsync(cancellationToken);
+            await PatchStateWriter.SaveWithNotificationsAsync(db, _notifier, transitions, cancellationToken);
             await MarkProcessedAsync(db, endpointId, newest.ReceivedAt, now, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
@@ -503,8 +502,7 @@ public sealed class PatchScanWriter : WorkerLoop
         }
 
         transitions.AddRange(await MissingUpdateChecks.ForgetAsync(db, gone, now, cancellationToken));
-        await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
+        await PatchStateWriter.SaveWithNotificationsAsync(db, _notifier, transitions, cancellationToken);
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
         // The newest scan of every endpoint stays; older processed ones go after the retention, requests after a day.
         var cutoff = now - PatchScanRules.Retention;

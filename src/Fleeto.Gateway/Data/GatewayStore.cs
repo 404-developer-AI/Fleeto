@@ -228,7 +228,7 @@ public sealed partial class GatewayStore
         {
             update.Parameters.Add(new NpgsqlParameter<Guid>("id", endpointId));
             update.Parameters.Add(new NpgsqlParameter<DateTime>("now", now));
-            update.Parameters.Add(new NpgsqlParameter<string>("agentVersion", DbText.Clean(hello.AgentVersion, 50)));
+            update.Parameters.Add(new NpgsqlParameter<string>("agentVersion", DbText.Name(hello.AgentVersion, 50)));
             update.Parameters.Add(new NpgsqlParameter<long>("configVersion", DbText.ClampToLong(agentConfigVersion)));
             update.Parameters.Add(new NpgsqlParameter("publicIp", NpgsqlDbType.Varchar) { Value = (object?)publicIpAddress ?? DBNull.Value });
             AddEndpointFacts(update, hello.Hostname, os);
@@ -451,7 +451,7 @@ public sealed partial class GatewayStore
                 await importer.WriteAsync(clientId, NpgsqlDbType.Uuid, cancellationToken);
                 await importer.WriteAsync(endpointId, NpgsqlDbType.Uuid, cancellationToken);
                 await importer.WriteAsync(checkId, NpgsqlDbType.Uuid, cancellationToken);
-                await importer.WriteAsync(DbText.Clean(result.Target, 256), NpgsqlDbType.Varchar, cancellationToken);
+                await importer.WriteAsync(DbText.Name(result.Target, 256), NpgsqlDbType.Varchar, cancellationToken);
                 await importer.WriteAsync(agentTime, NpgsqlDbType.TimestampTz, cancellationToken);
                 await importer.WriteAsync(result.Value, NpgsqlDbType.Double, cancellationToken);
                 await importer.WriteAsync(DbText.Clean(result.Detail, 1000), NpgsqlDbType.Varchar, cancellationToken);
@@ -593,11 +593,11 @@ public sealed partial class GatewayStore
             """);
         update.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
         update.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(inventory.Hostname, 255) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Platform, 20) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Name, 200) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Version, 100) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Architecture, 20) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(inventory.Hostname, 255) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(os.Platform, 20) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(os.Name, 200) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(os.Version, 100) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(os.Architecture, 20) });
         update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ReportedClass(os) });
         batch.BatchCommands.Add(update);
 
@@ -730,11 +730,11 @@ public sealed partial class GatewayStore
 
     private static void AddEndpointFacts(NpgsqlCommand command, string hostname, OsInfo os)
     {
-        command.Parameters.Add(new NpgsqlParameter<string>("hostname", DbText.Clean(hostname, 255)));
-        command.Parameters.Add(new NpgsqlParameter<string>("osPlatform", DbText.Clean(os.Platform, 20)));
-        command.Parameters.Add(new NpgsqlParameter<string>("osName", DbText.Clean(os.Name, 200)));
-        command.Parameters.Add(new NpgsqlParameter<string>("osVersion", DbText.Clean(os.Version, 100)));
-        command.Parameters.Add(new NpgsqlParameter<string>("architecture", DbText.Clean(os.Architecture, 20)));
+        command.Parameters.Add(new NpgsqlParameter<string>("hostname", DbText.Name(hostname, 255)));
+        command.Parameters.Add(new NpgsqlParameter<string>("osPlatform", DbText.Name(os.Platform, 20)));
+        command.Parameters.Add(new NpgsqlParameter<string>("osName", DbText.Name(os.Name, 200)));
+        command.Parameters.Add(new NpgsqlParameter<string>("osVersion", DbText.Name(os.Version, 100)));
+        command.Parameters.Add(new NpgsqlParameter<string>("architecture", DbText.Name(os.Architecture, 20)));
         command.Parameters.Add(new NpgsqlParameter<string>("reportedClass", ReportedClass(os)));
     }
 
@@ -827,7 +827,8 @@ public sealed partial class GatewayStore
             info.RestartRequired,
             DbText.Clean(info.PackageLists, 20) is { Length: > 0 } lists ? lists : null,
             info.PackageListsUpdatedAt is null ? null : SafeToDateTime(info.PackageListsUpdatedAt, now),
-            info.ModuleStreams.Count == 0 ? null : List(info.ModuleStreams, PackageInventory.MaxModuleStreams, 100)));
+            info.ModuleStreams.Count == 0 ? null : List(info.ModuleStreams, PackageInventory.MaxModuleStreams, 100),
+            info.PackagesUnreadable ? true : null));
     }
 
     /// <summary>

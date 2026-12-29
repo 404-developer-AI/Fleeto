@@ -219,12 +219,14 @@ public sealed class SecurityMonitorService : WorkerLoop
         var signIns = await db.UserSignInNetworks.AsNoTracking().Where(n => n.LastSeen >= since).Select(n => n.Network).Distinct()
             .ToListAsync(cancellationToken);
         // Managed only: anybody with an enrollment token can make an agent-only endpoint appear at an address.
-        var agents = await db.Endpoints.AsNoTracking().Where(e => e.Tier == EndpointTier.Managed && e.PublicIpAddress != null && e.PublicIpSeenAt >= since)
+        // The time is written when a session opens, so an endpoint that is online counts as seen now, however long its session lasts.
+        var agents = await db.Endpoints.AsNoTracking()
+            .Where(e => e.Tier == EndpointTier.Managed && e.PublicIpAddress != null && (e.IsOnline || e.PublicIpSeenAt >= since))
             .Select(e => e.PublicIpAddress!).Distinct().ToListAsync(cancellationToken);
         var allows = await db.IpAllows.AsNoTracking().Select(a => a.Network).ToListAsync(cancellationToken);
         return new Trusted(
             signIns.ToHashSet(StringComparer.Ordinal),
-            agents.Select(Network).OfType<string>().ToHashSet(StringComparer.Ordinal),
+            agents.Select(OfficeNetwork).OfType<string>().ToHashSet(StringComparer.Ordinal),
             allows.Select(a => IpNetworks.TryParse(a, out var n) ? n : (IPNetwork?)null).OfType<IPNetwork>().ToList());
     }
 
@@ -248,13 +250,14 @@ public sealed class SecurityMonitorService : WorkerLoop
 
         // A network wider than an attacker's own (a /48) may hold any number of networks to keep free.
         var wide = parsed.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6 && parsed.PrefixLength < 64;
-        if (wide ? Holds(parsed, trusted.SignInNetworks) : trusted.SignInNetworks.Contains(IpNetworks.Format(IpNetworks.SignInNetwork(parsed.BaseAddress))))
+        var office = IpNetworks.Format(IpNetworks.SignInNetwork(parsed.BaseAddress));
+        if (wide ? Holds(parsed, trusted.SignInNetworks) : trusted.SignInNetworks.Contains(office))
         {
             return "a user signed in from its network in the last 30 days";
         }
 
-        return (wide ? Holds(parsed, trusted.AgentNetworks) : trusted.AgentNetworks.Contains(network))
-            ? "a managed endpoint connected from it in the last 30 days"
+        return (wide ? Holds(parsed, trusted.AgentNetworks) : trusted.AgentNetworks.Contains(office))
+            ? "a managed endpoint connected from its network in the last 30 days"
             : null;
     }
 
@@ -431,6 +434,9 @@ public sealed class SecurityMonitorService : WorkerLoop
         return blocks;
     }
 
+    private static bool IsWhole48(string network) =>
+        IpNetworks.TryParse(network, out var parsed) && parsed.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6 && parsed.PrefixLength == 48;
+
     /// <summary>The /48 of an IPv6 /64, or null for anything else.</summary>
     private static string? PrefixOf(string network) =>
         IpNetworks.TryParse(network, out var parsed) && parsed.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6 && parsed.PrefixLength == 64
@@ -446,10 +452,12 @@ public sealed class SecurityMonitorService : WorkerLoop
         SecurityMonitorSettings settings, Blocks blocks, DateTime now, CancellationToken cancellationToken)
     {
         var background = Background.Contains(finding.Kind);
-        var prefix = PrefixOf(network);
+        // Web and the gateway count a caller that sends from very many /64 networks for its whole /48.
+        var whole48 = IsWhole48(network);
+        var prefix = whole48 ? network : PrefixOf(network);
         if (blocks.Active(network, now) is { } existing)
         {
-            return (Until(existing.ExpiresAt), existing.ExpiresAt, background);
+            return (whole48 ? UntilWhole(network, existing.ExpiresAt) : Until(existing.ExpiresAt), existing.ExpiresAt, background);
         }
 
         if (prefix is not null && blocks.Active(prefix, now) is { } whole)
@@ -468,7 +476,7 @@ public sealed class SecurityMonitorService : WorkerLoop
         }
 
         var inside = prefix is null ? [] : blocks.Inside(prefix);
-        if (prefix is not null && inside.Count + 1 >= SecurityRules.BlocksPerPrefix)
+        if (prefix is not null && (whole48 || inside.Count + 1 >= SecurityRules.BlocksPerPrefix))
         {
             // What to keep free is read again first: a block this wide must not rest on a reading of ten minutes ago.
             if (!blocks.TrustedIsFresh)
@@ -482,12 +490,12 @@ public sealed class SecurityMonitorService : WorkerLoop
                 }
             }
 
-            if (WhyNotBlocked(prefix, blocks.Trusted) is null)
+            if (WhyNotBlocked(prefix, blocks.Trusted) is null && (inside.Count > 0 || blocks.ActiveAutomatic < SecurityRules.MaxAutomaticBlocks))
             {
-                var latest = inside.Max(b => b.ExpiresAt);
+                var latest = inside.Count == 0 ? null : inside.Max(b => b.ExpiresAt);
                 db.IpBlocks.RemoveRange(inside);
                 blocks.Forget(prefix);
-                var block = Write(db, blocks, prefix, $"Attacks from {inside.Count + 1} networks inside it", finding, now, latest, inside.Count);
+                var block = Write(db, blocks, prefix, whole48 ? "Attacks from many networks inside it" : $"Attacks from {inside.Count + 1} networks inside it", finding, now, latest, inside.Count);
                 return (UntilWhole(prefix, block.ExpiresAt), block.ExpiresAt, background);
             }
 
@@ -619,6 +627,10 @@ public sealed class SecurityMonitorService : WorkerLoop
 
     private static string? Network(string? address) =>
         IPAddress.TryParse(address, out var parsed) ? IpNetworks.Format(IpNetworks.AttackerNetwork(parsed)) : null;
+
+    /// <summary>The network kept free for an address: an IPv4 /24, because an office can leave through any address of it, or an IPv6 /64.</summary>
+    private static string? OfficeNetwork(string? address) =>
+        IPAddress.TryParse(address, out var parsed) ? IpNetworks.Format(IpNetworks.SignInNetwork(parsed)) : null;
 
     /// <summary>The number of endpoints of a batch of jobs, or null when the details hold none: one odd entry never stops a pass.</summary>
     private static int? EndpointsOf(string detailsJson)

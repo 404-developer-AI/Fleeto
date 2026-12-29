@@ -134,7 +134,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
         // so a removal and the Windows Update switch that goes with an installed agent keep working.
         var byFleeto = await PatchManagers.GetAsync(db, cancellationToken) == PatchManager.Fleeto;
         var license = await _licenses.GetStatusAsync(db, cancellationToken);
-        var installers = integration.Mappings.GroupBy(m => m.ClientId).ToDictionary(g => g.Key, g => g.First().AgentInstallerUrl);
+        var installers = integration.Mappings.GroupBy(m => m.ClientId).ToDictionary(g => g.Key, g => g.First());
         var clientIds = installers.Keys.ToList();
 
         var endpoints = (await db.Endpoints.AsNoTracking()
@@ -165,7 +165,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
         // Out of view, Action1 no longer patches it for Fleeto: an agent that turned automatic Windows Update off turns it back on.
         foreach (var row in rows.Values.Where(r => !endpoints.ContainsKey(r.EndpointId) && r.Status == Action1AgentStatus.Installed))
         {
-            Reset(row, Action1AgentStatus.Missing);
+            Reset(row, WithoutAgent(row));
             row.UpdatedAt = now;
             AddWindowsUpdateChange(db, row.EndpointId, now);
         }
@@ -183,8 +183,9 @@ public sealed class Action1AgentInstallService : WorkerLoop
                     .ToDictionaryAsync(p => p.Id, p => p.Name, cancellationToken);
             var policyOf = policies.Where(p => p.PatchPolicyId is { } id && automatic.ContainsKey(id))
                 .ToDictionary(p => p.EndpointId, p => automatic[p.PatchPolicyId!.Value]);
+            // Only a state Action1 reported (after 0.9.1): a scan of the Fleeto agent has a patch state too and says nothing about Action1.
             var covered = (await db.EndpointPatchStates.AsNoTracking()
-                    .Where(s => ids.Contains(s.EndpointId))
+                    .Where(s => ids.Contains(s.EndpointId) && s.Engine == PatchEngine.Action1 && s.ExternalEndpointId != "")
                     .Select(s => s.EndpointId)
                     .ToListAsync(cancellationToken))
                 .ToHashSet();
@@ -235,12 +236,14 @@ public sealed class Action1AgentInstallService : WorkerLoop
                 }
                 else if (start == Next.Install)
                 {
-                    var url = installers.GetValueOrDefault(endpoint.ClientId);
-                    if (!Action1AgentInstall.IsValidInstallerUrl(url))
+                    var mapping = installers.GetValueOrDefault(endpoint.ClientId);
+                    var url = mapping?.AgentInstallerUrl;
+                    if (mapping is null || !Action1AgentInstall.IsConfirmed(mapping))
                     {
+                        // The signer refuses it as well; a job that is refused every pass would only fill the list of jobs.
                         if (row.Status == Action1AgentStatus.Missing)
                         {
-                            row.Failure = NoInstallerReason;
+                            row.Failure = Action1AgentInstall.IsValidInstallerUrl(url) ? Action1AgentInstall.NotConfirmedReason : NoInstallerReason;
                         }
                     }
                     else if (!endpoint.IsOnline)
@@ -359,6 +362,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
                 if (byHand)
                 {
                     row.Attempts = 0;
+                    row.RemovalId = null;
                 }
 
                 row.JobId = job.Id;
@@ -401,10 +405,15 @@ public sealed class Action1AgentInstallService : WorkerLoop
             return Next.Nothing;
         }
 
-        if (row.Status is Action1AgentStatus.Installed or Action1AgentStatus.NotReported or Action1AgentStatus.Installing)
+        if (row.Status is Action1AgentStatus.Installed or Action1AgentStatus.NotReported or Action1AgentStatus.Installing ||
+            (row.Status == Action1AgentStatus.Missing && row.RemovalId is not null))
         {
-            // The agent is gone, or an installation lost its job: start over.
-            Reset(row, Action1AgentStatus.Missing);
+            // The agent is gone, or an installation lost its job: start over, unless it was removed through Fleeto.
+            Reset(row, WithoutAgent(row));
+            if (row.Status == Action1AgentStatus.Removed)
+            {
+                return Next.Nothing;
+            }
         }
 
         if (!automatic)
@@ -524,6 +533,10 @@ public sealed class Action1AgentInstallService : WorkerLoop
     /// </summary>
     private static void AddWindowsUpdateChange(FleetoDbContext db, Guid endpointId, DateTime now) =>
         db.ConfigChangeEvents.Add(new ConfigChangeEvent { Scope = ConfigChangeScope.Endpoint, ScopeId = endpointId, CreatedAt = now });
+
+    /// <summary>The status of an endpoint without the agent: an agent removed through Fleeto stays removed until a technician installs it.</summary>
+    private static Action1AgentStatus WithoutAgent(Action1AgentInstallState row) =>
+        row.RemovalId is null ? Action1AgentStatus.Missing : Action1AgentStatus.Removed;
 
     private static void Reset(Action1AgentInstallState row, Action1AgentStatus status)
     {

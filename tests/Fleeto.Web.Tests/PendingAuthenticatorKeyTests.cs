@@ -245,16 +245,17 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_key_seen_after_only_the_first_factor_at_Microsoft_is_not_the_one_a_later_sign_in_gets(bool mfaProven)
+    public async Task A_key_seen_after_only_the_first_factor_at_Microsoft_is_not_the_one_a_later_sign_in_gets(bool leftToMicrosoft)
     {
         var objectId = await LinkedUserAsync();
         using var other = fixture.NewBrowser();
         Assert.Equal("/account/setup-2fa", await EntraSignInAsync(other, objectId, mfaProven: false));
         var (notedKey, _) = await other.OpenSetupPageAsync();
 
+        await ConfigureEntraAsync(leftToMicrosoft);
         using var user = fixture.NewBrowser();
-        Assert.Equal(mfaProven ? "/" : "/account/setup-2fa", await EntraSignInAsync(user, objectId, mfaProven));
-        if (mfaProven)
+        Assert.Equal(leftToMicrosoft ? "/" : "/account/setup-2fa", await EntraSignInAsync(user, objectId, mfaProven: leftToMicrosoft));
+        if (leftToMicrosoft)
         {
             Assert.Equal("/account/setup-2fa", await ConfirmAsync(user, objectId, fixture.Database.Time.GetUtcNow()));
         }
@@ -263,7 +264,102 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
 
         Assert.NotEqual(notedKey, key);
         await AssertSetupPageClosedAsync(other);
-        Assert.Equal(key, await EnrollAsync(user));
+        Assert.Equal(key, await EnrollAsync(user, leftToMicrosoft ? null : await SetupCodeAsync(await UserIdAsync(objectId))));
+    }
+
+    /// <summary>
+    /// Web learns from the workers what Microsoft said, so while Fleeto asks its own code that word is never enough: not to come in without
+    /// it, and not to set up the authenticator the code comes from.
+    /// </summary>
+    [Fact]
+    public async Task While_Fleeto_asks_its_own_code_a_linked_user_sets_up_its_first_authenticator_only_with_a_code_of_an_admin()
+    {
+        var objectId = await LinkedUserAsync();
+        var userId = await UserIdAsync(objectId);
+        using var browser = fixture.NewBrowser();
+        Assert.Equal("/account/setup-2fa", await EntraSignInAsync(browser, objectId, mfaProven: true));
+        Assert.Contains("name=\"SetupCode\"", await (await browser.SendAsync(HttpMethod.Get, "/account/setup-2fa")).Content.ReadAsStringAsync());
+
+        const string refused = "/account/setup-2fa?error=setupcode";
+        Assert.Equal(refused, await SetUpAsync(browser, null));
+        Assert.Equal(refused, await SetUpAsync(browser, "AAAAA-AAAAA-AAAAA-AAAAA"));
+
+        // A newer code replaces an earlier one, and a code of somebody else is worth nothing.
+        var earlier = await SetupCodeAsync(userId);
+        var expired = await SetupCodeAsync(userId);
+        Assert.Equal(refused, await SetUpAsync(browser, earlier));
+        Assert.Equal(refused, await SetUpAsync(browser, await SetupCodeAsync(await UserIdAsync(await LinkedUserAsync()))));
+
+        async Task SetExpiryAsync(DateTimeOffset at)
+        {
+            await using var db = fixture.Database.DbFactory.CreateSystem();
+            var token = await db.UserTokens.SingleAsync(t => t.UserId == userId && t.Name == "AuthenticatorSetupCode");
+            token.Value = token.Value!.Split('|')[0] + "|" + at.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+            await db.SaveChangesAsync();
+        }
+
+        var now = fixture.Database.Time.GetUtcNow();
+        await SetExpiryAsync(now.AddSeconds(-1));
+        Assert.Equal(refused, await SetUpAsync(browser, expired));
+        // Longer than a code ever works: the clock was wrong when it was made.
+        await SetExpiryAsync(now.AddDays(30));
+        Assert.Equal(refused, await SetUpAsync(browser, expired));
+
+        // Linked to another account in between: the code was for the person of the earlier link.
+        var code = await SetupCodeAsync(userId);
+        await using (var db = fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Users.Where(u => u.Id == userId).ExecuteUpdateAsync(s => s.SetProperty(u => u.EntraObjectId, Guid.NewGuid()));
+            Assert.Equal(refused, await SetUpAsync(browser, code));
+            await db.Users.Where(u => u.Id == userId).ExecuteUpdateAsync(s => s.SetProperty(u => u.EntraObjectId, objectId));
+            Assert.False(await db.Users.Where(u => u.Id == userId).Select(u => u.TwoFactorEnabled).SingleAsync());
+            var stored = await db.UserTokens.Where(t => t.UserId == userId && t.Name == "AuthenticatorSetupCode").Select(t => t.Value).SingleAsync();
+            Assert.DoesNotContain(code.Replace("-", string.Empty, StringComparison.Ordinal), stored);
+        }
+
+        // A wrong code of the app does not use the setup code up. Typed without hyphens and in lower case it works, once.
+        Assert.Equal("/account/setup-2fa?error=invalid", await SetUpAsync(browser, code, appCode: "abcdef"));
+        await EnrollAsync(browser, code.Replace("-", " ", StringComparison.Ordinal).ToLowerInvariant());
+        await using (var db = fixture.Database.DbFactory.CreateSystem())
+        {
+            Assert.False(await db.UserTokens.AnyAsync(t => t.UserId == userId && t.Name == "AuthenticatorSetupCode"));
+            var entries = await db.AuditEntries.Where(a => a.TargetId == userId.ToString() && a.Action == Core.Interfaces.AuditActions.AuthenticatorSetupCodeCreated).ToListAsync();
+            Assert.NotEmpty(entries);
+            Assert.All(entries, e => Assert.DoesNotContain(code, e.DetailsJson));
+        }
+
+        // Later, a token that proves two factors still gets the question for the code of Fleeto.
+        using var later = fixture.NewBrowser();
+        Assert.Equal("/account/two-factor", await EntraSignInAsync(later, objectId, mfaProven: true));
+    }
+
+    [Fact]
+    public async Task A_setup_code_is_made_only_for_a_linked_user_that_needs_one()
+    {
+        var userId = await UserIdAsync(await LinkedUserAsync());
+        var admin = WebFixtureBase.Admin();
+        async Task RefusedAsync(Caller caller, Guid id, string because)
+        {
+            var result = await Users.CreateAuthenticatorSetupCodeAsync(caller, id);
+            Assert.False(result.Success);
+            Assert.Contains(because, result.Problem);
+        }
+
+        await RefusedAsync(admin with { UserId = userId }, userId, "yourself");
+        await RefusedAsync(new Caller(Guid.NewGuid(), "Tess", "tess@test.example", [FleetoRoles.Technician], SystemClientScope.Instance, "127.0.0.1"), userId, ServiceResult.ForbiddenProblem);
+        await RefusedAsync(admin, (await NewUserAsync()).Id, "needs no setup code");
+        await RefusedAsync(admin, Guid.NewGuid(), "no longer exists");
+
+        await ConfigureEntraAsync(leftToMicrosoft: true);
+        await RefusedAsync(admin, userId, "needs no setup code");
+        await ConfigureEntraAsync(leftToMicrosoft: false);
+        await SetupCodeAsync(userId);
+        await using (var db = fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Users.Where(u => u.Id == userId).ExecuteUpdateAsync(s => s.SetProperty(u => u.TwoFactorEnabled, true));
+        }
+
+        await RefusedAsync(admin, userId, "already has an authenticator");
     }
 
     /// <summary>
@@ -273,7 +369,7 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
     [Fact]
     public async Task A_session_with_the_second_factor_from_Microsoft_sets_up_an_authenticator_only_after_a_new_sign_in()
     {
-        var objectId = await LinkedUserAsync();
+        var objectId = await LinkedUserAsync(leftToMicrosoft: true);
         using var browser = fixture.NewBrowser();
         Assert.Equal("/", await EntraSignInAsync(browser, objectId, mfaProven: true));
 
@@ -292,7 +388,7 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
         // The session at Microsoft was reused.
         Assert.Equal("/account/setup-2fa?error=notfresh", await ConfirmAsync(browser, objectId, started.AddHours(-1)));
         await AssertNoSetupAsync();
-        Assert.Equal("/account/setup-2fa?error=other", await ConfirmAsync(browser, await LinkedUserAsync(), fixture.Database.Time.GetUtcNow().AddSeconds(5)));
+        Assert.Equal("/account/setup-2fa?error=other", await ConfirmAsync(browser, await LinkedUserAsync(leftToMicrosoft: true), fixture.Database.Time.GetUtcNow().AddSeconds(5)));
         await AssertNoSetupAsync();
 
         Assert.Equal("/account/setup-2fa", await ConfirmAsync(browser, objectId, fixture.Database.Time.GetUtcNow().AddSeconds(5)));
@@ -330,7 +426,7 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
     [Fact]
     public async Task A_complete_sign_in_with_Microsoft_leaves_the_other_sessions_of_the_user_alone()
     {
-        var objectId = await LinkedUserAsync();
+        var objectId = await LinkedUserAsync(leftToMicrosoft: true);
         using var first = fixture.NewBrowser();
         using var second = fixture.NewBrowser();
         Assert.Equal("/", await EntraSignInAsync(first, objectId, mfaProven: true));
@@ -342,11 +438,11 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_finished_sign_in_with_Microsoft_remembers_the_network_as_one_with_a_password_does(bool mfaProven)
+    public async Task A_finished_sign_in_with_Microsoft_remembers_the_network_as_one_with_a_password_does(bool leftToMicrosoft)
     {
-        var objectId = await LinkedUserAsync();
+        var objectId = await LinkedUserAsync(leftToMicrosoft);
         using var browser = fixture.NewBrowser();
-        Assert.Equal(mfaProven ? "/" : "/account/setup-2fa", await EntraSignInAsync(browser, objectId, mfaProven));
+        Assert.Equal(leftToMicrosoft ? "/" : "/account/setup-2fa", await EntraSignInAsync(browser, objectId, mfaProven: false));
         await using var db = fixture.Database.DbFactory.CreateSystem();
         var userId = await db.Users.Where(u => u.EntraObjectId == objectId).Select(u => u.Id).SingleAsync();
         Assert.Equal("81.2.78.0/24", await db.UserSignInNetworks.Where(n => n.UserId == userId).Select(n => n.Network).SingleOrDefaultAsync());
@@ -364,22 +460,39 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
     }
 
     /// <summary>A user linked to an Entra ID account, without an authenticator, on an instance with the sign-in switched on.</summary>
-    private async Task<Guid> LinkedUserAsync()
+    private async Task<Guid> LinkedUserAsync(bool leftToMicrosoft = false)
     {
-        await fixture.Services.GetRequiredService<SettingsStore>().SetAsync(SettingKeys.EntraSignIn, new EntraSignInSettings
-        {
-            Enabled = true,
-            TenantId = TenantId,
-            ClientId = "66666666-7777-8888-9999-000000000000",
-            ClientSecret = "secret-value",
-            ClientSecretExpiresAt = fixture.Database.Time.GetUtcNow().UtcDateTime.AddDays(90)
-        }, encrypted: true, userId: null);
+        await ConfigureEntraAsync(leftToMicrosoft);
         var (userId, _, _) = await NewUserAsync();
         var objectId = Guid.NewGuid();
         await using var db = fixture.Database.DbFactory.CreateSystem();
         await db.Users.Where(u => u.Id == userId).ExecuteUpdateAsync(s => s
             .SetProperty(u => u.EntraObjectId, objectId).SetProperty(u => u.EntraTenantId, TenantId).SetProperty(u => u.PasswordHash, (string?)null));
         return objectId;
+    }
+
+    private Task ConfigureEntraAsync(bool leftToMicrosoft) =>
+        fixture.Services.GetRequiredService<SettingsStore>().SetAsync(SettingKeys.EntraSignIn, new EntraSignInSettings
+        {
+            Enabled = true,
+            TenantId = TenantId,
+            ClientId = "66666666-7777-8888-9999-000000000000",
+            ClientSecret = "secret-value",
+            ClientSecretExpiresAt = fixture.Database.Time.GetUtcNow().UtcDateTime.AddDays(90),
+            MicrosoftHandlesSecondFactor = leftToMicrosoft
+        }, encrypted: true, userId: null);
+
+    private async Task<Guid> UserIdAsync(Guid objectId)
+    {
+        await using var db = fixture.Database.DbFactory.CreateSystem();
+        return await db.Users.Where(u => u.EntraObjectId == objectId).Select(u => u.Id).SingleAsync();
+    }
+
+    private async Task<string> SetupCodeAsync(Guid userId)
+    {
+        var created = await Users.CreateAuthenticatorSetupCodeAsync(WebFixtureBase.Admin(), userId);
+        Assert.True(created.Success, created.Problem);
+        return created.Value!;
     }
 
     /// <summary>Signs in through the real endpoints; the test takes the place of Microsoft and of the workers that read its token.</summary>
@@ -422,15 +535,24 @@ public sealed class PendingAuthenticatorKeyTests(PendingKeyFixture fixture) : IC
         return (await callback.WaitAsync(TimeSpan.FromSeconds(10))).Headers.Location?.OriginalString;
     }
 
-    private static async Task<string> EnrollAsync(PendingKeyBrowser browser)
+    private static async Task<string> EnrollAsync(PendingKeyBrowser browser, string? setupCode = null)
+    {
+        var (key, _) = await browser.OpenSetupPageAsync();
+        Assert.Equal("/account/recovery-codes", await SetUpAsync(browser, setupCode));
+        return key;
+    }
+
+    /// <summary>Sends the form of the setup page with the code the app shows, or <paramref name="appCode"/>; returns where it leads.</summary>
+    private static async Task<string?> SetUpAsync(PendingKeyBrowser browser, string? setupCode, string? appCode = null)
     {
         var (key, token) = await browser.OpenSetupPageAsync();
-        var setup = await browser.SendAsync(HttpMethod.Post, "/api/account/setup-2fa", new FormUrlEncodedContent(new Dictionary<string, string>
+        var form = new Dictionary<string, string> { ["Code"] = appCode ?? Totp(key), ["Setup"] = "0", ["__RequestVerificationToken"] = token };
+        if (setupCode is not null)
         {
-            ["Code"] = Totp(key), ["Setup"] = "0", ["__RequestVerificationToken"] = token
-        }));
-        Assert.Equal("/account/recovery-codes", setup.Headers.Location?.OriginalString);
-        return key;
+            form["SetupCode"] = setupCode;
+        }
+
+        return (await browser.SendAsync(HttpMethod.Post, "/api/account/setup-2fa", new FormUrlEncodedContent(form))).Headers.Location?.OriginalString;
     }
 
     private static async Task AssertSetupPageClosedAsync(PendingKeyBrowser browser)

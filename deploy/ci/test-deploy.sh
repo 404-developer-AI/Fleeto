@@ -220,6 +220,7 @@ docker() {
         "network ls -q") printf 'n1\n' ;;
         *IPAM*"fleeto-edge-example_edge") [[ -n "$EDGE_ACTUAL" ]] || return 1; printf '%s\n' "$EDGE_ACTUAL" ;;
         *IPAM*" n1") printf '%s\n' "$DOCKER_SUBNET" ;;
+        *Internal*"_egress") printf '%s\n' "$EGRESS_INTERNAL" ;;
         "network inspect"*) printf '1500\n' ;;
         *) return 1 ;;
     esac
@@ -259,6 +260,17 @@ case "$CASE" in
         printf 'EDGE_SUBNET=10.211.5.0/24\n' >"$FLEETO_ROOT/edge-example/instance.conf"
         EDGE_ACTUAL="" instance_networks_diverge edge-example && exit 47
         ;;
+    rehearsal)
+        # A rehearsal of a restore whose workers could still reach the outside gets its networks anew; a real instance never changes.
+        printf 'EDGE_SUBNET=10.211.5.0/24\nREHEARSAL=true\n' >"$FLEETO_ROOT/edge-example/instance.conf"
+        EDGE_ACTUAL=10.211.5.0/24 EGRESS_INTERNAL=false instance_networks_diverge edge-example || exit 58
+        EDGE_ACTUAL=10.211.5.0/24 EGRESS_INTERNAL=true instance_networks_diverge edge-example && exit 59
+        printf 'EDGE_SUBNET=10.211.5.0/24\nREHEARSAL=false\n' >"$FLEETO_ROOT/edge-example/instance.conf"
+        EDGE_ACTUAL=10.211.5.0/24 EGRESS_INTERNAL=false instance_networks_diverge edge-example && exit 60
+        ( parse_args --rehearsal ) >/dev/null 2>&1 && exit 61
+        ( parse_args --rehearsal --all ) >/dev/null 2>&1 && exit 62
+        ( parse_args --fqdn rmm.b.example --rehearsal && $ARG_REHEARSAL ) >/dev/null 2>&1 || exit 63
+        ;;
     overlap)
         ipv4_networks_overlap 10.211.2.0/24 10.211.0.0/22 || exit 48
         ipv4_networks_overlap 10.211.4.0/24 10.211.0.0/22 && exit 49
@@ -276,7 +288,7 @@ case "$CASE" in
 esac
 exit 0
 EOF
-for case in allocate keep invalid same older rollback absent overlap allow; do
+for case in allocate keep invalid same older rollback absent rehearsal overlap allow; do
     mkdir -p "$work/edge-$case"
     FLEETO_ROOT="$work/edge-$case" REPO="$repo_root" CASE="$case" bash "$work/edge.sh" || fail "edge subnet, case $case (exit $?)"
 done
@@ -384,6 +396,7 @@ case "$CASE" in
         [[ ! -e "$dir/state/update.conf" ]] || exit 3
         grep -qx 'GATEWAY_ADDRESS=10.211.5.11' "$dir/instance.conf" && ! grep -q '_PORT=' "$dir/instance.conf" || exit 4
         grep -qx 'WEB_MEMORY_LIMIT=5g' "$dir/instance.conf" && grep -qx 'SIGNER_MEMORY_LIMIT=512m' "$dir/instance.conf" || exit 5
+        grep -qx 'REHEARSAL=false' "$dir/instance.conf" || exit 142
         [[ "$(cat "$dir/release/manifest.json.installsig")" == i ]] || exit 6
         rm "$WORK_DIR/manifest-9.9.9.json.installsig"
         write_release_manifest "$dir" && [[ ! -e "$dir/release/manifest.json.installsig" ]] || exit 7
@@ -750,6 +763,10 @@ grep -q 'Gateway__ProxyProtocol__TrustedNetworks__0: 10.211.7.1/32' "$work/rende
 if grep -Eq '(KnownNetworks|TrustedNetworks)__[1-9]' "$work/rendered.yml"; then fail "a forwarded address is trusted from more than the edge gateway"; fi
 [[ "$(grep -c 'com.docker.network.driver.mtu: "1400"' "$work/rendered.yml")" -eq 3 ]] || fail "the instance networks do not use NETWORK_MTU"
 if grep -q 'docker.sock' "$work/rendered.yml"; then fail "Docker socket mounted"; fi
+outside() { docker compose --project-name fleeto-rmm-a-example --project-directory "$instance" --env-file "$instance/instance.conf" -f "$instance/compose.yml" config --format json | jq -r '.networks.egress.internal // false'; }
+[[ "$(outside)" == false ]] || fail "the workers of an instance have no way out"
+printf 'REHEARSAL=true\n' >>"$instance/instance.conf"
+[[ "$(outside)" == true ]] || fail "the workers of a rehearsal can reach the outside"
 pass "instance compose.yml renders with docker compose"
 
 cp "$repo_root/deploy/caddy/compose.yml" "$work/caddy-compose.yml"

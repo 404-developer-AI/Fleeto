@@ -70,7 +70,13 @@ public static class SignInTokenRules
             return SignInTokenOutcome.Refuse("The sign-in did not name the account. Check that the app registration asks for the profile scope.");
         }
 
-        var mfaProven = facts.AuthenticationMethods.Any(EntraSignIn.MultiFactorMethods.Contains);
+        // Web compares the nonce with the one it made. One that cannot be that is not carried any further.
+        if (facts.Nonce is { Length: > EntraSignIn.RandomValueLength })
+        {
+            return SignInTokenOutcome.Refuse("The sign-in did not belong to the browser that started it. Start it again.");
+        }
+
+        var mfaProven = EntraSignIn.ProvesTwoFactors(facts.AuthenticationMethods);
         return SignInTokenOutcome.Accept(new SignInClaims(objectId.ToString("D"), facts.TenantId!, Trim(facts.Account, 320),
             Trim(facts.DisplayName, 200), mfaProven, facts.Nonce)
         {

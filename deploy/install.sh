@@ -156,6 +156,7 @@ ARG_GITHUB_TOKENS=false
 ARG_UNBLOCK=false
 ARG_ALLOW=""
 ARG_ANNOUNCE=""
+ARG_REHEARSAL=false
 ORIGINAL_ARGS=("$@")
 
 usage() {
@@ -177,6 +178,8 @@ Usage:
 
 Options:
   --yes     Do not ask for confirmation (needed for releases that can only roll back by restoring a backup)
+  --rehearsal
+            With a new instance, to rehearse a restore on a scratch VPS: its containers cannot connect to anything outside the VPS
   --announce, --no-announce
             Announce the update on the status pages, or not, without asking; without a terminal nothing is announced by itself
 
@@ -203,6 +206,7 @@ parse_args() {
             --all) ARG_ALL=true; shift ;;
             --yes | -y) ARG_YES=true; shift ;;
             --github-tokens) ARG_GITHUB_TOKENS=true; shift ;;
+            --rehearsal) ARG_REHEARSAL=true; shift ;;
             --announce) ARG_ANNOUNCE=true; shift ;;
             --no-announce) ARG_ANNOUNCE=false; shift ;;
             --unblock) ARG_UNBLOCK=true; shift ;;
@@ -229,6 +233,9 @@ parse_args() {
         $ARG_UNBLOCK || die "--allow works only together with --unblock." "Run install.sh --fqdn <name> --unblock --allow <address>."
         is_ip_address "$ARG_ALLOW" \
             || die "'$ARG_ALLOW' is not an IP address." "Give one address, for example --allow 203.0.113.7 or --allow 2001:db8::7; allow a network in Settings, Security."
+    fi
+    if $ARG_REHEARSAL && { $ARG_LIST || $ARG_CHECK || $ARG_ALL || $ARG_GITHUB_TOKENS || $ARG_UNBLOCK || [[ -z "$ARG_FQDN" ]]; }; then
+        die "--rehearsal works only with --fqdn, for a new instance." "Run install.sh --fqdn <name> --rehearsal on a scratch VPS."
     fi
     if $ARG_ALL && { $ARG_CHECK || [[ -n "$ARG_FQDN" ]]; }; then
         die "--all updates every instance and cannot be combined with --fqdn or --check." "Run install.sh --all on its own, optionally with --version."
@@ -1057,6 +1064,11 @@ instance_networks_diverge() {
             return 0
         fi
     done
+    # A rehearsal without its closed network would reach the real world.
+    if [[ "$(conf_get "$(instance_dir "$instance")/instance.conf" REHEARSAL)" == "true" ]] \
+        && actual="$(docker network inspect --format '{{.Internal}}' "fleeto-${instance}_egress" 2>/dev/null)" && [[ "$actual" != "true" ]]; then
+        return 0
+    fi
     return 1
 }
 
@@ -1102,7 +1114,7 @@ hold_edge_range() {
 
 # write_instance_conf <instance> <fqdn> <version> <state> <rollback mode>; images from the loaded manifest.
 write_instance_conf() {
-    local instance="$1" fqdn="$2" version="$3" state="$4" rollback="$5" dir edge_egress="false" memory="1GB" cpus="2" edge_subnet="" service limits="" value
+    local instance="$1" fqdn="$2" version="$3" state="$4" rollback="$5" dir edge_egress="false" memory="1GB" cpus="2" edge_subnet="" service limits="" value rehearsal="$ARG_REHEARSAL"
     local -A defaults=([POSTGRES]=4g [WEB]=2g [GATEWAY]=2g [WORKERS]=2g [SIGNER]=512m)
     dir="$(instance_dir "$instance")"
     # Keep settings the VPS owner may have tuned, and the edge subnet.
@@ -1111,6 +1123,7 @@ write_instance_conf() {
         memory="$(conf_get "$dir/instance.conf" POSTGRES_MEMORY)"; memory="${memory:-1GB}"
         cpus="$(conf_get "$dir/instance.conf" POSTGRES_CPUS)"; cpus="${cpus:-2}"
         edge_subnet="$(conf_get "$dir/instance.conf" EDGE_SUBNET)"
+        if [[ "$(conf_get "$dir/instance.conf" REHEARSAL)" == "true" ]]; then rehearsal=true; fi
     fi
     # PostgreSQL may use what it was tuned for several times over; a limit below that would end it under load.
     if [[ "$memory" =~ ^([0-9]{1,3})GB$ ]] && ((BASH_REMATCH[1] > 1)); then defaults[POSTGRES]="$((BASH_REMATCH[1] * 3))g"; fi
@@ -1130,6 +1143,8 @@ FLEETO_VERSION=$version
 FLEETO_STATE=$state
 FLEETO_ROLLBACK=$rollback
 EDGE_EGRESS=$edge_egress
+# true: a rehearsal of a restore, whose containers cannot connect to anything outside the VPS. Never changed by an update.
+REHEARSAL=$rehearsal
 # Fixed subnet of the edge network: web and the gateway trust forwarded addresses only from its gateway, the host Caddy.
 EDGE_SUBNET=$edge_subnet
 EDGE_GATEWAY=${edge_subnet%.0/24}.1
@@ -2360,6 +2375,9 @@ main() {
     conf="$(instance_dir "$instance")/instance.conf"
     refuse_conflicting_fqdn "$ARG_FQDN"
     if [[ -f "$conf" && "$(conf_get "$conf" FLEETO_STATE)" != "installing" ]]; then
+        if $ARG_REHEARSAL && [[ "$(conf_get "$conf" REHEARSAL)" != "true" ]]; then
+            die "$ARG_FQDN is an existing instance, not a rehearsal." "Rehearse a restore on a scratch VPS with a name of its own."
+        fi
         ensure_docker
         update_instance "$instance" "$version"
     else

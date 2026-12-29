@@ -85,6 +85,10 @@ public sealed class PatchRoundService : WorkerLoop
             .Where(p => p.Enabled && p.Engine == PatchEngine.Fleeto)
             .OrderBy(p => p.CreatedAt)
             .ToListAsync(cancellationToken);
+        var ids = policies.Select(p => p.Id).ToList();
+        // A policy that is switched off forgets how far it was looked at: switched on again it counts from then, and a round it missed
+        // in between does not start.
+        await db.PatchRoundStates.Where(s => !ids.Contains(s.PatchPolicyId)).ExecuteDeleteAsync(cancellationToken);
         var states = await db.PatchRoundStates.ToDictionaryAsync(s => s.PatchPolicyId, cancellationToken);
         if (policies.Count == 0)
         {
@@ -126,6 +130,16 @@ public sealed class PatchRoundService : WorkerLoop
 
             state.CheckedUntil = now;
             state.ScheduleHash = hash;
+            state.UpdatedAt = now;
+            await db.SaveChangesAsync(cancellationToken);
+            return 0;
+        }
+
+        if (StoredTimes.IsInFuture(state.CheckedUntil, now))
+        {
+            Logger.LogWarning("The rounds of patch policy {PatchPolicyId} were looked at until {CheckedUntil}, which is in the future: the clock was wrong. They count from now",
+                policy.Id, state.CheckedUntil);
+            state.CheckedUntil = now;
             state.UpdatedAt = now;
             await db.SaveChangesAsync(cancellationToken);
             return 0;

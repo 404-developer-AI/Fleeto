@@ -37,10 +37,11 @@ public static class DatabaseGrants
             // still holds the permission it needs.
             ["RolePermissions"] = Grants(web: ReadWrite, signer: Read, workers: Read),
             // Groups of users (0.6.0): admins manage them in web; the signer reads them to check that the user behind a job or
-            // a remote session token may still reach the endpoint.
-            ["UserGroups"] = Grants(web: ReadWrite, signer: Read),
-            ["UserGroupMembers"] = Grants(web: ReadWrite, signer: Read),
-            ["UserGroupRules"] = Grants(web: ReadWrite, signer: Read),
+            // a remote session token may still reach the endpoint, and the workers to check the same before they ask Action1 for what a
+            // user started.
+            ["UserGroups"] = Grants(web: ReadWrite, signer: Read, workers: Read),
+            ["UserGroupMembers"] = Grants(web: ReadWrite, signer: Read, workers: Read),
+            ["UserGroupRules"] = Grants(web: ReadWrite, signer: Read, workers: Read),
 
             ["Clients"] = Grants(web: ReadWrite, signer: Read, workers: Read),
 
@@ -227,7 +228,8 @@ public static class DatabaseGrants
             // updates a row, so it cannot write an answer of its own.
             ["MicrosoftRequests"] = Grants(web: "SELECT, INSERT, DELETE", workers: ReadWrite),
             // Integrations (0.4.0): an admin configures them in web; the workers poll and write back the status of the last attempt.
-            ["Integrations"] = Grants(web: ReadWrite, workers: "SELECT, UPDATE"),
+            // They delete one only after an admin asked for its removal (TR_Integrations_Removal, 0.9.1), once its automations are gone.
+            ["Integrations"] = Grants(web: ReadWrite, workers: "SELECT, UPDATE, DELETE"),
             // The workers keep the tenant name and the agent installer link of a mapping current (0.4.0); the signer reads
             // the link, because it composes the job that installs the product's agent and trusts no URL from web.
             // From 0.6.0 the workers also map the organization they created for a new client.

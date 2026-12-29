@@ -35,7 +35,8 @@ public sealed record EntraSignInSettings
     /// True when the customer leaves the second factor of linked users to its own tenant (decided 2026-09-24): a sign-in with
     /// Entra ID then needs no Fleeto authenticator code, whether or not the token says Microsoft asked for one. Off by
     /// default; an admin switches it on knowingly, because Fleeto cannot see whether the tenant requires multi-factor
-    /// authentication. Local accounts always keep their own code.
+    /// authentication. While it is off, Fleeto always asks its own code, also when the token names a second factor: what the
+    /// token says reaches web through the workers. Local accounts always keep their own code.
     /// </summary>
     public bool MicrosoftHandlesSecondFactor { get; init; }
 
@@ -64,7 +65,7 @@ public sealed record SignInExchangeRequest(string Code, string CodeVerifier);
 /// <param name="TenantId">The <c>tid</c> claim, checked against the configured tenant before this is written.</param>
 /// <param name="Account">The account name of the token (<c>preferred_username</c>), for display in Settings and the audit log.</param>
 /// <param name="DisplayName">The <c>name</c> claim, for display.</param>
-/// <param name="MfaProven">The <c>amr</c> claim names multi-factor authentication; false whenever it does not say so.</param>
+/// <param name="MfaProven">The <c>amr</c> claim names multi-factor authentication (<see cref="EntraSignIn.ProvesTwoFactors"/>).</param>
 /// <param name="Nonce">The nonce of the token, which web compares with the one it started the sign-in with.</param>
 public sealed record SignInClaims(string ObjectId, string TenantId, string? Account, string? DisplayName, bool MfaProven, string? Nonce)
 {
@@ -100,26 +101,40 @@ public static class EntraSignIn
     /// <summary>How long web waits for the workers to finish an exchange before it gives up.</summary>
     public static readonly TimeSpan ExchangeWait = TimeSpan.FromSeconds(20);
 
-    /// <summary>The <c>amr</c> values Entra ID uses for a second factor.</summary>
-    public static readonly IReadOnlySet<string> MultiFactorMethods =
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "mfa", "otp", "fido", "hwk", "sms", "phr", "phm" };
+    /// <summary>The <c>amr</c> value that says by itself that more than one factor was used.</summary>
+    private const string MultiFactorMethod = "mfa";
+
+    private const string PasswordMethod = "pwd";
+
+    /// <summary>The <c>amr</c> values that are a second factor next to a password. Alone, each of them is one factor.</summary>
+    private static readonly IReadOnlySet<string> OtherMethods =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "otp", "fido", "hwk", "sms", "phr", "phm" };
+
+    /// <summary>The methods of a token prove two factors: it says so (<c>mfa</c>), or it names the password together with another method.</summary>
+    public static bool ProvesTwoFactors(IReadOnlyCollection<string> methods) =>
+        methods.Contains(MultiFactorMethod, StringComparer.OrdinalIgnoreCase) ||
+        (methods.Contains(PasswordMethod, StringComparer.OrdinalIgnoreCase) && methods.Any(OtherMethods.Contains));
+
+    /// <summary>The length of <see cref="NewRandomValue"/>. A nonce that is longer is not one of Fleeto.</summary>
+    public const int RandomValueLength = 43;
 
     public static string RedirectUri(string webBaseUrl) => webBaseUrl.TrimEnd('/') + CallbackPath;
 
     /// <summary>
     /// Where the second factor of an Entra ID sign-in comes from, as the value of the session claim; null when Fleeto asks
-    /// its own authenticator code. The token proving multi-factor authentication wins over the setting, so the audit log says
-    /// which of the two let the person in.
+    /// its own authenticator code. Only the setting can leave the second factor to Microsoft: web cannot check the token itself, so
+    /// what it says about multi-factor authentication never replaces the code of Fleeto. With the setting on, the audit log says
+    /// whether the token proved it or the tenant is trusted for it.
     /// </summary>
     public static string? SecondFactorSource(SignInClaims claims, EntraSignInSettings settings) =>
-        claims.MfaProven ? ProvenSecondFactor
-        : settings.MicrosoftHandlesSecondFactor ? DelegatedSecondFactor
-        : null;
+        !settings.MicrosoftHandlesSecondFactor ? null
+        : claims.MfaProven ? ProvenSecondFactor
+        : DelegatedSecondFactor;
 
-    /// <summary>The token of the sign-in proved multi-factor authentication (its <c>amr</c> claim).</summary>
+    /// <summary>The second factor is left to the tenant, and the token of the sign-in proved it (its <c>amr</c> claim).</summary>
     public const string ProvenSecondFactor = "entra";
 
-    /// <summary>The customer leaves the second factor to its tenant (<see cref="EntraSignInSettings.MicrosoftHandlesSecondFactor"/>).</summary>
+    /// <summary>The second factor is left to the tenant, and the token does not say whether there was one.</summary>
     public const string DelegatedSecondFactor = "microsoft";
 
     /// <summary>A random value for the state, the nonce and the PKCE verifier: 256 bits, URL-safe.</summary>

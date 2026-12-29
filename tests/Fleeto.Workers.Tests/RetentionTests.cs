@@ -70,6 +70,7 @@ public sealed class RetentionTests
         await _fixture.Db.LoadTestLicenseAsync(1000);
         var (client, site) = await _fixture.CreateClientAndSiteAsync();
         var endpoint = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "SRV-KEEP");
+        var away = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "WS-AWAY");
         var cpu = await _fixture.CreateCheckAsync(site, CheckType.CpuUsage, 80, 90);
         var now = _fixture.Now;
 
@@ -126,6 +127,18 @@ public sealed class RetentionTests
             };
 
             db.AgentCertificates.AddRange(Certificate("expired-old", now.AddDays(-31)), Certificate("expired-recent", now.AddDays(-1)));
+
+            // An agent that was off: its newest certificate is kept for as long as the agent may get a new one with it, per service.
+            AgentCertificate OfOther(string tag, DateTime expires, AgentComponent role)
+            {
+                var certificate = Certificate(tag, expires);
+                (certificate.EndpointId, certificate.Role) = (away.Id, role);
+                return certificate;
+            }
+
+            db.AgentCertificates.AddRange(
+                OfOther("away-older", now.AddDays(-200), AgentComponent.Agent), OfOther("away-newest", now.AddDays(-120), AgentComponent.Agent),
+                OfOther("away-watchdog", now.AddDays(-366), AgentComponent.Watchdog));
 
             MaintenanceRecord Maintenance(string reason, DateTime started, DateTime? endsAt, DateTime? endedAt) => new()
             {
@@ -193,6 +206,7 @@ public sealed class RetentionTests
         Assert.Equal(["ended within the year", "still running"],
             (await check.MaintenanceRecords.Where(m => m.EndpointId == endpoint.Id).Select(m => m.Reason!).ToListAsync()).Order().ToArray());
 
+        Assert.Equal(["away-newest"], await check.AgentCertificates.Where(c => c.EndpointId == away.Id).Select(c => c.SerialNumber).ToListAsync());
         Assert.Equal(["expired-recent"], await check.AgentCertificates.Where(c => c.EndpointId == endpoint.Id).Select(c => c.SerialNumber).ToListAsync());
         Assert.Equal(["used-recent", "valid"], (await check.EnrollmentTokens.Where(t => t.SiteId == site.Id).Select(t => t.Name).ToListAsync()).Order().ToArray());
     }
@@ -272,5 +286,37 @@ public sealed class RetentionTests
         Assert.False(await check.CheckResults.AnyAsync(r => r.EndpointId == gone.Id));
         Assert.Equal(50, await check.CheckResults.CountAsync(r => r.EndpointId == keep.Id));
         Assert.False(await check.WorkerWatermarks.AnyAsync(w => w.Name == CheckEvaluationService.WatermarkName(gone.Id)));
+    }
+
+    [Fact]
+    public async Task Resolved_alerts_go_after_their_months_and_an_open_one_never()
+    {
+        await _fixture.Db.LoadTestLicenseAsync(1000);
+        var (client, site) = await _fixture.CreateClientAndSiteAsync();
+        var endpoint = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "SRV-ALERTS");
+        var now = _fixture.Now;
+        Alert Of(string title, AlertState state, int openedMonths, int resolvedMonths) => new()
+        {
+            Id = Guid.NewGuid(), ClientId = client.Id, EndpointId = endpoint.Id, Kind = AlertKind.Check, Severity = AlertSeverity.Warning, Title = title,
+            State = state, OpenedAt = now.AddMonths(-openedMonths), UpdatedAt = now, ResolvedAt = state == AlertState.Resolved ? now.AddMonths(-resolvedMonths) : null
+        };
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.Alerts.AddRange(Of("old", AlertState.Resolved, 20, 14), Of("recent", AlertState.Resolved, 20, 3), Of("open", AlertState.Open, 40, 0),
+                Of("acknowledged", AlertState.Acknowledged, 40, 0));
+            await db.SaveChangesAsync();
+        }
+
+        async Task<List<string>> TitlesAsync()
+        {
+            await _fixture.Retention().RunAsync(CancellationToken.None);
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            return await db.Alerts.Where(a => a.EndpointId == endpoint.Id).Select(a => a.Title).Order().ToListAsync();
+        }
+
+        Assert.Equal(["acknowledged", "open", "recent"], await TitlesAsync());
+        await _fixture.Settings().SetStringAsync(Infrastructure.Settings.SettingKeys.RetentionResolvedAlertsMonths, "2", false, null);
+        Assert.Equal(["acknowledged", "open"], await TitlesAsync());
+        await _fixture.Settings().SetStringAsync(Infrastructure.Settings.SettingKeys.RetentionResolvedAlertsMonths, "13", false, null);
     }
 }

@@ -121,6 +121,42 @@ public class TwoFactorStoreTests
         await db.UserTokens.ExecuteDeleteAsync();
     }
 
+    /// <summary>
+    /// The start of the period for a rollback is written once. A value nobody can use never starts the period again, because that would keep
+    /// the secrets readable with the root key.
+    /// </summary>
+    [Theory]
+    [InlineData("not a time", true)]
+    [InlineData("", true)]
+    [InlineData("+1.00:00:00", true)]
+    [InlineData("+00:02:00", false)]
+    public async Task A_start_with_the_key_of_web_that_cannot_be_right_never_starts_the_period_again(string since, bool sealsNow)
+    {
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await using var scope = _fixture.Services.CreateAsyncScope();
+        var user = await CreateUserAsync(scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>());
+        await db.UserTokens.ExecuteDeleteAsync();
+        var secrets = new SecondFactorSecrets(new WebKey(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)), _fixture.Database.SecretProtector);
+        await new FleetoUserStore(db, secrets).SetAuthenticatorKeyAsync(user, "SEED", CancellationToken.None);
+        await db.SaveChangesAsync();
+
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(_fixture.Database.Time.GetUtcNow());
+        var settings = new Infrastructure.Settings.SettingsStore(_fixture.Database.DbFactory, _fixture.Database.SecretProtector, time);
+        var value = since.StartsWith('+')
+            ? time.GetUtcNow().UtcDateTime.Add(TimeSpan.Parse(since[1..], System.Globalization.CultureInfo.InvariantCulture)).ToString("O", System.Globalization.CultureInfo.InvariantCulture)
+            : since;
+        await settings.SetStringAsync(Infrastructure.Settings.SettingKeys.WebKeySince, value, encrypted: false, null);
+
+        var sealing = new SecondFactorSealing(_fixture.Database.DbFactory, settings, secrets, time,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SecondFactorSealing>.Instance);
+        Assert.Equal(sealsNow, await sealing.SealAsync(CancellationToken.None));
+
+        Assert.Equal(value, await settings.GetStringAsync(Infrastructure.Settings.SettingKeys.WebKeySince));
+        Assert.Equal(sealsNow, WebKey.IsSealed((await db.UserTokens.AsNoTracking().SingleAsync(t => t.UserId == user.Id && t.Name == "AuthenticatorKey")).Value!));
+        await db.UserTokens.ExecuteDeleteAsync();
+        await db.Settings.Where(s => s.Key == Infrastructure.Settings.SettingKeys.WebKeySince).ExecuteDeleteAsync();
+    }
+
     [Fact]
     public async Task Recovery_codes_are_stored_hashed_and_redeem_once()
     {

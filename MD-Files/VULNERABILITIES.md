@@ -183,9 +183,37 @@ How they are fetched:
 - **A zip cannot be read record by record from the network**: its directory is at the end. The workers download it to a file on
   a scratch volume (like the one of `pg_dump`, not the `/tmp` tmpfs) and then read it entry by entry without extracting it.
   Its size is measured when building step 1.
-- The workers fetch like `IpFeedService`: timeouts, retries with backoff, the circuit breaker, a feed that looks broken (empty,
-  far smaller than the previous one, unparseable) is refused and the previous data stays. A feed that cannot be fetched is an
-  instance health problem after 48 hours; the findings stay and show their age.
+- The workers fetch like `IpFeedService`: timeouts, retries with backoff, the circuit breaker, a feed that looks broken is refused
+  and the previous data stays. A feed that cannot be fetched is an instance health problem after 48 hours, also when no attempt was
+  recorded as failed (72 hours without a success); the findings stay and show their age.
+- **When a download is refused** (0.9.1), always with the reason in Settings, Vulnerabilities:
+
+  | Source | Fewest records | Compared with what is stored | Its data no longer changes |
+  |---|---|---|---|
+  | Ubuntu OVAL | 2,000 per release | half, per release and per kernel flavour, from 1,000 records | 7 days: Ubuntu publishes every day |
+  | Debian security tracker | 5,000 per release | half, per release, from 1,000 records | 7 days: the tracker changes every day |
+  | AlmaLinux OSV | 500 per release: a young release has few errata | half, per release, from 1,000 records | 14 days: errata come a few times a week, with quiet weeks around holidays |
+  | CISA KEV (or the EUVD) | 500 CVEs | half | 21 days: CISA adds when there is something to add, mostly weekly |
+  | EPSS | 100,000 scores | half | 7 days: scored every day |
+
+  Each release is counted on its own, so one that is gone is not hidden by the others, and also when the releases or kernels in use
+  changed; only a kernel flavour nobody runs any more may disappear. More than 5% of the entries in a form Fleeto does not know (from 11 on) is a changed
+  format, not an empty feed. The KEV catalog has to hold the number of CVEs it states, and the EUVD every page up to its total.
+- **The age of the data** (0.9.1): a file more than a day older than the stored one (`Last-Modified`), and a KEV catalog or EPSS file
+  dated before the stored one, is refused. A feed that is fetched but whose data stays the same for the days in the table is an instance
+  health problem of its own ("has not changed for 7 days"); where the source dates its data (KEV, EPSS) that date counts, otherwise the last
+  time the records changed. End-of-life dates do not change for months, so there it is no problem (§12.4).
+- **Limits on what a file expands to** (0.9.1, `FeedLimits`), far above the real feeds: 256 MB received (KEV and EPSS 64 MB); 1 GB unpacked (an OVAL file is
+  about 300 MB); 2,000,000 records a feed (Debian has about 130,000); 5,000,000 kernel entries in an OVAL file and 1 MB for one element or
+  text; 100,000 entries in the AlmaLinux zip of at most 4 MB each, with 5,000 CVEs and 5,000 packages an errata; 100,000 CVEs a package and
+  100 releases a CVE of the Debian tracker, which is read package by package; 256 MB of EPSS lines of at most 64 KB. Reading one feed stops
+  after 5 minutes (KEV and EPSS 2), and at once when the run does. An attempt is recorded before anything is read, so a feed that ends the
+  process waits its hour instead of being read again at every start.
+- **What endpoints report chooses what is fetched, never how often** (0.9.1): only a text that looks like an Ubuntu kernel
+  (`5.15.0-125-generic`) counts, at most the 50 series most endpoints of a release run. Another release or kernel in use is fetched an hour
+  after the last attempt; when the records turn out the same, only the endpoints that waited for them are matched again.
+- A stored time that lies in the future (the clock of the server was ahead) counts as never: the feed is fetched at once, and it is an
+  instance health problem until then.
 - NVD is not used: its API is rate limited, its backlog left many CVEs without analysis in 2024 and 2025, and the distribution
   feeds already carry what Fleeto needs.
 
@@ -209,6 +237,13 @@ The inventory of 0.1.0 reads dpkg and rpm but sends only name, version and publi
 | `OsInfo.ubuntu_pro_services` | the enabled Pro services (`esm-infra`, `esm-apps`), from `/var/lib/ubuntu-advantage/status.json` | empty |
 | `OsInfo.livepatch` | whether Canonical Livepatch is active, and the fixes it applied | whether kpatch is active |
 | `OsInfo.restart_required` | `/var/run/reboot-required` exists | `needs-restarting -r` says so |
+| `PackageInfo.packages_unreadable` (0.9.1) | `dpkg-query` failed or gave no package | `rpm` failed or gave no package |
+
+- **What is installed on Ubuntu and Debian** is what dpkg says of the package itself, whatever is wanted with it (0.9.1): `ii`, a package
+  on hold (`hi`), and one whose files are in place while its configuration or a trigger still waits. A package on hold gets no updates, so it
+  is exactly the one to show.
+- **A list that could not be read is not an empty one** (0.9.1). The agent says so, and because an older agent does not, the workers take
+  every supported distribution without a single package for one that could not be read (§7).
 
 - **Origin on Ubuntu and Debian, by name.** The apt lists in `/var/lib/apt/lists` hold per pocket only the newest version, so
   an installed version that has been superseded (exactly the vulnerable one) is in no list. The agent therefore decides by
@@ -242,6 +277,9 @@ The inventory of 0.1.0 reads dpkg and rpm but sends only name, version and publi
   per CVE only the fixes of the minor release of the installed version and of later ones count, and the lowest of those decides; a
   version without a minor release in its tag (`.el9`) counts as the newest (decided 2026-11-27, found on the production instance).
 - **Index**: per ecosystem and release, per package, the affected ranges and the fixed version of every advisory.
+- **Packages of one source with different versions** (0.9.1), for example because one is on hold: the lowest version of the newest upstream
+  version decides, so an updated library does not hide a held one. A library an earlier release left behind has another upstream version and
+  does not count: the records of this release say nothing of it. On AlmaLinux every binary is compared on its own.
 - **An endpoint is matched** when its inventory changes (the hash changes) and when a feed changes a package it has. A
   feed update recomputes only the endpoints that have a changed package, found through an index of `(release, package)` to
   endpoints that the workers keep from the stored inventory. The same endpoint is matched again after 10 minutes at the earliest.
@@ -250,9 +288,21 @@ The inventory of 0.1.0 reads dpkg and rpm but sends only name, version and publi
   the distribution lists it as affected without a fix, or "fix only in Ubuntu Pro"), the advisory that fixes it (USN, DSA,
   DLA, ALSA) as a reference, the severity, the binary packages from that source that are installed, first seen, and how it
   ended.
-- **How a finding ends**, each kept apart so the history never lies: *fixed* (a later inventory has the fixed version),
-  *removed* (the package is gone), *withdrawn* (the feed no longer lists it, or now marks it not affected). Only fixed counts as
-  remediated.
+- **How a finding ends**, each kept apart so the history never lies: *fixed* (the installed version, or for a kernel the running one, was
+  compared and is at or above the fixed version, or Livepatch applied the fix), *removed* (the package is gone), *withdrawn* (everything
+  else: the feed no longer lists it or now marks it not affected, the package now comes from another origin, another kernel flavour runs).
+  Only fixed counts as remediated.
+- **Not checked** (0.9.1) is a state of its own next to the coverage, never shown as clean. While it lasts the findings it concerns are kept
+  as they were last known, counted, and neither ended nor refreshed:
+
+  | Not checked | When | Findings kept |
+  |---|---|---|
+  | Records | The feed was not fetched yet, or not for the release of the endpoint (its first AlmaLinux 10, an upgrade) | All |
+  | Packages | The agent could not read the package list, or it is empty | All |
+  | Kernel | The running kernel was not identified, the feed was not fetched for it yet, or its package is not in the list | Those of the kernel; packages are matched |
+
+  A kernel whose package is listed under not covered (Proxmox VE, one installed from a file) is named there and is not "not checked".
+  An endpoint in a container has the kernel of its host, so there it stays "kernel not checked".
 - **Severity on one scale**, with the distribution's own word shown next to it:
 
   | Fleeto | Ubuntu priority | Debian urgency | AlmaLinux errata |
@@ -272,7 +322,10 @@ The inventory of 0.1.0 reads dpkg and rpm but sends only name, version and publi
 - **Not open on purpose**: CVEs the distribution marks as not affecting the release, those under investigation ("deferred",
   "needs-triage") and those it decided not to fix ("ignored", Debian's `unimportant` and `end-of-life`) are shown in a separate
   collapsed group with their status, not counted as open.
-- **Kernels**: only the running kernel and the newest installed one are matched; older installed kernels get no findings.
+- **Kernels**: only the running kernel is matched; other installed kernels get no findings. On Ubuntu it is the flavour whose pattern in
+  the OVAL file fits `uname -r`; a pattern is evaluated once per endpoint by an engine without backtracking, and one it does not take fits
+  nothing. A signed Debian image (source `linux-signed-<architecture>`) is compared as `linux` with the version of the package, and an
+  AlmaLinux kernel without the suffix of its variant (`+rt`, `+64k`, `+debug`).
   Kernel CVEs (several thousand a year since the kernel became a CNA in 2024) form a group of their own on the tab. A fix
   applied by Livepatch or kpatch is counted as fixed for the running kernel; "Restart required" is shown when the running
   kernel is older than the newest installed one.
@@ -294,9 +347,10 @@ New tables in the naming of the existing ones, each client-owned table with its 
 - `EndpointVulnerabilities`: the findings of §7 (`ClientId`, `SiteId`, `EndpointId`, CVE, source package, installed and fixed
   version, severity, fixable, state, first seen, ended at, how it ended).
 - `EndpointVulnerabilitySummaries`: per endpoint the counts per severity, fixable and not, KEV, "not covered", whether the release
-  is still supported, the time of the last match and of the feeds it used. The dashboard tile and the overview per client read
-  this table, never the findings.
-- `VulnerabilityFeeds`: per source last fetched, last changed, record count, last error.
+  is still supported, what was not checked (`NotChecked`: `Records`, `Packages` or `Kernel`, null when everything was; 0.9.1), the time of the
+  last match and of the feeds it used. The dashboard tile and the overview per client read this table, never the findings.
+- `VulnerabilityFeeds`: per source last fetched, last changed, the date the source gives its data (`DataDate`, KEV and EPSS; 0.9.1), record
+  count, last error.
 
 Retention: open findings are current state; ended findings are kept 13 months for the History tab and the overview, under a
 retention setting of their own, at most 10,000 per endpoint (the newest; recorded in the audit log when older ones are removed). Deleting an endpoint or client removes its findings with it.
@@ -307,8 +361,8 @@ retention setting of their own, at most 10,000 per endpoint (the newest; recorde
   package with the binary packages under it, the kernel as a group of its own, with the fixed version and a link to the
   advisory of the distribution. Collapsed groups for "Not open" (§7) and "Not covered" (packages from other repositories with
   their origin). A banner states when the feeds were last updated, when the endpoint was last matched, and where it applies:
-  "Release no longer supported", "Package lists missing", "Restart required", and on AlmaLinux "Only security updates that
-  AlmaLinux has released are shown". A Windows endpoint has no tab (Patches covers it).
+  "Release no longer supported", "Package lists missing", "Restart required", what was not checked (§7), and on AlmaLinux "Only security
+  updates that AlmaLinux has released are shown". A Windows endpoint has no tab (Patches covers it).
 - **Overview per client and site**: per CVE the number of affected endpoints, filterable on severity, fixable and KEV, opening
   the list of those endpoints.
 - **Windows in the overview** (decided 2026-10-26): Action1 shows vulnerabilities with their CVEs per organization in its
@@ -317,10 +371,11 @@ retention setting of their own, at most 10,000 per endpoint (the newest; recorde
   together, with the Windows findings coming from Action1 and linking to the Patches tab; the Vulnerabilities tab stays Linux
   only. If it does not, the overview is Linux only and says so.
 - **Dashboard tile**: managed Linux endpoints with an open fixable critical or actively exploited finding, and those on a
-  release no longer supported, linking to the overview.
+  release no longer supported, linking to the overview. Endpoints that were not fully checked are named as well (0.9.1); they keep counting
+  for the findings last known.
 - **Permissions** (`Permissions`): `vulnerabilities.view`, given to admin, technician and read-only by default. The groups decide
   where, like every other endpoint tab.
-- **Settings, Vulnerabilities** for admins: the state of each feed, a "Refresh now", and the retention of ended findings.
+- **Settings, Vulnerabilities** for admins: the state of each feed with the age of its data, a "Refresh now", and the retention of ended findings.
 
 ## 10. Licensing, security, API
 
@@ -492,7 +547,12 @@ out; a release the source lists without a date (Proxmox VE 9 on 2026-11-04) is "
 - `EndOfLifeService` (a `WorkerLoop`): fetches `https://endoflife.date/api/v1/products/<product>` for the six products once a day, with
   timeouts, retries, the circuit breaker and a User-Agent that names Fleeto; a response without releases, or with far fewer than the stored
   ones, is refused and the stored data stays. Not fetched for 7 days is an instance health problem; the report then still runs and states
-  the age of its data.
+  the age of its data. Whatever is wrong with the answer for one product (another shape of JSON included, 0.9.1) is recorded as the failure of
+  that product, and the other products, the checks and the report go on.
+- **What the source gave before and now leaves out is kept** (0.9.1): a release, an end-of-life date, the end of an extension or a build, so no
+  endpoint loses its state and no alert resolves because a date disappeared. More than a quarter of the dates and builds missing (from 3 on)
+  is refused as broken. Settings says what was kept; when a release that still gets support is concerned, it becomes an instance health
+  problem after 7 days ("no longer gives all of them"). A date that changes is taken over as before.
 - Runs a report when the schedule is due or a request waits: reads the managed endpoints, recognises their release, decides the status,
   writes the report with its rows in one transaction. Then, for a scheduled run only, one message per channel that chose end-of-life
   reports, holding the clients that channel routes (all clients or its own), each with its counts and endpoints at end of life or ending
@@ -530,7 +590,9 @@ Every question was decided on 2026-10-26 (§2, §5, §7, §9, §10). What is lef
   go to Proxmox by their installed version. Ubuntu 22.04 and 26.04, a plain Debian 12 and 13, Proxmox VE 9 and AlmaLinux 9 and 10
   still need a capture, and so does a real `/etc/dnf/modules.d` (its test uses the shape dnf writes). Whether a plain Debian keeps an
   older running kernel in its lists, or that kernel ends up "local" and not covered, is not known; parked by the developer on 2026-10-27
-  (it rarely happens, and there is no plain Debian machine to capture).
+  (it rarely happens, and there is no plain Debian machine to capture). A running kernel that cannot be identified shows as "not checked"
+  since 0.9.1, so it no longer looks clean. The source name and version of a signed Debian kernel, and `uname -r` of the AlmaLinux variants,
+  come from their packaging and were not checked on a machine.
 - **To check before building**:
   - Step 0 (checked 2026-10-26, §2): the CCB publishes in English only, and only its RSS feed is reachable for Fleeto. Its
     disclaimer reserves copying a substantial part of the site to its prior written permission. The developer asks the CCB

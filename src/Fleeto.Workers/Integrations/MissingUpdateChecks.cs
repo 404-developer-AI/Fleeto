@@ -13,7 +13,8 @@ namespace Fleeto.Workers.Integrations;
 /// it into a state and an alert exactly like any other: thresholds, failures before alert, maintenance, acknowledge and hold.
 /// <para>
 /// A result is written only when Fleeto knows what the endpoint misses: a compliant endpoint misses nothing (value 0), and
-/// an endpoint that misses something counts only once its missing updates were read in detail, never on the counts alone.
+/// an endpoint that misses something counts only once its missing updates were read in detail, never on the counts alone. A state that is
+/// not current (<see cref="PatchStateRules"/>) gives no result: the check keeps the last one that was true.
 /// </para>
 /// </summary>
 public static class MissingUpdateChecks
@@ -57,9 +58,9 @@ public static class MissingUpdateChecks
         var written = new List<Guid>();
         foreach (var endpoint in endpoints)
         {
-            // A Fleeto patch state whose scans never read the updates (0.9.0) knows nothing yet.
+            // The callers of an Action1 state just read it, so the integration is on.
             if (!states.TryGetValue(endpoint.Id, out var state) || (!state.IsCompliant && !missing[endpoint.Id].Any()) ||
-                (state.Engine == PatchEngine.Fleeto && state.ProductLastSeenAt is null))
+                !PatchStateRules.IsCurrent(state, action1Enabled: true, now))
             {
                 continue;
             }

@@ -208,6 +208,16 @@ public sealed class PatchManagementServiceTests
             Assert.Equal(Action1RemovalStatus.ByHand, statuses[scene.LinuxUnmapped.Id]);
             Assert.False((await Service.RemoveAgentsAsync(caller, false, await CodeForAsync(admin, nextStep: true))).Success);
 
+            // One the workers did not carry out says why and can be asked again.
+            await using (var db = _fixture.Database.DbFactory.CreateSystem())
+            {
+                await db.IntegrationOperations.Where(o => o.ExternalEndpointId == "a1-" + scene.ReportedByAction1.Id).ExecuteUpdateAsync(o => o
+                    .SetProperty(x => x.NextAttemptAt, IntegrationOperation.Never).SetProperty(x => x.LastError, "Another endpoint has the same Action1 agent."));
+            }
+
+            var stopped = (await Service.GetAsync(caller)).Agents.Single(a => a.EndpointId == scene.ReportedByAction1.Id);
+            Assert.Equal((Action1RemovalStatus.JobFailed, "Another endpoint has the same Action1 agent."), (stopped.Status, stopped.Detail));
+
             // The agent-only endpoint goes only when asked.
             var agentOnly = await Service.RemoveAgentsAsync(caller, true, await CodeForAsync(admin, nextStep: true, steps: 2));
             Assert.True(agentOnly.Success, agentOnly.Problem);

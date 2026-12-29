@@ -479,18 +479,60 @@ public static partial class EndOfLife
             ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), zone)
             : nowUtc);
 
-    /// <summary>The instance health problem of a product whose dates could not be fetched for <see cref="SourceStaleAfter"/>.</summary>
-    public static IReadOnlyList<HealthFinding> HealthFindings(IEnumerable<EndOfLifeSourceState> sources, DateTime now) =>
-        sources.Where(s => s.FailingSince is { } since && now - since >= SourceStaleAfter)
-            .Select(s =>
+    /// <summary>
+    /// The moment the next run of the schedule is counted from: the last scheduled report, or before the first the moment the schedule was
+    /// saved. A time in the future was written while the clock of the server was ahead and is not used; without any usable time a run is due.
+    /// </summary>
+    public static DateTime ScheduleFrom(IEnumerable<DateTime> scheduledReports, DateTime? scheduleSavedAt, DateTime now)
+    {
+        var last = scheduledReports.Where(r => !StoredTimes.IsInFuture(r, now)).Select(r => (DateTime?)r).Max();
+        var saved = scheduleSavedAt is { } at && !StoredTimes.IsInFuture(at, now) ? scheduleSavedAt : null;
+        return (last, saved) switch
+        {
+            ({ } l, { } s) => l > s ? l : s,
+            _ => last ?? saved ?? (scheduleSavedAt is null ? now : now.AddMonths(-1).AddDays(-1))
+        };
+    }
+
+    /// <summary>
+    /// The instance health problems of the end-of-life dates, at most one per product: they could not be fetched for
+    /// <see cref="SourceStaleAfter"/> (also when no attempt was recorded as failed), the source no longer gives some of them, or the time of
+    /// the last fetch lies in the future. That dates do not change is normal, so it is no problem here.
+    /// </summary>
+    public static IReadOnlyList<HealthFinding> HealthFindings(IEnumerable<EndOfLifeSourceState> sources, DateTime now)
+    {
+        var findings = new List<HealthFinding>();
+        foreach (var s in sources)
+        {
+            var name = Enum.TryParse<EndOfLifeProduct>(s.Product, out var product) ? Info(product).Name : s.Product;
+            HealthFinding Finding(string suffix, string title, string detail) =>
+                new($"end-of-life:{s.Product}{suffix}", HealthComponent.Vulnerabilities, AlertSeverity.Warning, title, detail);
+
+            if (s.LastSuccessAt is { } ahead && StoredTimes.IsInFuture(ahead, now))
             {
-                var name = Enum.TryParse<EndOfLifeProduct>(s.Product, out var product) ? Info(product).Name : s.Product;
+                findings.Add(Finding(":clock", $"The end-of-life dates of {name} were last fetched at a time that lies in the future",
+                    $"Their last fetch is recorded at {ahead:yyyy-MM-dd HH:mm} UTC, so the clock of the server was ahead then. Fleeto fetches them again now; " +
+                    "check that the clock of the server is right."));
+                continue;
+            }
+
+            var failing = s.FailingSince is { } since && (StoredTimes.IsInFuture(since, now) || now - since >= SourceStaleAfter);
+            if (failing && s.LastSuccessAt > s.FailingSince && now - s.LastSuccessAt < SourceStaleAfter)
+            {
+                // Fetched since it started failing: the source answers, but without dates it gave before.
+                findings.Add(Finding(":incomplete", $"The source of the end-of-life dates of {name} no longer gives all of them",
+                    $"{s.Problem ?? "Fleeto keeps the dates it gave before."} Compare them with the life cycle page of the vendor."));
+            }
+            else if (failing || (s.LastSuccessAt is { } old && now - old >= SourceStaleAfter + FetchEvery))
+            {
                 var last = s.LastSuccessAt is { } success ? $"The end-of-life dates of {name} date from {success:yyyy-MM-dd} UTC." : $"No end-of-life dates of {name} were fetched yet.";
-                return new HealthFinding($"end-of-life:{s.Product}", HealthComponent.Vulnerabilities, AlertSeverity.Warning,
-                    $"The end-of-life dates of {name} could not be fetched for 7 days",
-                    $"{last} {s.Problem ?? "endoflife.date could not be reached."} Check that the workers can reach {EndOfLifeDateHost}.");
-            })
-            .ToList();
+                findings.Add(Finding(string.Empty, $"The end-of-life dates of {name} could not be fetched for 7 days",
+                    $"{last} {s.Problem ?? "endoflife.date could not be reached."} Check that the workers can reach {EndOfLifeDateHost}."));
+            }
+        }
+
+        return findings;
+    }
 
     [GeneratedRegex(@"^Ubuntu\s+(\d+\.\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UbuntuVersion();

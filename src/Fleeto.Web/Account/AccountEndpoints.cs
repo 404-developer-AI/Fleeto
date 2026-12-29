@@ -4,6 +4,7 @@ using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Identity;
+using Fleeto.Infrastructure.Settings;
 using Fleeto.Web.Security;
 using Fleeto.Web.Services;
 using Microsoft.AspNetCore.Authentication;
@@ -284,7 +285,7 @@ public static class AccountEndpoints
     }
 
     private static async Task<IResult> SetupTwoFactorAsync(HttpContext context, SignInManager<ApplicationUser> signIn, UserManager<ApplicationUser> users,
-        IAuditLog audit, FailedAttemptAudit failures, SignInSecurity security, IDataProtectionProvider protection, TimeProvider time)
+        IAuditLog audit, FailedAttemptAudit failures, SignInSecurity security, IDataProtectionProvider protection, SettingsStore settings, TimeProvider time)
     {
         // Only a session with the user's current security stamp may enrol an authenticator: a cookie from before an admin reset
         // two-factor authentication (or set a password) is still accepted by the cookie handler for up to five minutes, and
@@ -309,6 +310,16 @@ public static class AccountEndpoints
             return Results.Redirect("/account/setup-2fa");
         }
 
+        // A linked user without an authenticator proves with a code of an admin that it is the person: web cannot check the token of Microsoft.
+        if (AuthenticatorSetupCode.IsNeeded(user, await settings.GetAsync<EntraSignInSettings>(SettingKeys.EntraSignIn, context.RequestAborted)) &&
+            !await AuthenticatorSetupCode.IsValidAsync(users, user, form["SetupCode"].ToString(), time.GetUtcNow()))
+        {
+            security.Failed(context, SecuritySignalKind.TwoFactorSetupFailed);
+            await failures.WriteForAccountAsync(UserRecord(AuditActions.LoginFailed, user, context,
+                new { Reason = "wrong or expired setup code during two-factor setup" }));
+            return Results.Redirect("/account/setup-2fa?error=setupcode");
+        }
+
         var code = AccountService.NormalizeCode(form["Code"].ToString());
         var valid = code.Length is > 0 and <= 10 &&
                     await users.VerifyTwoFactorTokenAsync(user, users.Options.Tokens.AuthenticatorTokenProvider, code);
@@ -319,6 +330,8 @@ public static class AccountEndpoints
             return Results.Redirect("/account/setup-2fa?error=invalid" + (fromSetup ? "&" + setupQuery : string.Empty));
         }
 
+        // First, so a setup that stops halfway never leaves a code that works again after a reset.
+        await AuthenticatorSetupCode.RemoveAsync(users, user);
         await users.SetTwoFactorEnabledAsync(user, true);
         AuthenticatorSetup.Done(context);
         await UsedTotpCodes.AddAsync(users, user, code, time.GetUtcNow());

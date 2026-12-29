@@ -95,4 +95,37 @@ public sealed class IpFeedRuleTests
         });
         Assert.False(IpFeeds.Find(IpFeeds.CrowdSec)!.DefaultEnabled);
     }
+
+    [Fact]
+    public void A_list_that_covers_too_much_of_the_internet_is_refused_however_few_networks_that_takes()
+    {
+        // Every /8 may be on a list; three together stay below the limit, eight do not.
+        Assert.Null(IpFeedParser.Refusal(0, ["45.0.0.0/8", "46.0.0.0/8", "47.0.0.0/8"]));
+        var refusal = IpFeedParser.Refusal(0, Enumerable.Range(40, 8).Select(i => $"{i}.0.0.0/8").ToList());
+        Assert.Contains("3.1% of all IPv4 addresses", refusal);
+        // Two halves in small pieces count the same, and one network inside another counts once.
+        Assert.NotNull(IpFeedParser.Refusal(0, Enumerable.Range(0, 1500).Select(i => $"{40 + i / 256}.{i % 256}.0.0/16").ToList()));
+        Assert.Null(IpFeedParser.Refusal(0, Enumerable.Range(0, 1000).SelectMany(i => new[] { "45.0.0.0/8", $"45.{i % 256}.{i / 256}.0/24" }).ToList()));
+        Assert.Null(IpFeedParser.Refusal(0, ["2a00::/19", "2a01:4f8::/32"]));
+        Assert.NotNull(IpFeedParser.Refusal(0, ["2a00::/19", "2a20::/19", "2a40::/19"]));
+        // The number of networks still counts too.
+        Assert.NotNull(IpFeedParser.Refusal(1000, ["45.1.2.3/32"]));
+    }
+
+    [Fact]
+    public void A_list_with_too_many_lines_is_refused()
+    {
+        var error = Assert.Throws<InvalidDataException>(() => IpFeedParser.Parse(IpFeedFormat.PlainList, new string('\n', IpFeeds.MaxLines + 1)));
+        Assert.Contains("lines", error.Message);
+    }
+
+    [Fact]
+    public void A_json_line_with_half_a_character_is_skipped()
+    {
+        var parsed = IpFeedParser.Parse(IpFeedFormat.JsonLinesCidr, """
+            {"cidr":"\ud800"}
+            {"cidr":"81.2.69.0/24"}
+            """);
+        Assert.Equal(["81.2.69.0/24"], parsed.Networks.ToArray());
+    }
 }

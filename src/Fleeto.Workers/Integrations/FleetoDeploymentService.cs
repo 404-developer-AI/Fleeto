@@ -193,8 +193,7 @@ public sealed class FleetoDeploymentService : WorkerLoop
             return;
         }
 
-        await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
+        await PatchStateWriter.SaveWithNotificationsAsync(db, _notifier, transitions, cancellationToken);
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
         foreach (var endpointId in written)
         {

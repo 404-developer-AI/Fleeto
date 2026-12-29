@@ -649,4 +649,27 @@ public sealed class StatusPublishTests : IAsyncLifetime
         await using var db = _fixture.Db.DbFactory.CreateSystem();
         Assert.False(await db.StatusPeriods.AnyAsync(p => p.Status == ServiceStatus.Down));
     }
+
+    [Fact]
+    public async Task An_announcement_that_runs_out_of_time_is_taken_back()
+    {
+        await PageAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        var (exitCode, _) = await _fixture.UpdateAnnouncer(new SilentHandler()).RunAsync("start", limit.Token);
+
+        Assert.Equal(1, exitCode);
+        Assert.True(string.IsNullOrEmpty(await _fixture.Settings().GetStringAsync(SettingKeys.StatusUpdateAnnouncedAt)));
+        Pass(1);
+        Assert.True(await PublishAsync());
+    }
+
+    private sealed class SilentHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException();
+        }
+    }
 }

@@ -65,13 +65,28 @@
                         {
                             <StatusChip Text="Waiting for the first fetch" Kind="StatusKind.Neutral" />
                         }
+                        else if (context.Unchanged)
+                        {
+                            <StatusChip Text="Data not updated" Kind="StatusKind.Warning" />
+                        }
                         else
                         {
                             <StatusChip Text="Up to date" Kind="StatusKind.Ok" />
                         }
+                        @if (context.Unchanged)
+                        {
+                            <div class="muted mt-1" style="font-size:0.8125rem">
+                                Its data has not changed for longer than is normal for this source. Check whether the source is still updated.
+                            </div>
+                        }
                     </MudTd>
                     <MudTd>@if (context.LastSuccessAt is { } success) { <TimeText Value="success" /> } else { <span class="muted">Never</span> }</MudTd>
-                    <MudTd>@if (context.LastChangedAt is { } changed) { <TimeText Value="changed" /> } else { <span class="muted">-</span> }</MudTd>
+                    <MudTd>@if (context.LastChangedAt is { } changed) { <TimeText Value="changed" /> } else { <span class="muted">-</span> }
+                        @if (context.DataDate is { } data)
+                        {
+                            <div class="muted" style="font-size:0.8125rem">Dated by its source <TimeText Value="data" /></div>
+                        }
+                    </MudTd>
                     <MudTd>@context.RecordCount.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)</MudTd>
                 </RowTemplate>
             </MudTable>
@@ -148,7 +163,7 @@
             </div>
 
             <MudSimpleTable Dense="true" Elevation="0">
-                <thead><tr><th>Product</th><th>Source</th><th>Last fetched</th><th>Releases</th></tr></thead>
+                <thead><tr><th>Product</th><th>Source</th><th>Last fetched</th><th>Last changed</th><th>Releases</th></tr></thead>
                 <tbody>
                     @foreach (var source in eol.Sources)
                     {
@@ -175,6 +190,7 @@
                                     <span class="muted">Never</span>
                                 }
                             </td>
+                            <td>@if (source.LastChangedAt is { } sourceChanged) { <TimeText Value="sourceChanged" /> } else { <span class="muted">-</span> }</td>
                             <td>@source.Releases</td>
                         </tr>
                     }

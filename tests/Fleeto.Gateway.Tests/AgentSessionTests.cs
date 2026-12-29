@@ -401,7 +401,7 @@ public sealed class AgentSessionTests
 
         var inventory = new Inventory
         {
-            Hostname = "SRV-NEW\0",
+            Hostname = "SRV-NEW\0\n\u202e",
             Os = new OsInfo { Platform = "windows", Name = "Windows Server 2022 Standard", Version = "10.0.20348", IsServer = true, Architecture = "amd64" },
             Manufacturer = new string('M', 500),
             CpuCores = 8,

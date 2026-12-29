@@ -14,12 +14,17 @@ namespace Fleeto.Workers.Email;
 /// <summary>A delivery failure. Permanent failures (address refused or invalid) are not retried.</summary>
 public sealed class EmailDeliveryException : Exception
 {
-    public EmailDeliveryException(string message, bool permanent, Exception? inner = null, bool contentRefused = false)
+    public EmailDeliveryException(string message, bool permanent, Exception? inner = null, bool contentRefused = false,
+        bool recipientOnly = false)
         : base(message, inner)
     {
         IsPermanent = permanent;
         ContentRefused = contentRefused;
+        RecipientOnly = recipientOnly;
     }
+
+    /// <summary>True when a failure that can pass is about this recipient alone, so it does not count towards the circuit breaker.</summary>
+    public bool RecipientOnly { get; }
 
     /// <summary>
     /// True when the server took the recipient and refused what the message says. A digest holds the lines of several notifications, so the
@@ -181,12 +186,16 @@ internal sealed class SmtpEmailSession : IEmailSession
             // The server answered and refuses this message for good: the server is fine, so the other messages go on.
             throw new EmailDeliveryException($"The mail server refused the content of this message ({(int)ex.StatusCode}).", permanent: true, ex, contentRefused: true);
         }
-        catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.RecipientNotAccepted ||
-                                               ex.StatusCode is SmtpStatusCode.MailboxUnavailable or SmtpStatusCode.MailboxNameNotAllowed
-                                                   or SmtpStatusCode.UserNotLocalTryAlternatePath)
+        catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.RecipientNotAccepted && (int)ex.StatusCode is >= 500 and < 600)
         {
             // The server answered and refused this recipient: the connection is fine, retrying changes nothing.
             throw new EmailDeliveryException($"The mail server refused the recipient ({(int)ex.StatusCode}).", permanent: true, ex);
+        }
+        catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.RecipientNotAccepted && ex.StatusCode != SmtpStatusCode.ServiceNotAvailable)
+        {
+            // For now only (greylisting, a full or busy mailbox), and about this recipient: it is tried again, and email to others goes on.
+            throw new EmailDeliveryException($"The mail server does not take email for the recipient at the moment ({(int)ex.StatusCode}).",
+                permanent: false, ex, recipientOnly: true);
         }
         catch (EmailDeliveryException)
         {
@@ -265,6 +274,8 @@ internal sealed class SmtpEmailSession : IEmailSession
     /// <summary>Cause and next step, without credentials (MailKit messages never contain the password).</summary>
     private string DescribeFailure(Exception ex) => ex switch
     {
+        SmtpCommandException { ErrorCode: SmtpErrorCode.SenderNotAccepted } refused =>
+            $"The mail server {_settings.Host} refused the sender {_settings.FromAddress} ({(int)refused.StatusCode}). Check the sender address in Settings, Email and what this account may send.",
         AuthenticationException => $"The mail server {_settings.Host} rejected the user name or password. Check the SMTP settings.",
         SslHandshakeException => $"The TLS connection to {_settings.Host}:{_settings.Port} failed. Check the security mode and the server certificate.",
         OperationCanceledException => $"The mail server {_settings.Host}:{_settings.Port} did not respond in time.",

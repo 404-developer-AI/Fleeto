@@ -156,6 +156,46 @@ public sealed class SignInExchangeTests : IDisposable
         Assert.Equal(SignInExchangeState.Completed, (await ReadAsync(real))!.State);
     }
 
+    /// <summary>A token whose claims do not have the form Fleeto expects, or are far too long, ends its own sign-in and nothing else.</summary>
+    [Fact]
+    public async Task A_token_with_claims_nobody_expects_fails_only_its_own_sign_in()
+    {
+        await ConfigureAsync(enabled: true);
+        List<Guid> odd = [];
+        foreach (var (code, age) in new[] { ("odd-form", 3), ("odd-long", 2) })
+        {
+            odd.Add(await WriteRequestAsync(code, "the-verifier", createdAt: _fixture.Now.AddSeconds(-age)));
+        }
+
+        List<Guid> real = [];
+        for (var i = 0; i < 8; i++)
+        {
+            real.Add(await WriteRequestAsync($"code-{i}", "the-verifier"));
+        }
+
+        var handler = new TokenHandler(IdToken())
+        {
+            IdTokenFor = body => body.Contains("odd-form", StringComparison.Ordinal) ? IdToken(methods: new Dictionary<string, object> { ["method"] = "pwd" })
+                : body.Contains("odd-long", StringComparison.Ordinal) ? IdToken(nonce: new string('n', 9000))
+                : null
+        };
+
+        await Service(handler).ExchangeWaitingAsync(CancellationToken.None);
+
+        foreach (var id in odd)
+        {
+            var failed = await ReadAsync(id);
+            Assert.Equal(SignInExchangeState.Failed, failed!.State);
+            Assert.Contains(id == odd[0] ? "could not be finished" : "did not belong", failed.FailureReason);
+            Assert.Null(failed.EncryptedClaims);
+        }
+
+        foreach (var id in real)
+        {
+            Assert.Equal(SignInExchangeState.Completed, (await ReadAsync(id))!.State);
+        }
+    }
+
     [Fact]
     public async Task A_sign_in_web_no_longer_waits_for_is_not_sent_to_Microsoft()
     {
@@ -242,7 +282,7 @@ public sealed class SignInExchangeTests : IDisposable
         return configuration;
     }
 
-    private string IdToken(string tenantId = Tenant)
+    private string IdToken(string tenantId = Tenant, object? methods = null, string nonce = "nonce-value")
     {
         var now = DateTime.UtcNow;
         return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
@@ -256,10 +296,10 @@ public sealed class SignInExchangeTests : IDisposable
             {
                 ["tid"] = tenantId,
                 ["oid"] = ObjectId,
-                ["amr"] = new[] { "pwd", "mfa" },
+                ["amr"] = methods ?? new[] { "pwd", "mfa" },
                 ["acrs"] = new[] { "c1" },
                 ["acct"] = 0,
-                ["nonce"] = "nonce-value",
+                ["nonce"] = nonce,
                 ["preferred_username"] = "tech@contoso.com",
                 ["name"] = "A Technician"
             }
@@ -301,6 +341,9 @@ public sealed class SignInExchangeTests : IDisposable
         /// <summary>Runs before the answer, with the form of the request.</summary>
         public Func<string, Task>? Before { get; init; }
 
+        /// <summary>The token for the form of one request, or null for the usual one.</summary>
+        public Func<string, string?>? IdTokenFor { get; init; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _requests);
@@ -309,7 +352,8 @@ public sealed class SignInExchangeTests : IDisposable
                 await Before(await request.Content!.ReadAsStringAsync(cancellationToken));
             }
 
-            var body = $$"""{"token_type":"Bearer","expires_in":3600,"id_token":"{{_idToken}}"}""";
+            var idToken = IdTokenFor?.Invoke(await request.Content!.ReadAsStringAsync(cancellationToken)) ?? _idToken;
+            var body = $$"""{"token_type":"Bearer","expires_in":3600,"id_token":"{{idToken}}"}""";
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")

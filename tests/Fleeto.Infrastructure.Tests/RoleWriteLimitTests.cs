@@ -3,6 +3,7 @@ using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Hosting;
+using Fleeto.Infrastructure.Settings;
 using Fleeto.Testing;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -35,6 +36,95 @@ public sealed partial class RoleWriteLimitTests
 
     private async Task RefusedAsync(string role, string sql, params object[] values) =>
         Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, (await SigningBindingTests.AsRoleAsync(_db, role, sql, values))?.SqlState);
+
+    /// <summary>
+    /// Every setting, and whether the workers write it. A new setting has to be added here, and to <see cref="RoleWriteLimitSql.Settings"/>
+    /// when the workers write it.
+    /// </summary>
+    private static readonly Dictionary<string, SettingWriter> SettingWriters = new()
+    {
+        [SettingKeys.Smtp] = SettingWriter.Web,
+        [SettingKeys.EmailProvider] = SettingWriter.Web,
+        [SettingKeys.Graph] = SettingWriter.Web,
+        [SettingKeys.CredentialWarningPrefix] = SettingWriter.Workers,
+        [SettingKeys.EntraSignIn] = SettingWriter.Web,
+        [SettingKeys.WebKeySince] = SettingWriter.WebOnce,
+        [SettingKeys.Backup] = SettingWriter.Web,
+        [SettingKeys.BackupRequestedAt] = SettingWriter.Web,
+        [SettingKeys.LicenseLastState] = SettingWriter.Workers,
+        [SettingKeys.SecurityMonitor] = SettingWriter.Web,
+        [SettingKeys.CrowdSecFeed] = SettingWriter.Web,
+        [SettingKeys.InstanceHealthQueries] = SettingWriter.Workers,
+        [SettingKeys.RetentionCheckResultsDays] = SettingWriter.Web,
+        [SettingKeys.RetentionEndedVulnerabilitiesMonths] = SettingWriter.Web,
+        [SettingKeys.RetentionResolvedAlertsMonths] = SettingWriter.Web,
+        [SettingKeys.EndOfLifeSchedule] = SettingWriter.WorkersDefault,
+        [SettingKeys.EndOfLifePeriodMonths] = SettingWriter.Web,
+        [SettingKeys.JobAdminNoticeAbove] = SettingWriter.Web,
+        [SettingKeys.PatchManager] = SettingWriter.Web,
+        [SettingKeys.StatusHost] = SettingWriter.Web,
+        [SettingKeys.StatusPageLook] = SettingWriter.Web,
+        [SettingKeys.StatusHostState] = SettingWriter.Workers,
+        [SettingKeys.StatusUpdateAnnouncedAt] = SettingWriter.Workers,
+        [SettingKeys.StatusKeyRenewalAskedAt] = SettingWriter.WorkersEmpty,
+        [SettingKeys.StatusHostLeft] = SettingWriter.WorkersEmpty,
+        [SettingKeys.StatusHostLeftPrefix] = SettingWriter.WorkersEmpty,
+        ["license.latest-seen-time"] = SettingWriter.Workers,
+        ["license.grace-email-sent-on"] = SettingWriter.Workers
+    };
+
+    private enum SettingWriter
+    {
+        Web,
+        WebOnce,
+        Workers,
+        WorkersDefault,
+        WorkersEmpty
+    }
+
+    [Fact]
+    public async Task The_workers_write_only_the_settings_that_are_theirs()
+    {
+        var keys = typeof(SettingKeys).GetFields().Where(f => f.IsLiteral).Select(f => (string)f.GetRawConstantValue()!).ToList();
+        Assert.Empty(keys.Except(SettingWriters.Keys));
+
+        const string insert = """INSERT INTO "Settings" ("Key", "Value", "IsEncrypted", "UpdatedAt") VALUES ($1, $2, false, now())""";
+        const string update = """UPDATE "Settings" SET "Value" = $2 WHERE "Key" = $1""";
+        foreach (var (name, writer) in SettingWriters)
+        {
+            // Its own row, so the settings of other tests stay as they are; a prefix stands for a key that starts with it.
+            var key = name.EndsWith('.') || name.EndsWith(':') ? name + "test" : name;
+            await using var db = _db.DbFactory.CreateSystem();
+            var before = await db.Settings.AsNoTracking().SingleOrDefaultAsync(s => s.Key == key);
+            await db.Settings.Where(s => s.Key == key).ExecuteDeleteAsync();
+
+            var workersInsert = writer is SettingWriter.Workers or SettingWriter.WorkersDefault;
+            await (workersInsert ? AllowedAsync(Workers, insert, key, "value") : RefusedAsync(Workers, insert, key, "value"));
+            await AllowedAsync(Web, insert, key, "value");
+
+            db.Settings.Add(new Setting { Key = key, Value = "value", UpdatedAt = Now });
+            await db.SaveChangesAsync();
+            await (writer == SettingWriter.Workers ? AllowedAsync(Workers, update, key, "other") : RefusedAsync(Workers, update, key, "other"));
+            await (writer is SettingWriter.Workers or SettingWriter.WorkersEmpty ? AllowedAsync(Workers, update, key, "") : RefusedAsync(Workers, update, key, ""));
+            await RefusedAsync(Workers, """UPDATE "Settings" SET "Key" = 'license.last-state-2' WHERE "Key" = $1""", key);
+            await (writer == SettingWriter.WebOnce ? RefusedAsync(Web, update, key, "other") : AllowedAsync(Web, update, key, "other"));
+            if (writer == SettingWriter.WebOnce)
+            {
+                await RefusedAsync(Web, """DELETE FROM "Settings" WHERE "Key" = $1""", key);
+                await RefusedAsync(Web, """UPDATE "Settings" SET "Key" = 'something.else' WHERE "Key" = $1""", key);
+            }
+
+            await db.Settings.Where(s => s.Key == key).ExecuteDeleteAsync();
+            if (before is not null)
+            {
+                db.ChangeTracker.Clear();
+                db.Settings.Add(before);
+                await db.SaveChangesAsync();
+            }
+        }
+
+        await RefusedAsync(Workers, insert, "a.setting-of-later", "value");
+    }
 
     private async Task<Endpoint> EndpointAsync()
     {
@@ -231,6 +321,67 @@ public sealed partial class RoleWriteLimitTests
             await using var db = _db.DbFactory.CreateSystem();
             await db.Integrations.Where(i => i.Id == integration).ExecuteDeleteAsync();
         }
+    }
+
+    [Fact]
+    public async Task Only_web_confirms_an_installer_link_and_asks_for_the_removal_of_an_integration()
+    {
+        var client = await _db.CreateClientAsync();
+        var integration = Guid.NewGuid();
+        await using var connection = await _db.DataSource.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        async Task<string?> AsAsync(string role, string sql)
+        {
+            await using var command = new NpgsqlCommand($"SAVEPOINT step; SET LOCAL ROLE {role}; {sql}; RESET ROLE;", connection, transaction);
+            command.Parameters.AddWithValue("id", integration);
+            try
+            {
+                await command.ExecuteNonQueryAsync();
+                return null;
+            }
+            catch (PostgresException ex)
+            {
+                await using var back = new NpgsqlCommand("ROLLBACK TO SAVEPOINT step", connection, transaction);
+                await back.ExecuteNonQueryAsync();
+                return ex.SqlState;
+            }
+        }
+
+        await using (var setup = new NpgsqlCommand(string.Join('\n', DatabaseRoles.Application.Select(r =>
+                         $"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{r}') THEN CREATE ROLE {r} NOLOGIN; END IF; END $$;")) +
+                         DatabaseGrants.BuildSql(), connection, transaction))
+        {
+            await setup.ExecuteNonQueryAsync();
+        }
+
+        // In the transaction only, so the other tests of this database keep their own integration.
+        await using (var seed = new NpgsqlCommand("""
+            DELETE FROM "Integrations";
+            INSERT INTO "Integrations" ("Id", "Type", "Region", "EncryptedCredentials", "CredentialName", "Status", "Enabled", "FollowClients", "CreatedAt", "UpdatedAt")
+              VALUES (@id, 'Action1', 'Europe', 'x', 'key', 'Ok', true, false, now(), now());
+            INSERT INTO "IntegrationMappings" ("Id", "IntegrationId", "ClientId", "ExternalTenantId", "ExternalTenantName", "AgentInstallerUrl", "SyncedName", "CreatedAt")
+              VALUES (gen_random_uuid(), @id, @client, 'org', 'org', 'https://app.eu.action1.com/a.msi', '', now());
+            """, connection, transaction))
+        {
+            seed.Parameters.AddWithValue("id", integration);
+            seed.Parameters.AddWithValue("client", client.Id);
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        const string confirm = """UPDATE "IntegrationMappings" SET "AgentInstallerConfirmedSha256" = 'abc', "AgentInstallerConfirmedAt" = now() WHERE "IntegrationId" = @id""";
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, await AsAsync(Workers, confirm));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, await AsAsync("fleeto_signer", confirm));
+        Assert.Null(await AsAsync(Web, confirm));
+        // The workers still store a link, and a confirmation they did not write stays as it is.
+        Assert.Null(await AsAsync(Workers, """UPDATE "IntegrationMappings" SET "AgentInstallerUrl" = 'https://app.eu.action1.com/b.msi' WHERE "IntegrationId" = @id"""));
+
+        const string delete = """DELETE FROM "Integrations" WHERE "Id" = @id""";
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, await AsAsync(Workers, delete));
+        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, await AsAsync(Workers, """UPDATE "Integrations" SET "RemovalRequestedAt" = now() WHERE "Id" = @id"""));
+        Assert.Null(await AsAsync(Workers, """UPDATE "Integrations" SET "Status" = 'Failing' WHERE "Id" = @id"""));
+        Assert.Null(await AsAsync(Web, """UPDATE "Integrations" SET "RemovalRequestedAt" = now() WHERE "Id" = @id"""));
+        Assert.Null(await AsAsync(Workers, delete));
+        await transaction.RollbackAsync();
     }
 
     [Fact]

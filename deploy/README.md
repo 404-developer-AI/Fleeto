@@ -278,7 +278,7 @@ Do this on the day an instance is installed. The full procedure is part of the k
 2. On an offline machine, create the backup key pair: `fleeto-tool backup keygen --out <folder>`. Keep
    `backup.key` offline next to the instance keys; paste the public key into Settings, Backups.
 3. Store read credentials for the backup destination with the offline keys.
-4. Rehearse a restore (below) onto a scratch VPS before relying on the backups.
+4. Rehearse a restore (below, Rehearsing a restore) onto a scratch VPS before relying on the backups.
 
 An instance from before 0.9.1 gets `web.key` with its update: add it to the offline copies then. Keys are never replaced in place. What to
 do after one leaked is in `MD-Files/ARCHITECTURE.md` section 5 (After a leaked instance key).
@@ -300,7 +300,22 @@ backup destination.
    grant CONNECT to the fleeto roles, `CREATE EXTENSION timescaledb; SELECT timescaledb_pre_restore();`, then
    `pg_restore --dbname=fleeto fleeto.dump` and `SELECT timescaledb_post_restore();`
    (`restore_database` in install.sh does the same for pre-update dumps, into `fleeto_restore` first).
-7. Start the stack with `install.sh --fqdn <fqdn>`, which runs the migrator and the health check.
+7. End what the backup still had open, before any container starts:
+   `docker compose -p fleeto-<instance> --env-file instance.conf -f compose.yml run --rm migrator`, which brings the restored database to
+   the installed release, and then the same command with `migrator after-restore`. Without it jobs that already ran may be handed out
+   again, and tasks and patch rounds of the time since the backup start at once.
+8. Start the stack with `install.sh --fqdn <fqdn>`, which runs the migrator and the health check.
+
+### Rehearsing a restore
+
+A restored instance holds everything of the real one: the agents' certificates, open emails and webhooks, the credentials of Action1,
+Microsoft and the backup storage. A rehearsal must reach none of them:
+
+- Use a scratch VPS and **another FQDN** than the real instance, so no agent connects to it.
+- Install it with `install.sh --fqdn <rehearsal fqdn> --rehearsal`: its containers cannot connect to anything outside the VPS. Then follow
+  the steps above with that FQDN. An update keeps it a rehearsal; it never becomes a real instance.
+- Block outbound traffic of the VPS in the firewall in front of it as well once the images are there.
+- Delete the VPS, with its disk and snapshots, when the rehearsal is done: it holds the keys and data of the instance.
 
 ## Development and CI
 

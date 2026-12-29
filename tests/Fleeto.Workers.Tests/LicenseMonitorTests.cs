@@ -60,6 +60,7 @@ public sealed class LicenseMonitorTests
         Assert.Equal(0, await InstanceEventsAfterAsync(baseline));
         Assert.Single(await LicenseEmailsAsync(admin.Email!));
 
+        _fixture.Db.Time.Advance(TimeSpan.FromSeconds(1));
         // Grace period ended: managed behaviour stops, exactly one instance change and one email.
         await _fixture.Db.LoadTestLicenseAsync(1000, expiresAt: _fixture.Now.AddDays(-20));
         Assert.Equal(LicenseState.Expired, await monitor.EvaluateAsync(CancellationToken.None));

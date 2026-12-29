@@ -156,21 +156,138 @@ public sealed class IntegrationFollowTests
         Assert.Equal(["a1-endpoint-1"], action1.Groups[followed.ExternalGroupId].Members.Keys);
     }
 
-    [Fact]
-    public async Task An_unmapped_organization_with_the_client_name_is_mapped_and_gets_the_client_code()
+    [Theory]
+    [InlineData("NAME")]
+    [InlineData("[CODE] Another company")]
+    public async Task An_unmapped_organization_with_only_the_name_or_the_code_of_the_client_waits_for_an_admin(string name)
     {
         var integration = await SeedAsync();
-        var client = await CreateClientAsync("Fabrikam");
+        var client = await CreateClientAsync("Fabrikam " + Guid.NewGuid().ToString("N")[..6]);
+        name = name.Replace("CODE", client.Code).Replace("NAME", client.Name.ToUpperInvariant());
         await AddOperationAsync(integration, IntegrationOperationKind.CreateTenant, client.Id, name: client.Name);
         var action1 = new FakeAction1();
-        action1.Organizations["org-existing"] = "fabrikam";
+        action1.Organizations["org-existing"] = name;
 
         await Service(action1).FollowAsync(CancellationToken.None);
 
-        Assert.Equal(0, action1.OrganizationsCreated);
-        Assert.Equal($"[{client.Code}] Fabrikam", action1.Organizations["org-existing"]);
+        Assert.Equal((0, name), (action1.OrganizationsCreated, action1.Organizations["org-existing"]));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.False(await db.IntegrationMappings.AnyAsync(m => m.ClientId == client.Id));
+            var waiting = await db.IntegrationOperations.SingleAsync(o => o.IntegrationId == integration.Id);
+            Assert.Equal("org-existing", waiting.ExternalTenantId);
+            Assert.Contains(name, waiting.LastError);
+
+            // An admin decides that this is another company: the client gets an organization of its own.
+            (waiting.ConfirmedAt, waiting.ConfirmedByName, waiting.NextAttemptAt) = (_fixture.Now, "admin", _fixture.Now);
+            await db.SaveChangesAsync();
+        }
+
+        await Service(action1).FollowAsync(CancellationToken.None);
+
+        Assert.Equal((1, name), (action1.OrganizationsCreated, action1.Organizations["org-existing"]));
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.NotEqual("org-existing", (await read.IntegrationMappings.AsNoTracking().SingleAsync(m => m.ClientId == client.Id)).ExternalTenantId);
+    }
+
+    [Fact]
+    public async Task Nothing_is_created_that_may_be_in_the_part_of_a_list_Fleeto_could_not_read()
+    {
+        var integration = await SeedAsync();
+        var waiting = await CreateClientAsync("Waiting");
+        await AddOperationAsync(integration, IntegrationOperationKind.CreateTenant, waiting.Id, name: waiting.Name);
+        var mapped = await CreateClientAsync("Mapped");
+        await MapAsync(integration, mapped, "org-mapped", mapped.Name);
+        var site = await _fixture.Db.CreateSiteAsync(mapped.Id, "Head office");
+        var action1 = new FakeAction1();
+        action1.Organizations["org-mapped"] = mapped.Name;
+        action1.Organizations["bad\0id"] = "Organization without an id Fleeto can use";
+        action1.Groups["bad\0group"] = new FakeGroup("org-mapped", "Group without an id Fleeto can use");
+
+        await Service(action1).FollowAsync(CancellationToken.None);
+
+        Assert.Equal((0, 1), (action1.OrganizationsCreated, action1.Groups.Count));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Contains("could not read", (await db.IntegrationOperations.AsNoTracking().SingleAsync(o => o.TargetClientId == waiting.Id)).LastError);
+            Assert.False(await db.IntegrationSiteGroups.AnyAsync(g => g.SiteId == site.Id));
+        }
+
+        // Fixed in the console: both are created.
+        action1.Organizations.Remove("bad\0id");
+        action1.Groups.Clear();
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(7));
+        await Service(action1).FollowAsync(CancellationToken.None);
+        Assert.Equal((1, 1), (action1.OrganizationsCreated, action1.Groups.Count(g => g.Value.Name == site.Name)));
+    }
+
+    [Fact]
+    public async Task An_item_Action1_fails_on_every_time_does_not_keep_the_others_from_being_followed()
+    {
+        var integration = await SeedAsync();
+        var broken = await CreateClientAsync("Broken");
+        var fine = await CreateClientAsync("Fine");
+        foreach (var (client, id) in new[] { (broken, "org-broken"), (fine, "org-fine") })
+        {
+            await MapAsync(integration, client, id, client.Name);
+        }
+
+        var site = await _fixture.Db.CreateSiteAsync(fine.Id, "Head office");
+        var action1 = new FakeAction1 { FailingName = "Broken" };
+        action1.Organizations["org-broken"] = "Broken";
+        action1.Organizations["org-fine"] = "Fine";
+        var service = Service(action1);
+
+        for (var i = 0; i < 5; i++)
+        {
+            await service.FollowAsync(CancellationToken.None);
+        }
+
+        Assert.Equal($"[{fine.Code}] Fine", action1.Organizations["org-fine"]);
+        Assert.Contains(action1.Groups.Values, g => g.Name == "Head office" && g.Organization == "org-fine");
+        // Left alone for a while after it failed, not asked again in every pass.
+        Assert.Equal(1, action1.Failures);
+    }
+
+    [Fact]
+    public async Task An_operation_Action1_fails_on_does_not_hold_back_the_next_one()
+    {
+        var integration = await SeedAsync();
+        var broken = await CreateClientAsync("Broken");
+        await AddOperationAsync(integration, IntegrationOperationKind.CreateTenant, broken.Id, name: broken.Name);
+        var fine = await CreateClientAsync("Fine");
+        await AddOperationAsync(integration, IntegrationOperationKind.CreateTenant, fine.Id, name: fine.Name);
+        var action1 = new FakeAction1 { FailingName = "Broken" };
+
+        await Service(action1).FollowAsync(CancellationToken.None);
+
         await using var db = _fixture.Db.DbFactory.CreateSystem();
-        Assert.Equal("org-existing", (await db.IntegrationMappings.AsNoTracking().SingleAsync(m => m.ClientId == client.Id)).ExternalTenantId);
+        Assert.True(await db.IntegrationMappings.AnyAsync(m => m.ClientId == fine.Id));
+        Assert.NotNull((await db.IntegrationOperations.SingleAsync(o => o.TargetClientId == broken.Id)).LastError);
+    }
+
+    [Fact]
+    public async Task An_Action1_that_does_not_answer_ends_the_pass_and_shows_in_Settings_once_Fleeto_pauses()
+    {
+        var integration = await SeedAsync();
+        for (var i = 0; i < 6; i++)
+        {
+            var client = await CreateClientAsync("Down " + i);
+            await MapAsync(integration, client, "org-down-" + i, client.Name);
+        }
+
+        var action1 = new FakeAction1 { FailingName = "Down" };
+        var service = Service(action1);
+        await service.FollowAsync(CancellationToken.None);
+        Assert.Equal(2, action1.Failures);
+        await service.FollowAsync(CancellationToken.None);
+        await service.FollowAsync(CancellationToken.None);
+        var calls = action1.Calls;
+        await service.FollowAsync(CancellationToken.None);
+
+        Assert.Equal(calls, action1.Calls);
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Contains("not followed at the moment", (await db.Integrations.SingleAsync(i => i.Id == integration.Id)).FollowMessage);
     }
 
     [Fact]
@@ -469,6 +586,10 @@ public sealed class IntegrationFollowTests
         /// <summary>An organization or group name Action1 does not take.</summary>
         public string? RefusedName { get; set; }
 
+        /// <summary>A name Action1 answers an error of its own for, every time.</summary>
+        public string? FailingName { get; set; }
+        public int Failures { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
@@ -489,6 +610,12 @@ public sealed class IntegrationFollowTests
             if (RefusedName is not null && body is JsonObject named && (string?)named["name"] is { } asked && asked.Contains(RefusedName))
             {
                 return Json(HttpStatusCode.BadRequest, """{"user_message":"Invalid name"}""");
+            }
+
+            if (FailingName is not null && body is JsonObject failing && (string?)failing["name"] is { } name && name.Contains(FailingName))
+            {
+                Failures++;
+                return Json(HttpStatusCode.InternalServerError, "{}");
             }
 
             if (parts[0] == "organizations")

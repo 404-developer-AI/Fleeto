@@ -381,11 +381,11 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Refused(AgentPlatformReason);
         }
 
-        var installerUrl = await db.IntegrationMappings.IgnoreQueryFilters().AsNoTracking()
+        var mapping = await db.IntegrationMappings.IgnoreQueryFilters().AsNoTracking()
             .Where(m => m.ClientId == job.ClientId)
-            .Select(m => m.AgentInstallerUrl)
             .FirstOrDefaultAsync(cancellationToken);
-        if (!Action1AgentInstall.IsValidInstallerUrl(installerUrl))
+        var installerUrl = mapping?.AgentInstallerUrl;
+        if (mapping is null || !Action1AgentInstall.IsValidInstallerUrl(installerUrl))
         {
             return SigningOutcome.Refused(AgentInstallerReason);
         }
@@ -397,6 +397,13 @@ public sealed class JobHandler : ISigningRequestHandler
         if (!SecureCompare.HexEquals(sha256, job.ScriptSha256))
         {
             return SigningOutcome.Refused(AgentInstallerChangedReason);
+        }
+
+        // The link comes from the answer of Action1, which does not name the organization it belongs to. Only the link an admin confirmed for
+        // this client and organization is signed (0.9.1), for a job of a user and for one the workers wrote.
+        if (!Action1AgentInstall.IsConfirmed(mapping))
+        {
+            return SigningOutcome.Refused(Action1AgentInstall.NotConfirmedReason);
         }
 
         // The link itself is not a secret, but it names the customer's organization, so only its host is recorded.
@@ -812,7 +819,10 @@ public sealed class JobHandler : ISigningRequestHandler
     /// round exists, is enabled, patches by Fleeto and is still the endpoint's patch policy, that the round is an occurrence of its schedule
     /// in the endpoint's time zone and within its retry window, and composes the filter, the updates a deferral or filter allows, the
     /// restart (never on a Proxmox VE host) and the timeout from the policy. Full control of the workers so starts the rounds of linked
-    /// Fleeto policies at their own moments, never another installation.
+    /// Fleeto policies at their own moments. The missing updates the signer judges by are written by the workers too, so the job carries the
+    /// limits of the policy (<see cref="SetLimits"/>, <see cref="PatchInstallJob.FeatureUpdateLimits"/>) and the agent judges its own search by
+    /// them: the workers never bring in an update those limits leave out. What the agent cannot check stays their word: on Linux the update
+    /// type, the severity and since when a version waits; on Windows the wait of an update without a release date and of a feature update.
     /// </remarks>
     private async Task<SigningOutcome> SignPatchInstallAsync(Infrastructure.Data.FleetoDbContext db, Job job, LicenseStatus license, bool automatic,
         DateTime now, CancellationToken cancellationToken)
@@ -987,7 +997,7 @@ public sealed class JobHandler : ISigningRequestHandler
         if (PatchRounds.Restricts(policy))
         {
             // The filters, names with wildcards, severities and the wait after release are judged here from the last scan; the agent installs
-            // nothing that is not listed (PATCHING.md section 6).
+            // nothing that is not listed (PATCHING.md section 6), and nothing its own search describes otherwise.
             var missing = await db.EndpointMissingUpdates.IgnoreQueryFilters().AsNoTracking()
                 .Where(u => u.EndpointId == endpoint.Id)
                 .ToListAsync(cancellationToken);
@@ -1006,6 +1016,8 @@ public sealed class JobHandler : ISigningRequestHandler
             {
                 return SigningOutcome.Refused(RoundNothingReason);
             }
+
+            SetLimits(install, policy, linux, now);
         }
 
         if (!linux)
@@ -1064,8 +1076,9 @@ public sealed class JobHandler : ISigningRequestHandler
     }
 
     /// <summary>
-    /// The second part of a round (<c>PATCHING.md</c> §18.6): one new version of Windows, judged again from the policy and the last scan, so
-    /// what the workers wrote never decides which version, or that a server gets one. The agent installs exactly this update.
+    /// The second part of a round (<c>PATCHING.md</c> §18.6): one new version of Windows, judged again from the policy and the last scan, and
+    /// never for a server. The workers write that scan and the release dates, so the job names the Windows of the endpoint and the highest version of the
+    /// policy, and the agent installs the update only when its own title agrees. The wait after the release stays the word of the workers.
     /// </summary>
     private async Task<SigningOutcome> SignFeatureUpdateAsync(Infrastructure.Data.FleetoDbContext db, Job job, PatchDeployment deployment,
         Endpoint endpoint, PatchPolicy policy, DateTime now, CancellationToken cancellationToken)
@@ -1088,10 +1101,48 @@ public sealed class JobHandler : ISigningRequestHandler
             Restart = PatchRounds.Restarts(policy, endpoint.OsPlatform, endpoint.OsName) ? PatchRestart.IfRequired : PatchRestart.Never
         };
         install.Updates.Add(new PatchInstallUpdate { Id = update.ExternalUpdateId, Title = update.Name, Version = update.Version });
+        install.FeatureUpdateLimits = new FeatureUpdateLimits
+        {
+            // Of the operating system the gateway keeps, which the workers cannot change; Choose allows no update without it.
+            Product = (uint)FeatureUpdateRules.ProductOf(endpoint.OsName)!.Value,
+            MaxVersion = policy.FeatureUpdateMaxVersion
+        };
+        if (policy.Scope == PatchUpdateScope.Filtered)
+        {
+            install.FeatureUpdateLimits.ExcludedPatterns.AddRange(ExcludedPatterns(policy));
+        }
+
         SetRestartNotice(install, PatchRounds.RoundNotice(policy, endpoint.EffectiveClass), endpoint.EffectiveClass);
         return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, FeatureUpdateRules.TimeoutSeconds(policy), now,
             cancellationToken);
     }
+
+    /// <summary>
+    /// The limits of a policy for the first search of a round (PATCHING.md section 8), as far as the agent can judge them; never narrower than
+    /// <see cref="PatchRounds.Allows"/> on the same facts, so a true list loses nothing.
+    /// </summary>
+    internal static void SetLimits(PatchInstallJob install, PatchPolicy policy, bool linux, DateTime now)
+    {
+        var limits = new PatchInstallLimits();
+        if (policy.Scope == PatchUpdateScope.Filtered)
+        {
+            limits.ExcludedPatterns.AddRange(ExcludedPatterns(policy));
+            if (!linux)
+            {
+                limits.Classifications.AddRange(PatchRounds.LimitClassifications(policy));
+                limits.Severities.AddRange(policy.Severities);
+            }
+        }
+
+        if (!linux && PatchRounds.RepeatReleasedBefore(policy, now) is { } before)
+        {
+            limits.ReleasedBefore = Timestamp.FromDateTime(before);
+        }
+
+        install.Limits = limits;
+    }
+
+    private static IEnumerable<string> ExcludedPatterns(PatchPolicy policy) => policy.ExcludedNames.Where(n => !string.IsNullOrWhiteSpace(n));
 
     /// <summary>
     /// Lets a round on Windows search again after it installed something (PATCHING.md section 18.1). The list of allowed updates only knows
@@ -1117,7 +1168,7 @@ public sealed class JobHandler : ISigningRequestHandler
         if (policy.Scope == PatchUpdateScope.Filtered)
         {
             filter.Severities.AddRange(policy.Severities);
-            filter.ExcludedPatterns.AddRange(policy.ExcludedNames.Where(n => !string.IsNullOrWhiteSpace(n)));
+            filter.ExcludedPatterns.AddRange(ExcludedPatterns(policy));
         }
 
         if (PatchRounds.RepeatReleasedBefore(policy, now) is { } before)

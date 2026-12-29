@@ -1,6 +1,7 @@
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Services;
+using Fleeto.Workers.Alerts;
 using Fleeto.Workers.Integrations;
 using Microsoft.EntityFrameworkCore;
 
@@ -206,6 +207,54 @@ public sealed class PatchScanWriterTests
         await using (var db = _fixture.Db.DbFactory.CreateSystem())
         {
             Assert.True(await db.Alerts.AnyAsync(a => a.EndpointId == endpoint.Id && a.Kind == AlertKind.PatchState && a.State == AlertState.Open));
+        }
+    }
+
+    [Fact]
+    public async Task The_alert_about_failing_scans_reaches_the_people_who_get_alerts_and_so_does_its_end()
+    {
+        var mailbox = $"scan-{Guid.NewGuid():N}@test.example";
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.NotificationChannels.Add(new NotificationChannel
+            {
+                Id = Guid.NewGuid(), Name = "Scan " + mailbox[..14], Recipients = mailbox, MinimumSeverity = AlertSeverity.Warning, NotifyOnResolve = true,
+                CreatedAt = _fixture.Now, UpdatedAt = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            async Task<List<string>> MailAsync(Guid endpointId)
+            {
+                await using var db = _fixture.Db.DbFactory.CreateSystem();
+                return await db.OutboxEmails.AsNoTracking().Where(e => e.ToAddress == mailbox && e.HtmlBody.Contains(endpointId.ToString()))
+                    .OrderBy(e => e.CreatedAt).Select(e => e.Category).ToListAsync();
+            }
+
+            // Once found by the sweep, once by a scan that fails again.
+            var swept = await LinuxEndpointAsync();
+            var scanned = await LinuxEndpointAsync();
+            await ScanAsync(swept, [], problem: "dpkg was interrupted.");
+            await ScanAsync(scanned, [], problem: "dpkg was interrupted.");
+            await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+            _fixture.Db.Time.Advance(PatchScanRules.StaleAfter + TimeSpan.FromHours(1));
+            await ScanAsync(scanned, [], problem: "dpkg was interrupted.");
+            await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+            Assert.Equal([AlertNotificationService.CategoryOpened], await MailAsync(scanned.Id));
+            await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+            Assert.Equal([AlertNotificationService.CategoryOpened], await MailAsync(swept.Id));
+
+            _fixture.Db.Time.Advance(TimeSpan.FromMinutes(1));
+            await ScanAsync(swept, []);
+            await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+            Assert.Equal([AlertNotificationService.CategoryOpened, AlertNotificationService.CategoryResolved], await MailAsync(swept.Id));
+        }
+        finally
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.NotificationChannels.Where(c => c.Recipients == mailbox).ExecuteDeleteAsync();
         }
     }
 

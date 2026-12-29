@@ -264,6 +264,7 @@ public sealed class PatchRoundJobTests
         var install = await InstallAsync(plain, plainPolicy);
         Assert.Equal((uint)PatchRules.MaxPasses, install.MaxPasses);
         Assert.Null(install.RepeatFilter);
+        Assert.Null(install.Limits);
 
         var (filtered, filteredPolicy) = await WindowsAsync(p =>
         {
@@ -280,6 +281,10 @@ public sealed class PatchRoundJobTests
         Assert.Equal(["*SQL Server*"], install.RepeatFilter.ExcludedPatterns);
         Assert.Empty(install.RepeatFilter.Severities);
         Assert.Equal(_fixture.Now.AddDays(-3).Date.AddDays(1), install.RepeatFilter.ReleasedBefore.ToDateTime());
+        // The agent judges its own first search by the same policy, so the list alone brings nothing in.
+        Assert.Equal(["Security Updates", "Updates"], install.Limits.Classifications);
+        Assert.Equal(["*SQL Server*"], install.Limits.ExcludedPatterns);
+        Assert.Equal(install.RepeatFilter.ReleasedBefore, install.Limits.ReleasedBefore);
         Assert.False(install.RepeatFilter.RestrictToIds);
         Assert.False(install.RepeatFilter.IncludeDrivers);
     }
@@ -291,6 +296,30 @@ public sealed class PatchRoundJobTests
         JobHandler.SetRepeat(install, new PatchPolicy { Scope = PatchUpdateScope.Filtered, UpdateTypes = ["Unknown"] }, _fixture.Now);
         Assert.Equal(0u, install.MaxPasses);
         Assert.Null(install.RepeatFilter);
+    }
+
+    [Fact]
+    public void The_limits_of_a_round_hold_only_what_the_agent_can_judge()
+    {
+        var policy = new PatchPolicy
+        {
+            Scope = PatchUpdateScope.Filtered, UpdateTypes = ["Drivers", "Unknown"], Severities = ["Critical", "Unspecified"], ExcludedNames = ["linux-*", " "],
+            InstallDelayDays = 5
+        };
+        var windows = new PatchInstallJob();
+        JobHandler.SetLimits(windows, policy, linux: false, _fixture.Now);
+        Assert.Equal(["Drivers", "Unknown"], windows.Limits.Classifications);
+        Assert.Equal(["Critical", "Unspecified"], windows.Limits.Severities);
+        Assert.Equal(["linux-*"], windows.Limits.ExcludedPatterns);
+        Assert.NotNull(windows.Limits.ReleasedBefore);
+
+        // On Linux the server decides the type, the severity and the wait with what it knows of the advisories.
+        var linux = new PatchInstallJob();
+        JobHandler.SetLimits(linux, policy, linux: true, _fixture.Now);
+        Assert.Equal(["linux-*"], linux.Limits.ExcludedPatterns);
+        Assert.Empty(linux.Limits.Classifications);
+        Assert.Empty(linux.Limits.Severities);
+        Assert.Null(linux.Limits.ReleasedBefore);
     }
 
     private async Task<(Endpoint Endpoint, Job Job)> FeatureRoundAsync(Action<PatchPolicy>? configure = null, string osName = "Windows 11 Pro",
@@ -323,12 +352,18 @@ public sealed class PatchRoundJobTests
     [Fact]
     public async Task The_second_part_of_a_round_holds_only_the_new_version_of_Windows_its_policy_allows()
     {
-        var (_, job) = await FeatureRoundAsync();
+        var (_, job) = await FeatureRoundAsync(p =>
+        {
+            p.Scope = PatchUpdateScope.Filtered;
+            p.ExcludedNames = ["*Insider*"];
+        });
         var signed = await SignAsync(job);
         Assert.Equal((JobState.Queued, PatchRules.InstallTimeoutSeconds), (signed.State, signed.TimeoutSeconds));
         var install = JobPayload.Parser.ParseFrom(signed.Payload).PatchInstall;
         Assert.Equal((PatchInstallScope.Specified, true, PatchRestart.IfRequired, 0u), (install.Scope, install.FeatureUpdate, install.Restart, install.MaxPasses));
         Assert.Equal("up:1", Assert.Single(install.Updates).Id);
+        Assert.Equal((11u, "26H2"), (install.FeatureUpdateLimits.Product, install.FeatureUpdateLimits.MaxVersion));
+        Assert.Equal(["*Insider*"], install.FeatureUpdateLimits.ExcludedPatterns);
         Assert.Equal(20u * 60, install.RestartNoticeSeconds);
     }
 

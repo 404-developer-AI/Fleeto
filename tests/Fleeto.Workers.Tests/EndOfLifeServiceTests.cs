@@ -346,4 +346,99 @@ public sealed class EndOfLifeServiceTests
             Assert.False(await db.CheckStates.AnyAsync(s => s.EndpointId == fedora.Id));
         }
     }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{\"result\":null}")]
+    [InlineData("{\"result\":{\"releases\":[null, 1, {\"name\":5}]}}")]
+    [InlineData("null")]
+    public async Task An_answer_of_another_shape_fails_only_its_product_and_the_pass_goes_on(string answer)
+    {
+        await ResetAsync();
+        var handler = new FakeEndOfLifeDate();
+        handler.Bodies["windows"] = answer;
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.EndOfLifeRefreshRequests.Add(new EndOfLifeRefreshRequest { Id = Guid.NewGuid(), RequestedAt = _fixture.Now, UserId = Guid.NewGuid(), UserName = "Tester" });
+            await db.SaveChangesAsync();
+        }
+
+        await Service(handler).RunPassAsync(CancellationToken.None);
+
+        await using var check = _fixture.Db.DbFactory.CreateSystem();
+        var sources = await check.EndOfLifeSources.AsNoTracking().ToDictionaryAsync(s => s.Product);
+        Assert.Equal(6, sources.Count);
+        Assert.NotNull(sources[EndOfLifeProduct.Windows].FailingSince);
+        Assert.NotNull(sources[EndOfLifeProduct.Windows].Problem);
+        Assert.Null(sources[EndOfLifeProduct.ProxmoxVe].Problem);
+        // The refresh was answered with a report all the same.
+        Assert.True(await check.EndOfLifeRefreshRequests.AllAsync(r => r.HandledAt != null && r.ReportId != null));
+    }
+
+    [Fact]
+    public async Task A_date_or_release_the_source_no_longer_gives_is_kept_and_the_state_of_the_endpoints_with_it()
+    {
+        await ResetAsync();
+        var handler = new FakeEndOfLifeDate();
+        var service = Service(handler);
+        var (_, site) = await _fixture.CreateClientAndSiteAsync();
+        await _fixture.CreateCheckAsync(site, CheckType.EndOfLife, 90, 30);
+        var old = await EndpointAsync(site, "WS-OLD-DATE", "windows", "Windows 10 Pro", "10.0.19045");
+        var focal = await EndpointAsync(site, "SRV-OLD-RELEASE", "linux", "Ubuntu 20.04.6 LTS", "5.4.0");
+        await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None);
+
+        handler.Bodies["windows"] = Product(("11-25h2-w", "11 25H2 (W)", "2099-10-12", null, "10.0.26200"), ("10-22h2", "10 22H2", null, "2099-10-10", "10.0.19045"));
+        handler.Bodies["ubuntu"] = Product(("24.04", "24.04 'Noble Numbat' (LTS)", "2099-05-31", "2099-04-25", "24.04.5"));
+        _fixture.Db.Time.Advance(EndOfLife.FetchEvery);
+        Assert.Equal(6, (await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None)).Count);
+        await service.EvaluateChecksAsync(_fixture.Now, CancellationToken.None);
+
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(new DateOnly(2025, 10, 14),
+            (await db.EndOfLifeReleases.AsNoTracking().SingleAsync(r => r.Product == EndOfLifeProduct.Windows && r.Release == "10-22h2")).EndOfLifeOn);
+        Assert.True(await db.EndOfLifeReleases.AnyAsync(r => r.Product == EndOfLifeProduct.Ubuntu && r.Release == "20.04"));
+        Assert.Equal(2, await db.CheckResults.CountAsync(r => r.EndpointId == old.Id || r.EndpointId == focal.Id));
+        var windows = await db.EndOfLifeSources.AsNoTracking().SingleAsync(s => s.Product == EndOfLifeProduct.Windows);
+        Assert.Contains("no longer gives the end-of-life date of 10 22H2", windows.Problem);
+        // It is still supported with the paid extension, so after 7 days somebody is told.
+        var finding = Assert.Single(EndOfLife.HealthFindings(
+            [new EndOfLifeSourceState(nameof(EndOfLifeProduct.Windows), _fixture.Now.AddDays(8), windows.FailingSince, windows.Problem)], _fixture.Now.AddDays(8)));
+        Assert.Equal("end-of-life:Windows:incomplete", finding.Key);
+    }
+
+    [Fact]
+    public async Task An_answer_that_leaves_out_most_dates_is_refused()
+    {
+        await ResetAsync();
+        var handler = new FakeEndOfLifeDate();
+        var service = Service(handler);
+        await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None);
+        handler.Bodies["ubuntu"] = Product(("24.04", "24.04", null, null, "24.04.5"), ("20.04", "20.04", null, null, "20.04.6"));
+        _fixture.Db.Time.Advance(EndOfLife.FetchEvery);
+
+        Assert.DoesNotContain(EndOfLifeProduct.Ubuntu, await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None));
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.True(await db.EndOfLifeReleases.Where(r => r.Product == EndOfLifeProduct.Ubuntu).AllAsync(r => r.EndOfLifeOn != null));
+        Assert.Contains("looks broken", (await db.EndOfLifeSources.SingleAsync(s => s.Product == EndOfLifeProduct.Ubuntu)).Problem);
+    }
+
+    [Fact]
+    public async Task Dates_and_a_report_stored_in_the_future_hold_back_neither_the_next_fetch_nor_the_schedule()
+    {
+        await ResetAsync();
+        var service = Service(new FakeEndOfLifeDate());
+        await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.EndOfLifeSources.ExecuteUpdateAsync(s => s.SetProperty(x => x.LastAttemptAt, _fixture.Now.AddYears(1)).SetProperty(x => x.LastSuccessAt, _fixture.Now.AddYears(1)));
+            var states = await db.EndOfLifeSources.AsNoTracking().Select(s => new EndOfLifeSourceState(s.Product.ToString(), s.LastSuccessAt, s.FailingSince, s.Problem)).ToListAsync();
+            Assert.All(EndOfLife.HealthFindings(states, _fixture.Now), f => Assert.EndsWith(":clock", f.Key));
+        }
+
+        Assert.Equal(6, (await service.FetchDueAsync(EndOfLife.FetchEvery, CancellationToken.None)).Count);
+
+        var now = _fixture.Now;
+        Assert.Equal(now.AddDays(-2), EndOfLife.ScheduleFrom([now.AddYears(1), now.AddDays(-2)], now.AddYears(1), now));
+        Assert.True(EndOfLife.NextRun(EndOfLifeSchedule.Default, EndOfLife.ScheduleFrom([now.AddYears(1)], now.AddYears(1), now)) <= now);
+    }
 }

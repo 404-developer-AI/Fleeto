@@ -40,6 +40,9 @@ public static class AdvisorySources
     /// <summary>The largest feed Fleeto downloads.</summary>
     public const int MaxDownloadBytes = 2 * 1024 * 1024;
 
+    /// <summary>The deepest nesting Fleeto reads; an RSS feed needs four levels, and reading the text of an element goes down one call per level.</summary>
+    public const int MaxDepth = 32;
+
     /// <summary>The most items Fleeto reads from one feed.</summary>
     public const int MaxItems = 500;
 
@@ -123,8 +126,8 @@ public static partial class AdvisoryRules
         return builder.Length > maxLength ? builder.ToString(0, maxLength - 1).TrimEnd() + "…" : builder.ToString();
     }
 
-    /// <summary>Whether a source is due for a fetch.</summary>
-    public static bool IsDue(DateTime? lastAttemptAt, DateTime now) => lastAttemptAt is null || now - lastAttemptAt >= AdvisorySources.RefreshInterval;
+    /// <summary>Whether a source is due for a fetch; a last attempt in the future is not believed.</summary>
+    public static bool IsDue(DateTime? lastAttemptAt, DateTime now) => StoredTimes.IsDue(lastAttemptAt, AdvisorySources.RefreshInterval, now);
 
     /// <summary>
     /// The instance health problems of the sources: one per enabled source that could not be fetched for <see cref="AdvisorySources.StaleAfter"/>.

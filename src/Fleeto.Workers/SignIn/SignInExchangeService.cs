@@ -106,8 +106,17 @@ public sealed class SignInExchangeService : WorkerLoop
         await Parallel.ForEachAsync(waiting, new ParallelOptions { MaxDegreeOfParallelism = MaxParallel, CancellationToken = cancellationToken },
             async (exchange, token) =>
             {
-                await CompleteAsync(client, exchange, now, token);
-                await StoreAsync(exchange, token);
+                // One sign-in that goes wrong, whatever its token holds, never costs the others their turn.
+                try
+                {
+                    await CompleteAsync(client, exchange, now, token);
+                    await StoreAsync(exchange, token);
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    _logger.LogError(ex, "The sign-in of exchange {Exchange} could not be finished", exchange.Id);
+                    await StoreFailureAsync(exchange, now, token);
+                }
             });
         return waiting.Count == BatchSize;
     }
@@ -125,6 +134,22 @@ public sealed class SignInExchangeService : WorkerLoop
                 .SetProperty(e => e.EncryptedClaims, exchange.EncryptedClaims)
                 .SetProperty(e => e.FailureReason, exchange.FailureReason)
                 .SetProperty(e => e.CompletedAt, exchange.CompletedAt), cancellationToken);
+    }
+
+    /// <summary>Tells web that this sign-in ended, so the person does not wait for nothing.</summary>
+    private async Task StoreFailureAsync(SignInExchange exchange, DateTime now, CancellationToken cancellationToken)
+    {
+        exchange.EncryptedClaims = null;
+        Fail(exchange, "The sign-in could not be finished. Try again; a local account still works.", now);
+        try
+        {
+            await StoreAsync(exchange, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Web stops waiting by itself, and the row is deleted once it is old.
+            _logger.LogError(ex, "The end of the sign-in of exchange {Exchange} could not be written", exchange.Id);
+        }
     }
 
     private async Task CompleteAsync(EntraSignInClient client, SignInExchange exchange, DateTime now, CancellationToken cancellationToken)

@@ -14,11 +14,19 @@ namespace Fleeto.Web.Services;
 
 /// <summary>One client mapped to a tenant of the integration, for the mapping list.</summary>
 /// <param name="AgentInstallerUrl">
-/// Where the Action1 agent installer of this organization is downloaded (0.4.0 step 3). Read from Action1 when it hands
-/// it out, otherwise pasted from the Action1 console. Empty means Fleeto cannot install that agent for this client.
+/// Where the Action1 agent installer of this organization is downloaded (0.4.0 step 3), as the workers read it from Action1. Empty means
+/// Fleeto cannot install that agent for this client.
 /// </param>
+/// <param name="PatchReadAt">When the patch state of the organization was last read as a whole (after 0.9.1); null while it never was.</param>
+/// <param name="PatchReadError">Why the last read failed, with the next step (after 0.9.1); null when it worked.</param>
+/// <param name="InstallerWaits">The link is new or changed, and Fleeto installs nothing with it until an admin confirms it (0.9.1).</param>
+/// <param name="InstallerConfirmedBy">Who confirmed the link as it is now; null while nobody did.</param>
 public sealed record IntegrationMappingView(Guid Id, Guid ClientId, string ClientCode, string ClientName, string TenantId, string TenantName,
-    string AgentInstallerUrl);
+    string AgentInstallerUrl, bool InstallerWaits = false, string? InstallerConfirmedBy = null, DateTime? InstallerConfirmedAt = null,
+    DateTime? PatchReadAt = null, string? PatchReadError = null);
+
+/// <summary>An installer link as an admin saw it when confirming, so nothing else is confirmed than what was on the screen (0.9.1).</summary>
+public sealed record ShownInstallerLink(Guid MappingId, string TenantId, string Url);
 
 /// <summary>
 /// A change Action1 still has to make because the integration follows clients and sites (0.6.0), for Settings.
@@ -27,9 +35,18 @@ public sealed record IntegrationMappingView(Guid Id, Guid ClientId, string Clien
 /// <param name="ConfirmFor">The endpoint a move to another client waits for an admin for; null when there is nothing to confirm.</param>
 /// <param name="FromClient">The client a move leaves, by its code and name; null when its organization is not mapped.</param>
 /// <param name="ToClient">The client a move goes to.</param>
-/// <param name="Confirmed">An admin confirmed the move and Action1 still has to make it.</param>
+/// <param name="Confirmed">An admin confirmed the move, or chose a new organization, and Action1 still has to make it.</param>
+/// <param name="ClientId">The client a new organization is for.</param>
+/// <param name="ProposedTenant">
+/// The unmapped organization with the name of a new client an admin decides about (0.9.1); null when there is nothing to decide.
+/// </param>
 public sealed record IntegrationOperationView(Guid Id, IntegrationOperationKind Kind, string Name, int Attempts, string? LastError,
-    DateTime NextAttemptAt, DateTime CreatedAt, Guid? ConfirmFor = null, string? FromClient = null, string? ToClient = null, bool Confirmed = false);
+    DateTime NextAttemptAt, DateTime CreatedAt, Guid? ConfirmFor = null, string? FromClient = null, string? ToClient = null, bool Confirmed = false,
+    Guid? ClientId = null, ExternalTenant? ProposedTenant = null)
+{
+    /// <summary>Fleeto did not carry it out and does not try again; <see cref="LastError"/> says why.</summary>
+    public bool IsStopped => NextAttemptAt >= IntegrationOperation.Never;
+}
 
 /// <summary>A client of this instance, for the mapping choice.</summary>
 public sealed record IntegrationClient(Guid Id, string Code, string Name);
@@ -43,11 +60,16 @@ public sealed record IntegrationClient(Guid Id, string Code, string Name);
 /// <param name="FollowClients">Action1 follows the clients and sites of Fleeto (0.6.0).</param>
 /// <param name="FollowMessage">Why following them last failed, with the next step; null when it works.</param>
 /// <param name="Operations">What Action1 still has to do for clients and sites that were created or deleted.</param>
+/// <param name="Automations">The automations of patch policies Fleeto has in Action1, or may have (0.9.1).</param>
+/// <param name="AutomationsWithProblem">How many of them Fleeto could not bring in step or delete.</param>
+/// <param name="AutomationProblem">Why, for the first of them.</param>
+/// <param name="RemovalRequestedAt">When an admin asked to remove the integration; Fleeto deletes its automations in Action1 first (0.9.1).</param>
 public sealed record IntegrationView(Guid Id, IntegrationType Type, bool Enabled, Action1Region Region, string CredentialName,
     IntegrationStatus Status, string? StatusMessage, DateTime? LastAttemptAt, DateTime? LastSuccessAt,
     IReadOnlyList<IntegrationMappingView> Mappings, DateTime UpdatedAt, bool TestPending,
     IReadOnlyList<ExternalTenant> Tenants, DateTime? TenantsUpdatedAt, bool FollowClients = false, string? FollowMessage = null,
-    IReadOnlyList<IntegrationOperationView>? Operations = null);
+    IReadOnlyList<IntegrationOperationView>? Operations = null, int Automations = 0, int AutomationsWithProblem = 0, string? AutomationProblem = null,
+    DateTime? RemovalRequestedAt = null, string? RemovalRequestedBy = null);
 
 /// <param name="ClientSecret">Blank when editing keeps the stored secret.</param>
 /// <param name="FollowClients">Action1 follows the clients and sites of Fleeto (0.6.0).</param>
@@ -101,6 +123,7 @@ public sealed class IntegrationService
         var clients = await db.Clients.AsNoTracking().Where(c => clientIds.Contains(c.Id))
             .Select(c => new IntegrationClient(c.Id, c.Code, c.Name)).ToDictionaryAsync(c => c.Id, cancellationToken);
         string? ClientOf(Guid? id) => id is { } clientId && clients.TryGetValue(clientId, out var client) ? $"{client.Code} · {client.Name}" : null;
+        var tenants = ReadTenants(integration);
         var clientOfTenant = integration.Mappings.GroupBy(m => m.ExternalTenantId).ToDictionary(g => g.Key, g => g.First().ClientId);
         var operations = (await db.IntegrationOperations.AsNoTracking().Where(o => o.IntegrationId == integration.Id)
                 .OrderBy(o => o.CreatedAt).Take(200)
@@ -108,15 +131,32 @@ public sealed class IntegrationService
             .Select(o =>
             {
                 var move = o.Kind == IntegrationOperationKind.MoveEndpoint;
+                var create = o.Kind == IntegrationOperationKind.CreateTenant;
                 return new IntegrationOperationView(o.Id, o.Kind, o.Name, o.Attempts, o.LastError, o.NextAttemptAt, o.CreatedAt,
                     move && o.ConfirmedAt is null ? o.ClaimedByEndpointId : null,
                     move && clientOfTenant.TryGetValue(o.ExternalTenantId, out var from) ? ClientOf(from) : null,
                     move ? ClientOf(o.TargetClientId) : null,
-                    move && o.ConfirmedAt is not null);
+                    (move || create) && o.ConfirmedAt is not null,
+                    create ? o.TargetClientId : null,
+                    create && o.ConfirmedAt is null && o.ExternalTenantId.Length > 0
+                        ? tenants.FirstOrDefault(t => t.Id == o.ExternalTenantId) ?? new ExternalTenant(o.ExternalTenantId, o.ExternalTenantId)
+                        : null);
             })
             .ToList();
+        var automations = await db.IntegrationAutomations.AsNoTracking().Where(a => a.IntegrationId == integration.Id)
+            .OrderBy(a => a.UpdatedAt)
+            .Select(a => new { InProduct = a.ExternalAutomationId != null || a.CreateStartedAt != null, a.LastError })
+            .ToListAsync(cancellationToken);
 
-        return ToView(integration, clients) with { Operations = operations };
+        return ToView(integration, clients) with
+        {
+            Operations = operations,
+            Automations = automations.Count(a => a.InProduct),
+            AutomationsWithProblem = automations.Count(a => a.LastError is not null),
+            AutomationProblem = automations.FirstOrDefault(a => a.LastError is not null)?.LastError,
+            RemovalRequestedAt = integration.RemovalRequestedAt,
+            RemovalRequestedBy = integration.RemovalRequestedByName
+        };
     }
 
     /// <summary>Every client of the instance, for the mapping choice.</summary>
@@ -154,6 +194,11 @@ public sealed class IntegrationService
         var integration = await db.Integrations.Include(i => i.Mappings)
             .SingleOrDefaultAsync(i => i.Type == IntegrationType.Action1, cancellationToken);
         var creating = integration is null;
+        if (integration?.RemovalRequestedAt is not null)
+        {
+            return ServiceResult.Fail("The Action1 integration is being removed. Choose Keep the integration first, or wait until it is gone.");
+        }
+
         if (integration is null)
         {
             integration = new Integration { Id = Guid.NewGuid(), Type = IntegrationType.Action1, CreatedAt = now };
@@ -317,8 +362,109 @@ public sealed class IntegrationService
         return ServiceResult.Ok();
     }
 
-    /// <summary>Removes the integration with its mappings. The patch state Fleeto stored stays until its own cleanup.</summary>
-    public async Task<ServiceResult> RemoveAction1Async(Caller caller, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Lets Fleeto create an organization for a new client although Action1 has an unmapped one with its name (0.9.1). Admins only, and for
+    /// the organization that was shown. Mapping that organization instead is <see cref="SaveMappingAsync"/>, with a fresh code.
+    /// </summary>
+    public async Task<ServiceResult> CreateNewTenantAsync(Caller caller, Guid operationId, string shownTenantId, CancellationToken cancellationToken = default)
+    {
+        if (!caller.IsAdmin)
+        {
+            return ServiceResult.Forbidden();
+        }
+
+        await using var db = _dbFactory.CreateSystem();
+        var now = _time.GetUtcNow().UtcDateTime;
+        var operation = await db.IntegrationOperations.AsNoTracking()
+            .SingleOrDefaultAsync(o => o.Id == operationId && o.Kind == IntegrationOperationKind.CreateTenant, cancellationToken);
+        if (operation is null)
+        {
+            return ServiceResult.NotFound("change");
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var name = SafeText.Cut(caller.Name, 200);
+        var chosen = await db.IntegrationOperations
+            .Where(o => o.Id == operationId && o.ExternalTenantId == shownTenantId && o.ConfirmedAt == null)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(o => o.ConfirmedAt, now)
+                .SetProperty(o => o.ConfirmedByUserId, caller.UserId)
+                .SetProperty(o => o.ConfirmedByName, name)
+                .SetProperty(o => o.NextAttemptAt, now), cancellationToken);
+        if (chosen == 0)
+        {
+            return ServiceResult.Fail("This change is different now from what the page showed, so nothing was decided. Reload the page and look at it again.");
+        }
+
+        db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.IntegrationNewTenantChosen, "Integration", operation.IntegrationId.ToString(),
+            operation.TargetClientId, new { operation.Name, NotMappedTenantId = shownTenantId }), now));
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        await _bus.PublishAsync(NotificationChannels.Integrations, IntegrationType.Action1.ToString(), cancellationToken);
+        return ServiceResult.Ok();
+    }
+
+    /// <summary>
+    /// Confirms that these installer links belong to the organizations of these clients (0.9.1). The answer of Action1 does not say so, and an
+    /// agent installed with the link of another organization puts the endpoint under whoever manages that one, so an admin compares them with
+    /// the Action1 console. One fresh code confirms every link that was shown; fleeto-signer signs an installation only with a confirmed link.
+    /// </summary>
+    public async Task<ServiceResult> ConfirmInstallerLinksAsync(Caller caller, IReadOnlyList<ShownInstallerLink> shown, string? code,
+        CancellationToken cancellationToken = default)
+    {
+        if (!caller.IsAdmin)
+        {
+            return ServiceResult.Fail("Only an admin can confirm an installer link, because it decides who manages the endpoints it is used on. Ask an admin.");
+        }
+
+        if (shown.Count == 0 || shown.Any(l => !Action1AgentInstall.IsValidInstallerUrl(l.Url)))
+        {
+            return ServiceResult.Fail("There is no installer link to confirm. Reload the page.");
+        }
+
+        if (await FreshTotp.VerifyAsync(_scopeFactory, caller, code, "Confirming an installer link", _time.GetUtcNow()) is { } codeProblem)
+        {
+            return ServiceResult.Fail(codeProblem);
+        }
+
+        await using var db = _dbFactory.CreateSystem();
+        var now = _time.GetUtcNow().UtcDateTime;
+        var name = SafeText.Cut(caller.Name, 200);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        foreach (var link in shown)
+        {
+            var mapping = await db.IntegrationMappings.AsNoTracking().SingleOrDefaultAsync(m => m.Id == link.MappingId, cancellationToken);
+            var hash = mapping is null ? null : Action1AgentInstall.ConfirmationHash(mapping.ClientId, link.TenantId, link.Url);
+            if (mapping is null || await db.IntegrationMappings
+                    .Where(m => m.Id == link.MappingId && m.ExternalTenantId == link.TenantId && m.AgentInstallerUrl == link.Url)
+                    .ExecuteUpdateAsync(u => u
+                        .SetProperty(m => m.AgentInstallerConfirmedSha256, hash)
+                        .SetProperty(m => m.AgentInstallerConfirmedAt, now)
+                        .SetProperty(m => m.AgentInstallerConfirmedByName, name), cancellationToken) == 0)
+            {
+                return ServiceResult.Fail("A link or its organization changed since the page was loaded, so nothing was confirmed. Reload the page and look at the links again.");
+            }
+
+            // The whole link, unlike in the audit entry of a job: this is the record of what the admin vouched for.
+            db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.IntegrationInstallerConfirmed, "Integration", mapping.IntegrationId.ToString(),
+                mapping.ClientId, new { TenantId = link.TenantId, TenantName = mapping.ExternalTenantName, link.Url }), now));
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return ServiceResult.Ok();
+    }
+
+    /// <summary>
+    /// Removes the integration with its mappings. While Action1 holds automations of Fleeto it is only switched off here (0.9.1): the workers
+    /// delete those first and then the integration, so Action1 does not go on patching with a schedule nobody sees any more. The patch state
+    /// Fleeto stored stays until its own cleanup.
+    /// </summary>
+    /// <param name="leaveAutomations">
+    /// Remove it now and leave the automations in Action1, where they go on: for an Action1 that cannot be reached any more. Admins only, after
+    /// the ordinary removal was asked for.
+    /// </param>
+    public async Task<ServiceResult> RemoveAction1Async(Caller caller, bool leaveAutomations = false, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.IntegrationsManage))
         {
@@ -332,12 +478,63 @@ public sealed class IntegrationService
             return ServiceResult.NotFound("Action1 integration");
         }
 
+        var now = _time.GetUtcNow().UtcDateTime;
+        var automations = await db.IntegrationAutomations.AsNoTracking().Where(a => a.IntegrationId == integration.Id)
+            .Select(a => new { a.ExternalTenantId, a.ExternalAutomationId }).ToListAsync(cancellationToken);
+        if (leaveAutomations && (!caller.IsAdmin || integration.RemovalRequestedAt is null))
+        {
+            return ServiceResult.Fail("Only an admin can leave the automations in Action1, and only after Fleeto was asked to delete them.");
+        }
+
+        if (automations.Count > 0 && !leaveAutomations)
+        {
+            integration.RemovalRequestedAt = now;
+            integration.RemovalRequestedByName = SafeText.Cut(caller.Name, 200);
+            // Everything else that talks to Action1 stops now; only the deletion of the automations goes on.
+            integration.Enabled = false;
+            integration.UpdatedAt = now;
+            db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.IntegrationRemovalRequested, "Integration", integration.Id.ToString(), null,
+                new { Type = IntegrationType.Action1.ToString(), integration.CredentialName, Automations = automations.Count }), now));
+            await db.SaveChangesAsync(cancellationToken);
+            await _bus.PublishAsync(NotificationChannels.Integrations, IntegrationType.Action1.ToString(), cancellationToken);
+            return ServiceResult.Ok();
+        }
+
         db.Integrations.Remove(integration);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.IntegrationRemoved, "Integration", integration.Id.ToString(), null, new
         {
             Type = IntegrationType.Action1.ToString(),
-            integration.CredentialName
-        }), _time.GetUtcNow().UtcDateTime));
+            integration.CredentialName,
+            // What goes on in Action1, so it can be found there later.
+            AutomationsLeft = automations.Where(a => a.ExternalAutomationId is not null).Take(200)
+                .Select(a => new { TenantId = a.ExternalTenantId, AutomationId = a.ExternalAutomationId }).ToList()
+        }), now));
+        await db.SaveChangesAsync(cancellationToken);
+        return ServiceResult.Ok();
+    }
+
+    /// <summary>
+    /// Stops a removal that is not finished (0.9.1). The integration stays switched off, so somebody looks at it first; automations that were
+    /// deleted meanwhile are made again once it is switched on.
+    /// </summary>
+    public async Task<ServiceResult> KeepAction1Async(Caller caller, CancellationToken cancellationToken = default)
+    {
+        if (!caller.Has(Permissions.IntegrationsManage))
+        {
+            return ServiceResult.Forbidden();
+        }
+
+        await using var db = _dbFactory.CreateSystem();
+        var integration = await db.Integrations.SingleOrDefaultAsync(i => i.Type == IntegrationType.Action1 && i.RemovalRequestedAt != null, cancellationToken);
+        if (integration is null)
+        {
+            return ServiceResult.NotFound("removal of the Action1 integration");
+        }
+
+        var now = _time.GetUtcNow().UtcDateTime;
+        (integration.RemovalRequestedAt, integration.RemovalRequestedByName, integration.UpdatedAt) = (null, null, now);
+        db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.IntegrationChanged, "Integration", integration.Id.ToString(), null,
+            new { Change = "removal stopped", Type = IntegrationType.Action1.ToString(), integration.CredentialName, integration.Enabled }), now));
         await db.SaveChangesAsync(cancellationToken);
         return ServiceResult.Ok();
     }
@@ -427,6 +624,8 @@ public sealed class IntegrationService
             // The link belongs to the organization; the workers read the one of the new organization (only they can, by a trigger).
             mapping.AgentInstallerUrl = string.Empty;
             mapping.AgentInstallerReadAt = null;
+            (mapping.PatchReadAt, mapping.PatchReadError, mapping.PatchReadFailingSince) = (null, null, null);
+            (mapping.AgentInstallerConfirmedSha256, mapping.AgentInstallerConfirmedAt, mapping.AgentInstallerConfirmedByName) = (null, null, null);
         }
 
         mapping.ExternalTenantId = tenantId;
@@ -439,10 +638,13 @@ public sealed class IntegrationService
             clientId, new { Type = IntegrationType.Action1.ToString(), client.Code, TenantId = tenantId, TenantName = mapping.ExternalTenantName }),
             integration.UpdatedAt));
         await db.SaveChangesAsync(cancellationToken);
+        // The client has its organization: the question which one it gets, or the creation that still waited, is answered.
+        await db.IntegrationOperations.Where(o => o.IntegrationId == integration.Id && o.Kind == IntegrationOperationKind.CreateTenant && o.TargetClientId == clientId)
+            .ExecuteDeleteAsync(cancellationToken);
         return ServiceResult.Ok();
     }
 
-    /// <summary>Removes one mapping. The client keeps its endpoints; they simply have no patch state any more.</summary>
+    /// <summary>Removes one mapping. The client keeps its endpoints; the workers forget their patch state of Action1 within minutes.</summary>
     public async Task<ServiceResult> RemoveMappingAsync(Caller caller, Guid mappingId, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.IntegrationsManage))
@@ -469,10 +671,14 @@ public sealed class IntegrationService
         new(integration.Id, integration.Type, integration.Enabled, integration.Region ?? Action1Region.Europe, integration.CredentialName,
             integration.Status, integration.StatusMessage, integration.LastAttemptAt, integration.LastSuccessAt,
             integration.Mappings
-                .Select(m => new IntegrationMappingView(m.Id, m.ClientId,
-                    clients.TryGetValue(m.ClientId, out var c) ? c.Code : string.Empty,
-                    clients.TryGetValue(m.ClientId, out var name) ? name.Name : string.Empty,
-                    m.ExternalTenantId, m.ExternalTenantName, m.AgentInstallerUrl))
+                .Select(m => (m, Confirmed: Action1AgentInstall.IsConfirmed(m)))
+                .Select(x => new IntegrationMappingView(x.m.Id, x.m.ClientId,
+                    clients.TryGetValue(x.m.ClientId, out var c) ? c.Code : string.Empty,
+                    clients.TryGetValue(x.m.ClientId, out var name) ? name.Name : string.Empty,
+                    x.m.ExternalTenantId, x.m.ExternalTenantName, x.m.AgentInstallerUrl,
+                    !x.Confirmed && Action1AgentInstall.IsValidInstallerUrl(x.m.AgentInstallerUrl),
+                    x.Confirmed ? x.m.AgentInstallerConfirmedByName : null,
+                    x.Confirmed ? x.m.AgentInstallerConfirmedAt : null, x.m.PatchReadAt, x.m.PatchReadError))
                 .OrderBy(m => m.ClientCode).ToList(),
             integration.UpdatedAt, integration.SyncRequestedAt is not null, ReadTenants(integration), integration.TenantsUpdatedAt,
             integration.FollowClients, integration.FollowMessage);

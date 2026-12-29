@@ -9,12 +9,14 @@
 @using Microsoft.EntityFrameworkCore
 @using Fleeto.Infrastructure.Data
 @using Fleeto.Infrastructure.Identity
+@using Fleeto.Infrastructure.Settings
 @inject UserManager<ApplicationUser> Users
 @inject SignInManager<ApplicationUser> SignInManager
 @inject IUserStore<ApplicationUser> UserStore
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject IFleetoDbContextFactory DbFactory
 @inject IDataProtectionProvider Protection
+@inject SettingsStore InstanceSettings
 @inject NavigationManager Navigation
 @inject ILogger<SetupTwoFactor> Logger
 
@@ -35,6 +37,13 @@
     @if (Error == "invalid")
     {
         <div class="login-error" role="alert">That code is not valid. Check that the time on your phone is correct, then enter the current code.</div>
+    }
+    else if (Error == "setupcode")
+    {
+        <div class="login-error" role="alert">
+            That setup code is not valid or has expired. Check it and enter it again with the current code of your app, or ask an admin for a
+            new one.
+        </div>
     }
     else if (Error == "expired")
     {
@@ -84,6 +93,18 @@
         <form method="post" action="/api/account/setup-2fa">
             <AntiforgeryToken />
             <input type="hidden" name="Setup" value="@(Setup == "1" ? "1" : "0")" />
+            @if (_needsSetupCode)
+            {
+                <p class="steps">
+                    You sign in with Microsoft, so an admin confirms once that this account is yours. Ask an admin of this instance for a
+                    setup code; it is created in Settings, Users.
+                </p>
+                <div class="login-field">
+                    <label for="setup-code" class="login-label">Setup code from an admin</label>
+                    <input type="text" id="setup-code" name="SetupCode" class="login-input" autocomplete="off" autocapitalize="characters"
+                           spellcheck="false" maxlength="40" required />
+                </div>
+            }
             <div class="login-field">
                 <label for="code" class="login-label">Authentication code</label>
                 <input type="text" id="code" name="Code" class="login-input" inputmode="numeric" autocomplete="one-time-code"
@@ -110,6 +131,7 @@
     private string? _qrSvg;
     private bool _failed;
     private bool _signInAgain;
+    private bool _needsSetupCode;
 
     [CascadingParameter]
     private HttpContext? Http { get; set; }
@@ -140,6 +162,7 @@
 
         try
         {
+            _needsSetupCode = AuthenticatorSetupCode.IsNeeded(user, await InstanceSettings.GetAsync<EntraSignInSettings>(SettingKeys.EntraSignIn));
             // The key is created once and kept (encrypted) until setup completes, so reloading the page does not
             // invalidate a code the user already scanned.
             var key = await AccountService.GetOrCreateAuthenticatorKeyAsync(Users, UserStore, user);

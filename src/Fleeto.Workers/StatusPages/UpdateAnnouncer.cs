@@ -19,6 +19,9 @@ public sealed class UpdateAnnouncer
     /// <summary>No status host or no published page, so there is nothing to ask.</summary>
     public const int NothingToAnnounce = 3;
 
+    /// <summary>For taking back an announcement that did not succeed; install.sh waits a minute for the command, which itself takes at most 45 seconds.</summary>
+    private static readonly TimeSpan ClearLimit = TimeSpan.FromSeconds(10);
+
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly SettingsStore _settings;
     private readonly StatusKeyStore _keys;
@@ -57,12 +60,14 @@ public sealed class UpdateAnnouncer
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
-        // Before the message: a snapshot that is sent after it would end the announcement.
-        await _settings.SetStringAsync(SettingKeys.StatusUpdateAnnouncedAt, step == "start" ? now.ToString("O") : string.Empty, false, null, cancellationToken);
-        var instanceId = await db.InstanceSettings.AsNoTracking().Select(i => i.InstanceId).SingleAsync(cancellationToken);
-        var key = await _keys.OpenAsync(cancellationToken);
+        byte[]? key = null;
+        var announced = false;
         try
         {
+            // Before the message: a snapshot that is sent after it would end the announcement.
+            await _settings.SetStringAsync(SettingKeys.StatusUpdateAnnouncedAt, step == "start" ? now.ToString("O") : string.Empty, false, null, cancellationToken);
+            var instanceId = await db.InstanceSettings.AsNoTracking().Select(i => i.InstanceId).SingleAsync(cancellationToken);
+            key = await _keys.OpenAsync(cancellationToken);
             await _client.SendAsync(host.Fqdn, new StatusMessage
             {
                 Format = StatusProtocol.Format,
@@ -70,21 +75,31 @@ public sealed class UpdateAnnouncer
                 SentAt = _time.GetUtcNow().UtcDateTime,
                 Kind = step == "start" ? StatusMessageKind.UpdateStarted : StatusMessageKind.UpdateEnded
             }, key, cancellationToken);
+            announced = true;
             return (Done, step == "start" ? "The update is announced on the status pages." : "The end of the update is announced on the status pages.");
         }
         catch (StatusHostException ex)
         {
-            if (step == "start")
-            {
-                // Not announced, so the pages keep getting snapshots as long as the workers run.
-                await _settings.SetStringAsync(SettingKeys.StatusUpdateAnnouncedAt, string.Empty, false, null, cancellationToken);
-            }
-
             return (Failed, ex.Message);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return (Failed, "The status host did not answer in time.");
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(key);
+            if (key is not null)
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
+
+            if (step == "start" && !announced)
+            {
+                // Not announced, so the pages keep getting snapshots as long as the workers run. However the start ended, also when its time
+                // was up, so with a limit of its own.
+                using var limit = new CancellationTokenSource(ClearLimit);
+                await _settings.SetStringAsync(SettingKeys.StatusUpdateAnnouncedAt, string.Empty, false, null, limit.Token);
+            }
         }
     }
 }

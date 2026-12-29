@@ -75,6 +75,8 @@ public sealed class WorkersFixture : IAsyncLifetime
 
     public WorkerHeartbeat Heartbeat() => new(Db.Time);
 
+    public ClockGuard Clock() => new(Db.DbFactory, Db.Time);
+
     public ConfigChangeFanoutService Fanout() =>
         new(Db.DbFactory, Db.Bus, Heartbeat(), Db.Time, NullLogger<ConfigChangeFanoutService>.Instance);
 
@@ -140,10 +142,10 @@ public sealed class WorkersFixture : IAsyncLifetime
     public Fleeto.Workers.Alerts.NotificationBundler Bundler() => new(Db.DbFactory, Db.Time, NullLogger<Fleeto.Workers.Alerts.NotificationBundler>.Instance);
 
     public LicenseMonitorService LicenseMonitor() =>
-        new(Db.DbFactory, Db.Licenses, Db.SecretProtector, Heartbeat(), Db.Time, NullLogger<LicenseMonitorService>.Instance);
+        new(Db.DbFactory, Db.Licenses, Db.SecretProtector, Clock(), Heartbeat(), Db.Time, NullLogger<LicenseMonitorService>.Instance);
 
     public RetentionService Retention(int maxSecuritySignals = Fleeto.Core.Domain.SecurityMonitorRules.MaxSignals) =>
-        new(Db.DbFactory, Settings(), Heartbeat(), Db.Time, NullLogger<RetentionService>.Instance) { MaxSecuritySignals = maxSecuritySignals };
+        new(Db.DbFactory, Settings(), Clock(), Heartbeat(), Db.Time, NullLogger<RetentionService>.Instance) { MaxSecuritySignals = maxSecuritySignals };
 
     public async Task<(Client Client, Site Site)> CreateClientAndSiteAsync(string siteName = "Monitoring")
     {

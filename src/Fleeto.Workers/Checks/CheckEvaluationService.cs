@@ -103,6 +103,9 @@ public sealed class CheckEvaluationService : WorkerLoop
     private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
     private DateTimeOffset _nextWideSweep = DateTimeOffset.MinValue;
     private readonly ConcurrentDictionary<Guid, DateTime> _targetLimitReported = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _alertLimitReported = new();
+    // Escalations leave no row to count, so they are kept here: they hold over the batches of an endpoint and start again with the workers.
+    private readonly ConcurrentDictionary<Guid, (DateTime Since, int Count)> _escalations = new();
     private int _resyncRequested;
     private IDisposable? _subscription;
 
@@ -372,6 +375,8 @@ public sealed class CheckEvaluationService : WorkerLoop
         var transitions = new List<AlertTransition>();
         var stateChanged = false;
         var limitReported = false;
+        var alertLimitReported = false;
+        CheckAlertCounts? counts = null;
         bool more;
 
         await using (var db = _dbFactory.CreateSystem())
@@ -430,8 +435,10 @@ public sealed class CheckEvaluationService : WorkerLoop
                         .Where(e => e.Id == endpointId)
                         .Where(MaintenanceRules.EndpointInMaintenance(now, db.MaintenanceWindowOccurrences, EffectivePolicies.Query(db)))
                         .AnyAsync(cancellationToken);
-                    (stateChanged, var refused) = await ApplyResultsAsync(db, endpoint, results, transitions, now, inMaintenance, cancellationToken);
-                    limitReported = refused > 0 && ReportTargetLimit(db, endpoint, now);
+                    counts = new CheckAlertCounts(db, endpointId, now, EscalationsOf(endpointId, now));
+                    (stateChanged, var refused) = await ApplyResultsAsync(db, endpoint, results, transitions, counts, now, inMaintenance, cancellationToken);
+                    limitReported = refused > 0 && ReportLimit(db, endpoint, _targetLimitReported, "check targets", CheckTargets.Maximum, now);
+                    alertLimitReported = counts.HeldBack && ReportLimit(db, endpoint, _alertLimitReported, "check alerts", CheckAlertLimits.MaxPerEndpoint, now);
                 }
             }
 
@@ -461,6 +468,17 @@ public sealed class CheckEvaluationService : WorkerLoop
             {
                 _targetLimitReported[endpointId] = now;
             }
+
+            if (alertLimitReported)
+            {
+                _alertLimitReported[endpointId] = now;
+            }
+
+            if (counts is { NewEscalations: > 0 and var escalated })
+            {
+                _escalations.AddOrUpdate(endpointId, (now, escalated), (_, known) =>
+                    now - known.Since < CheckAlertLimits.Window && now >= known.Since ? (known.Since, known.Count + escalated) : (now, escalated));
+            }
         }
 
         foreach (var transition in transitions.DistinctBy(t => t.AlertId))
@@ -476,18 +494,33 @@ public sealed class CheckEvaluationService : WorkerLoop
         return more;
     }
 
-    /// <summary>Says once a day that results were left out because a check has the most targets, so what is missing has a reason.</summary>
-    private bool ReportTargetLimit(FleetoDbContext db, EndpointFacts endpoint, DateTime now)
+    private int EscalationsOf(Guid endpointId, DateTime now)
     {
-        if (_targetLimitReported.TryGetValue(endpoint.Id, out var last) && now - last < TimeSpan.FromDays(1) && now >= last)
+        if (!_escalations.TryGetValue(endpointId, out var known))
+        {
+            return 0;
+        }
+
+        if (now - known.Since < CheckAlertLimits.Window && now >= known.Since)
+        {
+            return known.Count;
+        }
+
+        _escalations.TryRemove(endpointId, out _);
+        return 0;
+    }
+
+    /// <summary>Says once a day that an endpoint is over a limit, so what is left out or held back has a reason.</summary>
+    private bool ReportLimit(FleetoDbContext db, EndpointFacts endpoint, ConcurrentDictionary<Guid, DateTime> reported, string kind, int limit, DateTime now)
+    {
+        if (reported.TryGetValue(endpoint.Id, out var last) && now - last < TimeSpan.FromDays(1) && now >= last)
         {
             return false;
         }
 
-        Logger.LogWarning("Endpoint {EndpointId} reports more than {Maximum} targets for one check; results of the others are left out",
-            endpoint.Id, CheckTargets.Maximum);
+        Logger.LogWarning("Endpoint {EndpointId} is over its limit of {Limit} {Kind}; the rest is left out or held back", endpoint.Id, limit, kind);
         db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.EndpointStorageLimit, "Endpoint", endpoint.Id.ToString(), endpoint.ClientId,
-            AuditActorType.System, "fleeto-workers", "fleeto-workers", new { Kind = "check targets", Limit = CheckTargets.Maximum }), now));
+            AuditActorType.System, "fleeto-workers", "fleeto-workers", new { Kind = kind, Limit = limit }), now));
         return true;
     }
 
@@ -500,7 +533,7 @@ public sealed class CheckEvaluationService : WorkerLoop
     /// escalates; the first failing result after maintenance opens the alert at once, because the failure count kept counting.
     /// </summary>
     private static async Task<(bool Changed, int Refused)> ApplyResultsAsync(FleetoDbContext db, EndpointFacts endpoint, List<CheckResult> results,
-        List<AlertTransition> transitions, DateTime now, bool inMaintenance, CancellationToken cancellationToken)
+        List<AlertTransition> transitions, CheckAlertCounts counts, DateTime now, bool inMaintenance, CancellationToken cancellationToken)
     {
         var definitionIds = results.Select(r => r.CheckDefinitionId).Distinct().ToList();
         var checks = (await EffectiveCheckResolver.LoadAsync(db, endpoint.Id, endpoint.ClientId, endpoint.SiteId, endpoint.Class, endpoint.OsPlatform,
@@ -597,9 +630,27 @@ public sealed class CheckEvaluationService : WorkerLoop
                 // waits for this: the reset itself resolves the alert (CheckRunRequestService).
                 if (alert is not null && state.ConsecutiveOk >= Math.Max(1, definition.SuccessesBeforeResolve))
                 {
+                    if (await counts.KeepsOpenAsync(key, cancellationToken))
+                    {
+                        // It resolves with a later OK result, once the endpoint is under its limit again.
+                        if (!alert.Detail.EndsWith(CheckAlertLimits.KeptOpenNote, StringComparison.Ordinal))
+                        {
+                            var room = 2000 - CheckAlertLimits.KeptOpenNote.Length - 1;
+                            alert.Detail = $"{SafeText.Cut(alert.Detail, room)}\n{CheckAlertLimits.KeptOpenNote}".TrimStart('\n');
+                            alert.UpdatedAt = now;
+                        }
+
+                        continue;
+                    }
+
                     alert.State = AlertState.Resolved;
                     alert.ResolvedAt = now;
                     alert.ResolvedReason = ResolvedReasonOk;
+                    if (alert.Detail.EndsWith(CheckAlertLimits.KeptOpenNote, StringComparison.Ordinal))
+                    {
+                        alert.Detail = alert.Detail[..^CheckAlertLimits.KeptOpenNote.Length].TrimEnd();
+                    }
+
                     alert.UpdatedAt = now;
                     openAlerts.Remove(key);
                     transitions.Add(new AlertTransition(alert.Id, NotificationEvent.Resolved));
@@ -644,11 +695,19 @@ public sealed class CheckEvaluationService : WorkerLoop
                 };
                 db.Alerts.Add(alert);
                 openAlerts[key] = alert;
+                counts.Opened(key);
                 transitions.Add(new AlertTransition(alert.Id, NotificationEvent.Opened));
             }
             else if (alert.Severity != severity && !(inMaintenance && severity > alert.Severity))
             {
                 var escalated = severity > alert.Severity;
+                if (!escalated && await counts.IsOverAsync(cancellationToken))
+                {
+                    // Lowered here it would only escalate again: over its limit an endpoint keeps the worst severity of an open alert.
+                    counts.HeldBack = true;
+                    continue;
+                }
+
                 alert.Severity = severity;
                 alert.Title = title;
                 alert.Detail = detail;
@@ -657,6 +716,7 @@ public sealed class CheckEvaluationService : WorkerLoop
                 {
                     // An acknowledged warning that turns critical needs attention again.
                     alert.State = AlertState.Open;
+                    counts.Escalated();
                     transitions.Add(new AlertTransition(alert.Id, NotificationEvent.Escalated));
                 }
             }

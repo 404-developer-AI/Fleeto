@@ -38,6 +38,9 @@ public sealed class PerfMaintenanceService : WorkerLoop
 
     protected override TimeSpan Interval => TimeSpan.FromMinutes(5);
 
+    /// <summary>It aggregates and removes the measurements of a whole instance.</summary>
+    protected override TimeSpan MaxRunDuration => TimeSpan.FromMinutes(15);
+
     protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
         if (!_markerChecked)

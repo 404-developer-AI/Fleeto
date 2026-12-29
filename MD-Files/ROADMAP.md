@@ -76,8 +76,9 @@ the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0
 - **Stronger proof between the containers** (from the security review of 0.9.0; accepted risks in `ARCHITECTURE.md` §5 until then):
   - an approval of a script that the approver proves to fleeto-signer directly, for example with a passkey, so full control of web
     cannot make one;
-  - web checks the signature of a Microsoft token itself, so full control of the workers gives no session. Open question: how web gets the
-    signing keys of the tenant without outbound access and without trusting the workers for them;
+  - web checks the signature of a Microsoft token itself, so full control of the workers gives no session, also while Microsoft handles the
+    second factor. Open question: how web gets the signing keys of the tenant without outbound access and without trusting the workers for
+    them;
   - rotation of the keys of an instance (root key, signer key, web key, instance signing key and CA), with agents that accept a new
     signing key only with a proof that a leaked old key cannot give.
 

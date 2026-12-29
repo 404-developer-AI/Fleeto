@@ -9,6 +9,7 @@ namespace Fleeto.Infrastructure.Data;
 /// <item>A revoked certificate stays revoked. A planned restart and a request to run a step again each stand for one job.</item>
 /// <item>The workers read the link of the Action1 agent from Action1; web can only clear it.</item>
 /// <item>The workers and the signer write audit entries in their own name, with the time and the number of the database.</item>
+/// <item>The workers write only the settings that are theirs (<see cref="Settings"/>).</item>
 /// <item>The database stamps a signing request, so nobody chooses its place in the queue.</item>
 /// </list>
 /// The owner of the tables (migrations, foreign keys, <see cref="EndpointMoveSql"/>) is outside these rules. Expand/contract: the previous
@@ -16,6 +17,46 @@ namespace Fleeto.Infrastructure.Data;
 /// </summary>
 public static class RoleWriteLimitSql
 {
+    /// <summary>
+    /// The settings the workers may write (migration WorkersAndFeeds): what they record themselves, taking away a request of web by emptying it,
+    /// and the default schedule of the end-of-life report. Every other setting decides how the instance works and is written by web alone, so
+    /// <b>a new setting the workers write has to be added here</b> (a test names every setting). When web first started with its own key is
+    /// written once and never changes. The owner of the tables (migrations, fleeto-tool) is outside these rules.
+    /// </summary>
+    public const string Settings = """
+        CREATE OR REPLACE FUNCTION fleeto_setting_writer() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE
+          setting text := CASE WHEN TG_OP = 'DELETE' THEN OLD."Key" ELSE NEW."Key" END;
+        BEGIN
+          IF current_user IN ('fleeto_web', 'fleeto_gateway', 'fleeto_signer', 'fleeto_workers') THEN
+            IF TG_OP = 'UPDATE' AND NEW."Key" IS DISTINCT FROM OLD."Key" THEN
+              RAISE EXCEPTION 'A setting never gets another key' USING ERRCODE = 'insufficient_privilege';
+            END IF;
+            IF setting = 'auth.web-key-since' AND (current_user <> 'fleeto_web' OR TG_OP <> 'INSERT') THEN
+              RAISE EXCEPTION 'setting %: written once, by web', setting USING ERRCODE = 'insufficient_privilege';
+            END IF;
+          END IF;
+          IF current_user = 'fleeto_workers' AND (TG_OP = 'DELETE' OR NOT (
+               setting IN ('license.last-state', 'license.latest-seen-time', 'license.grace-email-sent-on', 'instance-health.queries',
+                           'status-pages.state', 'status-pages.update-announced-at')
+               OR starts_with(setting, 'credentials.warned.')
+               OR (TG_OP = 'INSERT' AND setting = 'end-of-life.schedule')
+               OR (TG_OP = 'UPDATE' AND NEW."Value" = ''
+                   AND (setting IN ('status-pages.key-renewal-asked-at', 'status-pages.host-left') OR starts_with(setting, 'status-pages.host-left:'))))) THEN
+            RAISE EXCEPTION 'setting %: only web writes it', setting USING ERRCODE = 'insufficient_privilege';
+          END IF;
+          RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+        END $$;
+
+        DROP TRIGGER IF EXISTS "TR_Settings_Writer" ON "Settings";
+        CREATE TRIGGER "TR_Settings_Writer" BEFORE INSERT OR UPDATE OR DELETE ON "Settings" FOR EACH ROW EXECUTE FUNCTION fleeto_setting_writer();
+        """;
+
+    public const string SettingsDown = """
+        DROP TRIGGER IF EXISTS "TR_Settings_Writer" ON "Settings";
+        DROP FUNCTION IF EXISTS fleeto_setting_writer();
+        """;
+
     public const string Up = """
         CREATE OR REPLACE FUNCTION fleeto_endpoint_gateway_columns() RETURNS trigger LANGUAGE plpgsql AS $$
         DECLARE
@@ -334,6 +375,53 @@ public static class RoleWriteLimitSql
         ON CONFLICT DO NOTHING;
         -- A pasted link nobody could check against the organization is read from Action1 again.
         UPDATE "IntegrationMappings" SET "AgentInstallerUrl" = '', "AgentInstallerReadAt" = NULL WHERE "AgentInstallerUrl" <> '';
+        """;
+
+    /// <summary>
+    /// Two decisions of an admin only web writes (0.9.1): which link of the Action1 agent was confirmed, and that an integration is to be
+    /// removed. The workers read links from outside, so they never confirm one, and they delete an integration only after such a request.
+    /// Can run again.
+    /// </summary>
+    public const string AdminDecisionsUp = """
+        CREATE OR REPLACE FUNCTION fleeto_agent_installer_confirmation() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF current_user IN ('fleeto_workers', 'fleeto_gateway', 'fleeto_signer') AND (
+               (TG_OP = 'INSERT' AND (NEW."AgentInstallerConfirmedSha256" IS NOT NULL OR NEW."AgentInstallerConfirmedAt" IS NOT NULL
+                                      OR NEW."AgentInstallerConfirmedByName" IS NOT NULL))
+               OR (TG_OP = 'UPDATE' AND (NEW."AgentInstallerConfirmedSha256", NEW."AgentInstallerConfirmedAt", NEW."AgentInstallerConfirmedByName")
+                   IS DISTINCT FROM (OLD."AgentInstallerConfirmedSha256", OLD."AgentInstallerConfirmedAt", OLD."AgentInstallerConfirmedByName"))) THEN
+            RAISE EXCEPTION 'Only web records that an admin confirmed an installer link' USING ERRCODE = 'insufficient_privilege';
+          END IF;
+          RETURN NEW;
+        END $$;
+        DROP TRIGGER IF EXISTS "TR_IntegrationMappings_InstallerConfirmation" ON "IntegrationMappings";
+        CREATE TRIGGER "TR_IntegrationMappings_InstallerConfirmation" BEFORE INSERT OR UPDATE ON "IntegrationMappings"
+          FOR EACH ROW EXECUTE FUNCTION fleeto_agent_installer_confirmation();
+
+        CREATE OR REPLACE FUNCTION fleeto_integration_removal() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF current_user = 'fleeto_workers' THEN
+            IF TG_OP = 'DELETE' THEN
+              IF OLD."RemovalRequestedAt" IS NULL THEN
+                RAISE EXCEPTION 'The workers remove an integration only after an admin asked for it' USING ERRCODE = 'insufficient_privilege';
+              END IF;
+              RETURN OLD;
+            ELSIF (NEW."RemovalRequestedAt", NEW."RemovalRequestedByName") IS DISTINCT FROM (OLD."RemovalRequestedAt", OLD."RemovalRequestedByName") THEN
+              RAISE EXCEPTION 'Only web asks for the removal of an integration' USING ERRCODE = 'insufficient_privilege';
+            END IF;
+          END IF;
+          RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+        END $$;
+        DROP TRIGGER IF EXISTS "TR_Integrations_Removal" ON "Integrations";
+        CREATE TRIGGER "TR_Integrations_Removal" BEFORE UPDATE OR DELETE ON "Integrations"
+          FOR EACH ROW EXECUTE FUNCTION fleeto_integration_removal();
+        """;
+
+    public const string AdminDecisionsDown = """
+        DROP TRIGGER IF EXISTS "TR_IntegrationMappings_InstallerConfirmation" ON "IntegrationMappings";
+        DROP FUNCTION IF EXISTS fleeto_agent_installer_confirmation();
+        DROP TRIGGER IF EXISTS "TR_Integrations_Removal" ON "Integrations";
+        DROP FUNCTION IF EXISTS fleeto_integration_removal();
         """;
 
     /// <summary>The functions as they were before.</summary>

@@ -167,6 +167,101 @@ public sealed class AutomationTaskStepServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Steps_that_change_place_during_a_run_never_run_one_twice_and_hold_nothing_back()
+    {
+        var (endpoint, task, steps) = await SeedAsync("SWAP", "0.6.0", null, new AutomationTaskStep { Kind = TaskStepKind.Script });
+        var (other, otherTask, otherSteps) = await SeedAsync("BESIDE", "0.6.0", null, new AutomationTaskStep { Kind = TaskStepKind.Script });
+        var service = Service();
+        await StartRunAsync(service);
+        await EndAsync((await JobOfAsync(endpoint.Id, steps[0])).Id, JobState.Succeeded);
+        await PassAsync(service);
+        // The first step now comes after the second, which is running.
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            foreach (var (id, position) in new[] { (steps[0].Id, 90), (steps[1].Id, 1), (steps[0].Id, 2) })
+            {
+                await db.AutomationTaskSteps.Where(s => s.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.Position, position));
+            }
+        }
+
+        await EndAsync((await JobOfAsync(endpoint.Id, steps[1])).Id, JobState.Succeeded);
+        await EndAsync((await JobOfAsync(other.Id, otherSteps[0])).Id, JobState.Succeeded);
+        await PassAsync(service);
+
+        var target = await TargetAsync(task.Id);
+        Assert.Equal((TaskTargetOutcome.Failed, AutomationTaskService.StepsChangedReason), (target.Outcome, target.Reason));
+        Assert.Equal(2, (await JobsAsync(endpoint.Id)).Count);
+        await JobOfAsync(other.Id, otherSteps[1]);
+        Assert.Null((await TargetAsync(otherTask.Id)).FinishedAt);
+    }
+
+    [Fact]
+    public async Task A_task_forgets_what_it_missed_while_it_was_off_and_a_time_in_the_future()
+    {
+        var (endpoint, task, _) = await SeedAsync("OFF", "0.6.0", null);
+        var service = Service();
+        await PassAsync(service);
+        async Task ChangeAsync(Func<FleetoDbContext, Task> change)
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await change(db);
+        }
+
+        await ChangeAsync(db => db.AutomationTasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Enabled, false).SetProperty(t => t.CatchUp, true)));
+        await PassAsync(service);
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(3));
+        await PassAsync(service);
+        await ChangeAsync(db => db.AutomationTasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Enabled, true)));
+        await PassAsync(service);
+        await PassAsync(service);
+        Assert.Empty(await JobsAsync(endpoint.Id));
+
+        var future = Now.AddDays(40);
+        await ChangeAsync(db => db.AutomationTaskStates.Where(s => s.AutomationTaskId == task.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.LastOccurrenceAt, future).SetProperty(x => x.AlertsSeenUntil, future).SetProperty(x => x.ManagedSeenUntil, future)));
+        await PassAsync(service);
+        Assert.Empty(await JobsAsync(endpoint.Id));
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(16));
+        await PassAsync(service);
+        Assert.Single(await JobsAsync(endpoint.Id));
+    }
+
+    [Fact]
+    public async Task After_a_restore_nothing_the_backup_still_had_open_starts()
+    {
+        var (endpoint, task, _) = await SeedAsync("RESTORE", "0.6.0", null, new AutomationTaskStep { Kind = TaskStepKind.Script });
+        var service = Service();
+        await StartRunAsync(service);
+        var open = Assert.Single(await JobsAsync(endpoint.Id));
+        var restartId = Guid.NewGuid();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.EndpointRestarts.Add(new EndpointRestart
+            {
+                Id = restartId, ClientId = endpoint.ClientId, EndpointId = endpoint.Id, DueAt = Now.AddHours(1), RequestedByUserId = Guid.NewGuid(),
+                RequestedByName = "Admin", RequestedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // The database comes back a day later.
+        _fixture.Db.Time.Advance(TimeSpan.FromDays(1));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.True((await Infrastructure.Services.RestoreSettlement.RunAsync(db, Now)).Jobs >= 1);
+        }
+
+        await PassAsync(service);
+        await PassAsync(service);
+        var job = Assert.Single(await JobsAsync(endpoint.Id));
+        Assert.Equal((open.Id, JobState.Cancelled, Infrastructure.Services.RestoreSettlement.Reason), (job.Id, job.State, job.Error));
+        Assert.Equal(TaskTargetOutcome.Cancelled, (await TargetAsync(task.Id)).Outcome);
+        await using var check = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(EndpointRestartState.Failed, (await check.EndpointRestarts.AsNoTracking().SingleAsync(r => r.Id == restartId)).State);
+        Assert.True(await check.AuditEntries.AnyAsync(a => a.Action == Core.Interfaces.AuditActions.InstanceRestored));
+    }
+
+    [Fact]
     public async Task A_failed_step_stops_the_run_and_its_alert_names_the_step()
     {
         var (endpoint, task, _) = await SeedAsync("STOP", "0.6.0", null, new AutomationTaskStep { Kind = TaskStepKind.Script });

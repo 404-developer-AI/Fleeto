@@ -113,6 +113,8 @@ public class TierSwitchTests
         var operation = await check.IntegrationOperations.AsNoTracking()
             .SingleAsync(o => o.Kind == IntegrationOperationKind.RemoveEndpoint && o.ExternalEndpointId == action1Id);
         Assert.Equal((tenant, "WS-DELETE-A1"), (operation.ExternalTenantId, operation.Name));
+        // The workers judge the removal again for this endpoint before they ask Action1.
+        Assert.Equal(endpoint.Id, operation.ClaimedByEndpointId);
         Assert.False(await check.IntegrationOperations.AnyAsync(o => o.ExternalEndpointId == plainId));
         Assert.True(await check.AuditEntries.AnyAsync(a => a.Action == Fleeto.Core.Interfaces.AuditActions.PatchAgentRemovalRequested &&
                                                           a.TargetId == endpoint.Id.ToString()));
@@ -136,6 +138,27 @@ public class TierSwitchTests
         await using var check = _fixture.Database.DbFactory.CreateSystem();
         Assert.Equal(EndpointTier.AgentOnly, (await check.Endpoints.SingleAsync(e => e.Id == endpoint.Id)).Tier);
         Assert.True(await check.IntegrationOperations.AnyAsync(o => o.Kind == IntegrationOperationKind.RemoveEndpoint && o.ExternalEndpointId == action1Id));
+    }
+
+    [Fact]
+    public async Task The_Action1_agent_of_an_endpoint_that_just_moved_is_removed_from_the_organization_it_came_from()
+    {
+        var endpoints = _fixture.Services.GetRequiredService<EndpointService>();
+        var (endpoint, action1Id, _) = await WithAction1AgentAsync("WS-MOVED-A1");
+        var (elsewhere, _, oldTenant) = await WithAction1AgentAsync("WS-OTHER-A1");
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            // Only the move itself writes this column; its own tests cover that.
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync("SET LOCAL session_replication_role = replica");
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(e => e.SetProperty(x => x.MovedFromClientId, elsewhere.ClientId));
+            await transaction.CommitAsync();
+        }
+
+        Assert.True((await endpoints.DeleteAsync(WebFixtureBase.Technician(), endpoint.Id, removeAction1Agent: true)).Success);
+
+        await using var check = _fixture.Database.DbFactory.CreateSystem();
+        Assert.Equal(oldTenant, (await check.IntegrationOperations.AsNoTracking().SingleAsync(o => o.ExternalEndpointId == action1Id)).ExternalTenantId);
     }
 
     private async Task<string> CertificateAsync(Endpoint endpoint, AgentComponent role = AgentComponent.Agent, DateTime? revokedAt = null)

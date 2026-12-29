@@ -3041,6 +3041,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<DateTime?>("DetailAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Engine")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -3347,6 +3350,10 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.Property<int>("NoFix")
                         .HasColumnType("integer");
+
+                    b.Property<string>("NotChecked")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<int>("NotCovered")
                         .HasColumnType("integer");
@@ -3804,6 +3811,13 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
+                    b.Property<DateTime?>("RemovalRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RemovalRequestedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -3853,6 +3867,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<Guid>("ClientId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTime?>("CreateStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3881,6 +3898,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<DateTime?>("ReadAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("RemovalFailedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("SyncedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3907,6 +3927,17 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AgentInstallerConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AgentInstallerConfirmedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("AgentInstallerConfirmedSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<DateTime?>("AgentInstallerReadAt")
                         .HasColumnType("timestamp with time zone");
@@ -3942,6 +3973,16 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasDefaultValue("[]");
 
                     b.Property<DateTime?>("OtherAutomationsReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("PatchReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PatchReadError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime?>("PatchReadFailingSince")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("SyncedName")
@@ -5225,6 +5266,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
+
+                    b.Property<DateTime?>("StartAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("StartedAt")
                         .HasColumnType("timestamp with time zone");
@@ -8394,6 +8438,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<string>("ContentHash")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("DataDate")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("ETag")
                         .HasMaxLength(200)

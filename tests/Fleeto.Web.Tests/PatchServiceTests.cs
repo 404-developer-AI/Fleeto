@@ -54,6 +54,8 @@ public sealed class PatchServiceTests
                 db.Integrations.Add(integration);
             }
 
+            // Another test of the collection may have switched it off, and then no state of Action1 is current.
+            integration.Enabled = true;
             db.IntegrationMappings.Add(new IntegrationMapping
             {
                 Id = Guid.NewGuid(),
@@ -177,6 +179,39 @@ public sealed class PatchServiceTests
         Assert.Equal(1, perSite.Covered);
         Assert.Equal(0, perSite.Compliant);
         Assert.DoesNotContain(third.Id, new[] { first.Id, second.Id });
+    }
+
+    [Fact]
+    public async Task An_endpoint_whose_state_is_not_current_is_covered_but_never_compliant_and_says_why()
+    {
+        var code = "PA9" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant();
+        var (client, first) = await SeedAsync(code);
+        var site = await _fixture.Database.CreateSiteAsync(client.Id, "Second " + Guid.NewGuid().ToString("N")[..6]);
+        var second = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.Managed, "PATCH-UNKNOWN");
+        await StoreStateAsync(first, critical: 0, other: 0);
+        await StoreStateAsync(second, critical: 0, other: 0);
+        var now = _fixture.Database.Time.GetUtcNow().UtcDateTime;
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await db.EndpointPatchStates.Where(s => s.EndpointId == second.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.ScanFailingSince, now).SetProperty(x => x.ScanProblem, "Fleeto could not read from Action1 how many updates this endpoint misses."));
+
+        var compliance = await Patches.GetComplianceAsync(WebFixture.Technician(), client.Id);
+        Assert.Equal((2, 1, 1), (compliance.Covered, compliance.Compliant, compliance.NotCurrent));
+        Assert.Null((await Patches.GetAsync(WebFixture.Technician(), first.Id))!.NotCurrentReason);
+        Assert.Contains("how many updates", (await Patches.GetAsync(WebFixture.Technician(), second.Id))!.NotCurrentReason);
+
+        // Switched off: what is stored stays visible, and none of it says how the endpoints are doing now.
+        await db.Integrations.ExecuteUpdateAsync(i => i.SetProperty(x => x.Enabled, false));
+        try
+        {
+            compliance = await Patches.GetComplianceAsync(WebFixture.Technician(), client.Id);
+            Assert.Equal((2, 0, 2), (compliance.Covered, compliance.Compliant, compliance.NotCurrent));
+            Assert.Contains("switched off", (await Patches.GetAsync(WebFixture.Technician(), first.Id))!.NotCurrentReason);
+        }
+        finally
+        {
+            await db.Integrations.ExecuteUpdateAsync(i => i.SetProperty(x => x.Enabled, true));
+        }
     }
 
     [Fact]
@@ -404,6 +439,18 @@ public sealed class PatchServiceTests
             await db.SaveChangesAsync();
         }
 
+        // Not before an admin confirmed that the link belongs to the organization of the client.
+        Assert.False((await Patches.GetAsync(WebFixture.Technician(), endpoint.Id))!.CanInstallAgent);
+        Assert.Equal(Fleeto.Core.Domain.Action1AgentInstall.NotConfirmedReason,
+            (await Patches.InstallAgentAsync(WebFixture.Technician(), endpoint.Id)).Problem);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            var mapping = await db.IntegrationMappings.SingleAsync(m => m.ClientId == client.Id);
+            mapping.AgentInstallerConfirmedSha256 =
+                Fleeto.Core.Domain.Action1AgentInstall.ConfirmationHash(client.Id, mapping.ExternalTenantId, mapping.AgentInstallerUrl);
+            await db.SaveChangesAsync();
+        }
+
         var view = await Patches.GetAsync(WebFixture.Technician(), endpoint.Id);
         Assert.True(view!.CanInstallAgent);
 
@@ -533,6 +580,8 @@ public sealed class PatchServiceTests
         {
             var mapping = await db.IntegrationMappings.SingleAsync(m => m.ClientId == client.Id);
             mapping.AgentInstallerUrl = "https://app.eu.action1.com/agent/9f2c/Windows/agent.msi";
+            mapping.AgentInstallerConfirmedSha256 =
+                Fleeto.Core.Domain.Action1AgentInstall.ConfirmationHash(client.Id, mapping.ExternalTenantId, mapping.AgentInstallerUrl);
             await db.SaveChangesAsync();
         }
 
@@ -589,7 +638,10 @@ public sealed class PatchServiceTests
         };
         await using (var db = _fixture.Database.DbFactory.CreateSystem())
         {
-            automation.IntegrationId = (await db.Integrations.FirstAsync(i => i.Type == IntegrationType.Action1)).Id;
+            var integration = await db.Integrations.FirstAsync(i => i.Type == IntegrationType.Action1);
+            // The tests share one integration, and another one may have left it switched off.
+            (integration.Enabled, integration.RemovalRequestedAt) = (true, null);
+            automation.IntegrationId = integration.Id;
             db.PatchPolicies.Add(policy);
             db.ClientPatchPolicies.Add(new ClientPatchPolicy { ClientId = client.Id, PatchPolicyId = policy.Id, CreatedAt = now });
             db.IntegrationAutomations.Add(automation);
@@ -617,5 +669,34 @@ public sealed class PatchServiceTests
         Assert.Null(planned.Problem);
         Assert.True(planned.AutoReboot);
         Assert.Equal("Every Monday at 20:00 (UTC)", planned.Schedule);
+
+        async Task<PatchScheduleView> WithAsync(bool enabled, DateTime? syncedAt, string? error, bool integrationOn = true)
+        {
+            await using (var db = _fixture.Database.DbFactory.CreateSystem())
+            {
+                await db.PatchPolicies.Where(p => p.Id == policy.Id)
+                    .ExecuteUpdateAsync(u => u.SetProperty(p => p.Enabled, enabled).SetProperty(p => p.UpdatedAt, now.AddHours(1)));
+                await db.IntegrationAutomations.Where(a => a.Id == automation.Id)
+                    .ExecuteUpdateAsync(u => u.SetProperty(a => a.SyncedAt, syncedAt).SetProperty(a => a.LastError, error));
+                await db.Integrations.Where(i => i.Id == automation.IntegrationId).ExecuteUpdateAsync(u => u.SetProperty(i => i.Enabled, integrationOn));
+            }
+
+            return (await Patches.GetAsync(WebFixture.Technician(), endpoint.Id))!.Schedule!;
+        }
+
+        // Switched off in Fleeto is not switched off in Action1: the tab says so until Action1 has the change.
+        Assert.Contains("goes on with the last schedule", (await WithAsync(false, now, null)).Problem);
+        var refused = (await WithAsync(false, now, "Action1 is not answering.")).Problem;
+        Assert.Contains("has not reached Action1", refused);
+        Assert.Contains("Action1 is not answering.", refused);
+        Assert.Contains("so Action1 does not run it", (await WithAsync(false, now.AddHours(2), null)).Problem);
+        Assert.Contains("goes on with the last schedule", (await WithAsync(true, now, null)).Problem);
+        Assert.Null((await WithAsync(true, now.AddHours(2), null)).Problem);
+
+        // Nor does switching off the integration stop anything there.
+        var off = await WithAsync(true, now.AddHours(2), null, integrationOn: false);
+        Assert.Contains("Action1 goes on with the last schedule", off.Problem);
+        Assert.True(off.ProblemNeedsAction);
+        await WithAsync(true, now.AddHours(2), null);
     }
 }

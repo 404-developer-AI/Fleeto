@@ -84,13 +84,13 @@ else
                     <div class="stat-detail">endpoints get no fixes</div>
                 </div>
             </MudItem>
-            @if (counts.AgentTooOld + counts.NotCovered > 0)
+            @if (counts.AgentTooOld + counts.NotCovered + counts.NotFullyChecked > 0)
             {
                 <MudItem xs="6" sm="4" md="2">
                     <div class="stat-card fl-panel stat-warning">
-                        <div class="stat-label">Not checked</div>
-                        <div class="stat-number">@(counts.AgentTooOld + counts.NotCovered)</div>
-                        <div class="stat-detail">@counts.AgentTooOld need a newer agent · @counts.NotCovered not covered</div>
+                        <div class="stat-label">Not fully checked</div>
+                        <div class="stat-number">@(counts.AgentTooOld + counts.NotCovered + counts.NotFullyChecked)</div>
+                        <div class="stat-detail">@counts.AgentTooOld need a newer agent · @counts.NotCovered not covered · @counts.NotFullyChecked with packages or a kernel not checked</div>
                     </div>
                 </MudItem>
             }
@@ -99,7 +99,7 @@ else
         @if (overview.Rows.Count == 0)
         {
             <EmptyState Icon="@Icons.Material.Outlined.VerifiedUser" Title="No vulnerabilities found"
-                        Text="@(counts.Linux == 0 ? "No managed Linux endpoint in this selection reported its packages yet." : "No open vulnerability matches this selection. Change the filters to see more.")" />
+                        Text="@(counts.Linux == 0 ? "No managed Linux endpoint in this selection reported its packages yet." : "No open vulnerability matches this selection. Change the filters to see more." + (counts.NotFullyChecked > 0 ? $" {counts.NotFullyChecked} endpoints are not fully checked; their Vulnerabilities tab says why." : ""))" />
         }
         else
         {

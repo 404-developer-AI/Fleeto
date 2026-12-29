@@ -53,6 +53,24 @@ public static class IpFeeds
     /// <summary>The most networks one list may hold; a larger list is refused as broken.</summary>
     public const int MaxEntries = 500_000;
 
+    /// <summary>The most a list may download, all its addresses together; the largest of the catalog are a few MB.</summary>
+    public const int MaxDownloadBytes = 16 * 1024 * 1024;
+
+    /// <summary>The most lines Fleeto reads of a list, comments included.</summary>
+    public const int MaxLines = 1_000_000;
+
+    /// <summary>
+    /// The largest share of the IPv4 addresses a list may cover: 2%, about 86 million. The widest list of the catalog covers about 0.5%
+    /// without the reserved ranges; one that covers more would shut out ordinary callers.
+    /// </summary>
+    public const double MaxIPv4Share = 0.02;
+
+    /// <summary>
+    /// The most IPv6 addresses a list may cover, as one network of this prefix: a /18, or 16,384 networks of the size a provider gets (/32).
+    /// Far more than a list of attackers needs, and a small part of the IPv6 addresses in use.
+    /// </summary>
+    public const int MaxIPv6Prefix = 18;
+
     /// <summary>A list that shrinks to less than this share of the one before is refused as broken, when the one before had at least <see cref="ShrinkFloor"/>.</summary>
     public const double MinShare = 0.5;
 

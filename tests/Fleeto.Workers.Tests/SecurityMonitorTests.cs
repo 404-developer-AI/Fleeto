@@ -473,4 +473,66 @@ public sealed class SecurityMonitorTests
         // Leaves nothing behind for the next test: the clock passes the entry of the future too.
         _fixture.Db.Time.Advance(TimeSpan.FromHours(1));
     }
+
+    [Theory]
+    [InlineData("81.2.78.10", "81.2.78.200/32", true)]
+    [InlineData("2a01:4f8:ab:1::5", "2a01:4f8:ab:1::/64", true)]
+    [InlineData("81.2.78.10", "81.2.79.10/32", false)]
+    public async Task The_network_of_an_endpoint_that_is_online_is_kept_free_however_long_its_session_lasts(string address, string attacker, bool free)
+    {
+        await ResetAsync();
+        var (_, site) = await _fixture.CreateClientAndSiteAsync();
+        var endpoint = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "SRV-LONG");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.PublicIpAddress, address)
+                .SetProperty(e => e.PublicIpSeenAt, _fixture.Now.AddDays(-60)).SetProperty(e => e.IsOnline, true));
+        }
+
+        await SignalAsync(SecuritySignalKind.SensitivePath, 1, attacker);
+        await Service().EvaluateAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(free, !await db.IpBlocks.AnyAsync());
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteDeleteAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Signals_counted_for_a_whole_48_block_it_unless_it_holds_a_network_to_keep_free(bool trusted)
+    {
+        await ResetAsync();
+        if (trusted)
+        {
+            var user = await _fixture.CreateAdminAsync();
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            db.UserSignInNetworks.Add(new UserSignInNetwork
+            {
+                UserId = user.Id, Network = "2a01:4f8:cc:9::/64", FirstSeen = _fixture.Now, LastSeen = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await SignalAsync(SecuritySignalKind.SensitivePath, 500, "2a01:4f8:cc::/48");
+        await Service().EvaluateAsync(CancellationToken.None);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Equal(trusted ? [] : ["2a01:4f8:cc::/48"], await db.IpBlocks.Select(b => b.Network).ToListAsync());
+            Assert.Single(await db.SecurityIncidents.ToListAsync());
+        }
+    }
+
+    [Fact]
+    public async Task Signals_that_were_lost_are_reported_and_block_nobody()
+    {
+        await ResetAsync();
+        await SignalAsync(SecuritySignalKind.Lost, 900, SecuritySignal.NoNetwork);
+        await Service().EvaluateAsync(CancellationToken.None);
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Null((await db.SecurityIncidents.SingleAsync()).Network);
+        Assert.False(await db.IpBlocks.AnyAsync());
+    }
 }

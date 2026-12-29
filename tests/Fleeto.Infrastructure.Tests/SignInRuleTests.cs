@@ -49,19 +49,19 @@ public sealed class SignInRuleTests
     }
 
     [Fact]
-    public void The_second_factor_comes_from_the_token_or_from_the_setting_and_otherwise_from_Fleeto()
+    public void The_second_factor_comes_from_Fleeto_unless_the_setting_leaves_it_to_Microsoft()
     {
         var proven = SignInTokenRules.Check(Facts(amr: ["pwd", "mfa"]), Issuer).Claims!;
         var single = SignInTokenRules.Check(Facts(amr: []), Issuer).Claims!;
         var strict = new EntraSignInSettings();
         var delegated = new EntraSignInSettings { MicrosoftHandlesSecondFactor = true };
 
-        Assert.Equal(EntraSignIn.ProvenSecondFactor, EntraSignIn.SecondFactorSource(proven, strict));
-        // A token that proves it wins over the setting, so the audit log says which of the two let the person in.
+        // Off by default: Fleeto asks its own code, whatever the token says.
+        Assert.Null(EntraSignIn.SecondFactorSource(proven, strict));
+        Assert.Null(EntraSignIn.SecondFactorSource(single, strict));
+        // The audit log says whether the token proved it or the tenant is trusted for it.
         Assert.Equal(EntraSignIn.ProvenSecondFactor, EntraSignIn.SecondFactorSource(proven, delegated));
         Assert.Equal(EntraSignIn.DelegatedSecondFactor, EntraSignIn.SecondFactorSource(single, delegated));
-        // Off by default: Fleeto asks its own code.
-        Assert.Null(EntraSignIn.SecondFactorSource(single, strict));
     }
 
     [Fact]
@@ -88,6 +88,36 @@ public sealed class SignInRuleTests
         var outcome = SignInTokenRules.Check(Facts(amr: ["pwd", method]), Issuer);
 
         Assert.True(Assert.IsType<SignInClaims>(outcome.Claims).MfaProven);
+    }
+
+    [Theory]
+    [InlineData("mfa", true)]
+    [InlineData("MFA", true)]
+    [InlineData("pwd FIDO", true)]
+    [InlineData("pwd", false)]
+    [InlineData("sms", false)]
+    [InlineData("otp", false)]
+    [InlineData("hwk", false)]
+    [InlineData("fido", false)]
+    [InlineData("phr phm", false)]
+    [InlineData("pwd rsa", false)]
+    public void One_method_is_one_factor_unless_the_token_says_there_were_more(string methods, bool proven)
+    {
+        var outcome = SignInTokenRules.Check(Facts(amr: methods.Split(' ')), Issuer);
+
+        Assert.Equal(proven, Assert.IsType<SignInClaims>(outcome.Claims).MfaProven);
+    }
+
+    [Fact]
+    public void A_nonce_that_is_longer_than_one_of_Fleeto_is_refused()
+    {
+        var nonce = EntraSignIn.NewRandomValue();
+        Assert.Equal(EntraSignIn.RandomValueLength, nonce.Length);
+        Assert.Equal(nonce, SignInTokenRules.Check(Facts() with { Nonce = nonce }, Issuer).Claims?.Nonce);
+
+        var refused = SignInTokenRules.Check(Facts() with { Nonce = nonce + "x" }, Issuer);
+        Assert.Null(refused.Claims);
+        Assert.NotNull(refused.Refusal);
     }
 
     [Fact]

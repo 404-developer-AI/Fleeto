@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Workers.Checks;
@@ -194,5 +195,93 @@ public sealed class CheckTargetLimitTests
         Assert.Single(await OpenAlertsAsync(stale));
         await evaluation.RunPassAsync(wideSweep: false, CancellationToken.None);
         Assert.Empty(await OpenAlertsAsync(stale));
+    }
+
+    [Fact]
+    public async Task An_endpoint_whose_checks_flap_all_day_keeps_the_alert_open_and_still_opens_a_new_one()
+    {
+        var (site, endpoint) = await ManagedEndpointAsync();
+        var cpu = await _fixture.CreateCheckAsync(site, CheckType.CpuUsage, 80, 90);
+        var memory = await _fixture.CreateCheckAsync(site, CheckType.MemoryUsage, 80, 90);
+        var evaluation = _fixture.CheckEvaluation();
+        async Task<int> AlertsOfAsync(CheckDefinition check)
+        {
+            await using var context = _fixture.Db.DbFactory.CreateSystem();
+            return await context.Alerts.CountAsync(a => a.EndpointId == endpoint.Id && a.CheckDefinitionId == check.Id);
+        }
+
+        async Task ReportAsync(CheckDefinition check, params double[] values)
+        {
+            await using (var context = _fixture.Db.DbFactory.CreateSystem())
+            {
+                foreach (var value in values)
+                {
+                    context.CheckResults.Add(new CheckResult
+                    {
+                        Time = _fixture.Now, AgentTime = _fixture.Now, ClientId = endpoint.ClientId, EndpointId = endpoint.Id,
+                        CheckDefinitionId = check.Id, Value = value, ConfigVersion = 1
+                    });
+                    await context.SaveChangesAsync();
+                }
+            }
+
+            await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
+        }
+
+        for (var round = 0; round < 5; round++)
+        {
+            await ReportAsync(cpu, Enumerable.Range(0, 200).Select(i => i % 2 == 0 ? 95d : 10d).ToArray());
+        }
+
+        Assert.Equal(CheckAlertLimits.MaxPerEndpoint, await AlertsOfAsync(cpu));
+        var kept = Assert.Single(await OpenAlertsAsync(endpoint));
+        Assert.EndsWith(CheckAlertLimits.KeptOpenNote, kept.Detail);
+        Assert.True(kept.Detail.Length <= 2000);
+
+        // A problem nobody saw yet opens at once, and its first alert resolves as always.
+        await ReportAsync(memory, 95);
+        Assert.Equal(2, (await OpenAlertsAsync(endpoint)).Count);
+        await ReportAsync(memory, 10);
+        Assert.Equal(kept.Id, Assert.Single(await OpenAlertsAsync(endpoint)).Id);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var audit = Assert.Single(await db.AuditEntries.AsNoTracking()
+                .Where(a => a.Action == AuditActions.EndpointStorageLimit && a.TargetId == endpoint.Id.ToString()).ToListAsync());
+            Assert.Contains("check alerts", audit.DetailsJson);
+        }
+
+        // A day later the next OK result resolves it, without the note.
+        _fixture.Db.Time.Advance(CheckAlertLimits.Window + TimeSpan.FromMinutes(5));
+        await ReportAsync(cpu, 10);
+        Assert.Empty(await OpenAlertsAsync(endpoint));
+        await using var after = _fixture.Db.DbFactory.CreateSystem();
+        Assert.DoesNotContain("keeps this one open", (await after.Alerts.AsNoTracking().SingleAsync(a => a.Id == kept.Id)).Detail);
+    }
+
+    [Fact]
+    public async Task An_alert_that_goes_up_and_down_all_day_stops_at_its_worst_severity()
+    {
+        var (site, endpoint) = await ManagedEndpointAsync();
+        var cpu = await _fixture.CreateCheckAsync(site, CheckType.CpuUsage, 80, 90);
+        await _fixture.InsertResultAsync(endpoint, cpu, 85);
+        var evaluation = _fixture.CheckEvaluation();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            for (var i = 0; i < 700; i++)
+            {
+                db.CheckResults.Add(new CheckResult
+                {
+                    Time = _fixture.Now, AgentTime = _fixture.Now, ClientId = endpoint.ClientId, EndpointId = endpoint.Id, CheckDefinitionId = cpu.Id,
+                    Value = i % 2 == 0 ? 95 : 85, ConfigVersion = 1
+                });
+                await db.SaveChangesAsync();
+            }
+        }
+
+        await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
+
+        // The last result is a warning; without the limit the alert would be one again.
+        Assert.Equal(AlertSeverity.Critical, Assert.Single(await OpenAlertsAsync(endpoint)).Severity);
     }
 }

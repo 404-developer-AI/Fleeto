@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
@@ -373,7 +374,7 @@ public sealed class StatusPublishService : WorkerLoop
     private async Task<bool> IsUpdatingAsync(CancellationToken cancellationToken) =>
         DateTime.TryParse(await _settings.GetStringAsync(SettingKeys.StatusUpdateAnnouncedAt, cancellationToken), CultureInfo.InvariantCulture,
             DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var announced)
-        && Time.GetUtcNow().UtcDateTime - announced < StatusProtocol.MaxAnnouncedUpdate;
+        && !StoredTimes.IsDue(announced, StatusProtocol.MaxAnnouncedUpdate, Time.GetUtcNow());
 
     private static string Printable(string version) => new([.. version.Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-').Take(40)]);
 }

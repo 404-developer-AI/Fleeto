@@ -30,6 +30,9 @@ public sealed class Action1Exception : Exception
     /// <summary>What Action1 said about the refusal (its <c>user_message</c>), shortened; null when it said nothing.</summary>
     public string? Detail { get; }
 
+    /// <summary>A change was sent and Fleeto never learned whether Action1 carried it out.</summary>
+    public bool OutcomeUnknown { get; init; }
+
     /// <summary>A 4xx about this one item, unlike 401 and 403 (the credentials), 408 and 429 (try again later).</summary>
     public bool RefusesItem => (int?)Status is >= 400 and < 500 and not (401 or 403 or 408 or 429);
 
@@ -96,7 +99,7 @@ public sealed class Action1Client : IIntegration, IDisposable
         {
             // One page of one record: it proves the credentials, the region and the role all work, for one request.
             using var page = await GetAsync("organizations", "from=0&limit=1", cancellationToken);
-            var total = TotalItems(page.RootElement);
+            var total = TotalItems(page.RootElement) ?? Items(page.RootElement).Count;
             return IntegrationResult.Success(total == 1
                 ? "Action1 answered. The credentials reach 1 organization."
                 : $"Action1 answered. The credentials reach {total} organizations.");
@@ -111,28 +114,11 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var tenants = new List<ExternalTenant>();
-            for (var page = 0; page < Action1Api.MaxPages; page++)
-            {
-                using var document = await GetAsync("organizations",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}", cancellationToken);
-                var items = Items(document.RootElement);
-                foreach (var item in items)
-                {
-                    var id = Text(item, "id");
-                    if (!string.IsNullOrEmpty(id))
-                    {
-                        tenants.Add(new ExternalTenant(id, Text(item, "name") is { Length: > 0 } name ? name : id));
-                    }
-                }
-
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<ExternalTenant>>.Success(tenants);
+            var tenants = await ListAsync("organizations",
+                item => Id(item) is { Length: > 0 } id
+                    ? new ExternalTenant(id, Text(item, "name") is { Length: > 0 } name ? name : id)
+                    : null, t => t.Id, cancellationToken);
+            return IntegrationResult<IReadOnlyList<ExternalTenant>>.Success(tenants.Items) with { Partial = tenants.Partial };
         }
         catch (Action1Exception ex)
         {
@@ -149,27 +135,9 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var endpoints = new List<Action1Endpoint>();
-            for (var page = 0; page < Action1Api.MaxPages; page++)
-            {
-                using var document = await GetAsync($"endpoints/managed/{Uri.EscapeDataString(organizationId)}",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}&fields=missing_updates", cancellationToken);
-                var items = Items(document.RootElement);
-                foreach (var item in items)
-                {
-                    if (Action1Endpoint.From(item, organizationId) is { } endpoint)
-                    {
-                        endpoints.Add(endpoint);
-                    }
-                }
-
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<Action1Endpoint>>.Success(endpoints);
+            var endpoints = await ListAsync($"endpoints/managed/{Uri.EscapeDataString(organizationId)}",
+                item => Action1Endpoint.From(item, organizationId), e => e.Id, cancellationToken, fields: "missing_updates");
+            return IntegrationResult<IReadOnlyList<Action1Endpoint>>.Success(endpoints.Items) with { Partial = endpoints.Partial };
         }
         catch (Action1Exception ex)
         {
@@ -183,28 +151,9 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var updates = new List<Action1MissingUpdate>();
-            for (var page = 0; page < Action1Api.MaxPages; page++)
-            {
-                using var document = await GetAsync(
-                    $"endpoints/managed/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(endpointId)}/missing-updates",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}", cancellationToken);
-                var items = Items(document.RootElement);
-                foreach (var item in items)
-                {
-                    if (Action1MissingUpdate.From(item) is { } update)
-                    {
-                        updates.Add(update);
-                    }
-                }
-
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<Action1MissingUpdate>>.Success(updates);
+            var updates = await ListAsync($"endpoints/managed/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(endpointId)}/missing-updates",
+                Action1MissingUpdate.From, key: null, cancellationToken);
+            return IntegrationResult<IReadOnlyList<Action1MissingUpdate>>.Success(updates.Items) with { Partial = updates.Partial };
         }
         catch (Action1Exception ex)
         {
@@ -274,7 +223,7 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         switch (element.ValueKind)
         {
-            case JsonValueKind.String when element.GetString() is { Length: > 0 } text:
+            case JsonValueKind.String when Decoded(element) is { Length: > 0 } text:
                 yield return text;
                 break;
             case JsonValueKind.Array:
@@ -316,21 +265,21 @@ public sealed class Action1Client : IIntegration, IDisposable
         {
             using var document = await RequestAsync(HttpMethod.Post, $"policies/instances/{Uri.EscapeDataString(organizationId)}", null,
                 deployment.ToJson(), cancellationToken);
-            var id = Text(document.RootElement, "id");
-            if (string.IsNullOrEmpty(id))
+            var id = Id(document.RootElement);
+            if (!Action1AutomationInfo.IsId(id))
             {
                 // Without an id Fleeto cannot follow the deployment, and claiming it runs would be a guess. Action1 may
                 // well have accepted it, so the message says where to look.
                 return IntegrationResult<string>.Fail(
                     "Action1 accepted the deployment but did not name it, so Fleeto cannot follow it. Check the automation in the Action1 console.",
-                    permanent: true);
+                    permanent: true) with { OutcomeUnknown = true };
             }
 
             return IntegrationResult<string>.Success(id);
         }
         catch (Action1Exception ex)
         {
-            return IntegrationResult<string>.Fail(ex.Message, ex.IsPermanent);
+            return IntegrationResult<string>.Fail(ex.Message, ex.IsPermanent) with { OutcomeUnknown = ex.OutcomeUnknown };
         }
     }
 
@@ -343,28 +292,9 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var results = new List<Action1EndpointResult>();
-            for (var page = 0; page < Action1Api.MaxPages; page++)
-            {
-                using var document = await GetAsync(
-                    $"policies/instances/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(deploymentId)}/endpoint_results",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}", cancellationToken);
-                var items = Items(document.RootElement);
-                foreach (var item in items)
-                {
-                    if (Action1EndpointResult.From(item) is { } result)
-                    {
-                        results.Add(result);
-                    }
-                }
-
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<Action1EndpointResult>>.Success(results);
+            var results = await ListAsync($"policies/instances/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(deploymentId)}/endpoint_results",
+                Action1EndpointResult.From, r => r.EndpointId, cancellationToken);
+            return IntegrationResult<IReadOnlyList<Action1EndpointResult>>.Success(results.Items) with { Partial = results.Partial };
         }
         catch (Action1Exception ex)
         {
@@ -381,22 +311,10 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var steps = new List<Action1DeploymentStep>();
-            for (var page = 0; page < Action1Api.MaxPages; page++)
-            {
-                using var document = await GetAsync(
-                    $"automations/instances/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(deploymentId)}/endpoint-results/" +
+            var steps = await ListAsync($"automations/instances/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(deploymentId)}/endpoint-results/" +
                     $"{Uri.EscapeDataString(endpointId)}/details",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}", cancellationToken);
-                var items = Items(document.RootElement);
-                steps.AddRange(items.Select(Action1DeploymentStep.From));
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<Action1DeploymentStep>>.Success(steps);
+                Action1DeploymentStep.From, key: null, cancellationToken, mayBeCutOff: true);
+            return IntegrationResult<IReadOnlyList<Action1DeploymentStep>>.Success(steps.Items) with { Partial = steps.Partial };
         }
         catch (Action1Exception ex)
         {
@@ -454,27 +372,9 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var automations = new List<Action1AutomationInfo>();
-            for (var page = 0; page < Action1Api.MaxPages; page++)
-            {
-                using var document = await GetAsync($"automations/schedules/{Uri.EscapeDataString(organizationId)}",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}", cancellationToken);
-                var items = Items(document.RootElement);
-                foreach (var item in items)
-                {
-                    if (Action1AutomationInfo.From(item) is { } automation)
-                    {
-                        automations.Add(automation);
-                    }
-                }
-
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<Action1AutomationInfo>>.Success(automations);
+            var automations = await ListAsync($"automations/schedules/{Uri.EscapeDataString(organizationId)}",
+                Action1AutomationInfo.From, a => a.Id, cancellationToken);
+            return IntegrationResult<IReadOnlyList<Action1AutomationInfo>>.Success(automations.Items) with { Partial = automations.Partial };
         }
         catch (Action1Exception ex)
         {
@@ -495,27 +395,9 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var runs = new List<Action1AutomationRun>();
-            for (var page = 0; page < MaxRunPages; page++)
-            {
-                using var document = await GetAsync($"automations/instances/{Uri.EscapeDataString(organizationId)}",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}", cancellationToken);
-                var items = Items(document.RootElement);
-                foreach (var item in items)
-                {
-                    if (Action1AutomationRun.From(item) is { } run)
-                    {
-                        runs.Add(run);
-                    }
-                }
-
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<Action1AutomationRun>>.Success(runs);
+            var runs = await ListAsync($"automations/instances/{Uri.EscapeDataString(organizationId)}",
+                Action1AutomationRun.From, key: null, cancellationToken, maxPages: MaxRunPages, mayBeCutOff: true);
+            return IntegrationResult<IReadOnlyList<Action1AutomationRun>>.Success(runs.Items) with { Partial = runs.Partial };
         }
         catch (Action1Exception ex)
         {
@@ -533,7 +415,9 @@ public sealed class Action1Client : IIntegration, IDisposable
         {
             using var document = await GetAsync(
                 $"automations/schedules/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(automationId)}", null, cancellationToken);
-            return IntegrationResult<Action1AutomationInfo?>.Success(Action1AutomationInfo.From(document.RootElement));
+            return Action1AutomationInfo.From(document.RootElement) is { } automation
+                ? IntegrationResult<Action1AutomationInfo?>.Success(automation)
+                : throw Unreadable(); // Only a 404 says that the automation is gone.
         }
         catch (Action1Exception ex) when (ex.Status == HttpStatusCode.NotFound)
         {
@@ -558,9 +442,9 @@ public sealed class Action1Client : IIntegration, IDisposable
             using var document = await GetAsync(
                 $"endpoints/managed/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(endpointId)}", null, cancellationToken);
             var item = document.RootElement;
-            return IntegrationResult<Action1EndpointRead?>.Success(Action1Endpoint.From(item, organizationId) is { } endpoint
-                ? new Action1EndpointRead(endpoint, item.TryGetProperty("missing_updates", out var counts) && counts.ValueKind == JsonValueKind.Object)
-                : null);
+            return Action1Endpoint.From(item, organizationId) is { } endpoint
+                ? IntegrationResult<Action1EndpointRead?>.Success(new Action1EndpointRead(endpoint))
+                : throw Unreadable(); // Only a refusal says that the organization does not hold the endpoint.
         }
         catch (Action1Exception ex) when (ex.IsGone)
         {
@@ -614,7 +498,7 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
         catch (Action1Exception ex)
         {
-            return IntegrationResult<bool>.Fail(ex.Message, ex.IsPermanent);
+            return IntegrationResult<bool>.Fail(ex.Message, ex.IsPermanent) with { OutcomeUnknown = ex.OutcomeUnknown };
         }
     }
 
@@ -629,27 +513,9 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var groups = new List<ExternalTenant>();
-            for (var page = 0; page < Action1Api.MaxPages; page++)
-            {
-                using var document = await GetAsync($"endpoints/groups/{Uri.EscapeDataString(organizationId)}",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}", cancellationToken);
-                var items = Items(document.RootElement);
-                foreach (var item in items)
-                {
-                    if (Text(item, "id") is { Length: > 0 } id)
-                    {
-                        groups.Add(new ExternalTenant(id, Text(item, "name")));
-                    }
-                }
-
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<ExternalTenant>>.Success(groups);
+            var groups = await ListAsync($"endpoints/groups/{Uri.EscapeDataString(organizationId)}",
+                item => Id(item) is { Length: > 0 } id ? new ExternalTenant(id, Text(item, "name")) : null, g => g.Id, cancellationToken);
+            return IntegrationResult<IReadOnlyList<ExternalTenant>>.Success(groups.Items) with { Partial = groups.Partial };
         }
         catch (Action1Exception ex)
         {
@@ -687,29 +553,11 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         try
         {
-            var members = new List<Action1GroupMember>();
-            for (var page = 0; page < Action1Api.MaxPages; page++)
-            {
-                using var document = await GetAsync(
-                    $"endpoints/groups/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(groupId)}/contents",
-                    $"from={page * Action1Api.PageSize}&limit={Action1Api.PageSize}", cancellationToken);
-                var items = Items(document.RootElement);
-                foreach (var item in items)
-                {
-                    if (Text(item, "id") is { Length: > 0 } id)
-                    {
-                        members.Add(new Action1GroupMember(id,
-                            !string.Equals(Text(item, "added_via"), "criteria", StringComparison.OrdinalIgnoreCase)));
-                    }
-                }
-
-                if (items.Count < Action1Api.PageSize)
-                {
-                    break;
-                }
-            }
-
-            return IntegrationResult<IReadOnlyList<Action1GroupMember>?>.Success(members);
+            var members = await ListAsync($"endpoints/groups/{Uri.EscapeDataString(organizationId)}/{Uri.EscapeDataString(groupId)}/contents",
+                item => Id(item) is { Length: > 0 } id
+                    ? new Action1GroupMember(id, !string.Equals(Text(item, "added_via"), "criteria", StringComparison.OrdinalIgnoreCase))
+                    : null, m => m.EndpointId, cancellationToken);
+            return IntegrationResult<IReadOnlyList<Action1GroupMember>?>.Success(members.Items) with { Partial = members.Partial };
         }
         catch (Action1Exception ex) when (ex.Status == HttpStatusCode.NotFound)
         {
@@ -757,8 +605,10 @@ public sealed class Action1Client : IIntegration, IDisposable
         try
         {
             using var document = await RequestAsync(HttpMethod.Post, path, null, body, cancellationToken);
-            var id = Text(document.RootElement, "id");
-            return string.IsNullOrEmpty(id) ? IntegrationResult<string>.Fail(withoutId, permanent: true) : IntegrationResult<string>.Success(id);
+            var id = Id(document.RootElement);
+            return Action1AutomationInfo.IsId(id)
+                ? IntegrationResult<string>.Success(id)
+                : IntegrationResult<string>.Fail(withoutId, permanent: true) with { OutcomeUnknown = true };
         }
         catch (Action1Exception ex) when (ex.Status == HttpStatusCode.BadRequest)
         {
@@ -766,7 +616,7 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
         catch (Action1Exception ex)
         {
-            return IntegrationResult<string>.Fail(ex.Message, ex.IsPermanent) with { ItemRefused = ex.RefusesItem };
+            return IntegrationResult<string>.Fail(ex.Message, ex.IsPermanent) with { ItemRefused = ex.RefusesItem, OutcomeUnknown = ex.OutcomeUnknown };
         }
     }
 
@@ -795,9 +645,76 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
         catch (Action1Exception ex)
         {
-            return IntegrationResult.Fail(ex.Message, ex.IsPermanent) with { ItemRefused = ex.RefusesItem };
+            return IntegrationResult.Fail(ex.Message, ex.IsPermanent) with { ItemRefused = ex.RefusesItem, OutcomeUnknown = ex.OutcomeUnknown };
         }
     }
+
+    /// <summary>What a listing gave: the records with a readable id, each once.</summary>
+    /// <param name="Partial">Records were left out because they could not be read or came twice, so a record that is not here may still exist.</param>
+    private sealed record Listing<T>(IReadOnlyList<T> Items, bool Partial);
+
+    /// <summary>
+    /// Every record of a listing, page after page. Action1 names the total in <c>total_items</c>: a listing that ends before it, or that
+    /// does not end within the page limit, is a failure and never a shorter list, because what is missing from a list counts as gone.
+    /// </summary>
+    /// <param name="mayBeCutOff">True for a history of which the first pages are enough.</param>
+    private async Task<Listing<T>> ListAsync<T>(string path, Func<JsonElement, T?> read, Func<T, string>? key, CancellationToken cancellationToken,
+        string? fields = null, int maxPages = Action1Api.MaxPages, bool mayBeCutOff = false) where T : class
+    {
+        var records = new List<T>();
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var partial = false;
+        var received = 0;
+        for (var page = 0; page < maxPages; page++)
+        {
+            using var document = await GetAsync(path, $"from={received}&limit={Action1Api.PageSize}{(fields is null ? "" : $"&fields={fields}")}",
+                cancellationToken);
+            var items = Items(document.RootElement);
+            foreach (var item in items)
+            {
+                T? record;
+                try
+                {
+                    record = read(item);
+                }
+                catch (InvalidOperationException)
+                {
+                    // Text that is not valid Unicode, also in the name of a field.
+                    record = null;
+                }
+
+                if (record is null || (key is not null && !keys.Add(key(record))))
+                {
+                    partial = true;
+                    continue;
+                }
+
+                records.Add(record);
+            }
+
+            received += items.Count;
+            var total = TotalItems(document.RootElement);
+            if (total is null ? items.Count < Action1Api.PageSize : received >= total)
+            {
+                return new Listing<T>(records, partial);
+            }
+
+            if (items.Count == 0)
+            {
+                return mayBeCutOff
+                    ? new Listing<T>(records, partial)
+                    : throw new Action1Exception($"Action1 sent {received} of {total} records. Fleeto tries again.", permanent: false);
+            }
+        }
+
+        return mayBeCutOff
+            ? new Listing<T>(records, partial)
+            : throw new Action1Exception(
+                $"Action1 holds more than the {maxPages * Action1Api.PageSize} records Fleeto reads from one list, so Fleeto uses none of it.", permanent: false);
+    }
+
+    private static Action1Exception Unreadable() =>
+        new("Action1 answered something Fleeto could not read. Fleeto tries again.", permanent: false);
 
     /// <summary>
     /// One GET against the API, with the budget, the bearer token and the error mapping. The caller owns the returned
@@ -813,6 +730,7 @@ public sealed class Action1Client : IIntegration, IDisposable
     private async Task<JsonDocument> RequestAsync(HttpMethod method, string path, string? query, JsonNode? body,
         CancellationToken cancellationToken)
     {
+        var change = method != HttpMethod.Get;
         for (var attempt = 1; ; attempt++)
         {
             await _budget.AcquireAsync(cancellationToken);
@@ -824,13 +742,13 @@ public sealed class Action1Client : IIntegration, IDisposable
 
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await GetTokenAsync(force: false, cancellationToken));
 
-            using var response = await SendAsync(request, cancellationToken);
+            using var response = await SendAsync(request, change, cancellationToken);
             if (response.IsSuccessStatusCode)
             {
-                var text = await response.Content.ReadAsStringAsync(cancellationToken);
-                if (string.IsNullOrWhiteSpace(text))
+                var text = await ReadBodyAsync(response, change, cancellationToken);
+                if (change && string.IsNullOrWhiteSpace(text))
                 {
-                    // A change such as a deletion may answer without a body.
+                    // A change such as a deletion may answer without a body. A question without an answer is a failure.
                     return JsonDocument.Parse("{}");
                 }
 
@@ -840,7 +758,7 @@ public sealed class Action1Client : IIntegration, IDisposable
                 }
                 catch (JsonException ex)
                 {
-                    throw new Action1Exception("Action1 answered something Fleeto could not read. Fleeto tries again.", permanent: false, ex);
+                    throw new Action1Exception(Unreadable().Message, permanent: false, ex) { OutcomeUnknown = change };
                 }
             }
 
@@ -860,7 +778,7 @@ public sealed class Action1Client : IIntegration, IDisposable
                 continue;
             }
 
-            throw await FailureAsync(response, cancellationToken);
+            throw await FailureAsync(response, change, cancellationToken);
         }
     }
 
@@ -891,7 +809,7 @@ public sealed class Action1Client : IIntegration, IDisposable
                 ])
             };
 
-            using var response = await SendAsync(request, cancellationToken);
+            using var response = await SendAsync(request, change: false, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 throw response.StatusCode switch
@@ -901,18 +819,18 @@ public sealed class Action1Client : IIntegration, IDisposable
                         "and that the credentials still exist in the Action1 console.", permanent: true),
                     HttpStatusCode.TooManyRequests => new Action1Exception(
                         "Action1 is limiting the number of requests. Fleeto tries again.", permanent: false),
-                    _ => await FailureAsync(response, cancellationToken)
+                    _ => await FailureAsync(response, change: false, cancellationToken)
                 };
             }
 
-            var body = await response.Content.ReadFromJsonSafeAsync(cancellationToken);
+            var body = await ReadJsonOrNullAsync(response, cancellationToken);
             var token = body is null ? null : Text(body.Value, "access_token");
             if (string.IsNullOrEmpty(token))
             {
                 throw new Action1Exception("Action1 answered without a token. Fleeto tries again.", permanent: false);
             }
 
-            var lifetime = body!.Value.TryGetProperty("expires_in", out var expires) && expires.TryGetInt32(out var seconds) && seconds > 0
+            var lifetime = Number(body!.Value, "expires_in") is { } seconds and > 0
                 ? TimeSpan.FromSeconds(seconds)
                 : TimeSpan.FromHours(1);
             _token = token;
@@ -925,35 +843,80 @@ public sealed class Action1Client : IIntegration, IDisposable
         }
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    /// <param name="change">The request changes something, so a failure after it was sent leaves its outcome unknown.</param>
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, bool change, CancellationToken cancellationToken)
     {
         try
         {
             return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         }
-        catch (TaskCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new Action1Exception("Action1 did not answer in time. Fleeto tries again.", permanent: false, ex);
+            throw NoAnswer(ex, change);
         }
         catch (HttpRequestException ex)
         {
+            // Without a connection nothing was sent.
+            var sent = ex.HttpRequestError is not (HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or
+                HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError);
             throw new Action1Exception("Fleeto could not reach Action1. Check that the instance can reach the internet, then try again.",
-                permanent: false, ex);
+                permanent: false, ex) { OutcomeUnknown = change && sent };
+        }
+    }
+
+    /// <summary>
+    /// The body of an answer. The time limit of the HTTP client ends with the headers, so the body gets the same limit of its own: a
+    /// connection that stalls halfway is an ordinary failure.
+    /// </summary>
+    private async Task<string> ReadBodyAsync(HttpResponseMessage response, bool change, CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(_http.Timeout);
+        try
+        {
+            return await response.Content.ReadAsStringAsync(limit.Token);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw NoAnswer(ex, change);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException)
+        {
+            throw new Action1Exception("The connection to Action1 broke before its answer was complete. Fleeto tries again.", permanent: false, ex)
+            {
+                OutcomeUnknown = change
+            };
+        }
+    }
+
+    private static Action1Exception NoAnswer(Exception inner, bool change) =>
+        new("Action1 did not answer in time. Fleeto tries again.", permanent: false, inner) { OutcomeUnknown = change };
+
+    /// <summary>A JSON body, or null when there is none or it is not JSON. Error bodies are never trusted to be well formed.</summary>
+    private async Task<JsonElement?> ReadJsonOrNullAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(await ReadBodyAsync(response, change: false, cancellationToken));
+            return document.RootElement.Clone();
+        }
+        catch (Exception ex) when (ex is JsonException or Action1Exception)
+        {
+            return null;
         }
     }
 
     /// <summary>The pause after a 429: Action1's own <c>retry_after</c> when it is sane, else its documented fallback of 2, 4, 8 seconds.</summary>
-    private static async Task<TimeSpan> RetryAfterAsync(HttpResponseMessage response, int attempt, CancellationToken cancellationToken)
+    private async Task<TimeSpan> RetryAfterAsync(HttpResponseMessage response, int attempt, CancellationToken cancellationToken)
     {
         if (response.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero)
         {
             return delta < MaxRetryAfter ? delta : MaxRetryAfter;
         }
 
-        var body = await response.Content.ReadFromJsonSafeAsync(cancellationToken);
-        if (body is { } root && root.TryGetProperty("details", out var details) &&
-            details.ValueKind == JsonValueKind.Object && details.TryGetProperty("retry_after", out var retryAfter) &&
-            retryAfter.TryGetInt32(out var seconds) && seconds > 0)
+        var body = await ReadJsonOrNullAsync(response, cancellationToken);
+        if (body is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("details", out var details) &&
+            Number(details, "retry_after") is { } seconds and > 0)
         {
             var pause = TimeSpan.FromSeconds(seconds);
             return pause < MaxRetryAfter ? pause : MaxRetryAfter;
@@ -962,9 +925,9 @@ public sealed class Action1Client : IIntegration, IDisposable
         return TimeSpan.FromSeconds(Math.Pow(2, attempt) * 2);
     }
 
-    private static async Task<Action1Exception> FailureAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private async Task<Action1Exception> FailureAsync(HttpResponseMessage response, bool change, CancellationToken cancellationToken)
     {
-        var body = await response.Content.ReadFromJsonSafeAsync(cancellationToken);
+        var body = await ReadJsonOrNullAsync(response, cancellationToken);
         var detail = body is { } root ? Text(root, "user_message") : null;
 
         var status = response.StatusCode;
@@ -982,30 +945,63 @@ public sealed class Action1Client : IIntegration, IDisposable
             _ => new Action1Exception(
                 $"Action1 answered {(int)status}{(string.IsNullOrEmpty(detail) ? "" : $" ({Cut(detail, 300)})")}. Fleeto tries again.",
                 permanent: false, status: status, detail: string.IsNullOrEmpty(detail) ? null : Cut(detail, 300))
+            {
+                // A gateway in front of Action1 answers for a request that may still be carried out.
+                OutcomeUnknown = change && ((int)status >= 500 || status == HttpStatusCode.RequestTimeout)
+            }
         };
     }
 
     private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
+    /// <summary>The records of one page. An answer without a list is a failure: it is not an empty list.</summary>
     internal static IReadOnlyList<JsonElement> Items(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
         {
-            return [];
+            throw Unreadable();
         }
 
         return items.EnumerateArray().ToList();
     }
 
-    private static int TotalItems(JsonElement root) =>
-        root.ValueKind == JsonValueKind.Object && root.TryGetProperty("total_items", out var total) && total.TryGetInt32(out var value)
-            ? value
-            : Items(root).Count;
+    private static int? TotalItems(JsonElement root) => Number(root, "total_items");
 
+    /// <summary>A whole number, or null when the field is missing or holds something else.</summary>
+    internal static int? Number(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var number)
+            ? number
+            : null;
+
+    /// <summary>A text field, safe to store; empty when it is missing, not text, or text that cannot be decoded.</summary>
     internal static string Text(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString() ?? string.Empty
+            ? SafeText.Cut(Decoded(value) ?? string.Empty, int.MaxValue)
             : string.Empty;
+
+    /// <summary>
+    /// An id of Action1; empty when it is missing or cannot be stored as it is. A changed id would name something else, so it is never cut or
+    /// cleaned.
+    /// </summary>
+    internal static string Id(JsonElement element, string name = "id", int maxLength = 200) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
+        Decoded(value) is { } id && SafeText.Cut(id, maxLength) == id
+            ? id
+            : string.Empty;
+
+    private static string? Decoded(JsonElement value)
+    {
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // Half a character written as an escape.
+            return null;
+        }
+    }
 
     private static HttpMessageHandler CreateHandler() => new SocketsHttpHandler
     {
@@ -1020,23 +1016,5 @@ public sealed class Action1Client : IIntegration, IDisposable
     {
         _http.Dispose();
         _tokenLock.Dispose();
-    }
-}
-
-internal static class Action1Json
-{
-    /// <summary>Reads a JSON body, giving null when there is none or it is not JSON. Error bodies are never trusted to be well formed.</summary>
-    public static async Task<JsonElement?> ReadFromJsonSafeAsync(this HttpContent content, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var stream = await content.ReadAsStreamAsync(cancellationToken);
-            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-            return document.RootElement.Clone();
-        }
-        catch (Exception ex) when (ex is JsonException or HttpRequestException or IOException or ObjectDisposedException)
-        {
-            return null;
-        }
     }
 }

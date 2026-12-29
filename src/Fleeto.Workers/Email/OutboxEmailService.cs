@@ -71,6 +71,12 @@ public sealed class OutboxEmailService : WorkerLoop
     protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken) =>
         await DeliverPendingAsync(cancellationToken) >= Math.Max(1, _options.BatchSize) && !_breaker.IsOpen;
 
+    /// <summary>
+    /// The due time from which on an email or webhook with the most attempts was given up at <paramref name="time"/> or later: giving up
+    /// sets the next attempt as any failure does, so that time tells when it happened.
+    /// </summary>
+    public static DateTime GivenUpSince(DateTime time) => time + RetryDelay(MaxAttempts);
+
     /// <summary>Delay before the next attempt after <paramref name="attempts"/> failed attempts.</summary>
     public static TimeSpan RetryDelay(int attempts) => attempts switch
     {
@@ -215,7 +221,7 @@ public sealed class OutboxEmailService : WorkerLoop
             await ReleaseDigestAsync(db, emailId, cancellationToken);
         }
 
-        if (!failure.IsPermanent && _breaker.RecordFailure())
+        if (failure is { IsPermanent: false, RecipientOnly: false } && _breaker.RecordFailure())
         {
             Logger.LogWarning("Email delivery failed {Failures} times in a row; pausing delivery for {Minutes} minutes. Last error: {Error}",
                 _options.CircuitBreakerFailures, _options.CircuitBreakerPauseMinutes, error);

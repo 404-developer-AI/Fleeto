@@ -10,6 +10,7 @@ using Fleeto.Infrastructure.StatusPages;
 using Fleeto.Workers.Email;
 using Fleeto.Core.Performance;
 using Fleeto.Workers.Hosting;
+using Fleeto.Workers.Integrations;
 using Fleeto.Workers.Performance;
 using Fleeto.Workers.Webhooks;
 using Microsoft.EntityFrameworkCore;
@@ -70,6 +71,7 @@ public sealed class InstanceHealthService : WorkerLoop
     private readonly SettingsStore _settings;
     private readonly HostMetricsReader _host;
     private readonly WorkerHeartbeat _heartbeat;
+    private readonly ClockGuard _clock;
     private readonly INotificationBus _bus;
     private IDisposable? _subscription;
     private DateTimeOffset _nextQueries = DateTimeOffset.MinValue;
@@ -78,7 +80,7 @@ public sealed class InstanceHealthService : WorkerLoop
     private IReadOnlyList<HealthFinding> _performance = [];
     private DateTimeOffset _nextPerformance = DateTimeOffset.MinValue;
 
-    public InstanceHealthService(IFleetoDbContextFactory dbFactory, SettingsStore settings, HostMetricsReader host, WorkerHeartbeat heartbeat,
+    public InstanceHealthService(IFleetoDbContextFactory dbFactory, SettingsStore settings, HostMetricsReader host, ClockGuard clock, WorkerHeartbeat heartbeat,
         INotificationBus bus, TimeProvider time, ILogger<InstanceHealthService> logger)
         : base("instance-health", heartbeat, time, logger)
     {
@@ -86,6 +88,7 @@ public sealed class InstanceHealthService : WorkerLoop
         _settings = settings;
         _host = host;
         _heartbeat = heartbeat;
+        _clock = clock;
         _bus = bus;
     }
 
@@ -150,29 +153,32 @@ public sealed class InstanceHealthService : WorkerLoop
 
         var since = now - InstanceHealthRules.TrendWindow;
         var disk = await db.InstanceHealthSamples.AsNoTracking()
-            .Where(s => s.Time >= since && s.DiskTotalBytes != null && s.DiskFreeBytes != null)
+            .Where(s => s.Time >= since && s.Time <= now && s.DiskTotalBytes != null && s.DiskFreeBytes != null)
             .OrderBy(s => s.Time)
             .Select(s => new DiskPoint(s.Time, s.DiskTotalBytes!.Value - s.DiskFreeBytes!.Value))
             .ToListAsync(cancellationToken);
         var cpuSince = now - InstanceHealthRules.CpuWindow;
         var cpu = await db.InstanceHealthSamples.AsNoTracking()
-            .Where(s => s.Time > cpuSince && s.CpuPercent != null)
+            .Where(s => s.Time > cpuSince && s.Time <= now && s.CpuPercent != null)
             .Select(s => s.CpuPercent!.Value)
             .ToListAsync(cancellationToken);
 
+        var clock = await _clock.CheckAsync(cancellationToken);
         var findings = InstanceHealthRules.Evaluate(InstanceHealthRules.ToSnapshot(sample), disk, cpu)
             .Concat(await PerformanceProblemsAsync(db, now, cancellationToken))
             .Concat(AdvisoryRules.HealthFindings(await db.AdvisorySources.AsNoTracking()
                 .Select(s => new AdvisorySourceState(s.Key, s.Enabled, s.LastSuccessAt, s.FailingSince, s.Problem)).ToListAsync(cancellationToken), now))
-            .Concat(Vulnerabilities.HealthFindings((await db.VulnerabilityFeeds.AsNoTracking()
-                .Select(f => new { f.Key, f.LastSuccessAt, f.FailingSince, f.Problem }).ToListAsync(cancellationToken))
-                .Select(f => (f.Key, f.LastSuccessAt, f.FailingSince, f.Problem)), now))
+            .Concat(Vulnerabilities.HealthFindings(await db.VulnerabilityFeeds.AsNoTracking()
+                .Select(f => new VulnerabilityFeedState(f.Key, f.LastSuccessAt, f.FailingSince, f.Problem, f.LastChangedAt, f.DataDate))
+                .ToListAsync(cancellationToken), now))
             .Concat(EndOfLife.HealthFindings(await db.EndOfLifeSources.AsNoTracking()
                 .Select(s => new EndOfLifeSourceState(s.Product.ToString(), s.LastSuccessAt, s.FailingSince, s.Problem)).ToListAsync(cancellationToken), now))
             .Concat(GatewayOutageRules.Finding(await Endpoints.EndpointHealthService.RecentOutagesAsync(db, now, cancellationToken),
                 detail.Fleeto.EndpointsOnline, now) is { } outage ? [outage] : [])
             .Concat(StatusHostHealth.Finding(await _settings.GetAsync<StatusHostSettings>(SettingKeys.StatusHost, cancellationToken),
                 await _settings.GetAsync<StatusHostState>(SettingKeys.StatusHostState, cancellationToken), now) is { } statusHost ? [statusHost] : [])
+            .Concat(ClockRules.Finding(clock.LatestSeen, now, !clock.Trusted) is { } wrongClock ? [wrongClock] : [])
+            .Concat(await InstallerLinkHealth.FindingsAsync(db, cancellationToken))
             .ToList();
         await ApplyAsync(db, findings, now, cancellationToken);
         return findings;
@@ -249,18 +255,33 @@ public sealed class InstanceHealthService : WorkerLoop
             Logger.LogError(ex, "The backup settings could not be read for instance health");
         }
 
-        var lastSuccess = await db.BackupRuns.AsNoTracking().Where(r => r.Status == BackupRunStatus.Succeeded)
+        // A run from a clock that ran ahead would look like a fresh backup for as long as that lasts.
+        var latest = Time.GetUtcNow().UtcDateTime + StoredTimes.Tolerance;
+        var lastSuccess = await db.BackupRuns.AsNoTracking().Where(r => r.Status == BackupRunStatus.Succeeded && r.StartedAt <= latest)
             .OrderByDescending(r => r.StartedAt).Select(r => (DateTime?)(r.CompletedAt ?? r.StartedAt)).FirstOrDefaultAsync(cancellationToken);
-        var lastStatus = await db.BackupRuns.AsNoTracking().Where(r => r.Status != BackupRunStatus.Running)
+        var lastStatus = await db.BackupRuns.AsNoTracking().Where(r => r.Status != BackupRunStatus.Running && r.StartedAt <= latest)
             .OrderByDescending(r => r.StartedAt).Select(r => (BackupRunStatus?)r.Status).FirstOrDefaultAsync(cancellationToken);
 
         var emails = db.OutboxEmails.AsNoTracking().Where(e => e.SentAt == null && e.Attempts < OutboxEmailService.MaxAttempts);
         var webhooks = db.OutboxWebhooks.AsNoTracking().Where(w => w.SentAt == null && w.Attempts < OutboxWebhookService.MaxAttempts);
+
+        // Given up is given up: nothing sends these any more, so without this a mail server that refuses everything looks healthy.
+        var givenUp = OutboxEmailService.GivenUpSince(Time.GetUtcNow().UtcDateTime - InstanceHealthRules.GivenUpWindow);
+        var lostEmails = db.OutboxEmails.AsNoTracking()
+            .Where(e => e.SentAt == null && e.Attempts >= OutboxEmailService.MaxAttempts && e.NextAttemptAt >= givenUp);
+        // A channel somebody switched off drops what waits for it, which is what they asked for.
+        var lostWebhooks = db.OutboxWebhooks.AsNoTracking()
+            .Where(w => w.SentAt == null && w.Attempts >= OutboxWebhookService.MaxAttempts && w.NextAttemptAt >= givenUp &&
+                        db.NotificationChannels.Any(c => c.Id == w.NotificationChannelId && c.Enabled));
         var events = db.EndpointEvents.AsNoTracking().Where(e => e.ProcessedAt == null);
 
         // Deployment tokens of the first format, also expired ones: the package that holds one has to be rebuilt until somebody revokes it.
         var oldTokens = db.EnrollmentTokens.AsNoTracking()
             .Where(t => t.Kind == EnrollmentTokenKind.Deployment && t.PublicKey == null && t.RevokedAt == null);
+
+        // Organizations of Action1 whose patch state cannot be read (after 0.9.1); nothing is read while the integration is switched off.
+        var unread = db.IntegrationMappings.AsNoTracking()
+            .Where(m => m.PatchReadFailingSince != null && db.Integrations.Any(i => i.Id == m.IntegrationId && i.Enabled));
 
         return new FleetoHealth(
             _heartbeat.StaleLoops(),
@@ -277,7 +298,19 @@ public sealed class InstanceHealthService : WorkerLoop
             await db.Endpoints.CountAsync(cancellationToken),
             external,
             await oldTokens.CountAsync(cancellationToken),
-            await oldTokens.MaxAsync(t => t.ExpiresAt, cancellationToken));
+            await oldTokens.MaxAsync(t => t.ExpiresAt, cancellationToken),
+            InstanceHealthRules.DeliveryProblem(await emails.Where(e => e.LastError != null).OrderByDescending(e => e.NextAttemptAt).Select(e => e.LastError)
+                .FirstOrDefaultAsync(cancellationToken)),
+            InstanceHealthRules.DeliveryProblem(await webhooks.Where(w => w.LastError != null).OrderByDescending(w => w.NextAttemptAt).Select(w => w.LastError)
+                .FirstOrDefaultAsync(cancellationToken)),
+            await lostEmails.CountAsync(cancellationToken),
+            InstanceHealthRules.DeliveryProblem(await lostEmails.OrderByDescending(e => e.NextAttemptAt).Select(e => e.LastError)
+                .FirstOrDefaultAsync(cancellationToken)),
+            await lostWebhooks.CountAsync(cancellationToken),
+            InstanceHealthRules.DeliveryProblem(await lostWebhooks.OrderByDescending(w => w.NextAttemptAt).Select(w => w.LastError)
+                .FirstOrDefaultAsync(cancellationToken)),
+            await unread.CountAsync(cancellationToken),
+            await unread.MinAsync(m => m.PatchReadFailingSince, cancellationToken));
     }
 
     private async Task ApplyAsync(FleetoDbContext db, IReadOnlyList<HealthFinding> findings, DateTime now, CancellationToken cancellationToken)

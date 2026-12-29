@@ -53,7 +53,8 @@
                 <MudText Typo="Typo.caption" Class="muted d-block mb-3">
                     Linked users then sign in without the Fleeto authenticator code. Fleeto cannot see whether your tenant asks for
                     a second factor, so require multi-factor authentication there first, with Security Defaults or Conditional
-                    Access. Local accounts always keep their code. Switching this off ends the sessions of linked users.
+                    Access. Local accounts always keep their code. Switching this off ends the sessions of linked users; one without
+                    an authenticator then needs a setup code from Users to set it up.
                 </MudText>
 
                 @if (_microsoftSecondFactor && _view is not null && HandsOverSecondFactor)
@@ -119,9 +120,10 @@
             </MudText>
             <MudAlert Severity="Severity.Info" Dense="true">
                 A sign-in through Entra ID asks the Fleeto authenticator code on top, unless you leave the second factor to
-                Microsoft with the switch on the left. Microsoft does not say in the token whether it asked for one, so that
-                switch puts the second factor of linked users in the hands of your tenant. A linked user has no Fleeto
-                password, and one admin always keeps a password as the way in when Microsoft is unavailable.
+                Microsoft with the switch on the left. That holds whatever Microsoft says about the sign-in, so only that switch
+                puts the second factor of linked users in the hands of your tenant. A linked user without an authenticator
+                needs a one-time setup code to set it up: create it in Users and give it to the person. A linked user has no
+                Fleeto password, and one admin always keeps a password as the way in when Microsoft is unavailable.
             </MudAlert>
         </MudItem>
     </MudGrid>

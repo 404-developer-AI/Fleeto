@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Fleeto.Core.Entities;
 
 namespace Fleeto.Core.Domain;
 
@@ -44,6 +47,28 @@ public static class Action1AgentInstall
                 parsed.Host.Equals("action1.com", StringComparison.OrdinalIgnoreCase)) &&
                parsed.AbsolutePath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// What an admin confirms (0.9.1): this link, for this client, from this organization. Action1 does not say in its answer which
+    /// organization a link belongs to, and an agent installed with the link of another one reports the endpoint there, so Fleeto uses a link
+    /// only after somebody looked at it. Any change of the three gives another hash.
+    /// </summary>
+    public static string ConfirmationHash(Guid clientId, string organizationId, string installerUrl) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{clientId:N}\n{organizationId}\n{installerUrl}")));
+
+    /// <summary>Why nothing is installed with a link nobody confirmed, for the UI, the workers and the signer.</summary>
+    public const string NotConfirmedReason =
+        "The Action1 agent installer link of this client is new or changed, and an admin has not confirmed it yet. Confirm it in Settings, Integrations.";
+
+    /// <summary>True when the link of this mapping may be installed: a valid link that an admin confirmed as it is now.</summary>
+    public static bool IsConfirmed(IntegrationMapping mapping) =>
+        IsValidInstallerUrl(mapping.AgentInstallerUrl) &&
+        IsConfirmed(mapping.AgentInstallerConfirmedSha256, mapping.ClientId, mapping.ExternalTenantId, mapping.AgentInstallerUrl);
+
+    /// <inheritdoc cref="IsConfirmed(IntegrationMapping)"/>
+    public static bool IsConfirmed(string? confirmedSha256, Guid clientId, string organizationId, string installerUrl) =>
+        confirmedSha256 is not null &&
+        string.Equals(confirmedSha256, ConfirmationHash(clientId, organizationId, installerUrl), StringComparison.Ordinal);
 
     /// <summary>
     /// PowerShell that defines how both jobs find the Action1 agent on an endpoint (0.6.0): its entry in the installed

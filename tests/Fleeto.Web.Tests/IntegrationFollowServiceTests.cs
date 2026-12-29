@@ -194,6 +194,47 @@ public sealed class IntegrationFollowServiceTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_admin_decides_whether_a_new_client_gets_the_organization_that_has_its_name(bool map)
+    {
+        var integrationId = await SetUpAsync(follow: true);
+        var client = await _fixture.Database.CreateClientAsync(Code());
+        var tenant = "org-proposed-" + client.Code;
+        var create = new IntegrationOperation
+        {
+            Id = Guid.NewGuid(), IntegrationId = integrationId, Kind = IntegrationOperationKind.CreateTenant, TargetClientId = client.Id,
+            ExternalTenantId = tenant, Name = client.Code, LastError = "Why", CreatedAt = DateTime.UtcNow,
+            NextAttemptAt = _fixture.Database.Time.GetUtcNow().UtcDateTime.AddHours(6)
+        };
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            db.IntegrationOperations.Add(create);
+            await db.SaveChangesAsync();
+        }
+
+        var view = Assert.Single((await Integrations.GetAction1Async(WebFixture.Admin()))!.Operations!);
+        Assert.Equal((tenant, client.Id), (view.ProposedTenant!.Id, view.ClientId!.Value));
+        if (map)
+        {
+            Assert.False((await Integrations.SaveMappingAsync(WebFixture.Admin(), client.Id, tenant, "Name", "000000")).Success);
+            Assert.True((await MapWithCodeAsync(client.Id, tenant, "Name")).Success);
+            Assert.Empty(await OperationsAsync(integrationId));
+            return;
+        }
+
+        var manager = new Caller(Guid.NewGuid(), "Manager", "manager@example.com", [FleetoRoles.Technician], AccessScope.Everything, "127.0.0.1",
+            Granted: new HashSet<string>([Permissions.IntegrationsManage]));
+        Assert.False((await Integrations.CreateNewTenantAsync(manager, create.Id, tenant)).Success);
+        Assert.False((await Integrations.CreateNewTenantAsync(WebFixture.Admin(), create.Id, "org-another")).Success);
+        Assert.True((await Integrations.CreateNewTenantAsync(WebFixture.Admin(), create.Id, tenant)).Success);
+        var stored = Assert.Single(await OperationsAsync(integrationId));
+        Assert.NotNull(stored.ConfirmedAt);
+        Assert.True(stored.NextAttemptAt < create.NextAttemptAt);
+        Assert.Null(Assert.Single((await Integrations.GetAction1Async(WebFixture.Admin()))!.Operations!).ProposedTenant);
+    }
+
+    [Theory]
     [InlineData(true, false, true)]
     [InlineData(false, false, false)]
     [InlineData(true, true, false)]

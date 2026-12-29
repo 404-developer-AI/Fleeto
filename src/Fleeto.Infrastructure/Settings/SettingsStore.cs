@@ -56,6 +56,9 @@ public static class SettingKeys
     /// <summary>Months ended vulnerability findings are kept (0.8.0). A plain integer; missing means 13.</summary>
     public const string RetentionEndedVulnerabilitiesMonths = "retention.ended-vulnerabilities-months";
 
+    /// <summary>Months resolved alerts are kept (0.9.1). A plain integer; missing means <see cref="Core.Domain.AlertRetention.DefaultMonths"/>.</summary>
+    public const string RetentionResolvedAlertsMonths = "retention.resolved-alerts-months";
+
     /// <summary>The schedule of the end-of-life report (0.8.0), an <see cref="Core.Domain.EndOfLifeSchedule"/> as JSON; missing means the default.</summary>
     public const string EndOfLifeSchedule = "end-of-life.schedule";
 

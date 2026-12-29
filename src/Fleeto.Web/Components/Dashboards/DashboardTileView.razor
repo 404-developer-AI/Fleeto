@@ -189,13 +189,15 @@ else
                     ? new("None", "No endpoints are covered by patch management", string.Empty, Words: true)
                     : new($"{p.Percentage}%", $"{p.Compliant} of {p.Covered} up to date" +
                                               (p.MissingCritical > 0 ? $", {p.MissingCritical} missing critical" : "") +
-                                              (p.NotPatched > 0 ? $", {p.NotPatched} not patched" : ""),
-                        State(p.Percentage ?? 0, p.NotPatched > 0 || p.MissingCritical > 0 ? "stat-warning" : string.Empty));
+                                              (p.NotPatched > 0 ? $", {p.NotPatched} not patched" : "") +
+                                              (p.NotCurrent > 0 ? $", {p.NotCurrent} not current" : ""),
+                        State(p.Percentage ?? 0, p.NotPatched > 0 || p.NotCurrent > 0 || p.MissingCritical > 0 ? "stat-warning" : string.Empty));
             case DashboardTiles.Vulnerabilities:
                 return Data is VulnerabilityTile v
                     ? new(v.Urgent.ToString(), "Linux endpoints missing a critical fix or with an actively exploited vulnerability" +
                                                (v.WithExploited > 0 ? $" ({v.WithExploited} exploited)" : "") +
-                                               (v.Unsupported > 0 ? $", {v.Unsupported} on a release no longer supported" : ""),
+                                               (v.Unsupported > 0 ? $", {v.Unsupported} on a release no longer supported" : "") +
+                                               (v.NotFullyChecked > 0 ? $", {v.NotFullyChecked} not fully checked" : ""),
                         State(v.Urgent, v.Urgent > 0 ? "stat-error" : v.Unsupported > 0 ? "stat-warning" : string.Empty), "/vulnerabilities")
                     : new("None", "No managed Linux endpoints", string.Empty, Words: true);
             case DashboardTiles.Licenses when Data is Fleeto.Infrastructure.Licensing.LicenseUsage l:

@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
+using Fleeto.Infrastructure.Notifications;
 
 namespace Fleeto.Infrastructure.Email;
 
@@ -41,7 +42,8 @@ public sealed record AlertEmailModel(
 /// alternative always; §8: calm, no exclamation marks, cause and next step). Everything that comes from an agent or a
 /// user (host names, client names, titles, error text, addresses) is HTML-encoded before it reaches the markup: a host
 /// name is reported by the agent and must never be able to inject markup or a link into a mail sent in our name.
-/// Subjects are stripped of line breaks and control characters.
+/// Subjects are stripped of line breaks and control characters, and a name is one line in the plain text too, so it never looks like a
+/// line Fleeto wrote.
 /// </summary>
 public static class EmailTemplates
 {
@@ -56,6 +58,7 @@ public static class EmailTemplates
 
     public static EmailContent AlertOpened(AlertEmailModel alert)
     {
+        alert = OneLineEach(alert);
         var html = Layout($"""
             <p style="margin:0 0 8px">{SeverityChip(alert.Severity)}</p>
             <p style="margin:0 0 16px;font-size:17px;font-weight:600">{Enc(alert.Title)}</p>
@@ -78,6 +81,7 @@ public static class EmailTemplates
 
     public static EmailContent AlertEscalated(AlertEmailModel alert)
     {
+        alert = OneLineEach(alert);
         var html = Layout($"""
             <p style="margin:0 0 8px">{SeverityChip(alert.Severity)}</p>
             <p style="margin:0 0 16px">This alert is now {Enc(alert.Severity.ToLowerInvariant())}.</p>
@@ -102,6 +106,7 @@ public static class EmailTemplates
     /// <summary>The hold on an alert ended while the alert is still unresolved.</summary>
     public static EmailContent AlertHoldEnded(AlertEmailModel alert)
     {
+        alert = OneLineEach(alert);
         var html = Layout($"""
             <p style="margin:0 0 8px">{SeverityChip(alert.Severity)}</p>
             <p style="margin:0 0 16px">The hold on this alert has ended and the alert is still open.</p>
@@ -175,7 +180,7 @@ public static class EmailTemplates
         {
             var client = $"[{endpoint.ClientCode}] {endpoint.ClientName}";
             rows.Append($"""<tr><td style="padding:2px 12px 2px 0">{Enc(endpoint.Hostname)}</td><td style="padding:2px 12px 2px 0">{Enc(client)}</td><td style="padding:2px 0">{Enc(endpoint.SiteName)}</td></tr>""");
-            text.Append($"  {endpoint.Hostname}  {client}  {endpoint.SiteName}\n");
+            text.Append($"  {MessageLines.OneLine(endpoint.Hostname)}  {MessageLines.OneLine(client)}  {MessageLines.OneLine(endpoint.SiteName)}\n");
         }
 
         var more = string.Empty;
@@ -195,7 +200,7 @@ public static class EmailTemplates
         var plain = $"""
             {lead}
 
-            {notice.Headline}
+            {MessageLines.OneLine(notice.Headline)}
 
             {text}
             Open approvals: {approvalsUrl}
@@ -216,7 +221,7 @@ public static class EmailTemplates
             var counts = EndOfLifeCounts(client);
             html.Append($"""<p style="margin:16px 0 4px;font-weight:600">[{Enc(client.ClientCode)}] {Enc(client.ClientName)}</p>""")
                 .Append($"""<p style="margin:0 0 8px;color:{MutedColor};font-size:13px">{Enc(counts)}</p>""");
-            text.Append($"[{client.ClientCode}] {client.ClientName}\n{counts}\n");
+            text.Append($"[{client.ClientCode}] {MessageLines.OneLine(client.ClientName)}\n{counts}\n");
             var rows = new StringBuilder();
             foreach (var endpoint in client.Endpoints)
             {
@@ -228,7 +233,7 @@ public static class EmailTemplates
                 listed++;
                 var state = EndOfLifeState(endpoint);
                 rows.Append($"""<tr><td style="padding:2px 12px 2px 0">{Enc(endpoint.Hostname)}</td><td style="padding:2px 12px 2px 0">{Enc(endpoint.OsName)}</td><td style="padding:2px 0">{Enc(state)}</td></tr>""");
-                text.Append($"  {endpoint.Hostname}  {endpoint.OsName}  {state}\n");
+                text.Append($"  {MessageLines.OneLine(endpoint.Hostname)}  {MessageLines.OneLine(endpoint.OsName)}  {state}\n");
             }
 
             if (rows.Length > 0)
@@ -318,6 +323,7 @@ public static class EmailTemplates
 
     public static EmailContent AlertResolved(AlertEmailModel alert)
     {
+        alert = OneLineEach(alert);
         var reason = string.IsNullOrWhiteSpace(alert.ResolvedReason) ? "The alert was resolved." : alert.ResolvedReason;
         var resolvedAt = alert.ResolvedAt is null ? string.Empty : $"<br>Resolved: {Enc(Utc(alert.ResolvedAt.Value))}";
         var resolvedAtText = alert.ResolvedAt is null ? string.Empty : $"\nResolved:  {Utc(alert.ResolvedAt.Value)}";
@@ -496,7 +502,8 @@ public static class EmailTemplates
             {
                 html.Append($"""<p style="margin:16px 0 4px;font-weight:600">{Enc(client.Key.ClientName)} ({Enc(client.Key.ClientCode)}) · {Enc(site.Key)}</p>""");
                 html.Append($"""<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-top:1px solid {BorderColor}">""");
-                text.Append('\n').Append(client.Key.ClientName).Append(" (").Append(client.Key.ClientCode).Append(") - ").Append(site.Key).Append('\n');
+                text.Append('\n').Append(MessageLines.OneLine(client.Key.ClientName)).Append(" (").Append(client.Key.ClientCode).Append(") - ")
+                    .Append(MessageLines.OneLine(site.Key)).Append('\n');
                 foreach (var line in site)
                 {
                     var state = line.Event == NotificationEvent.Resolved ? "Resolved" : line.Severity.ToString();
@@ -507,7 +514,7 @@ public static class EmailTemplates
                           <span style="color:{MutedColor};font-size:13px">{Enc(line.Hostname)} · {Enc(Utc(line.At))}</span>
                         </td></tr>
                         """);
-                    text.Append("- [").Append(state).Append("] ").Append(line.Headline).Append(" (").Append(line.Hostname).Append(", ")
+                    text.Append("- [").Append(state).Append("] ").Append(MessageLines.OneLine(line.Headline)).Append(" (").Append(MessageLines.OneLine(line.Hostname)).Append(", ")
                         .Append(Utc(line.At)).Append(")\n  ").Append(line.EndpointUrl).Append('\n');
                 }
 
@@ -548,7 +555,7 @@ public static class EmailTemplates
     /// </summary>
     public static EmailContent ScriptRunOnManyEndpoints(string instanceFqdn, ScriptRunEmailModel run, string auditLogUrl)
     {
-        var hosts = run.Hostnames.Count == 0 ? string.Empty : string.Join(", ", run.Hostnames);
+        var hosts = run.Hostnames.Count == 0 ? string.Empty : string.Join(", ", run.Hostnames.Select(h => MessageLines.OneLine(h)));
         var more = run.EndpointCount - run.Hostnames.Count;
         var hostLine = more > 0 ? $"{hosts} and {more} more" : hosts;
         var skipped = run.SkippedCount == 0 ? string.Empty : $" {run.SkippedCount} endpoint(s) were skipped and got no job.";
@@ -629,7 +636,18 @@ public static class EmailTemplates
         ? string.Empty
         : $"""<p style="margin:0 0 24px;padding:12px 16px;background:#FAFAF9;border:1px solid {BorderColor};border-radius:8px">{EncBlock(detail)}</p>""";
 
-    private static string DetailText(string detail) => string.IsNullOrWhiteSpace(detail) ? string.Empty : $"Detail: {detail}\n";
+    private static string DetailText(string detail) => string.IsNullOrWhiteSpace(detail)
+        ? string.Empty
+        // Indented, so a line in it never looks like one of the facts above it.
+        : $"Detail: {detail.ReplaceLineEndings("\n").Replace("\n", "\n        ")}\n";
+
+    private static AlertEmailModel OneLineEach(AlertEmailModel alert) => alert with
+    {
+        Title = MessageLines.OneLine(alert.Title),
+        Hostname = MessageLines.OneLine(alert.Hostname),
+        ClientName = MessageLines.OneLine(alert.ClientName),
+        SiteName = MessageLines.OneLine(alert.SiteName)
+    };
 
     private static string SeverityChip(string severity)
     {

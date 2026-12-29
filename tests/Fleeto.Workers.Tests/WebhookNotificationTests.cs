@@ -329,4 +329,17 @@ public sealed class WebhookNotificationTests
         Assert.True(error.IsPermanent);
         Assert.Contains("private or local address", error.Message);
     }
+
+    [Fact]
+    public async Task A_name_that_resolves_to_a_private_address_is_not_connected_to_and_tried_again()
+    {
+        using var sender = new HttpWebhookSender(MsOptions.Create(new WebhookOptions { TimeoutSeconds = 5 }),
+            (_, _) => Task.FromResult<System.Net.IPAddress[]>([System.Net.IPAddress.Loopback]));
+
+        var error = await Assert.ThrowsAsync<WebhookDeliveryException>(() =>
+            sender.SendAsync(new Uri("https://hooks.example.com:9/hook"), "{}", [], CancellationToken.None));
+
+        Assert.False(error.IsPermanent);
+        Assert.Contains("private or local address", error.Message);
+    }
 }

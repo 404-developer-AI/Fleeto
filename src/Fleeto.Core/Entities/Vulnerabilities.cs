@@ -19,6 +19,12 @@ public class VulnerabilityFeed
     /// <summary>The last time its records changed.</summary>
     public DateTime? LastChangedAt { get; set; }
 
+    /// <summary>
+    /// The date the source gives the data itself (KEV's release, EPSS's score date), so older data is refused and data that is no longer
+    /// updated is noticed. Null for a feed without such a date.
+    /// </summary>
+    public DateTime? DataDate { get; set; }
+
     /// <summary>The first failed attempt since the last success; null while the feed works.</summary>
     public DateTime? FailingSince { get; set; }
 
@@ -174,6 +180,12 @@ public class EndpointVulnerabilitySummary
     public Guid EndpointId { get; set; }
     public Guid ClientId { get; set; }
     public VulnerabilityCoverage Coverage { get; set; }
+
+    /// <summary>
+    /// What could not be checked at the last match; null when everything was. The findings it concerns stay open meanwhile, so the counts
+    /// below are of what was known, and an endpoint with a value here is never shown as clean.
+    /// </summary>
+    public VulnerabilityNotChecked? NotChecked { get; set; }
     public string? Distribution { get; set; }
     public string? Release { get; set; }
     public int Critical { get; set; }

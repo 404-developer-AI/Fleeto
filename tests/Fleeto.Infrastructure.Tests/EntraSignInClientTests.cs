@@ -115,6 +115,66 @@ public sealed class EntraSignInClientTests : IDisposable
         Assert.Equal(0, handler.Requests);
     }
 
+    /// <summary>
+    /// Microsoft can sign with a new key before the metadata in memory names it, and a code is used up after one exchange, so the same sign-in
+    /// has to get the new key. With the metadata of the library, which reads it in the background.
+    /// </summary>
+    [Fact]
+    public async Task A_token_signed_with_a_key_that_is_new_at_Microsoft_is_accepted_at_once()
+    {
+        var retriever = new ChangingRetriever(Metadata(_otherKey, "old-key"), Metadata(_key, "test-key"));
+        using var client = new EntraSignInClient(Settings,
+            new ConfigurationManager<OpenIdConnectConfiguration>("https://login.example/metadata", retriever, new NoDocuments()),
+            handler: new TokenHandler(IdToken()));
+
+        var outcome = await client.ExchangeAsync("the-code", "the-verifier", RedirectUri);
+
+        Assert.NotNull(outcome.Claims);
+        Assert.Equal(2, retriever.Reads);
+    }
+
+    [Fact]
+    public async Task A_token_with_a_key_nobody_knows_is_refused_and_does_not_read_the_metadata_each_time()
+    {
+        var retriever = new ChangingRetriever(Metadata(_otherKey, "old-key"), Metadata(_otherKey, "old-key"));
+        using var client = new EntraSignInClient(Settings,
+            new ConfigurationManager<OpenIdConnectConfiguration>("https://login.example/metadata", retriever, new NoDocuments()),
+            handler: new TokenHandler(IdToken()));
+
+        Assert.Null((await client.ExchangeAsync("the-code", "the-verifier", RedirectUri)).Claims);
+        Assert.Null((await client.ExchangeAsync("the-code", "the-verifier", RedirectUri)).Claims);
+
+        Assert.Equal(2, retriever.Reads);
+    }
+
+    private static OpenIdConnectConfiguration Metadata(RSA key, string id)
+    {
+        var configuration = new OpenIdConnectConfiguration
+        {
+            Issuer = Issuer,
+            TokenEndpoint = $"https://login.microsoftonline.com/{Tenant}/oauth2/v2.0/token"
+        };
+        configuration.SigningKeys.Add(new RsaSecurityKey(key) { KeyId = id });
+        return configuration;
+    }
+
+    /// <summary>The metadata as Microsoft publishes it: the first time the one, from then on the other.</summary>
+    private sealed class ChangingRetriever(OpenIdConnectConfiguration first, OpenIdConnectConfiguration later)
+        : IConfigurationRetriever<OpenIdConnectConfiguration>
+    {
+        private int _reads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public Task<OpenIdConnectConfiguration> GetConfigurationAsync(string address, IDocumentRetriever retriever, CancellationToken cancel) =>
+            Task.FromResult(Interlocked.Increment(ref _reads) == 1 ? first : later);
+    }
+
+    private sealed class NoDocuments : IDocumentRetriever
+    {
+        public Task<string> GetDocumentAsync(string address, CancellationToken cancel) => throw new NotSupportedException();
+    }
+
     private IConfigurationManager<OpenIdConnectConfiguration> Configuration()
     {
         var configuration = new OpenIdConnectConfiguration

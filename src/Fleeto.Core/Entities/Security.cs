@@ -34,7 +34,9 @@ public enum SecuritySignalKind
     /// <summary>Any other 404 for an anonymous caller, to recognise directory enumeration.</summary>
     NotFound,
     /// <summary>A request or connection refused because its address is blocked.</summary>
-    Blocked
+    Blocked,
+    /// <summary>Signals that were not counted, because more addresses sent them in one minute than web or the gateway keeps. Not about an address.</summary>
+    Lost
 }
 
 /// <summary>
@@ -51,8 +53,14 @@ public class SecuritySignal
 
     public SecuritySignalKind Kind { get; set; }
 
-    /// <summary>The address as CIDR: an IPv4 address as /32, an IPv6 address as its /64, the unit one attacker controls.</summary>
+    /// <summary>
+    /// The address as CIDR: an IPv4 address as /32, an IPv6 address as its /64, the unit one attacker controls, or its /48 when that sent
+    /// more in a minute than is counted apart. <see cref="NoNetwork"/> for <see cref="SecuritySignalKind.Lost"/>.
+    /// </summary>
     public string Network { get; set; } = string.Empty;
+
+    /// <summary>The network of a signal that is not about one.</summary>
+    public const string NoNetwork = "none";
 
     /// <summary>
     /// What the signal was about, when that is not personal data: an API key id, an endpoint id, or <see cref="CrossSiteSubject"/>.

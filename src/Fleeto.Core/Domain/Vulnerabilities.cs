@@ -73,8 +73,28 @@ public enum VulnerabilityCoverage
     /// <summary>A release past its support (or past standard support without the Ubuntu Pro service that extends it).</summary>
     ReleaseNotSupported,
 
-    /// <summary>The feed of its release has not been fetched yet.</summary>
+    /// <summary>
+    /// Not judged now: the feeds hold nothing for its release yet, or its packages could not be read. <see cref="VulnerabilityNotChecked"/>
+    /// says which.
+    /// </summary>
     FeedsPending
+}
+
+/// <summary>
+/// What of an endpoint could not be checked at its last match. While it lasts the findings it concerns are kept, neither ended nor
+/// refreshed, and the endpoint is never shown as clean. Stored by name, next to <see cref="VulnerabilityCoverage"/> rather than in it, so
+/// the previous release can still read the coverage.
+/// </summary>
+public enum VulnerabilityNotChecked
+{
+    /// <summary>The feeds hold no records for the release of the endpoint yet.</summary>
+    Records,
+
+    /// <summary>The endpoint reported no list of packages Fleeto can use: the agent could not read it, or it is empty.</summary>
+    Packages,
+
+    /// <summary>The packages were checked, the running kernel was not: it was not recognised, or the feed has no records for it yet.</summary>
+    Kernel
 }
 
 /// <summary>
@@ -122,7 +142,22 @@ public sealed record VulnerabilityMatch(
     string? Distribution,
     string? Release,
     IReadOnlyList<VulnerabilityFinding> Findings,
-    IReadOnlyList<InstalledPackage> NotCovered);
+    IReadOnlyList<InstalledPackage> NotCovered,
+    VulnerabilityNotChecked? NotChecked = null)
+{
+    /// <summary>Whether an open finding that is not in <see cref="Findings"/> stays open, because what it is about was not checked.</summary>
+    public bool Keeps(bool isKernel) => NotChecked switch
+    {
+        null => false,
+        VulnerabilityNotChecked.Kernel => isKernel,
+        _ => true
+    };
+}
+
+/// <summary>The state of a feed as the health rules judge it.</summary>
+/// <param name="DataDate">The date the source gives its data, where it gives one.</param>
+public sealed record VulnerabilityFeedState(string Key, DateTime? LastSuccessAt, DateTime? FailingSince, string? Problem, DateTime? LastChangedAt = null,
+    DateTime? DataDate = null);
 
 /// <summary>The support of one release: until when it gets security fixes, and how long Ubuntu Pro extends that.</summary>
 public sealed record ReleaseSupport(string Distribution, string Release, string Codename, DateOnly StandardUntil, DateOnly? ExtendedUntil,
@@ -320,21 +355,76 @@ public static partial class Vulnerabilities
                 _ => null
             };
 
-    /// <summary>The instance health problems of the vulnerability feeds: one per feed that failed for 48 hours.</summary>
-    public static IReadOnlyList<HealthFinding> HealthFindings(IEnumerable<(string Key, DateTime? LastSuccessAt, DateTime? FailingSince, string? Problem)> feeds,
-        DateTime now) =>
-        feeds.Where(f => f.FailingSince is { } since && now - since >= FeedStaleAfter)
-            .Select(f => new HealthFinding($"vulnerabilities:{f.Key}", Entities.HealthComponent.Vulnerabilities, Entities.AlertSeverity.Warning,
-                $"The vulnerability feed {FeedName(f.Key)} could not be fetched for 48 hours",
-                (IsExploitFeed(f.Key)
-                    ? f.LastSuccessAt is { } fetched
-                        ? $"What it says of the vulnerabilities of endpoints dates from {fetched:yyyy-MM-dd HH:mm} UTC. "
-                        : "Vulnerabilities are shown without it. "
-                    : f.LastSuccessAt is { } success
-                        ? $"The vulnerabilities of its endpoints date from {success:yyyy-MM-dd HH:mm} UTC. "
-                        : "Its endpoints show no vulnerabilities yet. ") +
-                (f.Problem ?? "The feed could not be reached.") + " Check that the workers can reach the internet."))
-            .ToList();
+    /// <summary>
+    /// How long the data of a feed may stay the same before it is an instance health problem, by how often its source publishes: Ubuntu,
+    /// Debian and EPSS change every day; AlmaLinux publishes its errata a few times a week, with quiet weeks around holidays; CISA adds
+    /// to its catalog when there is something to add, mostly weekly.
+    /// </summary>
+    public static TimeSpan FeedUnchangedAfter(string key) => key switch
+    {
+        "almalinux" => TimeSpan.FromDays(14),
+        KevFeed => TimeSpan.FromDays(21),
+        _ => TimeSpan.FromDays(7)
+    };
+
+    /// <summary>
+    /// The instance health problems of the vulnerability feeds, at most one per feed: it failed for 48 hours, or no attempt of the last three
+    /// days succeeded (also when none was recorded as failed); its stored time lies in the future; or it is fetched but its data no longer
+    /// changes.
+    /// </summary>
+    public static IReadOnlyList<HealthFinding> HealthFindings(IEnumerable<VulnerabilityFeedState> feeds, DateTime now)
+    {
+        var findings = new List<HealthFinding>();
+        foreach (var f in feeds)
+        {
+            var name = FeedName(f.Key);
+            HealthFinding Finding(string suffix, string title, string detail) => new($"vulnerabilities:{f.Key}{suffix}",
+                Entities.HealthComponent.Vulnerabilities, Entities.AlertSeverity.Warning, title, detail);
+
+            if (f.LastSuccessAt is { } ahead && StoredTimes.IsInFuture(ahead, now))
+            {
+                findings.Add(Finding(":clock", $"The vulnerability feed {name} was last fetched at a time that lies in the future",
+                    $"Its last fetch is recorded at {ahead:yyyy-MM-dd HH:mm} UTC, so the clock of the server was ahead then. Fleeto fetches it again now; " +
+                    "check that the clock of the server is right."));
+                continue;
+            }
+
+            var failing = f.FailingSince is { } since && (StoredTimes.IsInFuture(since, now) || now - since >= FeedStaleAfter);
+            if (failing || (f.LastSuccessAt is { } last && now - last >= FeedStaleAfter + TimeSpan.FromDays(1)))
+            {
+                findings.Add(Finding(string.Empty, $"The vulnerability feed {name} could not be fetched for 48 hours",
+                    (IsExploitFeed(f.Key)
+                        ? f.LastSuccessAt is { } fetched
+                            ? $"What it says of the vulnerabilities of endpoints dates from {fetched:yyyy-MM-dd HH:mm} UTC. "
+                            : "Vulnerabilities are shown without it. "
+                        : f.LastSuccessAt is { } success
+                            ? $"The vulnerabilities of its endpoints date from {success:yyyy-MM-dd HH:mm} UTC. "
+                            : "Its endpoints are not checked yet. ") +
+                    (f.Problem ?? "The feed could not be reached.") + " Check that the workers can reach the internet."));
+                continue;
+            }
+
+            if (IsUnchangedTooLong(f, now) && DataSince(f, now) is { } data)
+            {
+                findings.Add(Finding(":unchanged", $"The data of the vulnerability feed {name} has not changed for {FeedUnchangedAfter(f.Key).Days} days",
+                    $"Fleeto fetches the feed, but its data dates from {data:yyyy-MM-dd} UTC, so vulnerabilities published since then may be missing. " +
+                    "Check whether its source is still updated."));
+            }
+        }
+
+        return findings;
+    }
+
+    /// <summary>Whether the data of a feed has not changed for longer than is normal for its source.</summary>
+    public static bool IsUnchangedTooLong(VulnerabilityFeedState feed, DateTime now) =>
+        DataSince(feed, now) is { } data && now - data >= FeedUnchangedAfter(feed.Key);
+
+    /// <summary>Since when the data of a feed is what it is: the date the source gives it, or else the last time it changed.</summary>
+    private static DateTime? DataSince(VulnerabilityFeedState feed, DateTime now) =>
+        // A problem without a failure means another source stands in for it, whose data has no date.
+        feed.Problem is null && feed.DataDate is { } date && !StoredTimes.IsInFuture(date, now)
+            ? date
+            : feed.LastChangedAt is { } changed && !StoredTimes.IsInFuture(changed, now) ? changed : null;
 
     /// <summary>Ubuntu's priority on the Fleeto scale.</summary>
     public static VulnerabilitySeverity FromUbuntuPriority(string? priority) => priority?.Trim().ToLowerInvariant() switch
@@ -394,14 +484,17 @@ public static partial class Vulnerabilities
     /// Matches the packages of one endpoint against the records of its release (VULNERABILITIES.md §7). <paramref name="records"/>
     /// gives the records of a package name of the release; <paramref name="ubuntuPriority"/> the priority Ubuntu gave a CVE, the
     /// severity a Debian record falls back to. <paramref name="architecture"/> is the one the agent reports (amd64, arm64,
-    /// riscv64): it tells kernel flavours apart that run under the same name.
+    /// riscv64): it tells kernel flavours apart that run under the same name. <paramref name="kernelRecords"/> is false while the feed was
+    /// not fetched for the running kernel yet. What could not be checked is said in <see cref="VulnerabilityMatch.NotChecked"/>.
     /// </summary>
     public static VulnerabilityMatch Match(PackageState? state, IReadOnlyList<InstalledPackage> packages, string? runningKernel, DateOnly today,
-        Func<string, IReadOnlyList<VulnerabilityRecord>>? records, Func<string, VulnerabilitySeverity>? ubuntuPriority = null, string? architecture = null)
+        Func<string, IReadOnlyList<VulnerabilityRecord>>? records, Func<string, VulnerabilitySeverity>? ubuntuPriority = null, string? architecture = null,
+        bool kernelRecords = true)
     {
         if (state is null)
         {
-            return new VulnerabilityMatch(VulnerabilityCoverage.AgentTooOld, null, null, [], []);
+            // An endpoint that has findings reported its packages before; not reporting them now does not withdraw one of them.
+            return new VulnerabilityMatch(VulnerabilityCoverage.AgentTooOld, null, null, [], [], VulnerabilityNotChecked.Packages);
         }
 
         var (distribution, release) = ReleaseOf(state);
@@ -417,7 +510,14 @@ public static partial class Vulnerabilities
 
         if (records is null)
         {
-            return new VulnerabilityMatch(VulnerabilityCoverage.FeedsPending, distribution, release, [], []);
+            return new VulnerabilityMatch(VulnerabilityCoverage.FeedsPending, distribution, release, [], [], VulnerabilityNotChecked.Records);
+        }
+
+        // No supported distribution runs without a single package: an empty list is one that could not be read, also from an agent that
+        // does not say so.
+        if (state.PackagesUnreadable == true || packages.Count == 0)
+        {
+            return new VulnerabilityMatch(VulnerabilityCoverage.FeedsPending, distribution, release, [], [], VulnerabilityNotChecked.Packages);
         }
 
         var enabledStreams = (state.ModuleStreams ?? []).ToHashSet(StringComparer.Ordinal);
@@ -430,10 +530,10 @@ public static partial class Vulnerabilities
             (isCovered ? covered : notCovered).Add(package);
         }
 
-        var findings = distribution switch
+        var (findings, kernelChecked) = distribution switch
         {
             AlmaLinux => MatchRpm(covered, runningKernel, records, enabledStreams),
-            _ => MatchDpkg(distribution, covered, runningKernel, architecture, state, records, ubuntuPriority)
+            _ => MatchDpkg(distribution, covered, runningKernel, architecture, state, records, ubuntuPriority, kernelRecords)
         };
 
         // A fix Livepatch applied to the running kernel counts as fixed.
@@ -443,20 +543,82 @@ public static partial class Vulnerabilities
             findings = findings.Where(f => !(f.IsKernel && patched.Contains(f.Cve))).ToList();
         }
 
-        return new VulnerabilityMatch(VulnerabilityCoverage.Covered, distribution, release, findings, notCovered);
+        // A kernel whose package is listed as not covered (Proxmox VE, one that is in no list) is named there already.
+        var kernelNamed = !kernelChecked && runningKernel is { Length: > 0 } && notCovered.Any(p => IsRunningKernelPackage(p, runningKernel));
+        return new VulnerabilityMatch(VulnerabilityCoverage.Covered, distribution, release, findings, notCovered,
+            kernelChecked || kernelNamed ? null : VulnerabilityNotChecked.Kernel);
     }
 
-    /// <summary>Ubuntu and Debian: per source package with its source version.</summary>
-    private static List<VulnerabilityFinding> MatchDpkg(string distribution, IReadOnlyList<InstalledPackage> packages, string? runningKernel, string? architecture,
-        PackageState state,
-        Func<string, IReadOnlyList<VulnerabilityRecord>> records, Func<string, VulnerabilitySeverity>? ubuntuPriority)
+    private static bool IsRunningKernelPackage(InstalledPackage package, string runningKernel) =>
+        IsRpmKernel(package.Name) && package.Version == RunningRpmKernel(runningKernel) ||
+        (package.Name.StartsWith("linux-image-", StringComparison.Ordinal) || package.Name.StartsWith("proxmox-kernel-", StringComparison.Ordinal) ||
+         package.Name.StartsWith("pve-kernel-", StringComparison.Ordinal)) &&
+        KernelImageRelease(package.Name) == runningKernel;
+
+    /// <summary>The <c>uname -r</c> a kernel image package installs: "linux-image-6.1.0-18-amd64-unsigned" is "6.1.0-18-amd64".</summary>
+    private static string KernelImageRelease(string package)
     {
+        var name = package[(package.IndexOf("-kernel-", StringComparison.Ordinal) is >= 0 and var kernel ? kernel + "-kernel-".Length : "linux-image-".Length)..];
+        if (name.StartsWith("unsigned-", StringComparison.Ordinal))
+        {
+            name = name["unsigned-".Length..];
+        }
+
+        foreach (var suffix in new[] { "-unsigned", "-signed" })
+        {
+            if (name.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                return name[..^suffix.Length];
+            }
+        }
+
+        return name;
+    }
+
+    /// <summary>
+    /// The source package Debian's tracker knows a package by. A signed kernel image is built from a source of its own
+    /// ("linux-signed-amd64", version "6.1.76+1") out of the source "linux", whose version its own package version is ("6.1.76-1").
+    /// </summary>
+    private static (string Name, string Version) TrackedSourceOf(InstalledPackage package, string distribution)
+    {
+        var source = SourceOf(package);
+        return distribution == Debian && source.Name.StartsWith("linux-signed-", StringComparison.Ordinal) ? ("linux", package.Version) : source;
+    }
+
+    /// <summary>
+    /// The version a source package is judged by: the lowest installed one of the newest upstream version. Binaries of one source differ when
+    /// one of them is on hold, and then the held one is what is still vulnerable; a library an earlier release left behind has another
+    /// upstream version, to which the records of this release do not apply. Of a kernel source several versions are installed at once by
+    /// design, so there the newest counts.
+    /// </summary>
+    private static string JudgedDpkgVersion(string source, IEnumerable<string> versions)
+    {
+        var all = versions.Distinct(StringComparer.Ordinal).ToList();
+        var newest = all.Aggregate((a, b) => PackageVersions.CompareDpkg(a, b) >= 0 ? a : b);
+        if (all.Count == 1 || source == "linux" || source.StartsWith("linux-", StringComparison.Ordinal))
+        {
+            return newest;
+        }
+
+        return all.Where(v => Upstream(v) == Upstream(newest)).Aggregate((a, b) => PackageVersions.CompareDpkg(a, b) <= 0 ? a : b);
+
+        static string Upstream(string version) => version.LastIndexOf('-') is > 0 and var dash ? version[..dash] : version;
+    }
+
+    /// <summary>
+    /// Ubuntu and Debian: per source package with its source version. Also says whether the running kernel was checked.
+    /// </summary>
+    private static (List<VulnerabilityFinding> Findings, bool KernelChecked) MatchDpkg(string distribution, IReadOnlyList<InstalledPackage> packages,
+        string? runningKernel, string? architecture, PackageState state, Func<string, IReadOnlyList<VulnerabilityRecord>> records,
+        Func<string, VulnerabilitySeverity>? ubuntuPriority, bool kernelRecords)
+    {
+        var kernelChecked = false;
         var findings = new List<VulnerabilityFinding>();
         var proServices = state.UbuntuProServices.ToHashSet(StringComparer.Ordinal);
 
         // The kernel source package of Debian is "linux"; several versions are installed at once, and only the running one counts.
-        var runningKernelPackage = runningKernel is null ? null : packages.FirstOrDefault(p => p.Name == "linux-image-" + runningKernel);
-        foreach (var group in packages.GroupBy(p => SourceOf(p).Name, StringComparer.Ordinal))
+        var runningKernelPackage = RunningDebianKernel(packages, runningKernel, distribution);
+        foreach (var group in packages.GroupBy(p => TrackedSourceOf(p, distribution).Name, StringComparer.Ordinal))
         {
             var source = group.Key;
             string version;
@@ -467,11 +629,12 @@ public static partial class Vulnerabilities
                     continue;
                 }
 
-                version = SourceOf(runningKernelPackage).Version;
+                version = TrackedSourceOf(runningKernelPackage, distribution).Version;
+                kernelChecked = true;
             }
             else
             {
-                version = group.Select(p => SourceOf(p).Version).Aggregate((a, b) => PackageVersions.CompareDpkg(a, b) >= 0 ? a : b);
+                version = JudgedDpkgVersion(source, group.Select(p => TrackedSourceOf(p, distribution).Version));
             }
 
             var binaries = group.Select(p => p.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
@@ -488,16 +651,12 @@ public static partial class Vulnerabilities
 
         // Ubuntu: the running kernel, by the one flavour whose pattern its release matches. The RISC-V flavours run under the same
         // name as the generic one ("-generic"), so they count only on riscv64.
-        if (distribution == Ubuntu && runningKernel is { Length: > 0 } && KernelAbi(runningKernel) is { } abi)
+        if (distribution == Ubuntu && kernelRecords && runningKernel is { Length: > 0 } && KernelAbi(runningKernel) is { } abi)
         {
-            var riscv = string.Equals(architecture, "riscv64", StringComparison.OrdinalIgnoreCase);
-            var flavour = records(KernelRecordsKey)
-                .Where(r => r.KernelPattern is { } p && r.Package.Contains("riscv", StringComparison.Ordinal) == riscv && KernelMatches(p, runningKernel))
-                .GroupBy(r => r.Package)
-                .OrderBy(g => g.Key, StringComparer.Ordinal)
-                .FirstOrDefault();
+            var flavour = RunningFlavour(records, runningKernel, architecture);
             if (flavour is not null)
             {
+                kernelChecked = true;
                 foreach (var record in flavour)
                 {
                     var fixedAbi = record.FixedVersion is null ? null : KernelAbi(record.FixedVersion);
@@ -519,14 +678,121 @@ public static partial class Vulnerabilities
             }
         }
 
-        return findings;
+        return (findings, kernelChecked);
+    }
+
+    private static InstalledPackage? RunningDebianKernel(IReadOnlyList<InstalledPackage> packages, string? runningKernel, string distribution) =>
+        string.IsNullOrEmpty(runningKernel) || distribution != Debian
+            ? null
+            : packages.FirstOrDefault(p => p.Name.StartsWith("linux-image-", StringComparison.Ordinal) && IsRunningKernelPackage(p, runningKernel) &&
+                                           TrackedSourceOf(p, distribution).Name == "linux");
+
+    /// <summary>The records of the one Ubuntu kernel flavour that runs; a pattern is evaluated once, not for every record that carries it.</summary>
+    private static List<VulnerabilityRecord>? RunningFlavour(Func<string, IReadOnlyList<VulnerabilityRecord>> records, string runningKernel,
+        string? architecture)
+    {
+        var riscv = string.Equals(architecture, "riscv64", StringComparison.OrdinalIgnoreCase);
+        var outcomes = new Dictionary<string, bool>(StringComparer.Ordinal);
+        bool Matches(string pattern) =>
+            outcomes.TryGetValue(pattern, out var known) ? known : outcomes[pattern] = KernelMatches(pattern, runningKernel);
+
+        return records(KernelRecordsKey)
+            .Where(r => r.KernelPattern is { } p && r.Package.Contains("riscv", StringComparison.Ordinal) == riscv && Matches(p))
+            .GroupBy(r => r.Package, StringComparer.Ordinal)
+            .OrderBy(g => g.Key, StringComparer.Ordinal)
+            .FirstOrDefault()?.ToList();
+    }
+
+    /// <summary>
+    /// How an open finding ended that a match no longer gives. Only a version that is compared and is at or above the fixed one counts as
+    /// fixed, by the rules of the distribution; a finding that is gone for any other reason (the distribution withdrew it, the package now
+    /// comes from somewhere else, another kernel flavour runs) was never remediated.
+    /// </summary>
+    public static VulnerabilityEndReason EndReason(string cve, string package, bool isKernel, string? fixedVersion, IReadOnlyCollection<string> binaries,
+        VulnerabilityMatch match, PackageState? state, IReadOnlyList<InstalledPackage> packages, string? runningKernel,
+        Func<string, IReadOnlyList<VulnerabilityRecord>>? records, string? architecture = null)
+    {
+        if (match.Coverage != VulnerabilityCoverage.Covered || state is null || records is null || match.Distribution is not { } distribution)
+        {
+            return VulnerabilityEndReason.Withdrawn;
+        }
+
+        if (isKernel && state.LivepatchActive && state.LivepatchFixes.Contains(cve, StringComparer.OrdinalIgnoreCase))
+        {
+            return VulnerabilityEndReason.Fixed;
+        }
+
+        var ofSource = packages.Where(p => TrackedSourceOf(p, distribution).Name == package).ToList();
+        if (!isKernel && (ofSource.Count == 0 || distribution == AlmaLinux && binaries.Count > 0 && !ofSource.Any(p => binaries.Contains(p.Name))))
+        {
+            return VulnerabilityEndReason.Removed;
+        }
+
+        var notCovered = match.NotCovered.ToHashSet();
+        var covered = ofSource.Where(p => !notCovered.Contains(p)).ToList();
+        var isFixed = distribution switch
+        {
+            AlmaLinux => RpmIsFixed(cve, isKernel, fixedVersion, covered, state, runningKernel, records),
+            Ubuntu when isKernel => UbuntuKernelIsFixed(cve, package, fixedVersion, runningKernel, architecture, records),
+            _ => DpkgIsFixed()
+        };
+        return isFixed ? VulnerabilityEndReason.Fixed : VulnerabilityEndReason.Withdrawn;
+
+        bool DpkgIsFixed()
+        {
+            string? installed;
+            if (isKernel)
+            {
+                installed = RunningDebianKernel(covered, runningKernel, distribution) is { } image ? TrackedSourceOf(image, distribution).Version : null;
+            }
+            else
+            {
+                installed = covered.Count == 0 ? null : JudgedDpkgVersion(package, covered.Select(p => TrackedSourceOf(p, distribution).Version));
+            }
+
+            // What the feed says now decides: a finding without a fix can have got one that is installed already.
+            var record = records(package).FirstOrDefault(r => r.Cve == cve && !r.IsKernel);
+            var target = record is null ? fixedVersion : record.Status == VulnerabilityRecordStatus.Fixed ? record.FixedVersion : null;
+            return installed is not null && target is not null && PackageVersions.CompareDpkg(installed, target) >= 0;
+        }
+    }
+
+    private static bool UbuntuKernelIsFixed(string cve, string package, string? fixedVersion, string? runningKernel, string? architecture,
+        Func<string, IReadOnlyList<VulnerabilityRecord>> records)
+    {
+        // Another flavour that runs now says nothing of the one the finding was about.
+        if (string.IsNullOrEmpty(runningKernel) || RunningFlavour(records, runningKernel, architecture) is not { } flavour || flavour[0].Package != package)
+        {
+            return false;
+        }
+
+        var record = flavour.FirstOrDefault(r => r.Cve == cve);
+        var target = record is null ? fixedVersion : record.Status == VulnerabilityRecordStatus.Fixed ? record.FixedVersion : null;
+        return KernelAbi(runningKernel) is { } abi && target is not null && KernelAbi(target) is { } fixedAbi && PackageVersions.CompareDpkg(abi, fixedAbi) >= 0;
+    }
+
+    private static bool RpmIsFixed(string cve, bool isKernel, string? fixedVersion, IReadOnlyList<InstalledPackage> covered, PackageState state,
+        string? runningKernel, Func<string, IReadOnlyList<VulnerabilityRecord>> records)
+    {
+        var streams = (state.ModuleStreams ?? []).ToHashSet(StringComparer.Ordinal);
+        var running = RunningRpmKernel(runningKernel);
+        var installed = covered.Where(p => IsRpmKernel(p.Name) == isKernel && (!isKernel || p.Version == running)).ToList();
+        var judged = installed
+            .Select(p => (Package: p, Fixes: records(p.Name).Where(r => r.Cve == cve && r.FixedVersion is not null && SameStream(p, r, streams))
+                .Select(r => r.FixedVersion!).ToList()))
+            .Where(p => p.Fixes.Count > 0)
+            .ToList();
+        // Without a record of the CVE any more only the fix the finding named is left to compare with.
+        return judged.Count > 0
+            ? judged.All(p => RpmFixed(RpmEvr(p.Package), p.Fixes))
+            : fixedVersion is not null && installed.Count > 0 && installed.All(p => PackageVersions.CompareRpm(RpmEvr(p), fixedVersion) >= 0);
     }
 
     /// <summary>The key under which the kernel records of an Ubuntu release are looked up.</summary>
     public const string KernelRecordsKey = "*kernel*";
 
     /// <summary>AlmaLinux: per installed binary package against the errata that name it, grouped by source package.</summary>
-    private static List<VulnerabilityFinding> MatchRpm(IReadOnlyList<InstalledPackage> packages, string? runningKernel,
+    private static (List<VulnerabilityFinding> Findings, bool KernelChecked) MatchRpm(IReadOnlyList<InstalledPackage> packages, string? runningKernel,
         Func<string, IReadOnlyList<VulnerabilityRecord>> records, IReadOnlySet<string> enabledStreams)
     {
         var running = RunningRpmKernel(runningKernel);
@@ -561,7 +827,7 @@ public static partial class Vulnerabilities
             }
         }
 
-        return hits.GroupBy(h => (h.Record.Cve, Source: SourceOf(h.Package).Name))
+        var findings = hits.GroupBy(h => (h.Record.Cve, Source: SourceOf(h.Package).Name))
             .Select(g =>
             {
                 var first = g.OrderBy(h => h.Record.Severity).Last();
@@ -571,6 +837,7 @@ public static partial class Vulnerabilities
                     first.Record.SourceSeverity, first.Record.Cvss, first.Record.Advisory, binaries, g.Any(h => IsRpmKernel(h.Package.Name)));
             })
             .ToList();
+        return (findings, running is not null && packages.Any(p => IsRpmKernel(p.Name) && p.Version == running));
     }
 
     /// <summary>
@@ -653,24 +920,92 @@ public static partial class Vulnerabilities
     [GeneratedRegex(@"^(?:\d+:)?(\d+\.\d+\.\d+-\d+)", RegexOptions.CultureInvariant)]
     private static partial Regex KernelAbiPattern();
 
-    /// <summary>Whether the running kernel is of the flavour a pattern of the feed describes. A pattern that does not compile matches nothing.</summary>
-    public static bool KernelMatches(string pattern, string runningKernel)
+    /// <summary>The longest kernel pattern that is stored; one that is longer is refused rather than cut.</summary>
+    public const int MaxKernelPattern = 500;
+
+    /// <summary>
+    /// The pattern of a kernel flavour, or null when it cannot be used. A feed is untrusted input, so only patterns the engine without
+    /// backtracking takes are used: their time grows with the length of the text and never explodes.
+    /// </summary>
+    private static Regex? KernelRegex(string pattern)
     {
+        if (pattern.Length is 0 or > MaxKernelPattern)
+        {
+            return null;
+        }
+
         try
         {
-            return Regex.IsMatch(runningKernel, "^(?:" + pattern + ")$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
+            return new Regex("^(?:" + pattern + ")$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(50));
         }
-        catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException)
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether one of the running kernels is of the flavour a pattern describes; the pattern is read once.</summary>
+    public static bool AnyKernelMatches(string pattern, IEnumerable<string> runningKernels)
+    {
+        if (KernelRegex(pattern) is not { } regex)
         {
             return false;
         }
+
+        foreach (var kernel in runningKernels)
+        {
+            try
+            {
+                if (regex.IsMatch(kernel))
+                {
+                    return true;
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                // This kernel is not matched; the endpoint then shows its kernel as not checked.
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether the running kernel is of the flavour a pattern of the feed describes. A pattern that cannot be used matches nothing.</summary>
+    public static bool KernelMatches(string pattern, string runningKernel) => AnyKernelMatches(pattern, [runningKernel]);
+
+    [GeneratedRegex(@"^([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5})-[0-9]{1,6}(-[a-z][a-z0-9]{0,15}(?:-[a-z0-9]{1,15}){0,3})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex KernelSeriesPattern();
+
+    /// <summary>
+    /// The series and flavour of an Ubuntu kernel: "5.15.0-125-generic" is "5.15.0-generic", so a new kernel of the same flavour does not
+    /// change what is needed. Null for any other text: it is the word of an agent, and what is needed is shared by every client.
+    /// </summary>
+    public static string? KernelSeries(string? uname) =>
+        uname is not null && KernelSeriesPattern().Match(uname) is { Success: true } match ? match.Groups[1].Value + match.Groups[2].Value : null;
+
+    /// <summary>
+    /// Whether the records of a feed were made for a release: the feed of an Ubuntu release always is, the ones of Debian and AlmaLinux hold
+    /// the releases that were in use when they were fetched.
+    /// </summary>
+    public static bool ScopeHasRelease(string distribution, string? scope, string release) =>
+        distribution == Ubuntu || (scope ?? string.Empty).Split(',').Contains(release, StringComparer.Ordinal);
+
+    /// <summary>Whether the records of an Ubuntu feed were made for the running kernel of an endpoint.</summary>
+    public static bool ScopeHasKernel(string? scope, string? runningKernel, string? architecture)
+    {
+        var parts = (scope ?? string.Empty).Split(';');
+        return KernelSeries(runningKernel) is { } series && parts[0].Split(',').Contains(series, StringComparer.Ordinal) &&
+               (!string.Equals(architecture, "riscv64", StringComparison.OrdinalIgnoreCase) || parts.Contains("riscv", StringComparer.Ordinal));
     }
 
     private static bool IsRpmKernel(string name) => name is "kernel" || name.StartsWith("kernel-", StringComparison.Ordinal) &&
         !name.StartsWith("kernel-tools", StringComparison.Ordinal) && !name.StartsWith("kernel-headers", StringComparison.Ordinal) &&
         name != "kernel-srpm-macros";
 
-    /// <summary>"5.14.0-427.13.1.el9_4.x86_64" is the kernel package version "5.14.0-427.13.1.el9_4".</summary>
+    /// <summary>
+    /// "5.14.0-427.13.1.el9_4.x86_64" is the kernel package version "5.14.0-427.13.1.el9_4". A variant names itself behind the architecture:
+    /// "...el9_4.x86_64+rt", "...el9_4.aarch64+64k", "...el9_4.x86_64+debug".
+    /// </summary>
     private static string? RunningRpmKernel(string? uname)
     {
         if (string.IsNullOrEmpty(uname))
@@ -678,8 +1013,14 @@ public static partial class Vulnerabilities
             return null;
         }
 
+        var plus = uname.LastIndexOf('+');
+        if (plus > 0 && uname[(plus + 1)..] is "rt" or "64k" or "debug" or "rt-debug" or "64k-debug" or "rt-64k" or "rt-64k-debug")
+        {
+            uname = uname[..plus];
+        }
+
         var dot = uname.LastIndexOf('.');
-        return dot > 0 && uname[(dot + 1)..] is "x86_64" or "aarch64" or "ppc64le" or "s390x" ? uname[..dot] : uname;
+        return dot > 0 && uname[(dot + 1)..] is "x86_64" or "x86_64_v2" or "aarch64" or "ppc64le" or "s390x" ? uname[..dot] : uname;
     }
 
     private static string RpmEvr(InstalledPackage package) => package.Epoch > 0 ? $"{package.Epoch}:{package.Version}" : package.Version;

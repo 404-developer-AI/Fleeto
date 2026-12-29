@@ -1,0 +1,65 @@
+@* A confirmation that needs a fresh code of the Fleeto authenticator, with the values it is about, so the admin compares what is confirmed.
+   A refused code or a value that changed keeps the dialog open; the page shows why. *@
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@Title</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="mb-3" Style="white-space:pre-line;">@Message</MudText>
+        @if (Items.Count > 0)
+        {
+            <div style="max-height:320px;overflow:auto" class="mb-3">
+                @foreach (var item in Items)
+                {
+                    <div class="mb-2">
+                        <MudText Typo="Typo.subtitle2">@item.Label</MudText>
+                        <MudText Typo="Typo.body2" Style="overflow-wrap:anywhere">@item.Value</MudText>
+                    </div>
+                }
+            </div>
+        }
+        <MudTextField @bind-Value="_code" Label="Code from your authenticator app" Variant="Variant.Outlined" MaxLength="6" InputMode="InputMode.numeric"
+                      Style="max-width:240px" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="_busy" OnClick="ConfirmAsync">@ConfirmText</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    /// <summary>One value the confirmation is about.</summary>
+    public sealed record Item(string Label, string Value);
+
+    [Parameter] public string Title { get; set; } = "Confirm";
+    [Parameter] public string Message { get; set; } = string.Empty;
+    [Parameter] public string ConfirmText { get; set; } = "Confirm";
+    [Parameter] public IReadOnlyList<Item> Items { get; set; } = [];
+
+    /// <summary>Carries out the confirmation with the code; true closes the dialog.</summary>
+    [Parameter] public Func<string?, Task<bool>> OnConfirm { get; set; } = _ => Task.FromResult(true);
+
+    private string? _code;
+    private bool _busy;
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task ConfirmAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await OnConfirm(_code))
+            {
+                MudDialog.Close(DialogResult.Ok(true));
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

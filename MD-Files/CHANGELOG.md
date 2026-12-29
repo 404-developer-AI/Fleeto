@@ -9,6 +9,14 @@ When a third released version is added, the oldest entry moves to the top of
 
 ## [Unreleased]
 
+### Added
+
+- Resolved alerts are kept 13 months, or what you choose in Settings, Notification channels (1 to 60 months). Open alerts are never deleted.
+  The first hours after the update remove what is older.
+- Instance health reports emails and webhook messages that were given up in the last 24 hours, with the last error.
+- Settings, Users: **Setup code** for a user that signs in with Microsoft and has no authenticator yet. While Fleeto asks its own code, that
+  user enters it once to set up the authenticator. It works for 7 days.
+
 ### Changed
 
 - The Windows install command and the Intune script download the agent to a new folder below Program Files and remove it afterwards. The
@@ -101,12 +109,73 @@ When a third released version is added, the oldest entry moves to the top of
 - The download page of Fleeto Connect says where to compare its SHA-256 outside the instance: the release page on GitHub.
 - Ending the window while Fleeto Connect was starting the session is no longer lost, and a paused download no longer holds up the rest of the
   web interface.
+- A patch round or a task that was missed while its policy or task was switched off no longer starts when it is switched on: it counts from then.
+- After a restore, run `fleeto-tool after-restore` before the instance starts (deploy/README.md): jobs, tasks, installations and planned
+  restarts the backup still had open do not start any more.
+- A restore is rehearsed with `install.sh --fqdn <name> --rehearsal` on a scratch VPS: that copy cannot connect to anything outside the VPS.
+- When the clock of the server is suddenly days ahead, Fleeto removes no old data and rejects no waiting endpoint for a day, and Instance
+  health says so.
+- An endpoint whose checks open more than 250 alerts in a day keeps a repeating alert open instead of opening it again and again. New
+  problems are still reported at once.
+- A blocklist that covers an unlikely share of the internet is refused, and the previous list stays in use.
+- While "Microsoft handles the second factor" is off, Fleeto always asks its own code, whatever Microsoft says about the sign-in.
+- A sign-in at Microsoft counts as two factors in the audit log only when Microsoft says so or names a password with another method.
+- Vulnerabilities: an endpoint that could not be checked says so (no security data for its release yet, an unreadable package list, a running
+  kernel Fleeto does not recognise), keeps the findings last known and is counted apart. It no longer looks clean.
+- Settings, Vulnerabilities shows the date a source gives its data and when the end-of-life dates last changed.
+- Security data for a release or kernel that is new on the instance is fetched within about an hour.
+- An endpoint counts as up to date only while its patch state is current. When Action1 leaves something out, has not seen the endpoint for a
+  week, or the integration is switched off, Fleeto shows "Unknown" or "not current" with the reason, so the compliance percentage can drop
+  after the update.
+- The API tells with `current` and `notCurrentReason` whether a patch state can be relied on, and `compliant` is false when it cannot.
+- Settings, Integrations shows per organization when its patch state was last read and why that failed. After two days this is also an
+  instance health problem.
+- Fleeto removes an Action1 agent only when no other endpoint has the same one, and not when the endpoint is managed again meanwhile. A
+  removal it does not carry out stays in the list with the reason.
+- Removing the Action1 integration asks for a confirmation and first deletes the automations of Fleeto in Action1. When Action1 cannot be
+  reached, an admin can
+  remove it anyway; the automations then go on in Action1.
+- Settings, Integrations and the Patches tab say when Action1 goes on with the last schedule: with the integration switched off, or while a
+  change has not reached it.
+- Automations and deployments in Action1 carry an id of Fleeto in their name; existing automations get it the next time they are written.
 
 ### Fixed
 
 - Ending a Proxmox or Synology web interface session in Fleeto no longer reloads the other open pages of that user, which lost a form that was
   not saved yet.
 - Fleeto Connect works with an instance in local development again: the relay refused it (HTTP 403).
+- An agent that was off for more than 30 days after its certificate expired can get a new one again, up to a year, as was meant.
+- A background task of the workers that gets stuck is stopped and tried again, and the workers restart when that does not help.
+- A clock that ran ahead for a while no longer holds back backups, patch rounds or tasks afterwards, and no longer ends the license.
+- A task whose steps change place during a run no longer runs a step twice, and no longer holds up the other tasks.
+- An upload of a large backup to S3 that gets no answer at its start or end fails after the time limit instead of waiting for ever.
+- A mail server that refuses the sender no longer makes Fleeto drop the emails: they are tried again, and the message names the sender address.
+- A webhook whose name resolves to a private address for a while is tried again instead of dropped.
+- A digest or approval message in Slack or Teams never loses lines without counting them, and shows the severest alerts first.
+- The network of an endpoint that stays online for more than 30 days is no longer blocked automatically, and neither is the rest of its /24.
+- One blocklist or advisory source that cannot be read no longer holds up the others, also after the clock of the server was wrong.
+- An announced update that fails to reach the status host no longer stops the status pages for two hours.
+- A sign-in with Microsoft right after Microsoft changed its signing keys no longer fails.
+- One sign-in with unexpected data from Microsoft no longer holds up the sign-ins of others.
+- Packages on hold on Ubuntu and Debian are part of the inventory and checked for vulnerabilities (needs the new agent).
+- A package list the agent could not read no longer ends the findings of an endpoint.
+- A finding counts as fixed only when the installed version has the fix; one the distribution withdrew is shown as withdrawn.
+- The running kernel of Debian with a signed kernel image, and of AlmaLinux with a real-time or 64k kernel, is matched.
+- End-of-life dates or releases that disappear at their source are kept, so an end-of-life alert no longer resolves because of it, and one
+  unreadable answer no longer stops the checks and the report.
+- Security data and end-of-life dates fetched while the clock of the server was ahead are fetched again at once.
+- Alerts about the patch state now reach email, Slack, Teams and webhooks.
+- An incomplete or broken answer of Action1 is no longer taken for an empty organization or a good patch state.
+- The patch state of an organization that is no longer mapped to the client, or of a removed integration, is removed with its alert.
+- A problem with one organization, endpoint or request no longer holds up the others.
+- The missing updates of small clients are read also when another client has many endpoints that miss updates.
+- A missing updates check only gets a result from updates that were just read.
+- An endpoint patched by Fleeto is no longer shown as having the Action1 agent, and an agent removed through Fleeto is not installed again by itself.
+- A deployment or automation is no longer made twice in Action1 when its answer is lost.
+- An automation that Action1 refused to change is tried again after 30 minutes.
+- An automation Action1 does not delete, a client, site or group it fails on, or an unusual name in one organization no longer holds up the
+  other clients.
+- Failing reads of the deployment history no longer use up the requests to Action1.
 
 ### Security
 
@@ -202,6 +271,23 @@ When a third released version is added, the oldest entry moves to the top of
 - Fleeto Connect asks before it opens a link of another user of the instance.
 - After a session Fleeto Connect removes the sign-in from the browser. Its local address is stricter about which user, page and port it serves.
 - Decrypting a backup leaves no incomplete file behind and writes one that only its owner can read.
+- The unencrypted dump of a backup that was interrupted is removed when the workers start again.
+- Names from endpoints always take one line in emails and chat messages.
+- One caller can no longer use up the room of the security monitor, and Fleeto reports it when it could not count every signal.
+- The advisory feed and the blocklists have stricter limits on size and structure.
+- The workers can write only their own settings; how people sign in and who patches is written by web alone.
+- The agent checks the updates of a patch round against the patch policy itself, and a new version of Windows by its title. Agents get this
+  with their update.
+- The second-factor secrets are sealed with the key of web on time, also when the stored start time is wrong.
+- Vulnerability feeds that are incomplete, older than what is stored, in an unknown format or far too large are refused, per release, and the
+  records before stay.
+- A feed whose data no longer changes is an instance health problem.
+- What one endpoint reports as its kernel no longer makes the workers fetch and match for every client again and again.
+- The Action1 agent is installed only with an installer link an admin confirmed in Settings, Integrations. **After this update confirm the
+  links of your clients
+  once**; until then Fleeto installs no Action1 agent, and Instance health says so.
+- A new client no longer takes over an Action1 organization that only has its name: an admin maps it or lets Fleeto create a new one.
+- An installer link read while a client is mapped to another organization is not stored for the new one.
 
 ## [0.9.1] — 2026-12-22
 

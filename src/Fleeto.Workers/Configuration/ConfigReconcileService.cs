@@ -53,6 +53,9 @@ public sealed class ConfigReconcileService : WorkerLoop
 
     protected override TimeSpan Interval => TimeSpan.FromMinutes(5);
 
+    /// <summary>It compares the configuration of every endpoint of the instance.</summary>
+    protected override TimeSpan MaxRunDuration => TimeSpan.FromMinutes(15);
+
     protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
         await RequestAsync(cancellationToken);
