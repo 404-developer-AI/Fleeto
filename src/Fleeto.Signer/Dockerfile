@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # fleeto-signer: the only container that mounts signer.key. No listening port, no outbound network (Compose puts it
 # on the internal network only). Build context: repository root.
 #

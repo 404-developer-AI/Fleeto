@@ -1,6 +1,13 @@
 # The status host (MD-Files/STATUS-PAGES.md), written to /opt/status-host by the status-host command. Two containers: the service,
-# which is reachable from this VPS only, and Caddy in front of it for TLS. Neither holds a secret of Fleeto.
+# which has a fixed address in a network of its own and no published port, and Caddy in front of it for TLS. Neither holds a secret of Fleeto.
 name: status-host
+
+# Set here and not left to the settings of Docker on this VPS, which may have no limit.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
 
 services:
   status-host:
@@ -9,6 +16,7 @@ services:
     # The image is loaded from the signed release, never pulled.
     pull_policy: never
     restart: unless-stopped
+    logging: *logging
     read_only: true
     cap_drop: [ALL]
     security_opt:
@@ -21,8 +29,6 @@ services:
       ASPNETCORE_HTTP_PORTS: "8080"
       # The address Caddy arrives from: the gateway of the network below. Only its X-Forwarded-For counts.
       StatusHost__TrustedProxy: 10.213.0.1
-    ports:
-      - "127.0.0.1:8080:8080"
     networks:
       edge:
         ipv4_address: 10.213.0.2
@@ -31,7 +37,8 @@ services:
     volumes:
       - /etc/status-host/instances:/etc/status-host/instances:ro
       - /var/lib/status-host:/var/lib/status-host
-    mem_limit: 512m
+    # Holds the pages and measurements of all instances together at their maximum (StatusHostOptions), while four messages arrive.
+    mem_limit: 1g
     pids_limit: 256
 
   caddy:
@@ -40,6 +47,7 @@ services:
     # Host networking, so the address of a visitor survives (also IPv6) and the limit per address works.
     network_mode: host
     restart: unless-stopped
+    logging: *logging
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
     user: "0:0"
     cap_drop: [ALL]
@@ -47,6 +55,12 @@ services:
     security_opt:
       - no-new-privileges:true
     read_only: true
+    mem_limit: 512m
+    pids_limit: 512
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     environment:
       XDG_DATA_HOME: /data
       XDG_CONFIG_HOME: /config
@@ -59,7 +73,7 @@ services:
       # A directory, not a file: the Caddyfile is replaced atomically, which a mounted file would not see.
       - ./caddy:/etc/caddy:ro
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2020/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:1020/"]
       interval: 30s
       timeout: 5s
       start_period: 20s

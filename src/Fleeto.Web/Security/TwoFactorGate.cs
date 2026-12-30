@@ -11,8 +11,8 @@ namespace Fleeto.Web.Security;
 /// TOTP yet gets a restricted session: only the setup pages work until setup completes. The database is the source of
 /// truth, so completing setup takes effect on the next request without a new sign-in.
 /// <para>
-/// From 0.5.0 a second factor can also come from Microsoft Entra ID: when the id_token of the sign-in proved
-/// multi-factor authentication, or the customer leaves the second factor of linked users to its tenant, the session carries
+/// From 0.5.0 a second factor can also come from Microsoft Entra ID: while the customer leaves the second factor of linked users to
+/// its tenant (<see cref="EntraSignIn.SecondFactorSource"/>), the session carries
 /// <see cref="SecondFactorClaim"/> and the user needs no local authenticator. The link in the database is checked again on
 /// every request, so unlinking a user ends that exemption.
 /// </para>
@@ -22,10 +22,10 @@ public sealed class TwoFactorGate
     /// <summary>Claim on a session whose second factor came from somewhere else than the local authenticator (0.5.0).</summary>
     public const string SecondFactorClaim = "fleeto:second-factor";
 
-    /// <summary>Value of <see cref="SecondFactorClaim"/> when Microsoft Entra ID proved the second factor.</summary>
+    /// <summary>Value of <see cref="SecondFactorClaim"/> when the second factor is left to the tenant and the token proved it.</summary>
     public const string EntraSecondFactor = EntraSignIn.ProvenSecondFactor;
 
-    /// <summary>Value of <see cref="SecondFactorClaim"/> when the customer leaves the second factor to its tenant.</summary>
+    /// <summary>Value of <see cref="SecondFactorClaim"/> when it is left to the tenant and the token does not say.</summary>
     public const string DelegatedSecondFactor = EntraSignIn.DelegatedSecondFactor;
 
     private readonly IFleetoDbContextFactory _dbFactory;
@@ -46,12 +46,17 @@ public sealed class TwoFactorGate
             return true;
         }
 
+        var sessionId = SignInSession.IdOf(user);
         await using var db = _dbFactory.CreateSystem();
         var found = await db.Users.AsNoTracking()
             .Where(u => u.Id == userId)
-            .Select(u => new { u.TwoFactorEnabled, u.EntraObjectId, u.SecurityStamp })
+            .Select(u => new
+            {
+                u.TwoFactorEnabled, u.EntraObjectId, u.SecurityStamp,
+                SignedOut = sessionId != null && db.EndedSignInSessions.Any(s => s.SessionId == sessionId)
+            })
             .FirstOrDefaultAsync(cancellationToken);
-        return found is null || !HasCurrentStamp(user, found.SecurityStamp) ||
+        return found is null || found.SignedOut || !HasCurrentStamp(user, found.SecurityStamp) ||
                !HasSecondFactor(found.TwoFactorEnabled, found.EntraObjectId, HasMicrosoftSecondFactor(user));
     }
 
@@ -71,7 +76,7 @@ public sealed class TwoFactorGate
     /// <summary>The claim the Identity cookie carries the security stamp in (Fleeto keeps the default of Identity).</summary>
     public static readonly string SecurityStampClaimType = new Microsoft.AspNetCore.Identity.ClaimsIdentityOptions().SecurityStampClaimType;
 
-    /// <summary>The session came in through Entra ID with a second factor from Microsoft: proven by the token, or left to the tenant.</summary>
+    /// <summary>The session came in through Entra ID while the second factor was left to the tenant.</summary>
     public static bool HasMicrosoftSecondFactor(ClaimsPrincipal user) =>
         user.HasClaim(SecondFactorClaim, EntraSecondFactor) || user.HasClaim(SecondFactorClaim, DelegatedSecondFactor);
 
@@ -87,8 +92,8 @@ public sealed class TwoFactorGate
         RequiresSetupAsync(userId, entraSecondFactor: false, cancellationToken);
 
     /// <param name="entraSecondFactor">
-    /// True when this session signed in through Entra ID with a token that proved multi-factor authentication, or while the
-    /// customer left the second factor to its tenant (switching that off ends these sessions). It counts
+    /// True when this session signed in through Entra ID while the customer left the second factor to its tenant (switching that off
+    /// ends these sessions). It counts
     /// only while the user is still linked, so the exemption cannot outlive the link.
     /// </param>
     public async Task<bool> RequiresSetupAsync(Guid userId, bool entraSecondFactor, CancellationToken cancellationToken = default)
@@ -135,7 +140,8 @@ public sealed class TwoFactorGate
 /// <summary>
 /// Server-side enforcement of <see cref="TwoFactorGate"/> for pages and the Blazor circuit. Pages marked
 /// <see cref="AllowWithoutTwoFactorAttribute"/> stay reachable; everything else redirects to the setup page, and the
-/// circuit endpoint refuses outright, so a restricted session cannot open an interactive page at all.
+/// circuit endpoint refuses outright, so a restricted session cannot open an interactive page at all. Somebody who is not signed in
+/// gets no circuit either: every page without a sign-in is static, and a circuit keeps memory for as long as its caller likes.
 /// </summary>
 public sealed class TwoFactorEnforcementMiddleware
 {
@@ -148,13 +154,21 @@ public sealed class TwoFactorEnforcementMiddleware
 
     public async Task InvokeAsync(HttpContext context, TwoFactorGate gate)
     {
+        var isCircuit = context.Request.Path.StartsWithSegments("/_blazor", StringComparison.OrdinalIgnoreCase);
         if (context.User.Identity?.IsAuthenticated != true)
         {
+            if (isCircuit)
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.ContentType = "text/plain; charset=utf-8";
+                await context.Response.WriteAsync("Sign in to use Fleeto.", context.RequestAborted);
+                return;
+            }
+
             await _next(context);
             return;
         }
 
-        var isCircuit = context.Request.Path.StartsWithSegments("/_blazor", StringComparison.OrdinalIgnoreCase);
         var page = context.GetEndpoint()?.Metadata.GetMetadata<ComponentTypeMetadata>();
         var mustCheck = isCircuit ||
                         (page is not null && !page.Type.IsDefined(typeof(AllowWithoutTwoFactorAttribute), inherit: false));

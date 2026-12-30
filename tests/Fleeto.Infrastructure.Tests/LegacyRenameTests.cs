@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Data;
@@ -60,20 +59,6 @@ public class LegacyRenameTests
         Assert.Null(signerKey.UpgradeLegacySeal(resealed, "InstanceSigningKeys|abc"));
         Assert.ThrowsAny<CryptographicException>(() => signerKey.UpgradeLegacySeal(legacy, "InstanceSigningKeys|other"));
         Assert.ThrowsAny<CryptographicException>(() => new SignerKey(RandomNumberGenerator.GetBytes(32)).UpgradeLegacySeal(legacy, "InstanceSigningKeys|abc"));
-    }
-
-    [Fact]
-    public void Certificate_with_the_old_endpoint_uri_still_names_its_endpoint()
-    {
-        var endpointId = Guid.NewGuid();
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=" + endpointId, key, HashAlgorithmName.SHA256);
-        var san = new SubjectAlternativeNameBuilder();
-        san.AddUri(new Uri("urn:fleetify:endpoint:" + endpointId));
-        request.CertificateExtensions.Add(san.Build());
-        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
-
-        Assert.Equal(endpointId, InternalCertificateAuthority.EndpointIdFromCertificate(certificate));
     }
 
     [Fact]

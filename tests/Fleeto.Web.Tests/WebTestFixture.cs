@@ -9,7 +9,10 @@ using Fleeto.Infrastructure.Settings;
 using Fleeto.Testing;
 using Fleeto.Web;
 using Fleeto.Web.Security;
+using Fleeto.Web.Services;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -36,6 +39,41 @@ public class WebFixtureBase : IAsyncLifetime
     {
         Database = await TestDatabase.CreateAsync(_databaseName);
         Services = await BuildServicesAsync();
+    }
+
+    /// <summary>
+    /// A code of the authenticator of the user, as if a new one came: the clock of the test stands still, so the memory of used codes is
+    /// emptied. Makes the authenticator when there is none.
+    /// </summary>
+    public async Task<string> NewCodeAsync(Guid userId)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var user = (await users.FindByIdAsync(userId.ToString()))!;
+        if (await users.GetAuthenticatorKeyAsync(user) is null)
+        {
+            await users.ResetAuthenticatorKeyAsync(user);
+        }
+
+        await ForgetUsedCodesAsync(userId);
+        return PendingAuthenticatorKeyTests.Totp((await users.GetAuthenticatorKeyAsync(user))!);
+    }
+
+    /// <summary>An admin that exists, with a fresh code of its authenticator, for a change that asks for one.</summary>
+    public async Task<(Caller Admin, string Code)> AdminWithCodeAsync()
+    {
+        _adminId ??= (await Database.CreateUserAsync(FleetoRoles.Admin)).Id;
+        return (new Caller(_adminId.Value, "Test admin", "admin@example.com", [FleetoRoles.Admin], Infrastructure.Data.SystemClientScope.Instance, "127.0.0.1"),
+            await NewCodeAsync(_adminId.Value));
+    }
+
+    private Guid? _adminId;
+
+    /// <summary>What time does in real life: the codes the user used no longer count.</summary>
+    public async Task ForgetUsedCodesAsync(Guid userId)
+    {
+        await using var db = Database.DbFactory.CreateSystem();
+        await db.UserTokens.Where(t => t.UserId == userId && t.Name == UsedTotpCodes.TokenName).ExecuteDeleteAsync();
     }
 
     public virtual async Task DisposeAsync()
@@ -76,6 +114,7 @@ public class WebFixtureBase : IAsyncLifetime
         services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
         // The security monitor (0.7.0): signals are counted in memory and never flushed in tests.
         services.AddSingleton(new Infrastructure.Security.SecuritySignalRecorder("web", Database.Time));
+        services.AddSingleton(new Infrastructure.Security.WebKey(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
         services.AddIdentityCore<ApplicationUser>(WebServiceRegistration.ConfigureIdentity)
             .AddRoles<ApplicationRole>()
             .AddFleetoIdentityStores();

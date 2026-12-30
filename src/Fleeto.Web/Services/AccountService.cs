@@ -67,6 +67,29 @@ public static class AccountService
         return key ?? throw new InvalidOperationException("No authenticator key could be created.");
     }
 
+    /// <summary>
+    /// Call before a sign-in that leads to the two-factor setup page: a new authenticator key and a new security stamp in one write,
+    /// so a key an earlier session saw is never the one that gets enrolled, and that session can no longer open the page. False when
+    /// the account changed meanwhile (for example two-factor authentication was just turned on): do not sign in then.
+    /// </summary>
+    public static async Task<bool> StartTwoFactorSetupAsync(UserManager<ApplicationUser> users, ApplicationUser user) =>
+        !await users.GetTwoFactorEnabledAsync(user) && (await users.ResetAuthenticatorKeyAsync(user)).Succeeded;
+
+    /// <summary>
+    /// Removes an authenticator key that was shown but never enrolled. True when there was one: the caller then gives the user a new
+    /// security stamp as well, so the session that saw it cannot read the next key.
+    /// </summary>
+    public static async Task<bool> RemovePendingAuthenticatorKeyAsync(UserManager<ApplicationUser> users, ApplicationUser user)
+    {
+        if (await users.GetTwoFactorEnabledAsync(user) || string.IsNullOrEmpty(await users.GetAuthenticatorKeyAsync(user)))
+        {
+            return false;
+        }
+
+        var removed = await users.RemoveAuthenticationTokenAsync(user, "[AspNetUserStore]", "AuthenticatorKey");
+        return removed.Succeeded ? true : throw new InvalidOperationException("The pending authenticator key could not be removed.");
+    }
+
     public static string FormatKey(string key)
     {
         var builder = new StringBuilder();

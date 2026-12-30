@@ -41,17 +41,17 @@ const (
 const usage = `Fleeto Agent
 
 Usage:
-  fleeto-agent install --server <host:port> --token <fet_...> --ca-fingerprint <sha256 hex>
+  fleeto-agent install --server <host:port> --token <fet2_...> --ca-fingerprint <sha256 hex>
   fleeto-agent install --server <host:port> --token-file <path> --ca-fingerprint <sha256 hex>
   fleeto-agent uninstall
   fleeto-agent status [--state-dir <dir>]
   fleeto-agent version [--short]
   fleeto-agent run                      (started by the service manager)
   fleeto-agent run --foreground --state-dir <dir> [--key-store file|cng|tpm]
-                     [--server <host:port> --token <fet_...> --ca-fingerprint <sha256 hex>]
+                     [--server <host:port> --token <fet2_...> --ca-fingerprint <sha256 hex>]
 
 Copy the install command from the site page in Fleeto. install and uninstall need administrator rights (root on Linux).
---token-file reads the token from a file instead of the command line, for a deployment token in an Intune package.
+--token-file reads the token from a file: every user of the endpoint can read the command line of a program, so prefer it to --token.
 run --foreground is for development: it needs no administrator rights and keeps its key in the state directory.
 `
 
@@ -211,7 +211,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if st.Revoked {
-		row(stdout, "Enrollment", "revoked: enroll again")
+		row(stdout, "Enrollment", "revoked: the agent does no work and asks again every hour; enroll again when that stays so")
 		if st.RevokedReason != "" {
 			row(stdout, "Revocation reason", st.RevokedReason)
 		}

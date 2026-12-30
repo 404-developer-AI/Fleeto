@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
+using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Services;
@@ -35,11 +36,13 @@ public sealed class CheckEvaluationService : WorkerLoop
     public const string WatermarkPrefix = "check-eval:";
     public const string ResolvedReasonOk = "Check returned to OK";
     public const string ResolvedReasonNotApplicable = "The check no longer applies to this endpoint";
+    public const string ResolvedReasonTargetGone = "The check no longer reports this target";
     public const string ResolvedReasonNotManaged = "The endpoint is no longer managed";
 
     /// <summary>Advisory lock class of per-endpoint evaluation; also taken by the check run request service for resets.</summary>
     internal const int AdvisoryLockClass = 0x46434556; // "FCEV"
     private const int MaxDrainPerPass = 5000;
+    private const int MaxCleanupBatches = 20;
     private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan WideSweepInterval = TimeSpan.FromHours(1);
     private static readonly TimeSpan LicenseCacheDuration = TimeSpan.FromSeconds(30);
@@ -59,14 +62,19 @@ public sealed class CheckEvaluationService : WorkerLoop
     private static readonly string ResolveNotApplicableSql = """
         UPDATE "Alerts" a
         SET "State" = 'Resolved', "ResolvedAt" = @now, "UpdatedAt" = @now, "ResolvedReason" = @reason
-        WHERE a."Kind" = 'Check' AND a."State" <> 'Resolved'
-          AND NOT EXISTS (
-            SELECT 1
-            FROM "CheckDefinitions" d
-            JOIN "Endpoints" e ON e."Id" = a."EndpointId"
-            WHERE d."Id" = a."CheckDefinitionId" AND
+        WHERE a."Id" IN (
+          SELECT o."Id"
+          FROM "Alerts" o
+          WHERE o."Kind" = 'Check' AND o."State" <> 'Resolved'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM "CheckDefinitions" d
+              JOIN "Endpoints" e ON e."Id" = o."EndpointId"
+              WHERE d."Id" = o."CheckDefinitionId" AND
         """ + EffectiveCheckResolver.AppliesSql + """
-            )
+              )
+          LIMIT @limit)
+          AND a."State" <> 'Resolved'
         RETURNING a."Id" AS "Value"
         """;
 
@@ -94,6 +102,10 @@ public sealed class CheckEvaluationService : WorkerLoop
     private (LicenseStatus Status, DateTimeOffset ValidUntil)? _licenseCache;
     private DateTimeOffset _nextSweep = DateTimeOffset.MinValue;
     private DateTimeOffset _nextWideSweep = DateTimeOffset.MinValue;
+    private readonly ConcurrentDictionary<Guid, DateTime> _targetLimitReported = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _alertLimitReported = new();
+    // Escalations leave no row to count, so they are kept here: they hold over the batches of an endpoint and start again with the workers.
+    private readonly ConcurrentDictionary<Guid, (DateTime Since, int Count)> _escalations = new();
     private int _resyncRequested;
     private IDisposable? _subscription;
 
@@ -145,7 +157,7 @@ public sealed class CheckEvaluationService : WorkerLoop
         if (now >= _nextWideSweep)
         {
             await SweepAsync(TimeSpan.FromHours(_options.WideSweepWindowHours), cancellationToken);
-            await DeleteStaleStatesAsync(cancellationToken);
+            await CleanUpAsync("check states", DeleteStaleStatesAsync, cancellationToken);
             _nextWideSweep = now + WideSweepInterval;
             _nextSweep = now + SweepInterval;
         }
@@ -166,7 +178,7 @@ public sealed class CheckEvaluationService : WorkerLoop
             cancellationToken);
         if (wideSweep)
         {
-            await DeleteStaleStatesAsync(cancellationToken);
+            await CleanUpAsync("check states", DeleteStaleStatesAsync, cancellationToken);
         }
 
         while (!_queue.IsEmpty)
@@ -198,14 +210,47 @@ public sealed class CheckEvaluationService : WorkerLoop
             Enqueue(endpointId);
         }
 
-        await ResolveStaleAlertsAsync(cancellationToken);
+        await CleanUpAsync("alerts", ResolveStaleAlertsAsync, cancellationToken);
         return behind.Count;
     }
 
-    /// <summary>Resolves check alerts whose check no longer applies or whose endpoint is no longer managed.</summary>
+    /// <summary>Runs a clean-up of the whole instance. One that fails is tried again by the next sweep and never stops the evaluation.</summary>
+    private async Task CleanUpAsync(string what, Func<CancellationToken, Task<int>> cleanUp, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await cleanUp(cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            Logger.LogError(ex, "Cleaning up {What} that no longer apply failed; the next sweep tries again", what);
+        }
+    }
+
+    /// <summary>
+    /// Resolves check alerts whose check no longer applies or whose endpoint is no longer managed, in batches with a transaction of their
+    /// own: one endpoint can have many. What is left after <see cref="MaxCleanupBatches"/> waits for the next sweep.
+    /// </summary>
     internal async Task<int> ResolveStaleAlertsAsync(CancellationToken cancellationToken)
     {
         var status = await GetLicenseStatusAsync(cancellationToken);
+        var limit = Math.Max(1, _options.CleanupBatchSize);
+        var total = 0;
+        for (var batch = 0; batch < MaxCleanupBatches; batch++)
+        {
+            var resolved = await ResolveStaleAlertsAsync(status, limit, cancellationToken);
+            total += resolved;
+            if (resolved < limit)
+            {
+                break;
+            }
+        }
+
+        return total;
+    }
+
+    private async Task<int> ResolveStaleAlertsAsync(LicenseStatus status, int limit, CancellationToken cancellationToken)
+    {
         var now = Time.GetUtcNow().UtcDateTime;
         List<Guid> resolved;
 
@@ -213,9 +258,13 @@ public sealed class CheckEvaluationService : WorkerLoop
         {
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             resolved = await db.Database.SqlQueryRaw<Guid>(ResolveNotApplicableSql,
-                    new NpgsqlParameter("now", now), new NpgsqlParameter("reason", ResolvedReasonNotApplicable))
+                    new NpgsqlParameter("now", now), new NpgsqlParameter("reason", ResolvedReasonNotApplicable),
+                    new NpgsqlParameter("limit", limit))
                 .ToListAsync(cancellationToken);
-            resolved.AddRange(await AlertCleanup.ResolveNotManagedAsync(db, AlertKind.Check, status, now, cancellationToken));
+            if (resolved.Count < limit)
+            {
+                resolved.AddRange(await AlertCleanup.ResolveNotManagedAsync(db, AlertKind.Check, status, now, cancellationToken, limit - resolved.Count));
+            }
 
             if (resolved.Count > 0)
             {
@@ -244,7 +293,7 @@ public sealed class CheckEvaluationService : WorkerLoop
         return deleted;
     }
 
-    private async Task ProcessQueueAsync(CancellationToken cancellationToken)
+    internal async Task ProcessQueueAsync(CancellationToken cancellationToken)
     {
         var batch = new List<Guid>();
         while (batch.Count < MaxDrainPerPass && _queue.TryDequeue(out var endpointId))
@@ -267,7 +316,11 @@ public sealed class CheckEvaluationService : WorkerLoop
             {
                 try
                 {
-                    await EvaluateEndpointAsync(endpointId, ct);
+                    if (await EvaluateRoundsAsync(endpointId, Math.Max(1, _options.MaxRoundsPerPass), ct))
+                    {
+                        // The rest waits behind the endpoints that were queued meanwhile, so one endpoint never holds up the others.
+                        Enqueue(endpointId);
+                    }
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
@@ -288,14 +341,22 @@ public sealed class CheckEvaluationService : WorkerLoop
     /// <summary>Evaluates every unevaluated result of one endpoint, in batches.</summary>
     public async Task EvaluateEndpointAsync(Guid endpointId, CancellationToken cancellationToken)
     {
+        while (await EvaluateRoundsAsync(endpointId, Math.Max(1, _options.MaxRoundsPerPass), cancellationToken))
+        {
+        }
+    }
+
+    /// <summary>Evaluates at most <paramref name="rounds"/> batches of one endpoint. True when more results can be waiting.</summary>
+    private async Task<bool> EvaluateRoundsAsync(Guid endpointId, int rounds, CancellationToken cancellationToken)
+    {
         var conflicts = 0;
-        while (true)
+        for (var round = 0; round < rounds; round++)
         {
             try
             {
                 if (!await EvaluateBatchAsync(endpointId, cancellationToken))
                 {
-                    return;
+                    return false;
                 }
             }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } && conflicts < 3)
@@ -305,12 +366,17 @@ public sealed class CheckEvaluationService : WorkerLoop
                 Logger.LogDebug("Alert conflict while evaluating endpoint {EndpointId}; retrying", endpointId);
             }
         }
+
+        return true;
     }
 
     private async Task<bool> EvaluateBatchAsync(Guid endpointId, CancellationToken cancellationToken)
     {
         var transitions = new List<AlertTransition>();
         var stateChanged = false;
+        var limitReported = false;
+        var alertLimitReported = false;
+        CheckAlertCounts? counts = null;
         bool more;
 
         await using (var db = _dbFactory.CreateSystem())
@@ -335,7 +401,8 @@ public sealed class CheckEvaluationService : WorkerLoop
                 // cursor last moved. The time bound changes no result; it only lets TimescaleDB skip the older (compressed)
                 // chunks, which the id alone cannot.
                 var cursor = watermark.Value;
-                var since = watermark.UpdatedAt - CursorTimeMargin;
+                // A cursor that moved while the clock ran ahead says nothing: then the wide window bounds it.
+                var since = StoredTimes.IsInFuture(watermark.UpdatedAt, now) ? now.AddHours(-_options.WideSweepWindowHours) : watermark.UpdatedAt - CursorTimeMargin;
                 query = query.Where(r => r.Id > cursor && r.Time >= since);
             }
 
@@ -369,7 +436,10 @@ public sealed class CheckEvaluationService : WorkerLoop
                         .Where(e => e.Id == endpointId)
                         .Where(MaintenanceRules.EndpointInMaintenance(now, db.MaintenanceWindowOccurrences, EffectivePolicies.Query(db)))
                         .AnyAsync(cancellationToken);
-                    stateChanged = await ApplyResultsAsync(db, endpoint, results, transitions, now, inMaintenance, cancellationToken);
+                    counts = new CheckAlertCounts(db, endpointId, now, EscalationsOf(endpointId, now));
+                    (stateChanged, var refused) = await ApplyResultsAsync(db, endpoint, results, transitions, counts, now, inMaintenance, cancellationToken);
+                    limitReported = refused > 0 && ReportLimit(db, endpoint, _targetLimitReported, "check targets", CheckTargets.Maximum, now);
+                    alertLimitReported = counts.HeldBack && ReportLimit(db, endpoint, _alertLimitReported, "check alerts", CheckAlertLimits.MaxPerEndpoint, now);
                 }
             }
 
@@ -395,6 +465,21 @@ public sealed class CheckEvaluationService : WorkerLoop
 
             await transaction.CommitAsync(cancellationToken);
             more = results.Count == batchSize;
+            if (limitReported)
+            {
+                _targetLimitReported[endpointId] = now;
+            }
+
+            if (alertLimitReported)
+            {
+                _alertLimitReported[endpointId] = now;
+            }
+
+            if (counts is { NewEscalations: > 0 and var escalated })
+            {
+                _escalations.AddOrUpdate(endpointId, (now, escalated), (_, known) =>
+                    now - known.Since < CheckAlertLimits.Window && now >= known.Since ? (known.Since, known.Count + escalated) : (now, escalated));
+            }
         }
 
         foreach (var transition in transitions.DistinctBy(t => t.AlertId))
@@ -410,15 +495,46 @@ public sealed class CheckEvaluationService : WorkerLoop
         return more;
     }
 
+    private int EscalationsOf(Guid endpointId, DateTime now)
+    {
+        if (!_escalations.TryGetValue(endpointId, out var known))
+        {
+            return 0;
+        }
+
+        if (now - known.Since < CheckAlertLimits.Window && now >= known.Since)
+        {
+            return known.Count;
+        }
+
+        _escalations.TryRemove(endpointId, out _);
+        return 0;
+    }
+
+    /// <summary>Says once a day that an endpoint is over a limit, so what is left out or held back has a reason.</summary>
+    private bool ReportLimit(FleetoDbContext db, EndpointFacts endpoint, ConcurrentDictionary<Guid, DateTime> reported, string kind, int limit, DateTime now)
+    {
+        if (reported.TryGetValue(endpoint.Id, out var last) && now - last < TimeSpan.FromDays(1) && now >= last)
+        {
+            return false;
+        }
+
+        Logger.LogWarning("Endpoint {EndpointId} is over its limit of {Limit} {Kind}; the rest is left out or held back", endpoint.Id, limit, kind);
+        db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.EndpointStorageLimit, "Endpoint", endpoint.Id.ToString(), endpoint.ClientId,
+            AuditActorType.System, "fleeto-workers", "fleeto-workers", new { Kind = kind, Limit = limit }), now));
+        return true;
+    }
+
     private sealed record EndpointFacts(Guid Id, Guid ClientId, Guid SiteId, string Hostname, EndpointTier Tier, EndpointClass Class, string OsPlatform);
 
     /// <summary>
-    /// Applies results in id order to states and alerts. Returns true when a state's status changed. In maintenance
+    /// Applies results in id order to states and alerts. Returns whether a state's status changed, and how many results were left out
+    /// because their check has the most targets (<see cref="CheckTargetSlots"/>). In maintenance
     /// (<paramref name="inMaintenance"/>) states and failure counts still update and alerts still resolve, but no alert opens or
     /// escalates; the first failing result after maintenance opens the alert at once, because the failure count kept counting.
     /// </summary>
-    private static async Task<bool> ApplyResultsAsync(FleetoDbContext db, EndpointFacts endpoint, List<CheckResult> results,
-        List<AlertTransition> transitions, DateTime now, bool inMaintenance, CancellationToken cancellationToken)
+    private static async Task<(bool Changed, int Refused)> ApplyResultsAsync(FleetoDbContext db, EndpointFacts endpoint, List<CheckResult> results,
+        List<AlertTransition> transitions, CheckAlertCounts counts, DateTime now, bool inMaintenance, CancellationToken cancellationToken)
     {
         var definitionIds = results.Select(r => r.CheckDefinitionId).Distinct().ToList();
         var checks = (await EffectiveCheckResolver.LoadAsync(db, endpoint.Id, endpoint.ClientId, endpoint.SiteId, endpoint.Class, endpoint.OsPlatform,
@@ -447,6 +563,7 @@ public sealed class CheckEvaluationService : WorkerLoop
                 .ToDictionary(s => s.Id, s => s.ExitCodes);
 
         var statusChanged = false;
+        var slots = new CheckTargetSlots(db, endpoint.Id, endpoint.ClientId, now, states, openAlerts, transitions);
         var hourly = new Dictionary<(Guid, string, DateTime), RollupAccumulator>();
         var daily = new Dictionary<(Guid, string, DateTime), RollupAccumulator>();
         var parameterCache = new Dictionary<Guid, IReadOnlyDictionary<string, string>>();
@@ -464,6 +581,12 @@ public sealed class CheckEvaluationService : WorkerLoop
                 parameterCache[definition.Id] = parameters;
             }
 
+            if (slots.TargetFor(check, parameters, result) is not { } target)
+            {
+                continue;
+            }
+
+            result.Target = target;
             var rules = definition.Type == CheckType.Script &&
                         Guid.TryParse(parameters.GetValueOrDefault(CheckCatalog.ScriptParameter), out var checkScriptId)
                 ? exitCodes.GetValueOrDefault(checkScriptId)
@@ -479,26 +602,14 @@ public sealed class CheckEvaluationService : WorkerLoop
             Accumulate(daily, (definition.Id, result.Target, CheckHistoryRules.DayBucket(at)), result, noResponse, problem);
 
             var key = (definition.Id, result.Target);
-            if (states.TryGetValue(key, out var existing) && existing.ResetAt is { } resetAt && result.Time < resetAt)
+            if (states.GetValueOrDefault(key)?.ResetAt is { } resetAt && result.Time < resetAt)
             {
                 // Ingested before a technician reset the check: that result belongs to the old state.
                 continue;
             }
 
-            if (existing is not { } state)
-            {
-                state = new CheckState
-                {
-                    EndpointId = endpoint.Id,
-                    CheckDefinitionId = definition.Id,
-                    Target = result.Target,
-                    ClientId = endpoint.ClientId
-                };
-                db.CheckStates.Add(state);
-                states[key] = state;
-                statusChanged = true;
-            }
-            else if (state.Status != status || state.RerunRequested)
+            var (state, added) = slots.StateOf(definition.Id, result.Target);
+            if (added || state.Status != status || state.RerunRequested)
             {
                 statusChanged = true;
             }
@@ -520,9 +631,27 @@ public sealed class CheckEvaluationService : WorkerLoop
                 // waits for this: the reset itself resolves the alert (CheckRunRequestService).
                 if (alert is not null && state.ConsecutiveOk >= Math.Max(1, definition.SuccessesBeforeResolve))
                 {
+                    if (await counts.KeepsOpenAsync(key, cancellationToken))
+                    {
+                        // It resolves with a later OK result, once the endpoint is under its limit again.
+                        if (!alert.Detail.EndsWith(CheckAlertLimits.KeptOpenNote, StringComparison.Ordinal))
+                        {
+                            var room = 2000 - CheckAlertLimits.KeptOpenNote.Length - 1;
+                            alert.Detail = $"{SafeText.Cut(alert.Detail, room)}\n{CheckAlertLimits.KeptOpenNote}".TrimStart('\n');
+                            alert.UpdatedAt = now;
+                        }
+
+                        continue;
+                    }
+
                     alert.State = AlertState.Resolved;
                     alert.ResolvedAt = now;
                     alert.ResolvedReason = ResolvedReasonOk;
+                    if (alert.Detail.EndsWith(CheckAlertLimits.KeptOpenNote, StringComparison.Ordinal))
+                    {
+                        alert.Detail = alert.Detail[..^CheckAlertLimits.KeptOpenNote.Length].TrimEnd();
+                    }
+
                     alert.UpdatedAt = now;
                     openAlerts.Remove(key);
                     transitions.Add(new AlertTransition(alert.Id, NotificationEvent.Resolved));
@@ -567,11 +696,19 @@ public sealed class CheckEvaluationService : WorkerLoop
                 };
                 db.Alerts.Add(alert);
                 openAlerts[key] = alert;
+                counts.Opened(key);
                 transitions.Add(new AlertTransition(alert.Id, NotificationEvent.Opened));
             }
             else if (alert.Severity != severity && !(inMaintenance && severity > alert.Severity))
             {
                 var escalated = severity > alert.Severity;
+                if (!escalated && await counts.IsOverAsync(cancellationToken))
+                {
+                    // Lowered here it would only escalate again: over its limit an endpoint keeps the worst severity of an open alert.
+                    counts.HeldBack = true;
+                    continue;
+                }
+
                 alert.Severity = severity;
                 alert.Title = title;
                 alert.Detail = detail;
@@ -580,6 +717,7 @@ public sealed class CheckEvaluationService : WorkerLoop
                 {
                     // An acknowledged warning that turns critical needs attention again.
                     alert.State = AlertState.Open;
+                    counts.Escalated();
                     transitions.Add(new AlertTransition(alert.Id, NotificationEvent.Escalated));
                 }
             }
@@ -587,7 +725,7 @@ public sealed class CheckEvaluationService : WorkerLoop
 
         await UpsertRollupsAsync(db, "CheckResultsHourly", endpoint, hourly, cancellationToken);
         await UpsertRollupsAsync(db, "CheckResultsDaily", endpoint, daily, cancellationToken);
-        return statusChanged;
+        return (statusChanged || slots.Changed, slots.Refused);
     }
 
     private sealed class RollupAccumulator
@@ -710,5 +848,5 @@ public sealed class CheckEvaluationService : WorkerLoop
     }
 
     private static string Truncate(string? value, int max) =>
-        string.IsNullOrEmpty(value) ? string.Empty : value.Length <= max ? value : value[..max];
+        string.IsNullOrEmpty(value) ? string.Empty : SafeText.Cut(value, max);
 }

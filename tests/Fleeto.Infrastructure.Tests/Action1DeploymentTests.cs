@@ -171,6 +171,49 @@ public class Action1DeploymentTests
     }
 
     /// <summary>Accepts the deployment but answers without an id, which is what Fleeto needs to follow it.</summary>
+    [Theory]
+    // Action1 may have started it: no answer after the request was sent, an error on its side, or an answer that is not readable.
+    [InlineData("timeout", true)]
+    [InlineData("reset", true)]
+    [InlineData("500", true)]
+    [InlineData("unreadable", true)]
+    // It certainly did not: no connection, no token, a refusal or a limit on requests.
+    [InlineData("no-connection", false)]
+    [InlineData("token-timeout", false)]
+    [InlineData("400", false)]
+    [InlineData("403", false)]
+    public async Task A_start_that_failed_says_whether_Action1_may_have_taken_it(string how, bool unknown)
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 9, 21, 10, 0, 0, TimeSpan.Zero));
+        using var client = new Action1Client(Credentials, Action1Region.Europe, new RequestBudget(60, time), time, handler: new FailingHandler(how));
+
+        var result = await client.StartDeploymentAsync("org-1", Deployment([]));
+
+        Assert.Equal((false, unknown), (result.Ok, result.OutcomeUnknown));
+    }
+
+    private sealed class FailingHandler(string how) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/oauth2/token", StringComparison.Ordinal))
+            {
+                return how == "token-timeout"
+                    ? throw new TaskCanceledException("timeout")
+                    : Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"access_token":"token","expires_in":3600}""") });
+            }
+
+            return how switch
+            {
+                "timeout" => throw new TaskCanceledException("timeout"),
+                "reset" => throw new HttpRequestException(HttpRequestError.ResponseEnded),
+                "no-connection" => throw new HttpRequestException(HttpRequestError.NameResolutionError),
+                "unreadable" => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>") }),
+                _ => Task.FromResult(new HttpResponseMessage((HttpStatusCode)int.Parse(how)))
+            };
+        }
+    }
+
     private sealed class NamelessHandler : HttpMessageHandler
     {
         public int Calls { get; private set; }

@@ -120,6 +120,9 @@ public class RemoteSessionParticipant
     /// The gateway refuses the token from then on and ends the connection.
     /// </summary>
     public DateTime? RevokedAt { get; set; }
+
+    /// <summary>The sign-in session of web that opened the connection (0.9.1): signing out ends it.</summary>
+    public Guid? SignInSessionId { get; set; }
 }
 
 /// <summary>
@@ -158,6 +161,20 @@ public class RemoteSessionClaim
 
     /// <summary>Why the claim did not become a session, when web refused it after the claim (the endpoint went offline, for example).</summary>
     public string? Problem { get; set; }
+
+    /// <summary>The sign-in session of web the link was made in (0.9.1): signing out ends it and its connection.</summary>
+    public Guid? SignInSessionId { get; set; }
+}
+
+/// <summary>
+/// A sign-in session of web that was signed out (0.9.1). The cookie of a session carries its id, and a cookie or open page with an id in this
+/// table is refused. Kept until every copy of the cookie has expired.
+/// </summary>
+public class EndedSignInSession
+{
+    public Guid SessionId { get; set; }
+    public Guid UserId { get; set; }
+    public DateTime EndedAt { get; set; }
 }
 
 /// <summary>

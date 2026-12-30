@@ -198,6 +198,8 @@ public sealed class UserGroupService
 
         var now = _time.GetUtcNow().UtcDateTime;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Not at the same time as the deletion of something a group excludes: each would count on what the other takes away.
+        await GroupExcludeGuard.TakeTurnAsync(db, cancellationToken);
         UserGroup group;
         List<Guid> before;
         if (groupId is { } id)
@@ -426,20 +428,30 @@ public sealed class UserGroupService
         CancellationToken cancellationToken = default)
     {
         caller.Ensure(Permissions.AccessView);
-        await using var db = _dbFactory.CreateSystem();
-        AccessTarget? place = kind switch
+        AccessTarget? place;
+        await using (var scoped = _dbFactory.Create(caller.Scope))
         {
-            AccessTargetKind.Client => await db.Clients.AsNoTracking().Where(c => c.Id == id).Select(c => new AccessTarget(c.Id, null, null))
-                .SingleOrDefaultAsync(cancellationToken),
-            AccessTargetKind.Site => await db.Sites.AsNoTracking().Where(s => s.Id == id).Select(s => new AccessTarget(s.ClientId, s.Id, null))
-                .SingleOrDefaultAsync(cancellationToken),
-            _ => await db.Endpoints.AsNoTracking().Where(e => e.Id == id).Select(e => new AccessTarget(e.ClientId, e.SiteId, e.Id))
-                .SingleOrDefaultAsync(cancellationToken)
-        };
-        if (place is null)
+            // Within the groups of the caller; who else reaches it is then read for the whole instance.
+            place = kind switch
+            {
+                AccessTargetKind.Client => await scoped.Clients.AsNoTracking().Where(c => c.Id == id).Select(c => new AccessTarget(c.Id, null, null))
+                    .SingleOrDefaultAsync(cancellationToken),
+                AccessTargetKind.Site => await scoped.Sites.AsNoTracking().Where(s => s.Id == id).Select(s => new AccessTarget(s.ClientId, s.Id, null))
+                    .SingleOrDefaultAsync(cancellationToken),
+                _ => await scoped.Endpoints.AsNoTracking().Where(e => e.Id == id).Select(e => new AccessTarget(e.ClientId, e.SiteId, e.Id))
+                    .SingleOrDefaultAsync(cancellationToken)
+            };
+        }
+
+        // Part of a client or site is not the client or site: its holders say who reaches the rest of it.
+        if (place is null ||
+            (kind == AccessTargetKind.Client && !caller.HasWholeClient(place.ClientId)) ||
+            (kind == AccessTargetKind.Site && !caller.HasWholeSite(place.ClientId, id)))
         {
             return null;
         }
+
+        await using var db = _dbFactory.CreateSystem();
 
         var users = await db.Users.AsNoTracking().OrderBy(u => u.Email).Select(u => new { u.Id, u.DisplayName, u.Email }).ToListAsync(cancellationToken);
         var roles = await db.UserRoles.AsNoTracking().Join(db.Roles, ur => ur.RoleId, r => r.Id, (ur, r) => new { ur.UserId, r.Name })
@@ -623,12 +635,20 @@ internal static class AccessChanges
     /// <summary>
     /// Marks every open remote session connection of these users revoked, whatever they may still reach (0.9.0): for a change that
     /// ends their sign-in sessions (deleted, two-factor reset, a new password, linked to or unlinked from Entra ID), so a connection
-    /// opened before it never outlives it. Runs on the caller's context, so it commits with the change; publish after the commit.
+    /// opened before it never outlives it. A link to a web interface that is not a connection yet ends too (0.9.1). Runs on the caller's
+    /// context, in its transaction, so it commits with the change; publish after the commit.
     /// </summary>
-    public static Task<int> RevokeAllAsync(FleetoDbContext db, IReadOnlyCollection<Guid> userIds, DateTime now, CancellationToken cancellationToken) =>
-        db.RemoteSessionParticipants.IgnoreQueryFilters()
+    public static async Task<int> RevokeAllAsync(FleetoDbContext db, IReadOnlyCollection<Guid> userIds, DateTime now, CancellationToken cancellationToken)
+    {
+        // The claims first, also one that is being used at this moment: opening its connection locks the claim, so either that waits and finds the
+        // claim ended, or it is committed and the statement below sees the connection.
+        await db.RemoteSessionClaims.IgnoreQueryFilters()
+            .Where(c => userIds.Contains(c.UserId) && !db.RemoteSessionParticipants.IgnoreQueryFilters().Any(p => p.Id == c.Id))
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ExpiresAt, now), cancellationToken);
+        return await db.RemoteSessionParticipants.IgnoreQueryFilters()
             .Where(p => userIds.Contains(p.UserId) && p.EndedAt == null && p.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.RevokedAt, now), cancellationToken);
+    }
 
     /// <summary>Tells the gateway and the open pages of these users that what they may reach changed.</summary>
     public static async Task PublishAsync(INotificationBus bus, ILogger logger, IEnumerable<Guid> userIds, CancellationToken cancellationToken)

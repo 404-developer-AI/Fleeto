@@ -1,4 +1,5 @@
 using Fleeto.Core.Domain;
+using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Web.Security;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Fleeto.Web.Services;
 
 /// <summary>What a template is that <see cref="TemplateAccess"/> judges.</summary>
-internal enum TemplateKind
+public enum TemplateKind
 {
     Policy,
     MonitoringTemplate,
@@ -35,8 +36,9 @@ internal static class TemplateAccess
     /// Null when the caller may change the template, with <see cref="FleetoDbContext.AllowInstanceWideWrites"/> called on
     /// <paramref name="db"/> for an instance-wide one; otherwise why not.
     /// </summary>
+    /// <param name="withHistory">For a task: the endpoints with a run or an unresolved alert of it count too, as the change removes those.</param>
     public static async Task<string?> ProblemAsync(FleetoDbContext db, Caller caller, TemplateKind kind, Guid id, Guid? ownerClientId,
-        bool isDefault, CancellationToken cancellationToken)
+        bool isDefault, CancellationToken cancellationToken, bool withHistory = false)
     {
         if (caller.Scope.AllClients)
         {
@@ -53,7 +55,32 @@ internal static class TemplateAccess
             return DefaultPolicyProblem;
         }
 
+        var what = kind switch
+        {
+            TemplateKind.Policy => "policy",
+            TemplateKind.PatchPolicy => "patch policy",
+            TemplateKind.Task => "task",
+            _ => "monitoring template"
+        };
+
+        // Clients made from a client template later get it as well, and those are nobody's group yet.
+        if ((await ClientTemplatesAsync(db, kind, id, cancellationToken)).Count > 0)
+        {
+            return InClientTemplateProblem(what);
+        }
+
         var (clients, sites, endpoints) = await UsesAsync(db, kind, id, cancellationToken);
+        if (withHistory && kind == TemplateKind.Task)
+        {
+            var target = id.ToString();
+            endpoints.AddRange((await db.AutomationTaskRunTargets.IgnoreQueryFilters().Where(t => t.AutomationTaskId == id)
+                    .Select(t => new { t.EndpointId, t.ClientId })
+                    .Union(db.Alerts.IgnoreQueryFilters().Where(a => a.Kind == AlertKind.Task && a.Target == target && a.State != AlertState.Resolved)
+                        .Select(a => new { a.EndpointId, a.ClientId }))
+                    .ToListAsync(cancellationToken))
+                .Select(t => (t.EndpointId, t.ClientId)));
+        }
+
         var scope = caller.Scope;
         if (clients.All(scope.HasWholeClient) && sites.All(s => scope.HasWholeSite(s.ClientId, s.Id)) &&
             endpoints.All(e => scope.SeesEndpoint(e.ClientId, e.Id)))
@@ -62,13 +89,29 @@ internal static class TemplateAccess
             return null;
         }
 
-        return UsedElsewhereProblem(kind switch
+        return UsedElsewhereProblem(what);
+    }
+
+    public static string InClientTemplateProblem(string what) =>
+        $"This {what} is part of a client template, so clients made from it later would get the change too. Ask an admin to change it, or make a copy for your client.";
+
+    /// <summary>The client templates that name it, for the client itself or one of its sites; for a task through a monitoring template.</summary>
+    public static async Task<IReadOnlyList<string>> ClientTemplatesAsync(FleetoDbContext db, TemplateKind kind, Guid id, CancellationToken cancellationToken)
+    {
+        var templates = db.ClientTemplates.AsNoTracking();
+        templates = kind switch
         {
-            TemplateKind.Policy => "policy",
-            TemplateKind.PatchPolicy => "patch policy",
-            TemplateKind.Task => "task",
-            _ => "monitoring template"
-        });
+            TemplateKind.Policy => templates.Where(t => t.PolicyId == id || t.ServerPolicyId == id || t.WorkstationPolicyId == id ||
+                t.Sites.Any(s => s.PolicyId == id || s.ServerPolicyId == id || s.WorkstationPolicyId == id)),
+            TemplateKind.PatchPolicy => templates.Where(t => t.PatchPolicyId == id || t.ServerPatchPolicyId == id || t.WorkstationPatchPolicyId == id ||
+                t.Sites.Any(s => s.PatchPolicyId == id || s.ServerPatchPolicyId == id || s.WorkstationPatchPolicyId == id)),
+            TemplateKind.Task => templates.Where(t => db.MonitoringTemplateAutomationTasks.IgnoreQueryFilters().Any(l => l.AutomationTaskId == id &&
+                (t.MonitoringTemplates.Any(m => m.MonitoringTemplateId == l.MonitoringTemplateId) ||
+                 t.Sites.Any(s => s.MonitoringTemplates.Any(m => m.MonitoringTemplateId == l.MonitoringTemplateId))))),
+            _ => templates.Where(t => t.MonitoringTemplates.Any(m => m.MonitoringTemplateId == id) ||
+                t.Sites.Any(s => s.MonitoringTemplates.Any(m => m.MonitoringTemplateId == id)))
+        };
+        return await templates.OrderBy(t => t.Name).Select(t => t.Name).ToListAsync(cancellationToken);
     }
 
     /// <summary>

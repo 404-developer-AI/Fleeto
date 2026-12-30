@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Fleeto.Infrastructure.Security;
 using Fleeto.Protocol.Agent.V1;
+using Fleeto.Testing;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.AspNetCore.Builder;
@@ -47,6 +48,7 @@ public sealed class GatewayEndToEndTests
                 $"--Gateway:AgentPort={agentPort}",
                 $"--Gateway:HealthPort={healthPort}",
                 $"--Gateway:RelayPort={FreePort()}",
+                "--Gateway:SecondsWithoutCertificate=2",
                 "--Logging:LogLevel:Default=Warning"
             ],
             builder =>
@@ -67,14 +69,13 @@ public sealed class GatewayEndToEndTests
         using var bootstrap = new HttpClient(bootstrapHandler);
         var pinnedFromBundle = PinnedCa(await bootstrap.GetStringAsync($"https://localhost:{agentPort}/v1/ca"), _fixture.Ca.Fingerprint);
         using var agentKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var enroll = new EnrollRequest
+        var enroll = TestDatabase.EnrollRequest(token, new EnrollSignedRequest
         {
-            Token = token,
             CsrDer = ByteString.CopyFrom(new CertificateRequest("CN=agent", agentKey, HashAlgorithmName.SHA256).CreateSigningRequest()),
             Hostname = "WS-E2E",
             AgentVersion = "0.1.0",
             Os = new OsInfo { Platform = "windows", Name = "Windows 11 Pro", Version = "10.0.26200", Architecture = "amd64" }
-        };
+        });
         using var enrollHandler = new SocketsHttpHandler();
         enrollHandler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) => ChainsTo(certificate, pinnedFromBundle);
         using var https = new HttpClient(enrollHandler);
@@ -100,6 +101,8 @@ public sealed class GatewayEndToEndTests
         var helloAck = await ReceiveUntilAsync(socket, ServerMessage.BodyOneofCase.HelloAck);
         Assert.Equal(enrolled.EndpointId, helloAck.HelloAck.EndpointId);
 
+        // Longer than a connection without a certificate gets: a session with one stays.
+        await Task.Delay(TimeSpan.FromSeconds(3));
         await SendAsync(socket, new AgentMessage { Heartbeat = new Heartbeat { AgentTime = Timestamp.FromDateTime(DateTime.UtcNow) } });
         await SendAsync(socket, new AgentMessage { CheckResults = new CheckResultBatch { Sequence = 1 } });
         var ack = await ReceiveUntilAsync(socket, ServerMessage.BodyOneofCase.BatchAck);
@@ -110,6 +113,67 @@ public sealed class GatewayEndToEndTests
         await app.StopAsync();
         var disconnect = await disconnectTask;
         Assert.Equal(DisconnectCode.ServerShutdown, disconnect.Disconnect.Code);
+    }
+
+    [Fact]
+    public async Task Connections_without_a_certificate_are_limited_and_end()
+    {
+        await using var signer = new FakeSigner(_fixture);
+        var agentPort = FreePort();
+        var healthPort = FreePort();
+        await using var app = GatewayApplication.Build(
+            [
+                "--Gateway:ListenAddress=127.0.0.1", $"--Gateway:AgentPort={agentPort}", $"--Gateway:HealthPort={healthPort}",
+                $"--Gateway:RelayPort={FreePort()}", "--Gateway:MaxConnectionsWithoutCertificatePerLine=2", "--Gateway:SecondsWithoutCertificate=3"
+            ],
+            builder =>
+            {
+                builder.Services.AddSingleton(_fixture.Database.DataSource);
+                builder.Logging.SetMinimumLevel(LogLevel.Error);
+            });
+        await app.StartAsync();
+        using var plain = new HttpClient();
+        await WaitForHealthyAsync(plain, healthPort);
+
+        using var first = await OpenAsync(agentPort);
+        using var second = await OpenAsync(agentPort);
+        using var third = await OpenAsync(agentPort);
+        Assert.True(await EndsWithinAsync(third, TimeSpan.FromSeconds(1.5)), "The third connection is over the limit.");
+        Assert.True(await EndsWithinAsync(first, TimeSpan.FromSeconds(10)), "An idle connection without a certificate ends.");
+        Assert.True(await EndsWithinAsync(second, TimeSpan.FromSeconds(10)), "An idle connection without a certificate ends.");
+
+        // Their places are free again.
+        using var handler = new SocketsHttpHandler();
+        handler.SslOptions.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+        using var https = new HttpClient(handler);
+        Assert.Equal(HttpStatusCode.OK, (await https.GetAsync($"https://localhost:{agentPort}/v1/ca")).StatusCode);
+        await app.StopAsync();
+    }
+
+    private static async Task<SslStream> OpenAsync(int port)
+    {
+        var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        var tls = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
+        await tls.AuthenticateAsClientAsync("localhost");
+        return tls;
+    }
+
+    private static async Task<bool> EndsWithinAsync(SslStream stream, TimeSpan time)
+    {
+        using var limit = new CancellationTokenSource(time);
+        try
+        {
+            return await stream.ReadAsync(new byte[1], limit.Token) == 0;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     [Fact]

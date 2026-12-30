@@ -37,6 +37,12 @@ const (
 	ConsentTimedOut
 )
 
+// UnknownUser stands for the user of a session that cannot be read: somebody may be there, so they are asked.
+const UnknownUser = "the person at the endpoint"
+
+// userSettle is how long the agent waits for a session whose user cannot be read, such as in the middle of a switch.
+var userSettle = 5 * time.Second
+
 const (
 	// sendQueue is how many frames wait for one technician; a technician whose connection cannot keep up that far is disconnected, so
 	// the others keep their screen.
@@ -49,6 +55,8 @@ const (
 	hubTick = 500 * time.Millisecond
 	// maxBatches bounds the folders of pasted files one session stages.
 	maxBatches = 1000
+	// maxQuestions bounds how often one consent question moves to somebody else because the session it was asked on ended.
+	maxQuestions = 5
 )
 
 // SessionsOptions configure the remote control sessions of one agent service.
@@ -63,7 +71,7 @@ type SessionsOptions struct {
 	SessionExists func(session uint32) bool
 	// SecureAttention sends Ctrl+Alt+Del, or says why it cannot.
 	SecureAttention func() error
-	// SessionUser returns the account signed in on a Windows session, "" when nobody is.
+	// SessionUser returns the account signed in on a Windows session, "" when nobody is, UnknownUser when that cannot be read.
 	SessionUser func(session uint32) string
 	// Consent asks the person signed in on a Windows session to allow a technician; it blocks until the answer or the timeout.
 	Consent func(ctx context.Context, session uint32, technician string, texts ConsentTexts, timeout time.Duration) (ConsentAnswer, error)
@@ -170,6 +178,7 @@ func (s *Sessions) Join(opts JoinOptions) *Participant {
 	if state == consentNone {
 		// The first technician decides for the session.
 		h.banner = opts.BannerVisible
+		h.ask = opts
 		if opts.ConsentRequired {
 			h.consent = consentPending
 		} else {
@@ -188,7 +197,7 @@ func (s *Sessions) Join(opts JoinOptions) *Participant {
 	case granted:
 		h.welcome([]*Participant{p}, nil)
 	case pending && state == consentNone:
-		safego.Go(s.opts.Logger, "remote control consent", func() { h.askConsent(p) })
+		safego.Go(s.opts.Logger, "remote control consent", func() { h.askConsent(p, false) })
 	case pending:
 		p.enqueue(jsonFrame(FrameConsent, ConsentBody{State: "waiting", Message: "Waiting for the person at the endpoint to allow the session."}))
 	}
@@ -212,13 +221,18 @@ type hub struct {
 	mu           sync.Mutex
 	participants []*Participant
 	consent      int
-	banner       bool
-	lastBanner   string
-	info         []byte
-	copied       []CopiedFile
-	staging      string
-	batches      int
-	closed       bool
+	// ask holds the consent settings of the session, from the technician who decided for it; consentUser is who the consent is about, ""
+	// when nobody was signed in.
+	ask         JoinOptions
+	consentUser string
+	banner      bool
+	lastBanner  string
+	info        []byte
+	copied      []CopiedFile
+	// stagings are the folders of pasted files, one for each person they were pasted for.
+	stagings map[string]string
+	batches  int
+	closed   bool
 
 	// Flow control over every technician: the last whole frame the helper sent, how many technicians drew it, whether the helper was told.
 	frame     uint32
@@ -231,12 +245,12 @@ type hub struct {
 
 func newHub(s *Sessions, first JoinOptions) *hub {
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &hub{s: s, id: first.SessionID, windows: first.WindowsSession, ctx: ctx, cancel: cancel, forwarded: true}
+	h := &hub{s: s, id: first.SessionID, windows: first.WindowsSession, ctx: ctx, cancel: cancel, forwarded: true, stagings: map[string]string{}}
 	h.controller = NewController(ControllerOptions{
 		Send: h.fromHelper, Launch: s.opts.Launch, ClipboardLaunch: s.opts.ClipboardLaunch, Session: first.WindowsSession,
 		ConsoleSession: s.opts.ConsoleSession,
 		SessionExists:  s.opts.SessionExists, SecureAttention: s.opts.SecureAttention, Logger: s.opts.Logger, Now: s.opts.Now,
-		ConsoleCheck: s.opts.ConsoleCheck,
+		ConsoleCheck: s.opts.ConsoleCheck, MayShow: h.mayShow,
 	})
 	safego.Go(s.opts.Logger, "remote control flow", h.tick)
 	return h
@@ -250,6 +264,10 @@ func (h *hub) fromHelper(frame []byte) error {
 	switch frame[0] {
 	case FrameInfo:
 		h.mu.Lock()
+		if h.consent != consentGranted {
+			h.mu.Unlock()
+			return nil // the last words of a helper that is being stopped
+		}
 		h.info = append([]byte(nil), frame...)
 		to := h.grantedLocked()
 		h.mu.Unlock()
@@ -299,6 +317,10 @@ func (h *hub) fromHelper(frame []byte) error {
 			files = files[:MaxCopiedFiles]
 		}
 		h.mu.Lock()
+		if h.consent != consentGranted {
+			h.mu.Unlock()
+			return nil
+		}
 		h.copied = files
 		offer := h.offerLocked()
 		to := h.clipboardLocked()
@@ -407,14 +429,73 @@ func (h *hub) tick() {
 	}
 }
 
-// askConsent asks the person on the Windows session to allow the first technician, then lets everyone in or ends every waiting session.
-func (h *hub) askConsent(first *Participant) {
-	session := h.controller.CurrentSession()
-	user := ""
-	if h.s.opts.SessionUser != nil {
-		user = h.s.opts.SessionUser(session)
+func (h *hub) userOf(session uint32) string {
+	if h.s.opts.SessionUser == nil {
+		return ""
 	}
-	timeout := first.opts.ConsentTimeout
+	return h.s.opts.SessionUser(session)
+}
+
+// settledUser is the session shown now and its user. A session in the middle of a switch cannot be read for a moment.
+func (h *hub) settledUser() (uint32, string) {
+	deadline := time.Now().Add(userSettle)
+	for {
+		session := h.controller.CurrentSession()
+		user := h.userOf(session)
+		if user != UnknownUser || !time.Now().Before(deadline) {
+			return session, user
+		}
+		select {
+		case <-h.ctx.Done():
+			return session, user
+		case <-time.After(min(userSettle, 250*time.Millisecond)):
+		}
+	}
+}
+
+// mayShow reports whether the technicians may see the session with the person who uses it now. Consent belongs to the person who gave it:
+// when somebody else comes on the screen, nobody sees or uses it until they answered. The sign-in screen, and the return of the person who
+// allowed the session, need no new answer.
+func (h *hub) mayShow(session uint32) bool {
+	h.mu.Lock()
+	required, granted := h.ask.ConsentRequired, h.consent == consentGranted && !h.closed
+	h.mu.Unlock()
+	if !required || !granted {
+		return !required
+	}
+	user := h.userOf(session)
+	h.mu.Lock()
+	if h.consent != consentGranted || h.closed || len(h.participants) == 0 {
+		h.mu.Unlock()
+		return false
+	}
+	if user == "" || user == h.consentUser {
+		h.mu.Unlock()
+		return true
+	}
+	h.consent = consentPending
+	waiting := append([]*Participant(nil), h.participants...)
+	for _, p := range waiting {
+		p.granted, p.awaiting, p.pendingStart = false, false, p.lastStart
+	}
+	// Nothing of the person before is shown to the technicians again, or offered as copied by the new one.
+	h.info, h.copied, h.start, h.forwarded = nil, nil, nil, true
+	h.mu.Unlock()
+	h.s.opts.Logger.Info("somebody else uses the screen of a remote control session; it is hidden until they answer", "session", session)
+	broadcast(waiting, jsonFrame(FrameConsent, ConsentBody{State: "waiting",
+		Message: "Someone else came on the screen of the endpoint. It is hidden until they allow the session."}))
+	safego.Go(h.s.opts.Logger, "remote control consent", func() { h.askConsent(waiting[0], true) })
+	return false
+}
+
+// askConsent asks the person on the Windows session to allow the technician, then lets everyone in or ends every waiting session. again
+// means that the session was shown before and somebody else came on the screen.
+func (h *hub) askConsent(first *Participant, again bool) {
+	h.mu.Lock()
+	ask, before := h.ask, h.consentUser
+	h.mu.Unlock()
+	session, user := h.settledUser()
+	timeout := ask.ConsentTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
@@ -425,7 +506,55 @@ func (h *hub) askConsent(first *Participant) {
 		detail  string
 		message string
 	)
+	for tries := 0; ; tries++ {
+		granted, action, detail, message = h.question(first, ask, session, user, timeout, again && (user == "" || user == before))
+		if granted || action != "consent.failed" || h.ctx.Err() != nil || tries == maxQuestions {
+			break
+		}
+		// The prompt ends with its session: when somebody else is there now, they are asked.
+		previous := user
+		if session, user = h.settledUser(); user == previous {
+			break
+		}
+	}
+	if action != "" {
+		first.opts.Report(action, user, detail)
+	}
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	waiting := h.pendingLocked()
+	if granted {
+		h.consent = consentGranted
+		if action != "" {
+			h.consentUser = user
+		}
+		for _, p := range waiting {
+			p.granted = true
+		}
+	} else {
+		// A later technician is asked again.
+		h.consent = consentNone
+	}
+	h.mu.Unlock()
+	if granted {
+		h.welcome(waiting, &ConsentBody{State: "granted", User: user, Message: message})
+		return
+	}
+	for _, p := range waiting {
+		p.opts.End(message)
+	}
+}
+
+// question puts the question to one person and says what it means. known: the screen went back to somebody who needs no question.
+func (h *hub) question(first *Participant, ask JoinOptions, session uint32, user string, timeout time.Duration, known bool) (granted bool,
+	action, detail, message string) {
 	switch {
+	case known:
+		return true, "", "", "The screen of the endpoint is shown again."
 	case user == "":
 		// Nobody is there to ask (the sign-in screen): access at once (decided 2026-09-17).
 		granted, action = true, "consent.not_asked"
@@ -440,7 +569,15 @@ func (h *hub) askConsent(first *Participant) {
 		h.mu.Unlock()
 		broadcast(waiting, jsonFrame(FrameConsent, ConsentBody{State: "waiting", User: user, SecondsLeft: int(timeout / time.Second),
 			Message: fmt.Sprintf("Waiting for %s to allow the session. Access is granted after %d seconds without an answer.", user, int(timeout/time.Second))}))
-		answer, err := h.s.opts.Consent(h.ctx, session, first.opts.Technician, first.opts.ConsentTexts, timeout)
+		// Everybody who gets access is named.
+		names := make([]string, 0, len(waiting))
+		for _, p := range waiting {
+			names = append(names, p.opts.Technician)
+		}
+		if len(names) == 0 {
+			names = append(names, first.opts.Technician)
+		}
+		answer, err := h.s.opts.Consent(h.ctx, session, strings.Join(names, ", "), ask.ConsentTexts, timeout)
 		switch {
 		case err != nil:
 			h.s.opts.Logger.Warn("could not ask for remote control consent", "session", session, "error", err)
@@ -458,31 +595,7 @@ func (h *hub) askConsent(first *Participant) {
 			message = user + " refused the remote control session."
 		}
 	}
-	first.opts.Report(action, user, detail)
-
-	h.mu.Lock()
-	if h.closed {
-		h.mu.Unlock()
-		return
-	}
-	waiting := h.pendingLocked()
-	if granted {
-		h.consent = consentGranted
-		for _, p := range waiting {
-			p.granted = true
-		}
-	} else {
-		// A later technician is asked again.
-		h.consent = consentNone
-	}
-	h.mu.Unlock()
-	if granted {
-		h.welcome(waiting, &ConsentBody{State: "granted", User: user, Message: message})
-		return
-	}
-	for _, p := range waiting {
-		p.opts.End(message)
-	}
+	return granted, action, detail, message
 }
 
 func (h *hub) pendingLocked() []*Participant {
@@ -511,7 +624,7 @@ func (h *hub) welcome(joined []*Participant, consent *ConsentBody) {
 	for _, p := range joined {
 		if p.pendingStart != nil {
 			starts = append(starts, pending{p, p.pendingStart})
-			p.pendingStart = nil
+			p.lastStart, p.pendingStart = p.pendingStart, nil
 		}
 	}
 	h.mu.Unlock()
@@ -542,7 +655,7 @@ func (h *hub) startFor(p *Participant, frame []byte) []byte {
 		return nil
 	}
 	h.mu.Lock()
-	p.codecs, p.started = body.Codecs, true
+	p.codecs, p.started, p.lastStart = body.Codecs, true, frame
 	body.Codecs = h.codecsLocked()
 	h.start = &body
 	h.mu.Unlock()
@@ -662,7 +775,7 @@ func (h *hub) leave(p *Participant) {
 		h.closed = true
 	}
 	forward, number := h.readyLocked(), h.frame
-	staging := h.staging
+	stagings := h.stagings
 	h.mu.Unlock()
 
 	if !empty {
@@ -681,7 +794,7 @@ func (h *hub) leave(p *Participant) {
 	h.s.mu.Unlock()
 	h.cancel()
 	h.controller.Close()
-	if staging != "" {
+	for _, staging := range stagings {
 		if err := os.RemoveAll(staging); err != nil {
 			h.s.opts.Logger.Warn("could not delete the files pasted into a remote control session", "folder", staging, "error", err)
 		}
@@ -699,6 +812,7 @@ type Participant struct {
 	// Guarded by h.mu.
 	granted      bool
 	pendingStart []byte
+	lastStart    []byte
 	awaiting     bool
 	awaitFrame   uint32
 	awaitSince   time.Time
@@ -758,31 +872,55 @@ func (p *Participant) Close() {
 // ClipboardEnabled reports whether this technician may use the clipboard.
 func (p *Participant) ClipboardEnabled() bool { return p.opts.ClipboardEnabled }
 
+// isGranted reports whether the technician may use the screen now.
+func (p *Participant) isGranted() bool {
+	p.h.mu.Lock()
+	defer p.h.mu.Unlock()
+	return p.granted
+}
+
+var errNotGranted = errors.New("the session waits for the person at the endpoint to allow it")
+
+// person names who uses the shown session now, for the folder of files pasted for them.
+func (h *hub) person() (uint32, string) {
+	session := h.controller.CurrentSession()
+	return session, strconv.FormatUint(uint64(session), 10) + "/" + h.userOf(session)
+}
+
 // StagingBatch creates a new folder for files this technician pastes. It is readable by the user of the shown Windows session, and deleted
-// with everything in it when the session ends.
+// with everything in it when the session ends. Every user the session shows gets a folder of their own, so nobody reads what was pasted for
+// somebody else.
 func (p *Participant) StagingBatch() (string, error) {
 	h := p.h
 	if h.s.opts.StagingRoot == "" || h.s.opts.Stage == nil {
 		return "", errors.New("files cannot be pasted on this endpoint")
 	}
-	session := h.controller.CurrentSession()
+	session, person := h.person()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !p.granted {
+		return "", errNotGranted
+	}
 	if h.closed {
 		return "", errors.New("the session is closing")
 	}
 	if h.batches >= maxBatches {
 		return "", errors.New("this session pasted too many sets of files; end it and open a new one")
 	}
-	if h.staging == "" {
-		dir := filepath.Join(h.s.opts.StagingRoot, sanitizeID(h.id))
+	staging, ok := h.stagings[person]
+	if !ok {
+		name := sanitizeID(h.id)
+		if len(h.stagings) > 0 {
+			name += "-" + strconv.Itoa(len(h.stagings)+1)
+		}
+		dir := filepath.Join(h.s.opts.StagingRoot, name)
 		if err := h.s.opts.Stage(dir, session); err != nil {
 			return "", fmt.Errorf("the endpoint could not prepare a folder for the files: %w", err)
 		}
-		h.staging = dir
+		h.stagings[person], staging = dir, dir
 	}
 	h.batches++
-	batch := filepath.Join(h.staging, strconv.Itoa(h.batches))
+	batch := filepath.Join(staging, strconv.Itoa(h.batches))
 	if err := os.Mkdir(batch, batchMode); err != nil {
 		return "", fmt.Errorf("the endpoint could not prepare a folder for the files: %w", err)
 	}
@@ -792,11 +930,23 @@ func (p *Participant) StagingBatch() (string, error) {
 // PlaceFiles puts staged files on the endpoint clipboard, so the person at the endpoint (or the technician) pastes them.
 func (p *Participant) PlaceFiles(paths []string) error {
 	h := p.h
+	if !p.isGranted() {
+		return errNotGranted
+	}
 	if !h.controller.Running() {
 		return errors.New("the screen of the endpoint is not shown; the files cannot be placed on its clipboard")
 	}
+	session, person := h.person()
+	h.mu.Lock()
+	staging := h.stagings[person]
+	h.mu.Unlock()
+	for _, path := range paths {
+		if staging == "" || !underStagingRoot(path, staging) {
+			return errors.New("somebody else uses the screen of the endpoint now; paste the files again")
+		}
+	}
 	if h.s.opts.Grant != nil {
-		if err := h.s.opts.Grant(paths, h.controller.CurrentSession()); err != nil {
+		if err := h.s.opts.Grant(paths, session); err != nil {
 			return fmt.Errorf("the files could not be given to the user of the endpoint: %w", err)
 		}
 	}
@@ -809,6 +959,10 @@ func (p *Participant) PlaceFiles(paths []string) error {
 func (p *Participant) OpenCopiedFile(index int) (*os.File, string, error) {
 	h := p.h
 	h.mu.Lock()
+	if !p.granted {
+		h.mu.Unlock()
+		return nil, "", errNotGranted
+	}
 	if index < 0 || index >= len(h.copied) {
 		h.mu.Unlock()
 		return nil, "", errors.New("that file is no longer on the endpoint clipboard; copy it again")

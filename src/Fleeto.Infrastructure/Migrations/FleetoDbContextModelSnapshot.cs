@@ -2363,6 +2363,24 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("EndOfLifeSources");
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.EndedSignInSession", b =>
+                {
+                    b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("EndedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("SessionId");
+
+                    b.HasIndex("EndedAt");
+
+                    b.ToTable("EndedSignInSessions");
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.Endpoint", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2492,6 +2510,10 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.Property<DateTime?>("PublicIpSeenAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReportedClass")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<DateTime?>("SignedInUsersAt")
                         .HasColumnType("timestamp with time zone");
@@ -2906,6 +2928,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<DateTime?>("VersionSince")
+                        .HasColumnType("timestamp with time zone");
+
                     b.HasKey("Id");
 
                     b.HasIndex("EndpointId", "ClientId");
@@ -3015,6 +3040,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired()
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("DetailAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Engine")
                         .IsRequired()
@@ -3323,6 +3351,10 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<int>("NoFix")
                         .HasColumnType("integer");
 
+                    b.Property<string>("NotChecked")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<int>("NotCovered")
                         .HasColumnType("integer");
 
@@ -3359,6 +3391,30 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasIndex("EndpointId", "ClientId");
 
                     b.ToTable("EndpointVulnerabilitySummaries");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.EnrolledKey", b =>
+                {
+                    b.Property<string>("KeyFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("EnrolledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("TokenId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("KeyFingerprint");
+
+                    b.HasIndex("ClientId");
+
+                    b.HasIndex("TokenId");
+
+                    b.ToTable("EnrolledKeys");
                 });
 
             modelBuilder.Entity("Fleeto.Core.Entities.EnrollmentToken", b =>
@@ -3399,6 +3455,10 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<byte[]>("PublicKey")
+                        .HasMaxLength(32)
+                        .HasColumnType("bytea");
 
                     b.Property<DateTime?>("RevokedAt")
                         .HasColumnType("timestamp with time zone");
@@ -3751,6 +3811,13 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
+                    b.Property<DateTime?>("RemovalRequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RemovalRequestedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -3800,6 +3867,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<Guid>("ClientId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTime?>("CreateStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3828,6 +3898,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<DateTime?>("ReadAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("RemovalFailedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("SyncedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3854,6 +3927,17 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AgentInstallerConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AgentInstallerConfirmedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("AgentInstallerConfirmedSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<DateTime?>("AgentInstallerReadAt")
                         .HasColumnType("timestamp with time zone");
@@ -3891,6 +3975,16 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<DateTime?>("OtherAutomationsReadAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("PatchReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PatchReadError")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime?>("PatchReadFailingSince")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("SyncedName")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -3917,6 +4011,19 @@ namespace Fleeto.Infrastructure.Migrations
 
                     b.Property<int>("Attempts")
                         .HasColumnType("integer");
+
+                    b.Property<Guid?>("ClaimedByEndpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ConfirmedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("ConfirmedByUserId")
+                        .HasColumnType("uuid");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -5160,6 +5267,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
 
+                    b.Property<DateTime?>("StartAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("StartedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -6348,6 +6458,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<double>("TotalMs")
                         .HasColumnType("double precision");
 
+                    b.Property<bool>("WebMayPlan")
+                        .HasColumnType("boolean");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Time", "QueryId");
@@ -6739,6 +6852,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("bytea");
 
+                    b.Property<Guid?>("SignInSessionId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
 
@@ -6805,6 +6921,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("SessionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SignInSessionId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime?>("SignedAt")
@@ -7034,6 +7153,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<DateTime?>("NotifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("OpenedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -7208,6 +7330,83 @@ namespace Fleeto.Infrastructure.Migrations
                     b.ToTable("SignInExchanges");
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.SignedPatchRound", b =>
+                {
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempt")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EndpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("FeatureUpdate")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("PatchPolicyId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("RoundAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("SignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("JobId");
+
+                    b.HasIndex("EndpointId", "ClientId");
+
+                    b.HasIndex("EndpointId", "PatchPolicyId", "RoundAt", "FeatureUpdate", "Attempt")
+                        .IsUnique();
+
+                    b.ToTable("SignedPatchRounds");
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.SignedTaskStep", b =>
+                {
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ClientId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EndpointId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("RetryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("SignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("StepId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("TaskId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("JobId");
+
+                    b.HasIndex("RetryId")
+                        .IsUnique()
+                        .HasFilter("\"RetryId\" IS NOT NULL");
+
+                    b.HasIndex("EndpointId", "ClientId");
+
+                    b.HasIndex("RunId", "EndpointId");
+
+                    b.HasIndex("EndpointId", "TaskId", "SignedAt");
+
+                    b.ToTable("SignedTaskSteps");
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.SigningRequest", b =>
                 {
                     b.Property<Guid>("Id")
@@ -7257,6 +7456,14 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasIndex("CreatedAt")
                         .HasDatabaseName("IX_SigningRequests_Pending")
                         .HasFilter("\"State\" = 'Pending'");
+
+                    b.HasIndex("CreatedAt", "Id")
+                        .HasDatabaseName("IX_SigningRequests_Waited")
+                        .HasFilter("\"State\" = 'Pending' AND \"Kind\" <> 'AgentConfig'");
+
+                    b.HasIndex("SubjectId", "CreatedAt")
+                        .HasDatabaseName("IX_SigningRequests_Configs")
+                        .HasFilter("\"Kind\" = 'AgentConfig'");
 
                     b.ToTable("SigningRequests");
                 });
@@ -8232,6 +8439,9 @@ namespace Fleeto.Infrastructure.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<DateTime?>("DataDate")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("ETag")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -8265,6 +8475,9 @@ namespace Fleeto.Infrastructure.Migrations
                     b.Property<string>("Scope")
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
+
+                    b.Property<string>("SizesJson")
+                        .HasColumnType("text");
 
                     b.Property<long>("Version")
                         .HasColumnType("bigint");
@@ -9376,6 +9589,21 @@ namespace Fleeto.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Fleeto.Core.Entities.EnrolledKey", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Client", null)
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Fleeto.Core.Entities.EnrollmentToken", null)
+                        .WithMany()
+                        .HasForeignKey("TokenId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Fleeto.Core.Entities.EnrollmentToken", b =>
                 {
                     b.HasOne("Fleeto.Core.Entities.Endpoint", null)
@@ -9780,6 +10008,26 @@ namespace Fleeto.Infrastructure.Migrations
                     b.HasOne("Fleeto.Core.Entities.Script", null)
                         .WithMany("Versions")
                         .HasForeignKey("ScriptId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.SignedPatchRound", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Endpoint", null)
+                        .WithMany()
+                        .HasForeignKey("EndpointId", "ClientId")
+                        .HasPrincipalKey("Id", "ClientId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Fleeto.Core.Entities.SignedTaskStep", b =>
+                {
+                    b.HasOne("Fleeto.Core.Entities.Endpoint", null)
+                        .WithMany()
+                        .HasForeignKey("EndpointId", "ClientId")
+                        .HasPrincipalKey("Id", "ClientId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

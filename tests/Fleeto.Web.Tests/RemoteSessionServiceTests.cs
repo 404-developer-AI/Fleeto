@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
@@ -71,10 +72,17 @@ public sealed class RemoteSessionServiceTests
         return endpoint;
     }
 
+    private static readonly TimeSpan SignerPatience = TimeSpan.FromMinutes(1);
+
+    /// <summary>The service waits for the signer on the clock of the test, which stands still: without this limit a test could wait forever.</summary>
+    private static readonly TimeSpan OpenPatience = TimeSpan.FromMinutes(2);
+
     /// <summary>Plays fleeto-signer: signs (or refuses) the participant of the next request as soon as it appears.</summary>
     private async Task SignNextAsync(Guid endpointId, string? refusal = null)
     {
-        for (var attempt = 0; attempt < 100; attempt++)
+        // A slow computer is not a failure, so the limit is wide.
+        var waiting = Stopwatch.StartNew();
+        while (waiting.Elapsed < SignerPatience)
         {
             await using var db = _fixture.Database.DbFactory.CreateSystem();
             var participant = await db.RemoteSessionParticipants.FirstOrDefaultAsync(p => p.EndpointId == endpointId && p.State == RemoteParticipantState.Requested);
@@ -105,6 +113,38 @@ public sealed class RemoteSessionServiceTests
         throw new TimeoutException("No remote session request appeared.");
     }
 
+    /// <summary>The page keeps its caller for a few seconds; a session that ended in between opens nothing.</summary>
+    [Fact]
+    public async Task A_session_that_ended_opens_no_connection_also_while_its_page_still_knows_the_user()
+    {
+        var endpoint = await EndpointAsync();
+        var user = await _fixture.Database.CreateUserAsync(FleetoRoles.Technician);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        var stamp = await db.Users.Where(u => u.Id == user.Id).Select(u => u.SecurityStamp).SingleAsync();
+        var caller = new Caller(user.Id, "Tess", user.Email!, [FleetoRoles.Technician], SystemClientScope.Instance, "127.0.0.1", SecurityStamp: stamp);
+        // The change is being made at this moment: the connection waits for it, and is refused by what it left.
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await db.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s.SetProperty(u => u.SecurityStamp, "CHANGED"));
+        var opening = Service.OpenBackgroundAsync(caller, endpoint.Id, RandomNumberGenerator.GetBytes(32), "Test");
+        Assert.NotSame(opening, await Task.WhenAny(opening, Task.Delay(TimeSpan.FromSeconds(1))));
+        await transaction.CommitAsync();
+        Assert.Equal(SignInSession.EndedProblem, (await opening.WaitAsync(TimeSpan.FromSeconds(30))).Problem);
+        Assert.False(await db.RemoteSessionParticipants.AnyAsync(p => p.EndpointId == endpoint.Id));
+
+        await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(e => e.OsPlatform, "linux").SetProperty(e => e.OsName, "Proxmox VE 8.4")
+            .SetProperty(e => e.AgentVersion, RemoteSessionRules.MinimumProxmoxAgentVersion).SetProperty(e => e.IsOnline, true));
+        db.AgentCertificates.Add(new AgentCertificate
+        {
+            Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Fingerprint = Guid.NewGuid().ToString("N"),
+            PublicKeyFingerprint = "c3".PadRight(64, '0'), SerialNumber = "3", Role = AgentComponent.Agent,
+            IssuedAt = _fixture.Database.Time.GetUtcNow().UtcDateTime, ExpiresAt = _fixture.Database.Time.GetUtcNow().UtcDateTime.AddDays(90)
+        });
+        await db.SaveChangesAsync();
+        Assert.Equal(SignInSession.EndedProblem, (await Service.StartWebInterfaceAsync(caller, endpoint.Id, RemoteSessionKind.ProxmoxWeb, "Test")).Problem);
+        Assert.False(await db.RemoteSessionClaims.AnyAsync(c => c.EndpointId == endpoint.Id));
+    }
+
     [Fact]
     public async Task A_technician_gets_the_signed_token_and_the_watchdog_key_fingerprints()
     {
@@ -112,7 +152,7 @@ public sealed class RemoteSessionServiceTests
         var key = RandomNumberGenerator.GetBytes(32);
         var signer = SignNextAsync(endpoint.Id);
 
-        var result = await Service.OpenBackgroundAsync(WebFixtureBase.Technician(), endpoint.Id, key, "Printer queue stuck");
+        var result = await Service.OpenBackgroundAsync(WebFixtureBase.Technician(), endpoint.Id, key, "Printer queue stuck").WaitAsync(OpenPatience);
         await signer;
 
         Assert.True(result.Success, result.Problem);
@@ -138,7 +178,7 @@ public sealed class RemoteSessionServiceTests
         foreach (var endpointId in new[] { first.Id, first.Id, second.Id })
         {
             var signer = SignNextAsync(endpointId);
-            var result = await Service.OpenBackgroundAsync(WebFixtureBase.Technician(), endpointId, RandomNumberGenerator.GetBytes(32), null);
+            var result = await Service.OpenBackgroundAsync(WebFixtureBase.Technician(), endpointId, RandomNumberGenerator.GetBytes(32), null).WaitAsync(OpenPatience);
             await signer;
             Assert.True(result.Success, result.Problem);
             sessions.Add(result.Value!.SessionId);
@@ -201,7 +241,7 @@ public sealed class RemoteSessionServiceTests
     {
         var endpoint = await EndpointAsync();
         var signer = SignNextAsync(endpoint.Id, "The endpoint is not managed. Switch it to managed before opening a remote session.");
-        var result = await Service.OpenBackgroundAsync(WebFixtureBase.Admin(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null);
+        var result = await Service.OpenBackgroundAsync(WebFixtureBase.Admin(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null).WaitAsync(OpenPatience);
         await signer;
         Assert.Equal("The endpoint is not managed. Switch it to managed before opening a remote session.", result.Problem);
     }
@@ -212,7 +252,8 @@ public sealed class RemoteSessionServiceTests
         var endpoint = await EndpointAsync();
         var open = Service.OpenBackgroundAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null);
         // Move the fake clock past the wait while the service polls.
-        for (var i = 0; i < 100 && !open.IsCompleted; i++)
+        var waiting = Stopwatch.StartNew();
+        while (!open.IsCompleted && waiting.Elapsed < TimeSpan.FromMinutes(1))
         {
             _fixture.Database.Time.Advance(TimeSpan.FromSeconds(1));
             await Task.Delay(20);
@@ -234,7 +275,7 @@ public sealed class RemoteSessionServiceTests
         Assert.Equal("ACME\\bert (session 3)", target.Sessions[1].Label);
 
         var signer = SignNextAsync(endpoint.Id);
-        var result = await Service.OpenControlAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null, 3);
+        var result = await Service.OpenControlAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null, 3).WaitAsync(OpenPatience);
         await signer;
 
         Assert.True(result.Success, result.Problem);
@@ -349,7 +390,7 @@ public sealed class RemoteSessionServiceTests
         var endpoint = await ControlEndpointAsync();
         var anna = WebFixtureBase.Technician() with { Name = "Anna Admin" };
         var signer = SignNextAsync(endpoint.Id);
-        var first = await Service.OpenControlAsync(anna, endpoint.Id, RandomNumberGenerator.GetBytes(32), "Printer", 0);
+        var first = await Service.OpenControlAsync(anna, endpoint.Id, RandomNumberGenerator.GetBytes(32), "Printer", 0).WaitAsync(OpenPatience);
         await signer;
         Assert.True(first.Success, first.Problem);
 
@@ -361,7 +402,7 @@ public sealed class RemoteSessionServiceTests
 
         // The same Windows session: a second participant on the running session, with its own token.
         signer = SignNextAsync(endpoint.Id);
-        var joined = await Service.OpenControlAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null, 0);
+        var joined = await Service.OpenControlAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null, 0).WaitAsync(OpenPatience);
         await signer;
         Assert.True(joined.Success, joined.Problem);
         Assert.Equal(first.Value.SessionId, joined.Value!.SessionId);
@@ -369,7 +410,7 @@ public sealed class RemoteSessionServiceTests
 
         // Another Windows session gets its own session.
         signer = SignNextAsync(endpoint.Id);
-        var other = await Service.OpenControlAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null, 3);
+        var other = await Service.OpenControlAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null, 3).WaitAsync(OpenPatience);
         await signer;
         Assert.NotEqual(first.Value.SessionId, other.Value!.SessionId);
 
@@ -383,7 +424,7 @@ public sealed class RemoteSessionServiceTests
 
         Assert.DoesNotContain((await Service.GetControlTargetAsync(WebFixtureBase.Technician(), endpoint.Id))!.Running, r => r.SessionId == first.Value.SessionId);
         signer = SignNextAsync(endpoint.Id);
-        var fresh = await Service.OpenControlAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null, 0);
+        var fresh = await Service.OpenControlAsync(WebFixtureBase.Technician(), endpoint.Id, RandomNumberGenerator.GetBytes(32), null, 0).WaitAsync(OpenPatience);
         await signer;
         Assert.NotEqual(first.Value.SessionId, fresh.Value!.SessionId);
     }

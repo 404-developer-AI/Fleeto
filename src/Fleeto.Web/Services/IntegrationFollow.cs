@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
@@ -28,7 +29,7 @@ internal static class IntegrationFollow
         TargetClientId = clientId,
         ExternalTenantId = tenantId,
         ExternalGroupId = groupId,
-        Name = name.Length <= 200 ? name : name[..200],
+        Name = SafeText.Cut(name, 200),
         NextAttemptAt = now,
         CreatedAt = now
     };

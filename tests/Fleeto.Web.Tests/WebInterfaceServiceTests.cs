@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
@@ -21,6 +22,7 @@ namespace Fleeto.Web.Tests;
 public sealed class WebInterfaceServiceTests
 {
     private const string Connect = RemoteSessionRules.MinimumConnectVersion;
+    private static readonly byte[] SigningKey = Enumerable.Repeat((byte)7, 32).ToArray();
     private readonly WebFixture _fixture;
 
     public WebInterfaceServiceTests(WebFixture fixture)
@@ -48,6 +50,11 @@ public sealed class WebInterfaceServiceTests
                 Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Fingerprint = Guid.NewGuid().ToString("N"),
                 PublicKeyFingerprint = "c3".PadRight(64, '0'), SerialNumber = "3", Role = AgentComponent.Agent, IssuedAt = now, ExpiresAt = now.AddDays(90)
             });
+            if (!await db.InstanceSigningKeys.AnyAsync(k => k.Id == "key"))
+            {
+                db.InstanceSigningKeys.Add(new InstanceSigningKey { Id = "key", PublicKey = SigningKey, EncryptedPrivateKey = [1], CreatedAt = now, RetiredAt = now });
+            }
+
             await db.SaveChangesAsync();
         }
 
@@ -55,10 +62,17 @@ public sealed class WebInterfaceServiceTests
         return (endpoint, new Caller(user.Id, "Tess Tech", "tess@example.com", [FleetoRoles.Technician], SystemClientScope.Instance, "198.51.100.7"));
     }
 
+    private static readonly TimeSpan SignerPatience = TimeSpan.FromMinutes(1);
+
+    /// <summary>The service waits for the signer on the clock of the test, which stands still: without this limit a test could wait forever.</summary>
+    private static readonly TimeSpan ClaimPatience = TimeSpan.FromMinutes(2);
+
     /// <summary>Plays fleeto-signer for the participant of a claim.</summary>
     private async Task SignAsync(Guid participantId)
     {
-        for (var attempt = 0; attempt < 100; attempt++)
+        // A slow computer is not a failure, so the limit is wide.
+        var waiting = Stopwatch.StartNew();
+        while (waiting.Elapsed < SignerPatience)
         {
             await using var db = _fixture.Database.DbFactory.CreateSystem();
             var participant = await db.RemoteSessionParticipants.FirstOrDefaultAsync(p => p.Id == participantId && p.State == RemoteParticipantState.Requested);
@@ -94,14 +108,14 @@ public sealed class WebInterfaceServiceTests
         var claim = ClaimOf(start.Value.Link);
         var key = RandomNumberGenerator.GetBytes(32);
         var signer = SignAsync(start.Value.ClaimId);
-        var ticket = await Service.ClaimWebInterfaceAsync(claim, key, Connect, "windows/amd64", "198.51.100.8");
+        var ticket = await Service.ClaimWebInterfaceAsync(claim, key, Connect, "windows/amd64", "198.51.100.8").WaitAsync(ClaimPatience);
         await signer;
 
         Assert.True(ticket.Success, ticket.Problem);
         Assert.Equal(start.Value.ClaimId, ticket.Value!.ParticipantId);
         Assert.Equal($"wss://rmm.test.example/relay/v1/sessions/{start.Value.ClaimId:D}", ticket.Value.RelayUrl);
-        Assert.Equal(["c3".PadRight(64, '0')], ticket.Value.Fingerprints);
-        Assert.Equal(("PVE-01", endpoint.Id), (ticket.Value.Endpoint, ticket.Value.EndpointId));
+        // The key Fleeto Connect pins the first time; the endpoint, its keys and the user are in the signed token only.
+        Assert.Equal(("key", Convert.ToBase64String(SigningKey)), (ticket.Value.KeyId, ticket.Value.SigningKey));
         await using (var db = _fixture.Database.DbFactory.CreateSystem())
         {
             var participant = await db.RemoteSessionParticipants.AsNoTracking().SingleAsync(p => p.Id == start.Value.ClaimId);
@@ -135,8 +149,13 @@ public sealed class WebInterfaceServiceTests
         Assert.Equal(RemoteSessionService.ClaimProblem, (await Service.ClaimWebInterfaceAsync("not-a-claim", key, Connect, "linux/amd64", null)).Problem);
 
         // Too old a Fleeto Connect: refused with the way out, and the link still works for the current one.
-        var old = await Service.ClaimWebInterfaceAsync(claim, key, "0.8.0-alpha.5", "linux/amd64", null);
-        Assert.Contains("too old", old.Problem);
+        foreach (var version in new[] { "0.8.0-alpha.5", "0.9.0" })
+        {
+            var old = await Service.ClaimWebInterfaceAsync(claim, key, version, "linux/amd64", null);
+            Assert.Contains("too old", old.Problem);
+            Assert.Contains("Download the current one", old.Problem);
+        }
+
         Assert.Contains("invalid session key", (await Service.ClaimWebInterfaceAsync(claim, new byte[32], Connect, "linux/amd64", null)).Problem);
 
         _fixture.Database.Time.Advance(RemoteSessionRules.ClaimValidity + TimeSpan.FromSeconds(1));
@@ -176,7 +195,8 @@ public sealed class WebInterfaceServiceTests
 
         var start = (await Service.StartWebInterfaceAsync(technician, endpoint.Id, RemoteSessionKind.ProxmoxWeb, null)).Value!;
         var signer = SignAsync(start.ClaimId);
-        Assert.True((await Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null)).Success);
+        Assert.True((await Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null)
+            .WaitAsync(ClaimPatience)).Success);
         await signer;
 
         // Somebody else cannot end it.
@@ -186,10 +206,117 @@ public sealed class WebInterfaceServiceTests
             Assert.Null((await db.RemoteSessionParticipants.AsNoTracking().SingleAsync(p => p.Id == start.ClaimId)).RevokedAt);
         }
 
+        Assert.DoesNotContain(start.ClaimId.ToString(), _fixture.Database.Bus.PayloadsFor(NotificationChannels.RemoteParticipantEnded));
+
         await Service.EndWebInterfaceAsync(technician, start.ClaimId);
         await using (var db = _fixture.Database.DbFactory.CreateSystem())
         {
             Assert.NotNull((await db.RemoteSessionParticipants.AsNoTracking().SingleAsync(p => p.Id == start.ClaimId)).RevokedAt);
+        }
+
+        // The gateway hears it at once; the other open pages of the user do not reload, because its rights did not change.
+        Assert.Single(_fixture.Database.Bus.PayloadsFor(NotificationChannels.RemoteParticipantEnded), start.ClaimId.ToString());
+        Assert.Equal(0, ConnectedParticipants.AccessNotifications(_fixture.Database, technician.UserId));
+    }
+
+    [Theory]
+    [InlineData("Endpoints")]
+    [InlineData("RemoteSessions")]
+    public async Task Ending_while_fleeto_connect_takes_the_link_opens_nothing_that_stays(string heldTable)
+    {
+        // The claim is taken and stops at a table the test holds: before the session is written (Endpoints), or while it is (RemoteSessions).
+        var (endpoint, technician) = await ProxmoxAsync();
+        var start = (await Service.StartWebInterfaceAsync(technician, endpoint.Id, RemoteSessionKind.ProxmoxWeb, null)).Value!;
+        await using var holder = _fixture.Database.DbFactory.CreateSystem();
+        await using var transaction = await holder.Database.BeginTransactionAsync();
+        await holder.Database.ExecuteSqlRawAsync(heldTable == "Endpoints"
+            ? """LOCK TABLE "Endpoints" IN ACCESS EXCLUSIVE MODE"""
+            : """LOCK TABLE "RemoteSessions" IN ACCESS EXCLUSIVE MODE""");
+        using var patience = new CancellationTokenSource(SignerPatience);
+        var claim = Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null, patience.Token);
+        await using var read = _fixture.Database.DbFactory.CreateSystem();
+        while (!await read.RemoteSessionClaims.AsNoTracking().AnyAsync(c => c.Id == start.ClaimId && c.ClaimedAt != null, patience.Token))
+        {
+            await Task.Delay(10, patience.Token);
+        }
+
+        while (await read.Database.SqlQueryRaw<int>(
+                   """SELECT count(*)::int AS "Value" FROM pg_locks WHERE NOT granted AND relation = to_regclass({0})""", $"\"{heldTable}\"")
+                   .SingleAsync(patience.Token) == 0)
+        {
+            await Task.Delay(10, patience.Token);
+        }
+
+        var end = Service.EndWebInterfaceAsync(technician, start.ClaimId, patience.Token);
+        await Task.WhenAny(end, Task.Delay(300));
+        await transaction.CommitAsync();
+        await end;
+
+        if (heldTable == "Endpoints")
+        {
+            Assert.Equal(RemoteSessionService.EndedBeforeStartProblem, (await claim).Problem);
+            Assert.False(await read.RemoteSessionParticipants.AnyAsync(p => p.Id == start.ClaimId));
+            Assert.Equal(WebInterfaceProgressState.Failed, (await Service.GetWebInterfaceProgressAsync(technician, start.ClaimId))!.State);
+            return;
+        }
+
+        Assert.NotNull((await read.RemoteSessionParticipants.AsNoTracking().SingleAsync(p => p.Id == start.ClaimId)).RevokedAt);
+        patience.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => claim);
+    }
+
+    [Fact]
+    public async Task A_new_password_also_ends_a_link_that_was_not_used_yet()
+    {
+        var (endpoint, technician) = await ProxmoxAsync();
+        var start = (await Service.StartWebInterfaceAsync(technician, endpoint.Id, RemoteSessionKind.ProxmoxWeb, null)).Value!;
+        var changed = await _fixture.Services.GetRequiredService<UserAdminService>().SetPasswordAsync(WebFixtureBase.Admin(), technician.UserId,
+            Convert.ToHexString(RandomNumberGenerator.GetBytes(16)) + "-aA1");
+        Assert.True(changed.Success, changed.Problem);
+
+        using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var claimed = await Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null, patience.Token);
+        Assert.Equal(RemoteSessionService.ClaimProblem, claimed.Problem);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.False(await db.RemoteSessionParticipants.AnyAsync(p => p.Id == start.ClaimId));
+    }
+
+    [Fact]
+    public async Task A_link_that_is_being_used_while_the_sessions_of_its_user_end_opens_nothing_that_stays()
+    {
+        // The end of the sessions falls in between the claim and the session it becomes, before and after the change is committed.
+        for (var round = 0; round < 8; round++)
+        {
+            var (endpoint, technician) = await ProxmoxAsync();
+            var start = (await Service.StartWebInterfaceAsync(technician, endpoint.Id, RemoteSessionKind.ProxmoxWeb, null)).Value!;
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var claim = Service.ClaimWebInterfaceAsync(ClaimOf(start.Link), RandomNumberGenerator.GetBytes(32), Connect, "linux/amd64", null, patience.Token);
+            await Task.Delay(round * 5);
+            await AccessChanges.RevokeAllAsync(db, [technician.UserId], _fixture.Database.Time.GetUtcNow().UtcDateTime, CancellationToken.None);
+            await Task.Delay(30);
+            await transaction.CommitAsync();
+
+            await using var read = _fixture.Database.DbFactory.CreateSystem();
+            var waiting = Stopwatch.StartNew();
+            RemoteSessionParticipant? participant = null;
+            while (!claim.IsCompleted && participant is null && waiting.Elapsed < SignerPatience)
+            {
+                participant = await read.RemoteSessionParticipants.AsNoTracking().SingleOrDefaultAsync(p => p.Id == start.ClaimId);
+                await Task.Delay(10);
+            }
+
+            participant ??= await read.RemoteSessionParticipants.AsNoTracking().SingleOrDefaultAsync(p => p.Id == start.ClaimId);
+            Assert.True(participant is null || participant.RevokedAt is not null, $"Round {round}: a connection outlived the end of the sessions.");
+            patience.Cancel();
+            try
+            {
+                Assert.False((await claim).Success);
+            }
+            catch (OperationCanceledException)
+            {
+            }
         }
     }
 
@@ -209,8 +336,8 @@ public sealed class WebInterfaceServiceTests
             (await Service.ClaimWebInterfaceAsync(claim, RandomNumberGenerator.GetBytes(32), "0.8.0-alpha.6", "windows/amd64", null)).Problem);
 
         var signer = SignAsync(start.Value.ClaimId);
-        var ticket = await Service.ClaimWebInterfaceAsync(claim, RandomNumberGenerator.GetBytes(32), RemoteSessionRules.MinimumSynologyConnectVersion,
-            "windows/amd64", null);
+        var ticket = await Service.ClaimWebInterfaceAsync(claim, RandomNumberGenerator.GetBytes(32), Connect,
+            "windows/amd64", null).WaitAsync(ClaimPatience);
         await signer;
         Assert.True(ticket.Success, ticket.Problem);
         await using (var db = _fixture.Database.DbFactory.CreateSystem())
@@ -237,6 +364,28 @@ public sealed class WebInterfaceServiceTests
         Assert.Equal(ServiceResult.ForbiddenProblem, (await Service.StartWebInterfaceAsync(proxmoxOnly, nas.Id, RemoteSessionKind.SynologyWeb, null)).Problem);
         Assert.Null(await Service.GetWebInterfaceTargetAsync(proxmoxOnly, nas.Id, RemoteSessionKind.SynologyWeb));
         Assert.Equal(ServiceResult.ForbiddenProblem, (await Service.StartWebInterfaceAsync(technician, nas.Id, RemoteSessionKind.RemoteBackground, null)).Problem);
+    }
+
+    [Fact]
+    public void An_older_fleeto_connect_is_refused_but_never_the_one_the_instance_hands_out()
+    {
+        Assert.False(RemoteSessionRules.ConnectVersionAccepted("0.9.0", "0.9.1"));
+        Assert.True(RemoteSessionRules.ConnectVersionAccepted("0.9.1", "0.9.1"));
+        Assert.True(RemoteSessionRules.ConnectVersionAccepted("0.10.0", "0.9.1"));
+        // A test build of the version that raised the minimum counts as older than it.
+        Assert.True(RemoteSessionRules.ConnectVersionAccepted("0.9.1-alpha.1", "0.9.1-alpha.1"));
+        Assert.False(RemoteSessionRules.ConnectVersionAccepted("0.9.1-alpha.1", "0.9.1"));
+        Assert.False(RemoteSessionRules.ConnectVersionAccepted("0.0.0-dev", "0.9.1"));
+        Assert.False(RemoteSessionRules.ConnectVersionAccepted(null, "0.9.1"));
+    }
+
+    [Fact]
+    public void The_download_names_a_place_outside_the_instance_to_compare_its_sha_256()
+    {
+        Assert.Equal("https://github.com/404-developer-AI/Fleeto/releases/tag/v0.9.1", ConnectDownloads.ReleasePage("0.9.1"));
+        Assert.Null(ConnectDownloads.ReleasePage("0.0.0-dev"));
+        Assert.Equal(@"(Get-FileHash .\fleeto-connect.exe).Hash.ToLower()", ConnectDownloads.Find("windows")!.HashCommandOf("0.9.1"));
+        Assert.Equal("sha256sum fleeto-connect_0.9.1_amd64.deb", ConnectDownloads.Find("ubuntu")!.HashCommandOf("0.9.1"));
     }
 
     [Fact]

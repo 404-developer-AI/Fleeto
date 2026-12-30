@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
@@ -16,13 +17,16 @@ namespace Fleeto.Workers.StatusPages;
 
 /// <summary>
 /// Sends a signed snapshot of every published page to the status host once a minute (0.9.0, STATUS-PAGES.md) and stores the measurements in its
-/// answer. The content of a page goes along only when it changed or the status host misses it. Without a valid license nothing is sent, and
-/// the pages say by themselves that the monitoring is interrupted.
+/// answer. The content of a page goes along only when it changed or the status host misses it. Without a valid license no snapshot is sent, and
+/// the pages say by themselves that the monitoring is interrupted; only a page that a user withdraws is still taken away.
 /// </summary>
 public sealed class StatusPublishService : WorkerLoop
 {
     /// <summary>Room for content in one message; what does not fit goes with the next one, the page that waited longest first.</summary>
     internal const int ContentBudget = StatusProtocol.MaxMessageBytes * 5 / 8;
+
+    /// <summary>A status host that was left removes the pages by itself after this long without a snapshot.</summary>
+    private static readonly TimeSpan LeavingFor = TimeSpan.FromDays(30);
 
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly LicenseService _licenses;
@@ -31,6 +35,7 @@ public sealed class StatusPublishService : WorkerLoop
     private readonly StatusHostClient _client;
     private readonly CircuitBreaker _breaker;
     private readonly Dictionary<Guid, (string Hash, DateTime At)> _delivered = [];
+    private readonly Lock _sending = new();
     private DateTime _lastSent;
 
     public StatusPublishService(IFleetoDbContextFactory dbFactory, LicenseService licenses, SettingsStore settings, StatusKeyStore keys, StatusHostClient client,
@@ -53,7 +58,7 @@ public sealed class StatusPublishService : WorkerLoop
         return false;
     }
 
-    /// <summary>Sends one snapshot. Returns whether the status host accepted it.</summary>
+    /// <summary>Sends one snapshot, or without a license what was withdrawn. Returns whether the status host accepted it.</summary>
     public async Task<bool> PublishAsync(CancellationToken cancellationToken)
     {
         if (!string.IsNullOrEmpty(await _settings.GetStringAsync(SettingKeys.StatusKeyRenewalAskedAt, cancellationToken)))
@@ -63,7 +68,7 @@ public sealed class StatusPublishService : WorkerLoop
 
         await LeaveAsync(cancellationToken);
         if (await _settings.GetAsync<StatusHostSettings>(SettingKeys.StatusHost, cancellationToken) is not { IsComplete: true } host || _breaker.IsOpen
-            || !(await _licenses.GetStatusAsync(cancellationToken)).AllowsManaged || await IsUpdatingAsync(cancellationToken))
+            || await IsUpdatingAsync(cancellationToken))
         {
             return false;
         }
@@ -71,7 +76,19 @@ public sealed class StatusPublishService : WorkerLoop
         var state = await _settings.GetAsync<StatusHostState>(SettingKeys.StatusHostState, cancellationToken) is { } known && known.Fqdn == host.Fqdn
             ? known : new StatusHostState { Fqdn = host.Fqdn };
         var now = Time.GetUtcNow().UtcDateTime;
-        var (message, hashes) = await SnapshotAsync(host, state, now, cancellationToken);
+        var licensed = (await _licenses.GetStatusAsync(cancellationToken)).AllowsManaged;
+        if (!licensed && state.LastSuccessAt is null)
+        {
+            // This status host never got a page.
+            return false;
+        }
+
+        var (message, hashes) = licensed ? await SnapshotAsync(host, state, now, cancellationToken) : (await WithdrawalAsync(host, cancellationToken), []);
+        if (!licensed && HashOf(message.Pages) == state.PagesHash)
+        {
+            return false;
+        }
+
         var key = await _keys.OpenAsync(cancellationToken);
         StatusAnswer answer;
         try
@@ -80,19 +97,21 @@ public sealed class StatusPublishService : WorkerLoop
         }
         catch (StatusHostException ex)
         {
-            if (ex.Answer == HttpStatusCode.Unauthorized && await AnnounceKeyAsync(host.Fqdn, message.InstanceId, cancellationToken))
+            if (ex.Answer == HttpStatusCode.Unauthorized && await AnnounceKeyAsync(host.Fqdn, message.InstanceId, cancellationToken) is true)
             {
                 // The next snapshot is signed with the key it knows now.
                 return false;
             }
 
             _breaker.RecordFailure();
-            if (state.Problem != ex.Message)
+            var problem = licensed || ex.Answer != HttpStatusCode.BadRequest ? ex.Message
+                : $"A page that was taken offline, deleted or renewed is still shown at its old address: the status host cannot take it away without a valid license. {StatusHostHealth.HowToUpdate}";
+            if (state.Problem != problem)
             {
-                Logger.LogWarning("A snapshot was not delivered: {Message}", ex.Message);
+                Logger.LogWarning("A message was not delivered to the status host: {Message}", problem);
             }
 
-            await _settings.SetAsync(SettingKeys.StatusHostState, state with { FailingSince = state.FailingSince ?? now, Problem = ex.Message }, false, null,
+            await _settings.SetAsync(SettingKeys.StatusHostState, state with { FailingSince = state.FailingSince ?? now, Problem = problem }, false, null,
                 cancellationToken);
             return false;
         }
@@ -102,16 +121,28 @@ public sealed class StatusPublishService : WorkerLoop
         }
 
         _breaker.RecordSuccess();
+        if (!licensed)
+        {
+            // What was delivered before is unknown to a snapshot after this, so that one sends every page again.
+            _delivered.Clear();
+            await _settings.SetAsync(SettingKeys.StatusHostState, state with
+            {
+                LastSuccessAt = now, FailingSince = null, Problem = null, Version = Printable(answer.Version), Formats = [.. answer.Formats.Take(20)],
+                PagesHash = HashOf(message.Pages)
+            }, false, null, cancellationToken);
+            return true;
+        }
+
         Remember(message, hashes, answer, now);
-        await StoreAsync(state, answer, now, cancellationToken);
+        await StoreAsync(state, answer, HashOf(message.Pages), now, cancellationToken);
         return true;
     }
 
     /// <summary>
-    /// The status host refused the key: it may still know the one before it, which then announces the new one. Returns whether it took it. A
-    /// status host that knows neither needs the link line, as its refusal says.
+    /// The status host refused the key: it may still know the one before it, which then announces the new one. Returns whether it took it,
+    /// or null when it did not answer that. A status host that knows neither needs the link line, as its refusal says.
     /// </summary>
-    private async Task<bool> AnnounceKeyAsync(string fqdn, Guid instanceId, CancellationToken cancellationToken)
+    private async Task<bool?> AnnounceKeyAsync(string fqdn, Guid instanceId, CancellationToken cancellationToken)
     {
         if (await _keys.OpenPreviousAsync(cancellationToken) is not { } previous)
         {
@@ -128,9 +159,9 @@ public sealed class StatusPublishService : WorkerLoop
             Logger.LogInformation("The status host uses the new status key.");
             return true;
         }
-        catch (StatusHostException)
+        catch (StatusHostException ex)
         {
-            return false;
+            return ex.Answer is HttpStatusCode.NotFound or HttpStatusCode.Unauthorized or HttpStatusCode.BadRequest ? false : null;
         }
         finally
         {
@@ -138,49 +169,116 @@ public sealed class StatusPublishService : WorkerLoop
         }
     }
 
-    /// <summary>Takes the pages off a status host this instance no longer uses. One that does not answer gets another try with the next run.</summary>
+    /// <summary>
+    /// Takes the pages off every status host this instance no longer uses. All at the same time, so one that does not answer holds up neither the
+    /// others nor the pages; it gets another try with the next run, for as long as a status host keeps pages without a snapshot.
+    /// </summary>
     private async Task LeaveAsync(CancellationToken cancellationToken)
     {
-        if (await _settings.GetStringAsync(SettingKeys.StatusHostLeft, cancellationToken) is not { Length: > 0 } fqdn)
+        await using var db = _dbFactory.CreateSystem();
+        var rows = await db.Settings.AsNoTracking()
+            .Where(s => (s.Key == SettingKeys.StatusHostLeft || s.Key.StartsWith(SettingKeys.StatusHostLeftPrefix)) && s.Value != "")
+            .ToListAsync(cancellationToken);
+        if (rows.Count == 0)
         {
             return;
         }
 
-        await using var db = _dbFactory.CreateSystem();
+        var current = (await _settings.GetAsync<StatusHostSettings>(SettingKeys.StatusHost, cancellationToken))?.Fqdn;
         var instanceId = await db.InstanceSettings.AsNoTracking().Select(i => i.InstanceId).SingleAsync(cancellationToken);
+        var now = Time.GetUtcNow().UtcDateTime;
         var key = await _keys.OpenAsync(cancellationToken);
         try
         {
-            await _client.SendAsync(fqdn, new StatusMessage
+            await Task.WhenAll(rows.Select(async row =>
             {
-                Format = StatusProtocol.Format, InstanceId = instanceId, SentAt = NextTime(), Kind = StatusMessageKind.Removed
-            }, key, cancellationToken);
-            Logger.LogInformation("The pages were taken off the status host that is no longer used.");
-        }
-        catch (StatusHostException ex) when (ex.Answer is not (HttpStatusCode.NotFound or HttpStatusCode.Unauthorized or HttpStatusCode.BadRequest))
-        {
-            Logger.LogWarning("The pages were not taken off the status host that is no longer used: {Message}", ex.Message);
-            return;
-        }
-        catch (StatusHostException ex)
-        {
-            // It answered and will not change its mind. It removes pages that get no snapshot by itself after 30 days.
-            Logger.LogWarning("The status host that is no longer used refused to take the pages off: {Message}", ex.Message);
+                // 0.9.0 wrote the name alone, and the time of the row says when.
+                var left = row.Key == SettingKeys.StatusHostLeft ? new LeftStatusHost { Fqdn = row.Value, LeftAt = row.UpdatedAt }
+                    : await _settings.GetAsync<LeftStatusHost>(row.Key, cancellationToken);
+                if (left is null || left.Fqdn == current || !await LeaveAsync(left, instanceId, key, now, cancellationToken))
+                {
+                    return;
+                }
+
+                // Only what was read: an admin may have come back to this one and left it again.
+                await using var own = _dbFactory.CreateSystem();
+                await own.Settings.Where(s => s.Key == row.Key && s.Value == row.Value)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Value, string.Empty).SetProperty(x => x.UpdatedAt, now), cancellationToken);
+            }));
         }
         finally
         {
             CryptographicOperations.ZeroMemory(key);
         }
+    }
 
-        await _settings.SetStringAsync(SettingKeys.StatusHostLeft, string.Empty, false, null, cancellationToken);
+    /// <summary>Returns whether Fleeto is done with this one: the pages are off, or asking again changes nothing.</summary>
+    private async Task<bool> LeaveAsync(LeftStatusHost left, Guid instanceId, byte[] key, DateTime now, CancellationToken cancellationToken)
+    {
+        if (now - left.LeftAt > LeavingFor)
+        {
+            Logger.LogWarning("A status host that is no longer used did not take the pages off in {Days} days. Fleeto stops asking.", LeavingFor.Days);
+            return true;
+        }
+
+        try
+        {
+            await _client.SendAsync(left.Fqdn, new StatusMessage
+            {
+                Format = StatusProtocol.Format, InstanceId = instanceId, SentAt = NextTime(), Kind = StatusMessageKind.Removed
+            }, key, cancellationToken);
+            Logger.LogInformation("The pages were taken off a status host that is no longer used.");
+            return true;
+        }
+        catch (StatusHostException ex) when (ex.Answer is not (HttpStatusCode.NotFound or HttpStatusCode.Unauthorized or HttpStatusCode.BadRequest))
+        {
+            Logger.LogWarning("The pages were not taken off a status host that is no longer used: {Message}", ex.Message);
+            return false;
+        }
+        catch (StatusHostException ex)
+        {
+            if (ex.Answer == HttpStatusCode.Unauthorized && await AnnounceKeyAsync(left.Fqdn, instanceId, cancellationToken) is not false)
+            {
+                // The key was renewed and this one did not hear it. It knows the new one with the next run, or it did not answer.
+                return false;
+            }
+
+            // It answered and will not change its mind. It removes pages that get no snapshot by itself after 30 days.
+            Logger.LogWarning("A status host that is no longer used refused to take the pages off: {Message}", ex.Message);
+            return true;
+        }
     }
 
     /// <summary>Two messages never have the same time; the status host takes the second one for a replay.</summary>
     private DateTime NextTime()
     {
-        var now = Time.GetUtcNow().UtcDateTime;
-        return _lastSent = now > _lastSent ? now : _lastSent.AddMilliseconds(1);
+        lock (_sending)
+        {
+            var now = Time.GetUtcNow().UtcDateTime;
+            return _lastSent = now > _lastSent ? now : _lastSent.AddMilliseconds(1);
+        }
     }
+    /// <summary>The pages and targets that stay. A page the status host does not have is ignored there, so nothing new appears without a license.</summary>
+    private async Task<StatusMessage> WithdrawalAsync(StatusHostSettings host, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        var pages = await db.StatusPages.AsNoTracking().Where(p => p.PublishedAt != null && p.DeletedAt == null).OrderBy(p => p.CreatedAt)
+            .Take(StatusProtocol.MaxPages).ToListAsync(cancellationToken);
+        var targets = await StatusTargetService.Active(db, publishedOnly: true).Take(StatusProtocol.MaxTargets).ToListAsync(cancellationToken);
+        return new StatusMessage
+        {
+            Format = StatusProtocol.Format,
+            InstanceId = await db.InstanceSettings.AsNoTracking().Select(i => i.InstanceId).SingleAsync(cancellationToken),
+            SentAt = NextTime(),
+            Kind = StatusMessageKind.Withdrawn,
+            // The hash is part of the format; without content it says nothing.
+            Pages = [.. pages.Select(p => new PageEntry { Id = p.Id, Host = host.Domain, Path = p.Path, Hash = StatusProtocol.HashOf(string.Empty) })],
+            Targets = [.. targets.Select(StatusTargetService.Measuring).Where(StatusMessageRules.IsTarget)]
+        };
+    }
+
+    private static string HashOf(IEnumerable<PageEntry> pages) =>
+        StatusProtocol.HashOf(string.Join("\n", pages.OrderBy(p => p.Id).Select(p => $"{p.Id:N} {p.Host} {p.Path}")));
 
     private async Task<(StatusMessage Message, Dictionary<Guid, string> Hashes)> SnapshotAsync(StatusHostSettings host, StatusHostState state, DateTime now,
         CancellationToken cancellationToken)
@@ -253,7 +351,7 @@ public sealed class StatusPublishService : WorkerLoop
     }
 
     /// <summary>The measurements and the number of the last one in one transaction, so none is lost and none counts twice.</summary>
-    private async Task StoreAsync(StatusHostState state, StatusAnswer answer, DateTime now, CancellationToken cancellationToken)
+    private async Task StoreAsync(StatusHostState state, StatusAnswer answer, string pagesHash, DateTime now, CancellationToken cancellationToken)
     {
         await using var db = _dbFactory.CreateSystem();
         var measurements = answer.Measurements.Where(m => m is not null).Take(StatusProtocol.MaxMeasurements).ToList();
@@ -264,6 +362,7 @@ public sealed class StatusPublishService : WorkerLoop
             LastSuccessAt = now,
             Version = Printable(answer.Version),
             Formats = [.. answer.Formats.Take(20)],
+            PagesHash = pagesHash,
             // As the status host numbered them; it only uses the number to drop what is stored here.
             StoredMeasurement = measurements.Count == 0 ? state.StoredMeasurement : Math.Max(0, measurements.Max(m => m.Id))
         };
@@ -275,7 +374,7 @@ public sealed class StatusPublishService : WorkerLoop
     private async Task<bool> IsUpdatingAsync(CancellationToken cancellationToken) =>
         DateTime.TryParse(await _settings.GetStringAsync(SettingKeys.StatusUpdateAnnouncedAt, cancellationToken), CultureInfo.InvariantCulture,
             DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var announced)
-        && Time.GetUtcNow().UtcDateTime - announced < StatusProtocol.MaxAnnouncedUpdate;
+        && !StoredTimes.IsDue(announced, StatusProtocol.MaxAnnouncedUpdate, Time.GetUtcNow());
 
     private static string Printable(string version) => new([.. version.Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-').Take(40)]);
 }

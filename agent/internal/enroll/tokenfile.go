@@ -41,7 +41,7 @@ func ReadTokenFile(path string) (string, error) {
 		return "", fmt.Errorf("the token file %q is empty; put the deployment token from Fleeto in it", path)
 	}
 	if err := ValidateToken(token); err != nil {
-		return "", fmt.Errorf("the token file %q does not hold an enrollment token starting with fet_; copy the deployment token from Fleeto again", path)
+		return "", fmt.Errorf("the token file %q does not hold an enrollment token starting with fet2_; copy the deployment token from Fleeto again", path)
 	}
 	return token, nil
 }

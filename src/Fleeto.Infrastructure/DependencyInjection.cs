@@ -64,6 +64,11 @@ public static class DependencyInjection
             services.AddSingleton<Settings.SettingsStore>();
         }
 
+        if (component == FleetoComponent.Web)
+        {
+            services.AddSingleton(sp => new WebKey(sp.GetRequiredService<SecretFiles>().ReadKey(SecretFiles.WebKeyFile)));
+        }
+
         if (component.UsesSignerKey())
         {
             services.AddSingleton(sp => new SignerKey(sp.GetRequiredService<SecretFiles>().ReadKey(SecretFiles.SignerKeyFile)));

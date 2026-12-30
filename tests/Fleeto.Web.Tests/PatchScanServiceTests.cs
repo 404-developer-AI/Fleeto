@@ -252,6 +252,42 @@ public sealed class PatchScanServiceTests
     }
 
     [Fact]
+    public async Task The_tab_says_why_the_patch_state_of_a_scan_is_not_current()
+    {
+        var (_, endpoint) = await LinuxAsync();
+        await StateAsync(endpoint, Now);
+        Assert.Null((await Patches.GetAsync(WebFixture.Technician(), endpoint.Id))!.NotCurrentReason);
+
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        var state = db.EndpointPatchStates.Where(s => s.EndpointId == endpoint.Id);
+        await state.ExecuteUpdateAsync(s => s.SetProperty(x => x.ScanFailingSince, Now).SetProperty(x => x.ScanProblem, "dpkg was interrupted."));
+        var failing = (await Patches.GetAsync(WebFixture.Technician(), endpoint.Id))!;
+        Assert.True(failing.State!.IsCompliant);
+        Assert.Contains("dpkg was interrupted.", failing.NotCurrentReason);
+
+        // The scans stay away without a problem, for example because the endpoint is switched off.
+        var old = Now - PatchScanRules.StaleAfter - TimeSpan.FromHours(1);
+        await state.ExecuteUpdateAsync(s => s.SetProperty(x => x.ScanFailingSince, (DateTime?)null).SetProperty(x => x.ScanProblem, (string?)null)
+            .SetProperty(x => x.ProductLastSeenAt, old));
+        Assert.Contains("No scan read the updates", (await Patches.GetAsync(WebFixture.Technician(), endpoint.Id))!.NotCurrentReason);
+    }
+
+    [Fact]
+    public async Task An_endpoint_whose_scans_fail_is_not_up_to_date_and_its_deployment_goes_on()
+    {
+        var (_, endpoint) = await LinuxAsync();
+        await StateAsync(endpoint, Now);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.EndpointPatchStates.Where(s => s.EndpointId == endpoint.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.ScanFailingSince, Now).SetProperty(x => x.ScanProblem, "dpkg was interrupted."));
+        }
+
+        var started = await Patches.StartDeploymentAsync(WebFixture.Technician(), [endpoint.Id]);
+        Assert.True(started.Success, started.Problem);
+    }
+
+    [Fact]
     public async Task A_patch_policy_of_engine_Fleeto_is_saved_with_its_options_and_the_tab_shows_its_next_round()
     {
         var (client, endpoint) = await LinuxAsync();

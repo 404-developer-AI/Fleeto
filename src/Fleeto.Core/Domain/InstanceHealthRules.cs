@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Fleeto.Core.Entities;
 
 namespace Fleeto.Core.Domain;
@@ -24,6 +25,12 @@ public sealed record TableSize(string Name, long Bytes, long Rows);
 
 /// <summary>What the workers know about the instance itself at the time of a sample.</summary>
 /// <param name="StaleLoops">Worker tasks that stopped reporting (<c>WorkerHeartbeat</c>).</param>
+/// <param name="EmailProblem">Why the newest waiting email was not sent yet, without email addresses.</param>
+/// <param name="WebhookProblem">The same for the newest waiting webhook.</param>
+/// <param name="GivenUpEmails">Emails that will never be sent, given up within <see cref="InstanceHealthRules.GivenUpWindow"/>.</param>
+/// <param name="GivenUpEmailProblem">Why the last of them was given up, without email addresses.</param>
+/// <param name="GivenUpWebhooks">The same for webhooks of channels that are switched on.</param>
+/// <param name="GivenUpWebhookProblem">Why the last of them was given up.</param>
 public sealed record FleetoHealth(
     IReadOnlyList<string> StaleLoops,
     bool BackupConfigured,
@@ -37,7 +44,17 @@ public sealed record FleetoHealth(
     DateTime? OldestUnprocessedEvent,
     int EndpointsOnline,
     int Endpoints,
-    string? ExternalBackups = null)
+    string? ExternalBackups = null,
+    int OldDeploymentTokens = 0,
+    DateTime? OldDeploymentTokensEnd = null,
+    string? EmailProblem = null,
+    string? WebhookProblem = null,
+    int GivenUpEmails = 0,
+    string? GivenUpEmailProblem = null,
+    int GivenUpWebhooks = 0,
+    string? GivenUpWebhookProblem = null,
+    int UnreadPatchOrganizations = 0,
+    DateTime? OldestUnreadPatchOrganization = null)
 {
     public static readonly FleetoHealth Empty = new([], false, null, false, 0, null, 0, null, 0, null, 0, 0);
 }
@@ -77,7 +94,7 @@ public sealed record HealthFinding(string Key, HealthComponent Component, AlertS
 /// what to do. Fixed thresholds, judged by the workers after every sample. Host values are of the whole VPS: several instances
 /// can share it, and every one of them reports the same disk, memory and CPU.
 /// </summary>
-public static class InstanceHealthRules
+public static partial class InstanceHealthRules
 {
     public static readonly TimeSpan SampleInterval = TimeSpan.FromMinutes(5);
 
@@ -109,6 +126,9 @@ public static class InstanceHealthRules
     public const double ConnectionsCritical = 0.95;
     public static readonly TimeSpan BackupWarningAge = TimeSpan.FromHours(36);
     public static readonly TimeSpan OutboxWarningAge = TimeSpan.FromMinutes(30);
+    /// <summary>A notification that was given up is a problem for this long; without a newer one it is over.</summary>
+    public static readonly TimeSpan GivenUpWindow = TimeSpan.FromHours(24);
+
     public static readonly TimeSpan EventsWarningAge = TimeSpan.FromMinutes(10);
 
     /// <summary>
@@ -133,7 +153,7 @@ public static class InstanceHealthRules
             .Where(c => c.Calls > 0)
             .OrderByDescending(c => c.TotalMs)
             .Take(ListedStatements)
-            .Select(c => new SlowQuery(c.Query.Length <= 400 ? c.Query : c.Query[..400], c.Calls, Math.Round(c.TotalMs, 1),
+            .Select(c => new SlowQuery(SafeText.Cut(c.Query, 400), c.Calls, Math.Round(c.TotalMs, 1),
                 Math.Round(c.TotalMs / c.Calls, 2), c.Rows))
             .ToList();
 
@@ -330,14 +350,53 @@ public static class InstanceHealthRules
         {
             findings.Add(new HealthFinding("notifications.email", HealthComponent.Notifications, AlertSeverity.Warning,
                 $"{fleeto.OutboxEmails} emails wait longer than {(int)OutboxWarningAge.TotalMinutes} minutes to be sent.",
-                "Alert emails do not reach their recipients. Send a test email in Settings, Email to see the error of the mail server."));
+                "Alert emails do not reach their recipients." + Said(fleeto.EmailProblem) + " Check Settings, Email and send a test email."));
         }
 
         if (fleeto.OldestOutboxWebhook is { } oldestWebhook && now.Time - oldestWebhook > OutboxWarningAge)
         {
             findings.Add(new HealthFinding("notifications.webhooks", HealthComponent.Notifications, AlertSeverity.Warning,
                 $"{fleeto.OutboxWebhooks} webhook notifications wait longer than {(int)OutboxWarningAge.TotalMinutes} minutes to be delivered.",
-                "Slack, Teams or webhook channels do not get their alerts. Send a test message from Settings, Notification channels to see the error."));
+                "Slack, Teams or webhook channels do not get their alerts." + Said(fleeto.WebhookProblem) + " Check the channel in Settings, Notification channels and send a test message."));
+        }
+
+        if (fleeto.GivenUpEmails > 0)
+        {
+            var one = fleeto.GivenUpEmails == 1;
+            findings.Add(new HealthFinding("notifications.email.lost", HealthComponent.Notifications, AlertSeverity.Warning,
+                $"{fleeto.GivenUpEmails} email{(one ? " was" : "s were")} given up in the last 24 hours and will not be sent.",
+                (one ? "It can have been an alert." : "Alerts can be among them.") + " Open Alerts to see what is open." + Said(fleeto.GivenUpEmailProblem) +
+                " Check the sender in Settings, Email and the recipients in Settings, Notification channels, then send a test email."));
+        }
+
+        if (fleeto.GivenUpWebhooks > 0)
+        {
+            var one = fleeto.GivenUpWebhooks == 1;
+            findings.Add(new HealthFinding("notifications.webhooks.lost", HealthComponent.Notifications, AlertSeverity.Warning,
+                $"{fleeto.GivenUpWebhooks} webhook notification{(one ? " was" : "s were")} given up in the last 24 hours and will not be delivered.",
+                (one ? "It can have been an alert." : "Alerts can be among them.") + " Open Alerts to see what is open." + Said(fleeto.GivenUpWebhookProblem) +
+                " Check the URL of the channel in Settings, Notification channels, then send a test message."));
+        }
+
+        if (fleeto.OldDeploymentTokens > 0)
+        {
+            // Of the gateway: a component of its own could not be read by the previous release after a rollback.
+            var one = fleeto.OldDeploymentTokens == 1;
+            var end = fleeto.OldDeploymentTokensEnd is { } last && last > now.Time
+                ? $"{(one ? "It stops" : "They stop")} working on {last.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)} at the latest."
+                : $"{(one ? "It has" : "They have")} expired, so new devices can no longer enroll with {(one ? "it" : "them")}.";
+            findings.Add(new HealthFinding("enrollment.tokens", HealthComponent.Gateway, AlertSeverity.Warning,
+                $"{fleeto.OldDeploymentTokens} deployment token{(one ? " is" : "s are")} from before the update that made enrollment safer. {end}",
+                "Open Enrollment tokens in the menu of each site, create a new deployment token, rebuild the Intune package with it, then revoke the old token. Endpoints that are already enrolled are not affected."));
+        }
+
+        if (fleeto.OldestUnreadPatchOrganization is { } unreadSince && now.Time - unreadSince > PatchStateRules.OrganizationUnreadAfter)
+        {
+            // Of the workers: a component of its own could not be read by the previous release after a rollback.
+            var one = fleeto.UnreadPatchOrganizations == 1;
+            findings.Add(new HealthFinding("workers.action1", HealthComponent.Workers, AlertSeverity.Warning,
+                $"The patch state of {fleeto.UnreadPatchOrganizations} Action1 organization{(one ? "" : "s")} has not been read since {unreadSince.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.",
+                $"What Fleeto shows for the endpoints of {(one ? "its client" : "their clients")} is older than that, and a new problem there opens no alert. Open Settings, Integrations for the cause per organization."));
         }
 
         return findings;
@@ -346,6 +405,23 @@ public static class InstanceHealthRules
     /// <summary>The worst severity per component; components without a finding are healthy.</summary>
     public static IReadOnlyDictionary<HealthComponent, AlertSeverity> Worst(IEnumerable<(HealthComponent Component, AlertSeverity Severity)> issues) =>
         issues.GroupBy(i => i.Component).ToDictionary(g => g.Key, g => g.Max(i => i.Severity));
+
+    /// <summary>
+    /// The error of a delivery as instance health may keep it: one line, not too long, and without the email addresses a mail server likes to
+    /// repeat, because the diagnostics hold no personal data.
+    /// </summary>
+    public static string? DeliveryProblem(string? error)
+    {
+        var line = AdvisoryRules.PlainText(error, 500);
+        line = SafeText.Cut(EmailAddressPattern().Replace(line, "(address)"), 300);
+        return line.Length == 0 ? null : line;
+    }
+
+    [GeneratedRegex(@"[^\s<>()\[\]"":;,]+@[^\s<>()\[\]"":;,]+", RegexOptions.CultureInvariant)]
+    private static partial Regex EmailAddressPattern();
+
+    private static string Said(string? problem) =>
+        problem is null ? string.Empty : $" The last error: {problem.TrimEnd()}{(problem.TrimEnd()[^1] is '.' or '…' ? string.Empty : ".")}";
 
     private static string LargestTables(IReadOnlyList<TableSize> tables) =>
         tables.Count == 0 ? "not measured" : string.Join(", ", tables.OrderByDescending(t => t.Bytes).Take(3).Select(t => $"{t.Name} {ByteSize.Format(t.Bytes)}"));

@@ -39,6 +39,17 @@ func run(args []string) int {
 		}
 		ui.Info("Fleeto Connect", "Fleeto Connect was removed.")
 		return 0
+	case len(args) == 2 && args[0] == "--forget":
+		dir, err := connect.ConfigDir()
+		if err == nil {
+			err = (&connect.App{ConfigDir: dir}).Forget(args[1])
+		}
+		if err != nil {
+			ui.Error("Fleeto Connect", "Fleeto Connect could not forget the instance.\n\n"+err.Error())
+			return 1
+		}
+		ui.Info("Fleeto Connect", "Fleeto Connect forgot "+args[1]+" and its signing key. It asks again when you open a web interface from it.")
+		return 0
 	case len(args) == 0 || (len(args) == 1 && args[0] == "--install"):
 		if runtime.GOOS != "windows" {
 			fmt.Println("Fleeto Connect " + version.Version + " opens the Proxmox web interface from Fleeto. Open it from the Fleeto web UI.")

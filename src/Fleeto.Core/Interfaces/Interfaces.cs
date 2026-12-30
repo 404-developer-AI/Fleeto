@@ -137,6 +137,12 @@ public static class NotificationChannels
     /// </summary>
     public const string UserAccess = "fleeto_user_access";
 
+    /// <summary>
+    /// Payload: RemoteSessionParticipant id. A user ended its own connection in Fleeto and web marked it as revoked (0.9.1); the gateway ends
+    /// it. The rights of the user did not change, so no page reloads.
+    /// </summary>
+    public const string RemoteParticipantEnded = "fleeto_remote_participant_ended";
+
     /// <summary>Payload: endpoint id. The gateway stored a storage scan of the endpoint; the workers evaluate folder growth (0.6.0).</summary>
     public const string StorageScans = "fleeto_storage_scans";
 
@@ -240,6 +246,9 @@ public static class AuditActions
     public const string Logout = "user.logout";
     public const string TwoFactorEnabled = "user.2fa_enabled";
     public const string TwoFactorReset = "user.2fa_reset";
+
+    /// <summary>A code for a linked user to set up its first authenticator (0.9.1). The code itself is never in the entry.</summary>
+    public const string AuthenticatorSetupCodeCreated = "user.2fa_setup_code_created";
     public const string UserCreated = "user.created";
     public const string UserUpdated = "user.updated";
     public const string UserDeleted = "user.deleted";
@@ -338,6 +347,8 @@ public static class AuditActions
     public const string EndpointRestartPlanned = "endpoint.restart_planned";
     public const string EndpointRestartCancelled = "endpoint.restart_cancelled";
     public const string EndpointRestartFailed = "endpoint.restart_failed";
+    /// <summary>An endpoint sent more in a day than the gateway stores for one endpoint; the rest of that day is not stored.</summary>
+    public const string EndpointStorageLimit = "endpoint.storage_limit";
     public const string EndpointDeleted = "endpoint.deleted";
     public const string EndpointChecksChanged = "endpoint.checks_changed";
     /// <summary>The policy or patch policy of one endpoint changed (0.6.0).</summary>
@@ -391,6 +402,8 @@ public static class AuditActions
     /// <summary>One entry per run on more than one endpoint, next to the entry per job (0.2.1).</summary>
     public const string JobBatchStarted = "job.batch_started";
     public const string JobSigned = "job.signed";
+    /// <summary>The scripts of the script checks in the configuration of an endpoint changed (0.9.1).</summary>
+    public const string ConfigScriptsSigned = "agent_config.scripts_signed";
     public const string JobRefused = "job.refused";
     public const string JobCancelled = "job.cancelled";
     public const string EndpointEnrolledAgain = "endpoint.enrolled_again";
@@ -532,6 +545,16 @@ public static class AuditActions
 
     /// <summary>An admin dismissed a change the product still had to make (0.6.0).</summary>
     public const string IntegrationOperationDismissed = "integration.operation_dismissed";
+    public const string IntegrationMoveConfirmed = "integration.move_confirmed";
+
+    /// <summary>An admin asked to remove an integration; the workers delete its automations in the product first (0.9.1).</summary>
+    public const string IntegrationRemovalRequested = "integration.removal_requested";
+
+    /// <summary>An admin confirmed the agent installer link of one client, which Fleeto installs from then on (0.9.1).</summary>
+    public const string IntegrationInstallerConfirmed = "integration.installer_confirmed";
+
+    /// <summary>An admin decided that a new client gets a tenant of its own although one with its name exists (0.9.1).</summary>
+    public const string IntegrationNewTenantChosen = "integration.new_tenant_chosen";
 
     /// <summary>The Entra ID sign-in of the instance was configured, changed or turned off (0.5.0).</summary>
     public const string SignInConfigured = "sign_in.configured";
@@ -563,4 +586,7 @@ public static class AuditActions
 
     /// <summary>A library script was sent to run in a remote background terminal (0.6.0): the script, its version and hash, never its body.</summary>
     public const string RemoteSessionScript = "remote_session.script";
+
+    /// <summary>The instance was restored from a backup and the work the backup still held was ended (0.9.1): how much of each kind.</summary>
+    public const string InstanceRestored = "instance.restored";
 }

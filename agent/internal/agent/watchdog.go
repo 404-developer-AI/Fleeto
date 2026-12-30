@@ -111,6 +111,7 @@ func newWatchdogManager(a *Agent, opts WatchdogOptions) (*watchdogManager, error
 			return ok && ok2 && release.Compare(own, target) >= 0
 		},
 		Provision:      m.provision,
+		OwnVersion:     version.Version,
 		Pause:          m.supervisor.Pause,
 		MaxDelay:       opts.UpdateMaxDelay,
 		TransientRetry: opts.UpdateTransientRetry,
@@ -138,6 +139,10 @@ func (a *Agent) recoverFunc(managesWatchdog bool) func(ctx context.Context, out 
 
 // run supervises the watchdog and acts on offers until ctx is cancelled.
 func (m *watchdogManager) run(ctx context.Context) {
+	// Before anything reads the state folder of the watchdog: the updater looks in it to see whether the watchdog replaces a binary.
+	if err := platform.EnsureProtectedDir(m.opts.StateDir, m.a.store.Access()); err != nil {
+		m.a.logger.Error("the state folder of the watchdog could not be protected", "error", err)
+	}
 	safego.Go(m.a.logger, "watchdog updater", func() { m.updater.Run(ctx) })
 	supervise := time.NewTicker(supervisionInterval)
 	defer supervise.Stop()
@@ -199,6 +204,9 @@ func (m *watchdogManager) provision(ctx context.Context, staged string, manifest
 	if err := copyExecutable(staged, exe, binary); err != nil {
 		return err
 	}
+	if update.UninstallInProgress() {
+		return errors.New("the agent is being uninstalled")
+	}
 	if err := m.opts.Create(svcctl.Definition{
 		Name: WatchdogServiceName, DisplayName: WatchdogDisplayName, Description: WatchdogDescription, Executable: exe, Args: []string{"run"},
 	}); err != nil {
@@ -240,11 +248,18 @@ func (m *watchdogManager) repairIdentity(ctx context.Context) error {
 		return err
 	}
 	m.unreadable = 0
+	// Getting the certificate can take minutes, in which an uninstall may have begun.
+	if update.UninstallInProgress() {
+		return nil
+	}
 	if err := m.opts.Controller.Stop(ctx, WatchdogServiceName, time.Minute); err != nil {
 		m.a.logger.Warn("the watchdog did not stop for its new identity", "error", err)
 	}
 	if err := m.confirmIdentity(issued); err != nil {
 		return err
+	}
+	if update.UninstallInProgress() {
+		return nil
 	}
 	return m.opts.Controller.Start(WatchdogServiceName)
 }
@@ -265,6 +280,9 @@ func (m *watchdogManager) identityProblem() (problem error, unreadable bool) {
 	agentState := m.a.State()
 	if st.EndpointID != agentState.EndpointID || st.InstanceID != agentState.InstanceID {
 		return errors.New("the watchdog identity is of another endpoint or instance"), false
+	}
+	if !st.SignedSince.Equal(agentState.SignedSince) || st.MinimumConfigVersion != agentState.MinimumConfigVersion {
+		return errors.New("the watchdog identity is of an earlier enrollment"), false
 	}
 	cert, err := st.Certificate()
 	if err != nil {
@@ -387,6 +405,7 @@ func (m *watchdogManager) issueIdentity(ctx context.Context, problem error) (*st
 		Server: agentState.Server, EndpointID: agentState.EndpointID, InstanceID: agentState.InstanceID,
 		CACertificatePEM: agentState.CACertificatePEM, SigningPublicKey: agentState.SigningPublicKey, SigningKeyID: agentState.SigningKeyID,
 		CertificatePEM: state.EncodeCertificatePEM(cert.Raw), Key: ref, EnrolledAt: m.a.opts.Now().UTC(),
+		SignedSince: agentState.SignedSince, MinimumConfigVersion: agentState.MinimumConfigVersion,
 	}
 	if err := state.NewStore(m.opts.StateDir, access).Save(watchdogState); err != nil {
 		return nil, fmt.Errorf("save the watchdog state: %w", err)
@@ -397,7 +416,7 @@ func (m *watchdogManager) issueIdentity(ctx context.Context, problem error) (*st
 
 // offer hands a release offer to the watchdog updater.
 func (m *watchdogManager) offer(o *agentv1.UpdateOffer) {
-	m.updater.Offer(o.GetManifest(), o.GetSignature(), o.GetUpdateAllowed(), o.GetRetryId())
+	m.updater.Offer(o.GetManifest(), o.GetSignature(), o.GetUpdateAllowed(), o.GetRetryId(), o.GetPaused())
 }
 
 func (m *watchdogManager) certificateResponse(r *agentv1.WatchdogCertificateResponse) {

@@ -138,6 +138,16 @@ public static class IpNetworks
     public static bool IsTooWide(IPNetwork network) =>
         network.PrefixLength < (network.BaseAddress.AddressFamily == AddressFamily.InterNetwork ? MinIPv4Prefix : MinIPv6Prefix);
 
+    /// <summary>
+    /// The addresses one line of a provider usually holds: the /48 of an IPv6 address, an IPv4 address itself. For limits that must hold
+    /// against a caller who moves through the 65,536 networks of its own line.
+    /// </summary>
+    public static IPNetwork LineNetwork(IPAddress address)
+    {
+        address = Normalize(address);
+        return NetworkOf(address, address.AddressFamily == AddressFamily.InterNetwork ? 32 : 48);
+    }
+
     /// <summary>The first and last address of a network as 128-bit numbers, IPv4 in the low 32 bits, for range lookups.</summary>
     public static (UInt128 First, UInt128 Last) Range(IPNetwork network)
     {

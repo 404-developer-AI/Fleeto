@@ -1,6 +1,7 @@
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Services;
+using Fleeto.Workers.Alerts;
 using Fleeto.Workers.Integrations;
 using Microsoft.EntityFrameworkCore;
 
@@ -97,6 +98,28 @@ public sealed class PatchScanWriterTests
     }
 
     [Fact]
+    public async Task A_new_version_of_a_missing_package_starts_its_own_wait_and_keeps_when_the_package_was_first_seen()
+    {
+        var endpoint = await LinuxEndpointAsync();
+        await ScanAsync(endpoint, [Update("curl", "8.5.0-2")]);
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        var first = Assert.Single((await StateAsync(endpoint.Id)).Missing);
+        Assert.Equal(first.FirstSeenAt, first.VersionSince);
+
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(6));
+        await ScanAsync(endpoint, [Update("curl", "8.5.0-2")]);
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        Assert.Equal(first.VersionSince, Assert.Single((await StateAsync(endpoint.Id)).Missing).VersionSince);
+
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(6));
+        await ScanAsync(endpoint, [Update("curl", "8.5.0-3")]);
+        await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+        var renewed = Assert.Single((await StateAsync(endpoint.Id)).Missing);
+        Assert.Equal((first.Id, first.FirstSeenAt), (renewed.Id, renewed.FirstSeenAt));
+        Assert.Equal(_fixture.Now, renewed.VersionSince!.Value, TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
     public async Task A_package_that_fixes_an_open_finding_carries_its_CVEs_its_severity_and_the_date_of_its_advisory()
     {
         var endpoint = await LinuxEndpointAsync();
@@ -170,6 +193,13 @@ public sealed class PatchScanWriterTests
         await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
 
         var (after, missing) = await StateAsync(endpoint.Id);
+        // What an earlier scan read is no longer the state of now.
+        Assert.False(PatchStateRules.IsCurrent(after!, true, _fixture.Now));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.False(await db.EndpointPatchStates.Where(PatchStateRules.Current(true, _fixture.Now)).AnyAsync(s => s.EndpointId == endpoint.Id));
+        }
+
         // The failed scan kept what the scan before it read.
         Assert.Equal("curl", Assert.Single(missing).Name);
         Assert.Equal(1, after!.MissingOther);
@@ -184,6 +214,54 @@ public sealed class PatchScanWriterTests
         await using (var db = _fixture.Db.DbFactory.CreateSystem())
         {
             Assert.True(await db.Alerts.AnyAsync(a => a.EndpointId == endpoint.Id && a.Kind == AlertKind.PatchState && a.State == AlertState.Open));
+        }
+    }
+
+    [Fact]
+    public async Task The_alert_about_failing_scans_reaches_the_people_who_get_alerts_and_so_does_its_end()
+    {
+        var mailbox = $"scan-{Guid.NewGuid():N}@test.example";
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.NotificationChannels.Add(new NotificationChannel
+            {
+                Id = Guid.NewGuid(), Name = "Scan " + mailbox[..14], Recipients = mailbox, MinimumSeverity = AlertSeverity.Warning, NotifyOnResolve = true,
+                CreatedAt = _fixture.Now, UpdatedAt = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            async Task<List<string>> MailAsync(Guid endpointId)
+            {
+                await using var db = _fixture.Db.DbFactory.CreateSystem();
+                return await db.OutboxEmails.AsNoTracking().Where(e => e.ToAddress == mailbox && e.HtmlBody.Contains(endpointId.ToString()))
+                    .OrderBy(e => e.CreatedAt).Select(e => e.Category).ToListAsync();
+            }
+
+            // Once found by the sweep, once by a scan that fails again.
+            var swept = await LinuxEndpointAsync();
+            var scanned = await LinuxEndpointAsync();
+            await ScanAsync(swept, [], problem: "dpkg was interrupted.");
+            await ScanAsync(scanned, [], problem: "dpkg was interrupted.");
+            await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+            _fixture.Db.Time.Advance(PatchScanRules.StaleAfter + TimeSpan.FromHours(1));
+            await ScanAsync(scanned, [], problem: "dpkg was interrupted.");
+            await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+            Assert.Equal([AlertNotificationService.CategoryOpened], await MailAsync(scanned.Id));
+            await _fixture.PatchScans().SweepAsync(CancellationToken.None);
+            Assert.Equal([AlertNotificationService.CategoryOpened], await MailAsync(swept.Id));
+
+            _fixture.Db.Time.Advance(TimeSpan.FromMinutes(1));
+            await ScanAsync(swept, []);
+            await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
+            Assert.Equal([AlertNotificationService.CategoryOpened, AlertNotificationService.CategoryResolved], await MailAsync(swept.Id));
+        }
+        finally
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.NotificationChannels.Where(c => c.Recipients == mailbox).ExecuteDeleteAsync();
         }
     }
 
@@ -660,5 +738,58 @@ public sealed class PatchScanWriterTests
         Assert.True(state!.IsCompliant);
         await using var read = _fixture.Db.DbFactory.CreateSystem();
         Assert.Equal(0, (await read.CheckResults.AsNoTracking().SingleAsync(r => r.EndpointId == endpoint.Id && r.CheckDefinitionId == check.Id)).Value);
+    }
+
+    [Fact]
+    public async Task Many_waiting_scans_of_one_endpoint_are_done_in_one_pass_and_one_that_cannot_be_stored_holds_back_no_other()
+    {
+        var busy = await LinuxEndpointAsync();
+        var broken = await LinuxEndpointAsync();
+        var other = await LinuxEndpointAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.PatchScans.Where(s => s.ProcessedAt == null).ExecuteUpdateAsync(s => s.SetProperty(x => x.ProcessedAt, _fixture.Now));
+            for (var i = 0; i < PatchScanWriter.BatchSize + 20; i++)
+            {
+                db.PatchScans.Add(new PatchScan
+                {
+                    Id = Guid.CreateVersion7(), ClientId = busy.ClientId, EndpointId = busy.Id, AgentScanId = Guid.NewGuid(),
+                    ReceivedAt = _fixture.Now.AddMinutes(-60).AddSeconds(i), Tool = "apt", UpdatesJson = "[]", AgentVersion = PatchScanRules.MinimumAgentVersion
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        await ScanAsync(busy, [Update("newest", "2.0")]);
+        await ScanAsync(broken, [Update("refused", "2.0")]);
+        await ScanAsync(other, [Update("tzdata", "2024a")]);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+#pragma warning disable EF1002 // The id of this test.
+            await db.Database.ExecuteSqlRawAsync($"""
+                CREATE FUNCTION test_refuse_scan() RETURNS trigger LANGUAGE plpgsql AS $f$
+                BEGIN IF NEW."EndpointId" = '{broken.Id}' THEN RAISE EXCEPTION 'refused' USING ERRCODE = '22001'; END IF; RETURN NEW; END $f$;
+                CREATE TRIGGER test_refuse_scan BEFORE INSERT ON "EndpointMissingUpdates" FOR EACH ROW EXECUTE FUNCTION test_refuse_scan();
+                """);
+#pragma warning restore EF1002
+        }
+
+        try
+        {
+            Assert.Equal(3, await _fixture.PatchScans().ProcessAsync(CancellationToken.None));
+        }
+        finally
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.Database.ExecuteSqlRawAsync("""DROP TRIGGER test_refuse_scan ON "EndpointMissingUpdates"; DROP FUNCTION test_refuse_scan();""");
+        }
+
+        Assert.Equal("newest", Assert.Single((await StateAsync(busy.Id)).Missing).Name);
+        Assert.Null((await StateAsync(broken.Id)).State);
+        Assert.Equal("tzdata", Assert.Single((await StateAsync(other.Id)).Missing).Name);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.False(await read.PatchScans.AnyAsync(s => s.ProcessedAt == null));
+        Assert.Equal(0, await _fixture.PatchScans().ProcessAsync(CancellationToken.None));
     }
 }

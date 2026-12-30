@@ -18,6 +18,11 @@
         <div class="login-error" role="alert">That code is not valid. Codes change every 30 seconds; enter the current one.</div>
     }
 
+    else if (Error == "used")
+    {
+        <div class="login-error" role="alert">That code was already used. Wait for the next code in your authenticator app and enter that one.</div>
+    }
+
     <form method="post" action="/api/account/two-factor">
         <AntiforgeryToken />
         <input type="hidden" name="ReturnUrl" value="@EndpointExtensions.SafeReturnUrl(ReturnUrl)" />

@@ -908,7 +908,7 @@ public sealed partial class StatusPageService
 
     private static string? Problem(StatusPageInput input) =>
         !StatusMessageRules.IsLine(input.Title.Trim(), StatusPage.MaxTitleLength) ? $"Give the page a title of at most {StatusPage.MaxTitleLength} characters on one line."
-        : !Enum.IsDefined(input.Language) || !TimeZoneInfo.TryFindSystemTimeZoneById(input.TimeZone, out _) ? "Choose a language and a time zone for the page."
+        : !Enum.IsDefined(input.Language) || !StatusMessageRules.IsTimeZoneName(input.TimeZone) ? "Choose a language and a time zone for the page."
         : null;
 
     private static string? EventProblem(string title, string text, bool textRequired) =>

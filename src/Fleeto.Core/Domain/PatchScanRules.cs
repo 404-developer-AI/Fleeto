@@ -44,7 +44,10 @@ public sealed record PatchFinding(string Package, IReadOnlyList<string> Binaries
     string? Advisory, DateTime? PublishedAt);
 
 /// <summary>What a missing Linux package update fixes of the open findings of its endpoint.</summary>
-public sealed record PatchFix(PatchSeverity Severity, IReadOnlyList<string> Cves, string Advisory, DateOnly? ReleaseDate);
+/// <param name="ReleaseDate">The oldest published date of the findings it fixes: how long the endpoint could have been patched.</param>
+/// <param name="VersionReleaseDate">The published date of the advisory whose fixed version is exactly the version of the update.</param>
+public sealed record PatchFix(PatchSeverity Severity, IReadOnlyList<string> Cves, string Advisory, DateOnly? ReleaseDate,
+    DateOnly? VersionReleaseDate = null);
 
 /// <summary>
 /// The rules of patch scans by the Fleeto agent (0.9.0, <c>PATCHING.md</c> §4 and §7): what a scan may hold, when scans run, and what
@@ -247,7 +250,21 @@ public static class PatchScanRules
         var cves = fixedBy.Select(f => f.Cve).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(200).ToList();
         var advisory = update.Advisory.Length > 0 ? update.Advisory : fixedBy.Select(f => f.Advisory).FirstOrDefault(a => !string.IsNullOrEmpty(a)) ?? string.Empty;
         var published = fixedBy.Where(f => f.PublishedAt is not null).Select(f => f.PublishedAt!.Value).DefaultIfEmpty().Min();
-        return new PatchFix(severity, cves, advisory, published == default ? null : DateOnly.FromDateTime(published));
+        var ofVersion = fixedBy.Where(f => f.PublishedAt is not null && SafeCompare(compare, f.FixedVersion!, update.Version) == 0)
+            .Select(f => f.PublishedAt!.Value).DefaultIfEmpty().Max();
+        return new PatchFix(severity, cves, advisory, published == default ? null : DateOnly.FromDateTime(published),
+            ofVersion == default ? null : DateOnly.FromDateTime(ofVersion));
+    }
+
+    /// <summary>
+    /// Since when the version a Linux scan reports counts as released (<see cref="EndpointMissingUpdate.VersionSince"/>): what
+    /// <paramref name="row"/> says while the version stayed the same, otherwise now; earlier only when an advisory names exactly this version.
+    /// Called before the row takes the new version.
+    /// </summary>
+    public static DateTime VersionSince(EndpointMissingUpdate row, string version, DateOnly? versionReleased, DateTime now)
+    {
+        var since = row.VersionSince is { } known && string.Equals(row.Version, version, StringComparison.Ordinal) ? known : now;
+        return versionReleased?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc) is { } released && released < since ? released : since;
     }
 
     /// <summary>A version that cannot be compared counts as newer than the update, so it never claims a fix it cannot prove.</summary>

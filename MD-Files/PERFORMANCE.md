@@ -28,7 +28,7 @@ then shows whether they helped.
 | Dapper | EF Core in web and workers, raw Npgsql in gateway and signer | Everything goes through the one `NpgsqlDataSource` per process (`Fleeto.Infrastructure/DependencyInjection.cs`), so one hook measures every query in every component. |
 | Settings in a settings table | `SettingsStore` exists only where the root key is (web, workers) | Performance settings are not secret: a table of their own, readable by all four components, changed through web, announced on `fleeto_performance`. |
 | Seven categories | Plus **Agent channel** | The gateway: connected agents, ingest, acknowledge, job dispatch, relay (§4.4). |
-| Ordinary tables | TimescaleDB, retention by policy (`CLAUDE.md`) | The minute table is a hypertable with a retention policy; the hour table is small and cleaned by the maintenance loop. |
+| Ordinary tables | TimescaleDB, old days dropped by the workers (`CLAUDE.md`) | The minute table is a hypertable; the hour table is small and cleaned by the maintenance loop. |
 | An app DB role | One role per container, grants in `DatabaseGrants` | Every component gets INSERT on its own minute rows only; reading is web; snapshots are workers, which already have `pg_read_all_stats`. |
 | Admin-only | Roles with permissions (0.6.0) | A permission `performance.view` and `performance.manage` in `Permissions`, administration of the instance (only for users whose groups give every client), admin by default. |
 
@@ -260,7 +260,8 @@ Where the build differs from the plan, decided while building:
 - Generic plans run through the database function `fleeto_perf_explain`, with web's own rights (SECURITY INVOKER) in a
   read-only transaction of 5 seconds: a generic plan needs its `$1` left unbound, and Npgsql's extended protocol binds every
   parameter (with nulls the planner folds them into a constant). The statement is the monitor's own stored text with its `?`
-  turned into parameters, checked to read only. ANALYZE runs through `fleeto_perf_analyze`, owned by the migrator (SECURITY
+  turned into parameters, checked to read only, and only one web sent itself: planning can already evaluate a function, so a statement
+  only the gateway, the signer or the workers sent has no plan. ANALYZE runs through `fleeto_perf_analyze`, owned by the migrator (SECURITY
   DEFINER), which takes a table name and accepts only a table of the public schema. Both are granted to web only
   (`DatabaseGrants.FunctionGrants`).
 - Sessions and lock waits come from the database snapshot of the workers instead of a live view in web: web may not see the

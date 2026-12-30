@@ -3,15 +3,20 @@
 @attribute [AllowWithoutTwoFactor]
 @attribute [ExcludeFromInteractiveRouting]
 @layout LoginLayout
+@using Fleeto.Web.Account
+@using Microsoft.AspNetCore.DataProtection
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.EntityFrameworkCore
 @using Fleeto.Infrastructure.Data
 @using Fleeto.Infrastructure.Identity
+@using Fleeto.Infrastructure.Settings
 @inject UserManager<ApplicationUser> Users
 @inject SignInManager<ApplicationUser> SignInManager
 @inject IUserStore<ApplicationUser> UserStore
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject IFleetoDbContextFactory DbFactory
+@inject IDataProtectionProvider Protection
+@inject SettingsStore InstanceSettings
 @inject NavigationManager Navigation
 @inject ILogger<SetupTwoFactor> Logger
 
@@ -33,12 +38,46 @@
     {
         <div class="login-error" role="alert">That code is not valid. Check that the time on your phone is correct, then enter the current code.</div>
     }
+    else if (Error == "setupcode")
+    {
+        <div class="login-error" role="alert">
+            That setup code is not valid or has expired. Check it and enter it again with the current code of your app, or ask an admin for a
+            new one.
+        </div>
+    }
     else if (Error == "expired")
     {
         <div class="login-error" role="alert">The page was open too long to submit safely. Enter the current code again.</div>
     }
 
-    @if (_failed)
+    else if (Error == "other")
+    {
+        <div class="login-error" role="alert">You signed in to Microsoft with another account. Sign in with the account of your Fleeto user.</div>
+    }
+    else if (Error == "notfresh")
+    {
+        <div class="login-error" role="alert">Microsoft did not ask you to sign in again. Try again and enter your sign-in details at Microsoft.</div>
+    }
+    else if (Error == "noauthtime")
+    {
+        <div class="login-error" role="alert">
+            Microsoft did not say when you signed in, so Fleeto cannot confirm that it is you. Ask an admin to add the optional claim
+            auth_time (ID token) to the app registration of the sign-in, then try again.
+        </div>
+    }
+
+    @if (_signInAgain)
+    {
+        <p class="steps">
+            You signed in with Microsoft. The authenticator confirms actions such as approving a script, so sign in with Microsoft once
+            more before you set it up.
+        </p>
+        <form method="post" action="/api/account/entra/confirm">
+            <AntiforgeryToken />
+            <button type="submit" class="login-button">Sign in with Microsoft again</button>
+        </form>
+    }
+    else if (_failed)
     {
         <div class="login-error" role="alert">Two-factor setup could not start. Reload the page, and check the web log if it keeps happening.</div>
     }
@@ -54,6 +93,18 @@
         <form method="post" action="/api/account/setup-2fa">
             <AntiforgeryToken />
             <input type="hidden" name="Setup" value="@(Setup == "1" ? "1" : "0")" />
+            @if (_needsSetupCode)
+            {
+                <p class="steps">
+                    You sign in with Microsoft, so an admin confirms once that this account is yours. Ask an admin of this instance for a
+                    setup code; it is created in Settings, Users.
+                </p>
+                <div class="login-field">
+                    <label for="setup-code" class="login-label">Setup code from an admin</label>
+                    <input type="text" id="setup-code" name="SetupCode" class="login-input" autocomplete="off" autocapitalize="characters"
+                           spellcheck="false" maxlength="40" required />
+                </div>
+            }
             <div class="login-field">
                 <label for="code" class="login-label">Authentication code</label>
                 <input type="text" id="code" name="Code" class="login-input" inputmode="numeric" autocomplete="one-time-code"
@@ -79,6 +130,11 @@
     private string? _key;
     private string? _qrSvg;
     private bool _failed;
+    private bool _signInAgain;
+    private bool _needsSetupCode;
+
+    [CascadingParameter]
+    private HttpContext? Http { get; set; }
 
     protected override async Task OnInitializedAsync()
     {
@@ -98,8 +154,15 @@
             return;
         }
 
+        if (Http is null || AuthenticatorSetup.NeedsNewSignIn(Http, Protection, state.User, user))
+        {
+            _signInAgain = true;
+            return;
+        }
+
         try
         {
+            _needsSetupCode = AuthenticatorSetupCode.IsNeeded(user, await InstanceSettings.GetAsync<EntraSignInSettings>(SettingKeys.EntraSignIn));
             // The key is created once and kept (encrypted) until setup completes, so reloading the page does not
             // invalidate a code the user already scanned.
             var key = await AccountService.GetOrCreateAuthenticatorKeyAsync(Users, UserStore, user);

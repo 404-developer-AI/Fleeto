@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,20 +43,38 @@ type KeyRef struct {
 	File string `json:"file,omitempty"`
 }
 
+// MaxRevokedReasonBytes bounds the reason the gateway gives for a revocation, which is stored.
+const MaxRevokedReasonBytes = 500
+
+// RevokedRetry is how long a service that was told it is revoked waits before it asks the gateway again.
+const RevokedRetry = time.Hour
+
+// RevokedWait is how long to wait before the gateway is asked again: interval after the revocation, and at least minimum. A part of up
+// to a sixth is added by chance, so many endpoints do not ask at the same moment.
+func (s *State) RevokedWait(now time.Time, interval, minimum time.Duration) time.Duration {
+	wait := min(max(s.RevokedAt.Add(interval).Sub(now), minimum), interval)
+	return wait + rand.N(interval/6+1)
+}
+
 // State is the persisted enrollment state.
 type State struct {
-	Server               string    `json:"server"`
-	EndpointID           string    `json:"endpointId"`
-	InstanceID           string    `json:"instanceId"`
-	CACertificatePEM     string    `json:"caCertificatePem"`
-	SigningPublicKey     string    `json:"instanceSigningPublicKey"`
-	SigningKeyID         string    `json:"instanceSigningKeyId"`
-	CertificatePEM       string    `json:"certificatePem"`
-	Key                  KeyRef    `json:"key"`
-	EnrolledAt           time.Time `json:"enrolledAt"`
+	Server           string    `json:"server"`
+	EndpointID       string    `json:"endpointId"`
+	InstanceID       string    `json:"instanceId"`
+	CACertificatePEM string    `json:"caCertificatePem"`
+	SigningPublicKey string    `json:"instanceSigningPublicKey"`
+	SigningKeyID     string    `json:"instanceSigningKeyId"`
+	CertificatePEM   string    `json:"certificatePem"`
+	Key              KeyRef    `json:"key"`
+	EnrolledAt       time.Time `json:"enrolledAt"`
+	// SignedSince and MinimumConfigVersion say from when signed work counts for this enrollment: a job issued earlier or a configuration
+	// with a lower version belongs to an earlier enrollment of the endpoint. Empty for an agent that enrolled before they existed.
+	SignedSince          time.Time `json:"signedSince,omitzero"`
+	MinimumConfigVersion uint64    `json:"minimumConfigVersion,omitempty"`
 	AppliedConfig        []byte    `json:"appliedConfig,omitempty"`
 	AppliedConfigVersion uint64    `json:"appliedConfigVersion"`
 	InventoryHash        string    `json:"inventoryHash,omitempty"`
+	// Revoked is what the gateway last said, not a fact: the message is not signed, so the services keep asking.
 	Revoked              bool      `json:"revoked,omitempty"`
 	RevokedReason        string    `json:"revokedReason,omitempty"`
 	RevokedAt            time.Time `json:"revokedAt,omitzero"`

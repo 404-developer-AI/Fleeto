@@ -297,6 +297,40 @@ public sealed class SecurityServiceTests
         }
     }
 
+    [Theory]
+    // A WebSocket a page opens always names its page in Origin, also from a browser that sends no fetch metadata with it.
+    [InlineData("https://evil.example", null, true)]
+    [InlineData("null", null, true)]
+    [InlineData("https://sub.localhost", "same-site", true)]
+    [InlineData("null", "same-origin", false)]
+    // A proxy that sends another host name on: the browser itself says that the request stayed on its own web site.
+    [InlineData("https://rmm.example.com", "same-origin", false)]
+    [InlineData("https://localhost", null, false)]
+    [InlineData("https://LOCALHOST:443", "same-origin", false)]
+    [InlineData(null, null, false)]
+    public async Task A_request_that_names_another_web_site_as_its_origin_counts_as_cross_site(string? origin, string? site, bool crossSite)
+    {
+        var (app, signals) = await StartAsync(List(), "81.2.76.34");
+        await using (app)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, "/.env");
+            if (origin is not null)
+            {
+                request.Headers.Add("Origin", origin);
+            }
+
+            if (site is not null)
+            {
+                request.Headers.Add("Sec-Fetch-Site", site);
+                request.Headers.Add("Sec-Fetch-Mode", "websocket");
+            }
+
+            Assert.Equal(HttpStatusCode.NotFound, (await app.GetTestClient().SendAsync(request)).StatusCode);
+            Assert.Equal((SecuritySignalKind.SensitivePath, "81.2.76.34/32", crossSite ? SecuritySignal.CrossSiteSubject : null),
+                Assert.Single(signals.Current()).Key);
+        }
+    }
+
     [Fact]
     public async Task A_blocklist_does_not_refuse_a_network_a_user_signed_in_from_but_refuses_others()
     {

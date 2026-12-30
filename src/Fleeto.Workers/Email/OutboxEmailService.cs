@@ -28,6 +28,10 @@ public sealed class OutboxEmailService : WorkerLoop
 {
     public const int MaxAttempts = 10;
     private static readonly TimeSpan ClaimDuration = TimeSpan.FromMinutes(10);
+
+    /// <summary>Notifications of a refused digest that go out per minute.</summary>
+    internal const int ReleasedPerMinute = 20;
+
     private static readonly TimeSpan NotConfiguredLogInterval = TimeSpan.FromHours(1);
 
     private readonly IFleetoDbContextFactory _dbFactory;
@@ -67,6 +71,12 @@ public sealed class OutboxEmailService : WorkerLoop
     protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken) =>
         await DeliverPendingAsync(cancellationToken) >= Math.Max(1, _options.BatchSize) && !_breaker.IsOpen;
 
+    /// <summary>
+    /// The due time from which on an email or webhook with the most attempts was given up at <paramref name="time"/> or later: giving up
+    /// sets the next attempt as any failure does, so that time tells when it happened.
+    /// </summary>
+    public static DateTime GivenUpSince(DateTime time) => time + RetryDelay(MaxAttempts);
+
     /// <summary>Delay before the next attempt after <paramref name="attempts"/> failed attempts.</summary>
     public static TimeSpan RetryDelay(int attempts) => attempts switch
     {
@@ -76,6 +86,12 @@ public sealed class OutboxEmailService : WorkerLoop
         4 => TimeSpan.FromHours(1),
         _ => TimeSpan.FromHours(6)
     };
+
+    /// <summary>When the mail server last took a message; null after a start.</summary>
+    private DateTime? _lastAcceptedAt;
+
+    /// <summary>When the messages were refused that the server gave no clear reason for; a start forgets them, which only costs an attempt.</summary>
+    private readonly Dictionary<Guid, DateTime> _suspected = [];
 
     /// <summary>Attempts one batch of due emails. Returns the number attempted.</summary>
     public async Task<int> DeliverPendingAsync(CancellationToken cancellationToken)
@@ -150,6 +166,8 @@ public sealed class OutboxEmailService : WorkerLoop
                 await session.SendAsync(email, cancellationToken);
                 _breaker.RecordSuccess();
                 var sentAt = Time.GetUtcNow().UtcDateTime;
+                _lastAcceptedAt = sentAt;
+                _suspected.Remove(email.Id);
                 await db.OutboxEmails.Where(e => e.Id == email.Id)
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(e => e.SentAt, sentAt)
@@ -170,13 +188,36 @@ public sealed class OutboxEmailService : WorkerLoop
         return attempted;
     }
 
+    /// <summary>
+    /// The mail server refused what a digest says: the notifications it replaced, of other clients too, go out by themselves after all, so
+    /// only the one with the refused text is lost. Spread over time, so they never crowd out other email.
+    /// </summary>
+    private async Task ReleaseDigestAsync(FleetoDbContext db, Guid digestId, CancellationToken cancellationToken)
+    {
+        var now = Time.GetUtcNow().UtcDateTime;
+        // Without a digest line they are not combined again.
+        var released = await db.Database.ExecuteSqlAsync($"""
+            UPDATE "OutboxEmails" e
+            SET "SentAt" = NULL, "BundledInto" = NULL, "DigestLine" = NULL, "NextAttemptAt" = {now} + ((r.n - 1) / {ReleasedPerMinute}) * interval '1 minute'
+            FROM (SELECT "Id", row_number() OVER (ORDER BY "CreatedAt", "Id") AS n FROM "OutboxEmails" WHERE "BundledInto" = {digestId}) r
+            WHERE e."Id" = r."Id"
+            """, cancellationToken);
+        if (released > 0)
+        {
+            Logger.LogWarning("The mail server refused digest {EmailId}; the {Count} notifications it replaced are sent one by one", digestId, released);
+        }
+    }
+
     private static DateTime TruncateToMicroseconds(DateTime value) =>
         new(value.Ticks - value.Ticks % 10, DateTimeKind.Utc);
 
     private async Task RecordFailureAsync(FleetoDbContext db, Guid emailId, int previousAttempts, EmailDeliveryException failure,
         CancellationToken cancellationToken)
     {
-        var attempts = failure.IsPermanent ? MaxAttempts : previousAttempts + 1;
+        // The server took another message after it refused this one: the sender and the account are fine, so it is about this message.
+        var refusedContent = failure.ContentRefused ||
+                             (failure.ContentSuspected && _suspected.TryGetValue(emailId, out var refusedAt) && _lastAcceptedAt > refusedAt);
+        var attempts = failure.IsPermanent || refusedContent ? MaxAttempts : previousAttempts + 1;
         var nextAttemptAt = Time.GetUtcNow().UtcDateTime + RetryDelay(attempts);
         var error = OutboxEmails.Truncate(failure.Message, 1000);
 
@@ -186,7 +227,21 @@ public sealed class OutboxEmailService : WorkerLoop
                 .SetProperty(e => e.NextAttemptAt, nextAttemptAt)
                 .SetProperty(e => e.LastError, error), cancellationToken);
 
-        if (!failure.IsPermanent && _breaker.RecordFailure())
+        if (failure.ContentSuspected && attempts < MaxAttempts)
+        {
+            _suspected.TryAdd(emailId, Time.GetUtcNow().UtcDateTime);
+        }
+        else
+        {
+            _suspected.Remove(emailId);
+        }
+
+        if (refusedContent || (failure.ContentSuspected && attempts >= MaxAttempts))
+        {
+            await ReleaseDigestAsync(db, emailId, cancellationToken);
+        }
+
+        if (failure is { IsPermanent: false, RecipientOnly: false, ContentSuspected: false } && _breaker.RecordFailure())
         {
             Logger.LogWarning("Email delivery failed {Failures} times in a row; pausing delivery for {Minutes} minutes. Last error: {Error}",
                 _options.CircuitBreakerFailures, _options.CircuitBreakerPauseMinutes, error);

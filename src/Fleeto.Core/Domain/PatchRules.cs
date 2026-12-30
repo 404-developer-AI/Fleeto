@@ -263,7 +263,7 @@ public static class PatchRules
             : jobError ?? "An update could not be installed. The output of the job says why.";
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     /// <summary>Endpoints one deployment may target. A larger selection is refused rather than silently cut.</summary>
     public const int MaxEndpointsPerDeployment = 200;

@@ -514,8 +514,11 @@ public static partial class CheckCatalog
     private static string? ScriptId(string value) =>
         Guid.TryParseExact(value, "D", out _) ? null : "Choose a script from the list.";
 
+    // A leading dash would be read as an option by the service manager, and wildcards name more than one service.
     private static string? ServiceName(string value) =>
-        value.IndexOfAny(['\\', '/', '"']) >= 0 || value.Any(char.IsControl) ? "The service name contains characters that are not allowed." : null;
+        value.StartsWith('-') || value.IndexOfAny(['\\', '/', '"', '*', '?']) >= 0 || value.Any(char.IsControl)
+            ? "The service name contains characters that are not allowed."
+            : null;
 
     private static string? ProcessName(string value) =>
         value.IndexOfAny(['\\', '/', '"', '*', '?']) >= 0 || value.Any(char.IsControl)
@@ -576,6 +579,12 @@ public static partial class CheckCatalog
             return "The path contains characters that are not allowed.";
         }
 
+        // The agent runs as SYSTEM or root, so opening a path on another machine would sign in there as the endpoint. The agent refuses the same.
+        if (value.Length > 1 && value[0] is '/' or '\\' && value[1] is '/' or '\\' or '?')
+        {
+            return @"Enter a path on the endpoint itself. A check does not open network paths such as \\server\share.";
+        }
+
         return value.StartsWith('/') || WindowsPathPattern().IsMatch(value)
             ? null
             : @"Enter a full path, for example D:\Backups or /var/backups.";
@@ -606,7 +615,7 @@ public static partial class CheckCatalog
     [GeneratedRegex(@"^\d{3}(-\d{3})?(,\d{3}(-\d{3})?)*$")]
     private static partial Regex StatusPattern();
 
-    [GeneratedRegex(@"^([A-Za-z]:\\|\\\\[^\\]+\\)")]
+    [GeneratedRegex(@"^[A-Za-z]:\\")]
     private static partial Regex WindowsPathPattern();
 
     [GeneratedRegex(@"^LocalMachine\\[A-Za-z0-9 _\-]{1,64}$")]

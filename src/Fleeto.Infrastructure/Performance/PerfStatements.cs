@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
@@ -200,7 +201,7 @@ public sealed class PerfStatements
             }
 
             var caller = $"{TypeName(type)}.{name}";
-            return caller.Length <= 200 ? caller : caller[..200];
+            return SafeText.Cut(caller, 200);
         }
 
         return null;

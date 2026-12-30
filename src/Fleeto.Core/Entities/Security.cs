@@ -34,7 +34,9 @@ public enum SecuritySignalKind
     /// <summary>Any other 404 for an anonymous caller, to recognise directory enumeration.</summary>
     NotFound,
     /// <summary>A request or connection refused because its address is blocked.</summary>
-    Blocked
+    Blocked,
+    /// <summary>Signals that were not counted, because more addresses sent them in one minute than web or the gateway keeps. Not about an address.</summary>
+    Lost
 }
 
 /// <summary>
@@ -51,8 +53,14 @@ public class SecuritySignal
 
     public SecuritySignalKind Kind { get; set; }
 
-    /// <summary>The address as CIDR: an IPv4 address as /32, an IPv6 address as its /64, the unit one attacker controls.</summary>
+    /// <summary>
+    /// The address as CIDR: an IPv4 address as /32, an IPv6 address as its /64, the unit one attacker controls, or its /48 when that sent
+    /// more in a minute than is counted apart. <see cref="NoNetwork"/> for <see cref="SecuritySignalKind.Lost"/>.
+    /// </summary>
     public string Network { get; set; } = string.Empty;
+
+    /// <summary>The network of a signal that is not about one.</summary>
+    public const string NoNetwork = "none";
 
     /// <summary>
     /// What the signal was about, when that is not personal data: an API key id, an endpoint id, or <see cref="CrossSiteSubject"/>.
@@ -62,20 +70,34 @@ public class SecuritySignal
 
     /// <summary>
     /// The subject of a signal from a request a browser sent on behalf of another web site (fetch metadata
-    /// <c>Sec-Fetch-Site: cross-site</c> or <c>Sec-Fetch-Mode: no-cors</c>): an &lt;img&gt; or a link on any page makes a visitor's
-    /// browser send it. Such signals still raise an incident, but never an automatic block on their own.
+    /// <c>Sec-Fetch-Site: cross-site</c> or <c>Sec-Fetch-Mode: no-cors</c>, or an <c>Origin</c> of another web site): an &lt;img&gt;, a
+    /// link or a WebSocket on any page makes a visitor's browser send it. Such signals still raise an incident, but never an automatic block on their own.
     /// </summary>
     public const string CrossSiteSubject = "cross-site";
 
     /// <summary>
-    /// The subject of a signal from its fetch metadata headers: <see cref="CrossSiteSubject"/>, or null. Every signal of an HTTP request
-    /// that any web page can make a visitor send takes its subject from here, in web and in the gateway.
+    /// The subject of a signal from its fetch metadata and Origin headers: <see cref="CrossSiteSubject"/>, or null. Every signal of an
+    /// HTTP request that any web page can make a visitor send takes its subject from here, in web and in the gateway. A page always sends
+    /// Origin with a WebSocket, also in a browser that sends no fetch metadata with it.
     /// </summary>
-    public static string? SubjectOf(string? secFetchSite, string? secFetchMode) =>
+    /// <param name="host">The host the request was sent to, without its port.</param>
+    public static string? SubjectOf(string? secFetchSite, string? secFetchMode, string? origin, string? host) =>
         string.Equals(secFetchSite, "cross-site", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(secFetchMode, "no-cors", StringComparison.OrdinalIgnoreCase)
+        string.Equals(secFetchMode, "no-cors", StringComparison.OrdinalIgnoreCase) ||
+        IsForeignOrigin(secFetchSite, origin, host) ||
+        // An opaque origin (a sandboxed frame, a local file) says nothing by itself; the fetch metadata next to it does.
+        (string.IsNullOrEmpty(secFetchSite) && string.Equals(origin, "null", StringComparison.OrdinalIgnoreCase))
             ? CrossSiteSubject
             : null;
+
+    /// <summary>
+    /// Whether an Origin header names another host than the one the request was sent to. An absent or opaque one does not, and neither does
+    /// one of a request the browser marks as <c>same-origin</c>: a proxy in front may send another host name on.
+    /// </summary>
+    public static bool IsForeignOrigin(string? secFetchSite, string? origin, string? host) =>
+        !string.Equals(secFetchSite, "same-origin", StringComparison.OrdinalIgnoreCase) &&
+        Uri.TryCreate(origin, UriKind.Absolute, out var from) && !string.IsNullOrEmpty(from.Host) &&
+        !string.Equals(from.Host, host, StringComparison.OrdinalIgnoreCase);
 
     public int Count { get; set; }
 }
@@ -203,6 +225,12 @@ public class SecurityIncident
 
     /// <summary>When the security monitor blocked the network for this incident, and until when.</summary>
     public DateTime? BlockedUntil { get; set; }
+
+    /// <summary>
+    /// When the notification channels were told that it opened; null when they were not: Fleeto handled the attack by itself, or too many
+    /// incidents of its kind opened in an hour. Only an incident that was announced is announced as resolved.
+    /// </summary>
+    public DateTime? NotifiedAt { get; set; }
 
     public DateTime? AcknowledgedAt { get; set; }
     public string? AcknowledgedByName { get; set; }

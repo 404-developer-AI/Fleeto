@@ -168,4 +168,22 @@ public sealed class OutboxEmailTests
         Assert.Null(email.SentAt);
         Assert.True(email.NextAttemptAt <= _fixture.Now);
     }
+
+    [Fact]
+    public async Task A_recipient_that_is_refused_for_now_never_pauses_the_email_to_others()
+    {
+        await _fixture.ClearOutboxAsync();
+        var busy = new List<Guid> { await EnqueueAsync(), await EnqueueAsync() };
+        var other = await EnqueueAsync();
+        var transports = new FakeTransports
+        {
+            Behaviour = e => busy.Contains(e.Id) ? new EmailDeliveryException("mailbox full", permanent: false, recipientOnly: true) : null
+        };
+
+        await _fixture.Outbox(transports, new EmailOptions { CircuitBreakerFailures = 2, CircuitBreakerPauseMinutes = 5 }).DeliverPendingAsync(CancellationToken.None);
+
+        Assert.Equal([other], transports.Sent);
+        Assert.Equal(1, (await ReadAsync(busy[0])).Attempts);
+        await _fixture.ClearOutboxAsync();
+    }
 }

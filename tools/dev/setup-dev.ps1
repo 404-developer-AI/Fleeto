@@ -7,7 +7,7 @@
     Idempotent; safe to run again after pulling new code (it applies new migrations). A setup from before the internal rename
     to Fleeto (0.2.1) is moved: %LOCALAPPDATA%\Fleetify\dev becomes %LOCALAPPDATA%\Fleeto\dev, and the database fleetify_dev
     and the fleetify_* roles are renamed, so the local instance keeps its data and keys.
-      1. Creates %LOCALAPPDATA%\Fleeto\dev (~/.local/share/Fleeto/dev on Linux) with secrets (root key, signer key,
+      1. Creates %LOCALAPPDATA%\Fleeto\dev (~/.local/share/Fleeto/dev on Linux) with secrets (root key, signer key, web key,
          database passwords) readable only by the current user. Nothing is written to the repository except Directory.Build.local.props, which holds
          public keys only and is gitignored.
       2. Creates the PostgreSQL roles and the database (needs the PostgreSQL superuser once).
@@ -82,6 +82,7 @@ else {
 
 New-SecretFile (Join-Path $secrets 'root.key') { [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) }
 New-SecretFile (Join-Path $secrets 'signer.key') { [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) }
+New-SecretFile (Join-Path $secrets 'web.key') { [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) }
 $roles = [ordered]@{
     fleeto_migrator = 'db-migrator.password'
     fleeto_web      = 'db-web.password'

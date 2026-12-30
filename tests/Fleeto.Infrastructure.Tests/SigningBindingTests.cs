@@ -1,6 +1,7 @@
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Testing;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
 // Every statement here is a constant of this test class, with values as parameters.
@@ -58,10 +59,16 @@ public class SigningBindingTests
     /// <summary>Runs one statement as the gateway with the grants of production; returns the error, or null when it was allowed.</summary>
     private Task<PostgresException?> AsGatewayAsync(string sql, params object[] values) => AsRoleAsync(Hosting.DatabaseRoles.Gateway, sql, values);
 
+    private Task<PostgresException?> AsRoleAsync(string databaseRole, string sql, params object[] values) => AsRoleAsync(_db, databaseRole, sql, values);
+
     /// <summary>Runs one statement as a role with the grants of production, rolled back; returns the error, or null when it was allowed.</summary>
-    private async Task<PostgresException?> AsRoleAsync(string databaseRole, string sql, params object[] values)
+    internal static Task<PostgresException?> AsRoleAsync(TestDatabase database, string databaseRole, string sql, params object[] values) =>
+        AsRoleAsync(database, databaseRole, keep: false, sql, values);
+
+    /// <summary>The same, and with <paramref name="keep"/> the change stays (the roles and grants with it, as in production).</summary>
+    private static async Task<PostgresException?> AsRoleAsync(TestDatabase database, string databaseRole, bool keep, string sql, params object[] values)
     {
-        await using var connection = await _db.DataSource.OpenConnectionAsync();
+        await using var connection = await database.DataSource.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await using (var roles = new NpgsqlCommand(string.Join('\n', Hosting.DatabaseRoles.Application.Select(r =>
                          $"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{r}') THEN CREATE ROLE {r} NOLOGIN; END IF; END $$;")),
@@ -89,15 +96,16 @@ public class SigningBindingTests
         try
         {
             await command.ExecuteNonQueryAsync();
+            if (keep)
+            {
+                await transaction.CommitAsync();
+            }
+
             return null;
         }
         catch (PostgresException error)
         {
             return error;
-        }
-        finally
-        {
-            await transaction.RollbackAsync();
         }
     }
 
@@ -120,6 +128,22 @@ public class SigningBindingTests
         // What the gateway does with a participant stays allowed.
         Assert.Null(await AsGatewayAsync("""UPDATE "RemoteSessionParticipants" SET "State" = 'Connecting', "ConnectingAt" = now() WHERE "Id" = $1""",
             participantId));
+    }
+
+    [Fact]
+    public async Task Nobody_changes_the_name_of_the_technician_after_the_request()
+    {
+        // The signer puts these names in what it signs, and the person at the endpoint sees them in the consent prompt and the banner.
+        var (_, sessionId, participantId, jobId) = await RowsAsync();
+        foreach (var role in new[] { Hosting.DatabaseRoles.Gateway, Hosting.DatabaseRoles.Workers })
+        {
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,
+                (await AsRoleAsync(role, """UPDATE "RemoteSessionParticipants" SET "UserName" = 'Somebody else' WHERE "Id" = $1""", participantId))?.SqlState);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,
+                (await AsRoleAsync(role, """UPDATE "RemoteSessions" SET "StartedByName" = 'Somebody else' WHERE "Id" = $1""", sessionId))?.SqlState);
+            Assert.Equal(PostgresErrorCodes.InsufficientPrivilege,
+                (await AsRoleAsync(role, """UPDATE "Jobs" SET "InitiatedByName" = 'Somebody else' WHERE "Id" = $1""", jobId))?.SqlState);
+        }
     }
 
     [Fact]
@@ -164,6 +188,7 @@ public class SigningBindingTests
         ["AgentVersion"] = (true, "'9.9.9'"),
         ["AppliedConfigVersion"] = (true, """ "AppliedConfigVersion" + 1 """),
         ["Architecture"] = (true, "'arm64'"),
+        // Accepted because the previous release writes it, but kept as it was: see The_gateway_reports_the_class_and_never_decides_it.
         ["DetectedClass"] = (true, """ CASE WHEN "DetectedClass" = 'Server' THEN 'Workstation' ELSE 'Server' END """),
         ["Hostname"] = (true, """ "Hostname" || '-renamed' """),
         ["IsOnline"] = (true, """ NOT "IsOnline" """),
@@ -173,6 +198,7 @@ public class SigningBindingTests
         ["OsVersion"] = (true, "'1.0'"),
         ["PublicIpAddress"] = (true, "'203.0.113.9'"),
         ["PublicIpSeenAt"] = (true, "now()"),
+        ["ReportedClass"] = (true, "'Server'"),
         ["SignedInUsersAt"] = (true, "now()"),
         ["SignedInUsersJson"] = (true, "'[]'::jsonb"),
         ["UpdatedAt"] = (true, "now()"),
@@ -251,6 +277,28 @@ public class SigningBindingTests
             "{c.Key}" = {c.Value.Change}
             """));
         Assert.Null(await AsGatewayAsync($"""UPDATE "Endpoints" SET {all} WHERE "Id" = $1""", endpoint.Id));
+    }
+
+    [Fact]
+    public async Task The_gateway_reports_the_class_and_never_decides_it()
+    {
+        var (endpoint, _, _, _) = await RowsAsync();
+        await using var db = _db.DbFactory.CreateSystem();
+        var before = (await db.Endpoints.AsNoTracking().SingleAsync(e => e.Id == endpoint.Id)).DetectedClass;
+        var other = before == EndpointClass.Server ? EndpointClass.Workstation : EndpointClass.Server;
+
+        // As the gateway of the previous release writes it.
+        Assert.Null(await AsRoleAsync(_db, Hosting.DatabaseRoles.Gateway, keep: true, $"""UPDATE "Endpoints" SET "DetectedClass" = '{other}', "UpdatedAt" = now() WHERE "Id" = $1""", endpoint.Id));
+
+        var row = await db.Endpoints.AsNoTracking().SingleAsync(e => e.Id == endpoint.Id);
+        Assert.Equal(before, row.DetectedClass);
+        Assert.Equal(before, row.EffectiveClass);
+        Assert.Equal(other, row.ReportedClass);
+        Assert.Equal(other, row.UnconfirmedClass);
+
+        // fleeto-signer sets it at enrollment.
+        Assert.Null(await AsRoleAsync(_db, Hosting.DatabaseRoles.Signer, keep: true, $"""UPDATE "Endpoints" SET "DetectedClass" = '{other}' WHERE "Id" = $1""", endpoint.Id));
+        Assert.Null((await db.Endpoints.AsNoTracking().SingleAsync(e => e.Id == endpoint.Id)).UnconfirmedClass);
     }
 
     [Fact]

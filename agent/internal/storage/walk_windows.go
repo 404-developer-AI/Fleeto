@@ -24,30 +24,35 @@ const (
 // windowsLister reads a folder with GetFileInformationByHandleEx, which gives the size on disk of every item without opening it.
 // Reparse points (junctions, symbolic links, mount points) are never entered; a reparse file with data (deduplication, cloud
 // files) is counted with the space it takes.
-func windowsLister(path string) ([]entry, error) {
+func windowsLister(path string, each func(entry) error) error {
 	p, err := windows.UTF16PtrFromString(longPath(path))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	h, err := windows.CreateFile(p, fileListDirectory, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
 		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer windows.CloseHandle(h)
 	buf := make([]byte, 64*1024)
 	class := uint32(windows.FileIdBothDirectoryRestartInfo)
-	var out []entry
+	var batch []entry
 	for {
 		err := windows.GetFileInformationByHandleEx(h, class, &buf[0], uint32(len(buf)))
 		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-			return out, nil
+			return nil
 		}
 		if err != nil {
-			return out, err
+			return err
 		}
 		class = windows.FileIdBothDirectoryInfo
-		out = appendDirInfo(out, buf)
+		batch = appendDirInfo(batch[:0], buf)
+		for _, e := range batch {
+			if err := each(e); err != nil {
+				return err
+			}
+		}
 	}
 }
 

@@ -98,7 +98,7 @@
     [Parameter] public bool Windows { get; set; }
 
     /// <summary>Script, run as the signed-in user, and the chosen user's SID or uid (null for whoever is signed in).</summary>
-    [Parameter] public Func<Guid, bool, string?, Task<bool>> OnSubmit { get; set; } = (_, _, _) => Task.FromResult(true);
+    [Parameter] public Func<RunnableScript, bool, string?, Task<bool>> OnSubmit { get; set; } = (_, _, _) => Task.FromResult(true);
 
     // Not a valid SID or uid, so it never collides with a user.
     private const string AnyUser = "any";
@@ -112,7 +112,7 @@
 
     private async Task SubmitAsync()
     {
-        if (_scriptId is not { } scriptId)
+        if (Choices.Scripts.FirstOrDefault(s => s.Id == _scriptId) is not { } script)
         {
             return;
         }
@@ -120,7 +120,7 @@
         _busy = true;
         try
         {
-            if (await OnSubmit(scriptId, _runAsUser, _runAsUser && _userId != AnyUser ? _userId : null))
+            if (await OnSubmit(script, _runAsUser, _runAsUser && _userId != AnyUser ? _userId : null))
             {
                 MudDialog.Close(DialogResult.Ok(true));
             }

@@ -109,6 +109,10 @@ func scanMFT(ctx context.Context, volume string, t *tree) (incomplete string, er
 				return "", fmt.Errorf("read the master file table: %w", err)
 			}
 			for off := uint64(0); off+recordBytes <= n && number < total; off += recordBytes {
+				if c.full() {
+					c.finish()
+					return "", errTooManyFolders
+				}
 				c.add(number, buf[off:off+recordBytes])
 				number++
 			}

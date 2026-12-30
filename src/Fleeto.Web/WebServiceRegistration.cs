@@ -41,6 +41,7 @@ public static class WebServiceRegistration
     public static IdentityBuilder AddFleetoIdentityStores(this IdentityBuilder builder)
     {
         builder.Services.AddScoped(sp => sp.GetRequiredService<IFleetoDbContextFactory>().CreateSystem());
+        builder.Services.AddSingleton<SecondFactorSecrets>();
         builder.Services.AddSingleton<IPasswordHasher<ApplicationUser>, Argon2idPasswordHasher>();
         return builder
             .AddUserStore<FleetoUserStore>()
@@ -52,9 +53,13 @@ public static class WebServiceRegistration
     public static IServiceCollection AddFleetoWebServices(this IServiceCollection services)
     {
         services.AddSingleton<TwoFactorGate>();
+        services.AddHostedService<SecondFactorSealing>();
         // The security monitor (0.7.0): sign-in signals and networks, and the blocked and allowed addresses in Settings.
         services.AddSingleton<SignInSecurity>();
         services.AddSingleton<SignInGate>();
+        services.AddSingleton<PasswordCheckLimit>();
+        services.AddSingleton<FailedAttemptAudit>();
+        services.AddHostedService(sp => sp.GetRequiredService<FailedAttemptAudit>());
         services.AddSingleton<SecurityService>();
         // Security advisories on the dashboard (0.8.0).
         services.AddSingleton<AdvisoryService>();
@@ -122,5 +127,17 @@ public static class WebServiceRegistration
         services.AddSingleton<PatchManagementService>();
         services.AddScoped<RemoteWindow>();
         return services;
+    }
+
+    /// <summary>The cookie of the ticket between the first and the second factor.</summary>
+    public static void ConfigureTwoFactorTicketCookie(Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions options)
+    {
+        options.Cookie.Name = "__Host-fleeto-2fa";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.ExpireTimeSpan = TimeSpan.FromMinutes(5);
+        // Absolute: an answer on the code page never renews the ticket.
+        options.SlidingExpiration = false;
     }
 }

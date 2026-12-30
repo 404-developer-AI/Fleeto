@@ -69,7 +69,8 @@ Authorization: Bearer flt_3f0c9a8e5d2b4c1a9e7f6d5c4b3a2918_q2V0aW5nLXNlY3JldC1le
 Accept: application/json
 ```
 
-- An admin creates keys in Fleeto under **Settings, API keys**. The key is shown **once**; Fleeto stores only a hash and
+- An admin creates keys in Fleeto under **Settings, API keys**; another user with the permission API keys can too, when it
+  holds every permission of the read-only role itself. The key is shown **once**; Fleeto stores only a hash and
   cannot show it again. Store it in the secret store of the tool that uses it, never in source code.
 - Format: `flt_<id>_<secret>`. `<id>` is 32 hexadecimal characters, `<secret>` is 43 base64url characters (256 random
   bits). The fixed `flt_` prefix lets secret scanners recognise a leaked key.
@@ -459,7 +460,9 @@ something, which can be one pass behind the counts. `detailUpdatedAt` says when 
   "scanTool": null,
   "scanProblem": null,
   "scanSource": null,
-  "scanSourceServer": null
+  "scanSourceServer": null,
+  "current": true,
+  "notCurrentReason": null
 }
 ```
 
@@ -938,7 +941,7 @@ maintenance window of its policy) the one that lasts longest is shown.
 | `siteId` | UUID | |
 | `hostname` | string | |
 | `class` | [endpoint class](#endpoint-class) | The class that applies: `detectedClass`, unless a technician overrode it. |
-| `detectedClass` | [endpoint class](#endpoint-class) | Derived from the operating system edition. |
+| `detectedClass` | [endpoint class](#endpoint-class) | Derived from the operating system edition when the agent enrolled. |
 | `classOverridden` | boolean | `true` when a technician set the class by hand. |
 | `tier` | [tier](#tier) | The stored license tier. |
 | `effectiveTier` | [tier](#tier) | The tier the endpoint behaves as: `agent_only` for every endpoint once the license has expired past its grace period. |
@@ -969,11 +972,13 @@ always `active`, `productLastSeenAt` is the last scan that read the updates, `pr
 |---|---|---|
 | `endpointId` | UUID | |
 | `coverage` | string | [Patch coverage](#patch-coverage). `inactive` means Action1 no longer patches this endpoint, so the counts below say nothing about its real state. |
-| `compliant` | boolean | True when the endpoint misses no update Action1 knows about. |
+| `compliant` | boolean | True when the endpoint misses no update and the state is `current`. From 0.9.1 false when the state is not current, whatever the counts say. |
+| `current` | boolean | From 0.9.1: whether the state says how the endpoint is doing now. False for `action1` when the integration is switched off, when Action1 leaves out something Fleeto needs, does not patch the endpoint or has not seen it for over a week; false for `fleeto` while no scan has read the updates, while scans fail and when none arrived for too long. |
+| `notCurrentReason` | string, nullable | From 0.9.1: why `current` is false, as a sentence for people; null when it is true. The wording can change. |
 | `missingCritical` | integer | Missing updates the vendor calls critical. |
 | `missingOther` | integer | Missing updates of every other severity. |
 | `rebootRequired` | boolean | Action1 says the endpoint waits for a restart to finish its updates. |
-| `productLastSeenAt` | timestamp, nullable | When Action1 last had contact with the endpoint. An endpoint it has not seen for over a week opens an alert of kind `patch_state`. |
+| `productLastSeenAt` | timestamp, nullable | When Action1 last had contact with the endpoint. An endpoint it has not seen for over a week opens an alert of kind `patch_state`. Null when Action1 never named a time Fleeto can read. |
 | `productAgentVersion` | string | The version of the Action1 agent on the endpoint. Action1 updates its own agent; Fleeto only reports what is there. |
 | `updatedAt` | timestamp | When Fleeto last read the counts. |
 | `detailUpdatedAt` | timestamp, nullable | When Fleeto last read `missing`. Null while no detail has been read. |
@@ -981,7 +986,7 @@ always `active`, `productLastSeenAt` is the last scan that read the updates, `pr
 | `scanTool` | string, nullable | For engine `fleeto`: the tool of the last scan, `apt`, `dnf` or `windows_update`. Null for `action1`. |
 | `scanSource` | string, nullable | For engine `fleeto` on Windows: where the Windows Update Agent searched, `windows_update`, `microsoft_update` (the Microsoft Update service is registered, so Office, SQL Server and .NET updates are included) or `wsus` (a group policy points the endpoint at a WSUS server, which decides what is offered). Null otherwise. |
 | `scanSourceServer` | string, nullable | For `scanSource` `wsus`: the WSUS server, as host and port. Null otherwise. |
-| `scanProblem` | string, nullable | For engine `fleeto`: what went wrong in the last scan, in the words an admin sees on the Patches tab (a held package lock, a repository that could not be read, an interrupted dpkg); null when it read everything, and always null for `action1`. A scan that read nothing keeps the state of the scan before it. |
+| `scanProblem` | string, nullable | For engine `fleeto`: what went wrong in the last scan, in the words an admin sees on the Patches tab (a held package lock, a repository that could not be read, an interrupted dpkg); null when it read everything, and always null for `action1` (see `notCurrentReason`). A scan that read nothing keeps the state of the scan before it. |
 | `missing` | array | The missing updates, most severe first: `id` (the id in Action1, which a deployment names), `name`, `vendor`, `version` (the version Action1 would install), `installedVersion` (the version on the endpoint now, empty when Action1 does not report one), `releaseDate` (`YYYY-MM-DD`, the release of `version`, null when unknown), `kbNumber` (Windows only, else empty), `updateType` (Action1's word, such as `Security Updates`, `Feature Updates`, `Drivers`, `Update Rollups`, `Unknown`; empty when not reported), `approvalStatus` (the approval in Action1: `New`, `Approved` or `Declined`, empty when not reported; a deployment installs what it names regardless), `severity` ([Patch severity](#patch-severity)), `cves` (array of CVE ids the update remediates, may be empty). `rebootNeeded` was removed in 0.6.0: Action1 reports "possibly" for every update. From 0.9.0 also `advisory` (the advisory that covers it, such as a USN or ALSA, empty when none is known), `origin` (Linux: the archive or repository, such as `jammy-security`), `held` (Linux: held back, by the administrator or because apt keeps it back), `removal` (Linux: the upgrade would remove this package; not counted as missing) and `firstSeenAt` (timestamp, when Fleeto first saw it missing; null for rows from before 0.9.0), and for Windows `sizeBytes` (the download size, null when unknown), `downloaded` (the files are on the endpoint already) and `isFeatureUpdate` (a new version of Windows itself; listed here but not counted in `missingCritical`, `missingOther` or `compliant`). For engine `fleeto` on Linux, `id` is `name:architecture`, `vendor`, `kbNumber` and `approvalStatus` are empty, `updateType` is `Security Updates` or `Regular Updates`, and `severity` and `cves` come from the vulnerability findings the update fixes (severity also from AlmaLinux updateinfo). On Windows `id` is `UpdateID:RevisionNumber` of the Windows Update Agent, `name` its title, `kbNumber` its first KB, `version` and `installedVersion` empty, `updateType` its update classification in the words of Action1 (`Security Updates`, `Critical - Non-Security`, `Regular Updates`, `Update Rollups`, `Definition Updates`, `Feature Updates`, `Service Packs`, `Tools`, `Drivers`, `Upgrades`, `Unknown`), `severity` its MSRC severity, `cves` its CVEs and `releaseDate` the release of its revision. Empty for a compliant endpoint, and empty when the detail has not been read yet while the counts say something is missing. |
 
 ### Deployment
@@ -1253,8 +1258,9 @@ Parameters that were never set are left out of `parameters`, and the check uses 
 (the same agent certificate connected twice at once, for example a cloned virtual machine), `agent_stopped` (the watchdog
 is online but the agent is not: its service is stopped or it does not connect; from Fleeto 0.2.1), `watchdog_stopped`
 (the agent is online but its watchdog is not; from Fleeto 0.2.1), `patch_state` (patch management does not patch the
-endpoint any more, or has not seen it for over a week; from Fleeto 0.4.0; from 0.9.0 also when the patch scans of the Fleeto agent
-keep failing, or the first one never arrives, for 2 days), `task` (a run of a task failed on the endpoint;
+endpoint any more, or has not seen it for over a week; from Fleeto 0.4.0; from 0.9.1 also when Action1 leaves out for over a week how the endpoint is doing, with `target` `unknown`; from 0.9.0 also when the patch scans of the Fleeto agent
+keep failing, or the first one never arrives, for 2 days; also when the endpoint reports the Action1 agent of another endpoint that is
+online, with `target` `claim`), `task` (a run of a task failed on the endpoint;
 its `target` is the id of the task, and the next successful run resolves it; from Fleeto 0.6.0).
 
 ### Patch severity

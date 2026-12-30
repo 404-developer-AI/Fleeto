@@ -1,3 +1,5 @@
+using Fleeto.Core.Domain;
+
 namespace Fleeto.Core.Entities;
 
 /// <summary>
@@ -90,7 +92,10 @@ public class EndpointPatchState
     /// <summary>The tool of the last scan (0.9.0): apt or dnf; empty for Action1.</summary>
     public string ScanTool { get; set; } = string.Empty;
 
-    /// <summary>What went wrong in the last scan (0.9.0), in words for the Patches tab; null when it read everything.</summary>
+    /// <summary>
+    /// What went wrong in the last scan (0.9.0), in words for the Patches tab; null when it read everything. For a state of Action1 (0.9.1):
+    /// what Action1 left out or Fleeto could not read, so the values it is about are older or missing.
+    /// </summary>
     public string? ScanProblem { get; set; }
 
     /// <summary>Windows (0.9.0 step 2): where the last scan searched, windows_update, microsoft_update or wsus; empty otherwise.</summary>
@@ -102,9 +107,15 @@ public class EndpointPatchState
     /// <summary>
     /// Since when the scans of the Fleeto agent read nothing because of a problem, or since when Fleeto waits for the first scan
     /// (<see cref="WaitsForFirstScan"/>) (0.9.0); null once a scan reads the updates. The patch state alert counts from here while no scan
-    /// ever read the updates.
+    /// ever read the updates. For a state of Action1 (0.9.1): since when something in it is unknown (<see cref="PatchStateRules"/>).
     /// </summary>
     public DateTime? ScanFailingSince { get; set; }
+
+    /// <summary>
+    /// When Fleeto last asked Action1 for the missing updates of the endpoint one by one (0.9.1), also when that failed, so every endpoint
+    /// gets its turn; null while it never did.
+    /// </summary>
+    public DateTime? DetailAttemptedAt { get; set; }
 
     /// <summary>
     /// True while Fleeto patches the endpoint and no scan of its agent arrived yet, not even one that failed (0.9.0): the row only records
@@ -112,7 +123,10 @@ public class EndpointPatchState
     /// </summary>
     public bool WaitsForFirstScan => Engine == PatchEngine.Fleeto && ProductLastSeenAt is null && ScanProblem is null;
 
-    /// <summary>True when the endpoint misses nothing the product knows about.</summary>
+    /// <summary>
+    /// True when the endpoint misses nothing the product knows about. Says nothing about how old that is: ask
+    /// <see cref="PatchStateRules.IsUpToDate"/> before calling an endpoint up to date.
+    /// </summary>
     public bool IsCompliant => MissingCritical == 0 && MissingOther == 0;
 }
 
@@ -167,6 +181,13 @@ public class EndpointMissingUpdate
     /// of a patch policy can count from it. Null on rows written before 0.9.0.
     /// </summary>
     public DateTime? FirstSeenAt { get; set; }
+
+    /// <summary>
+    /// Linux: since when the version in <see cref="Version"/> counts as released, for the wait after release of a patch policy: the published
+    /// date of the advisory that names exactly this version, otherwise when Fleeto first saw this version. Starts again with a new version.
+    /// Null on rows of Action1 and Windows, and on rows no scan has written since the column exists.
+    /// </summary>
+    public DateTime? VersionSince { get; set; }
 
     /// <summary>The advisory that covers the update (0.9.0): a USN, DSA or ALSA; empty when none is known.</summary>
     public string Advisory { get; set; } = string.Empty;
@@ -293,6 +314,13 @@ public class PatchDeployment
 
     /// <summary>When the workers last asked the product how it is going.</summary>
     public DateTime? PolledAt { get; set; }
+
+    /// <summary>
+    /// When the workers handed the deployment to Action1 without knowing yet whether it took it (0.9.1). Stored before the request, so a
+    /// deployment is never handed over twice: while it is set and there is no id, Fleeto looks the deployment up by its name. Null again
+    /// when Action1 certainly did not take it.
+    /// </summary>
+    public DateTime? StartAttemptedAt { get; set; }
 
     /// <summary>
     /// The patch policy whose automation ran this deployment (0.6.0), for <see cref="PatchDeploymentScope.PatchPolicy"/>

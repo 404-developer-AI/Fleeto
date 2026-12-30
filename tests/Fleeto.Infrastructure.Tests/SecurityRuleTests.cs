@@ -22,7 +22,7 @@ public sealed class SecurityRuleTests
     [Theory]
     [InlineData(SecuritySignalKind.SignInFailed, SecurityRules.BruteForceAttempts, SecurityIncidentKind.BruteForce)]
     [InlineData(SecuritySignalKind.ApiKeyInvalid, SecurityRules.ApiKeyFailures, SecurityIncidentKind.ApiKeyMisuse)]
-    [InlineData(SecuritySignalKind.TlsHandshakeFailed, SecurityRules.AgentPortFailures, SecurityIncidentKind.AgentPortAttack)]
+    [InlineData(SecuritySignalKind.AgentCertificateUnknown, SecurityRules.AgentPortFailures, SecurityIncidentKind.AgentPortAttack)]
     [InlineData(SecuritySignalKind.ScannerPath, SecurityRules.ScannerPaths, SecurityIncidentKind.Scanner)]
     [InlineData(SecuritySignalKind.NotFound, SecurityRules.NotFoundRequests, SecurityIncidentKind.Enumeration)]
     [InlineData(SecuritySignalKind.RateLimited, SecurityRules.RateLimitRefusals, SecurityIncidentKind.RateLimitFlood)]
@@ -60,6 +60,7 @@ public sealed class SecurityRuleTests
     [InlineData(SecuritySignalKind.NotFound, SecurityRules.NotFoundRequests, SecurityIncidentKind.Enumeration)]
     [InlineData(SecuritySignalKind.ApiKeyInvalid, SecurityRules.ApiKeyFailures, SecurityIncidentKind.ApiKeyMisuse)]
     [InlineData(SecuritySignalKind.RateLimited, SecurityRules.RateLimitRefusals, SecurityIncidentKind.RateLimitFlood)]
+    [InlineData(SecuritySignalKind.SetupTokenInvalid, SecurityRules.BruteForceAttempts, SecurityIncidentKind.BruteForce)]
     public void Probes_a_browser_sent_for_another_web_site_are_reported_but_never_block_on_their_own(SecuritySignalKind kind, int count,
         SecurityIncidentKind expected)
     {
@@ -75,6 +76,50 @@ public sealed class SecurityRuleTests
         {
             Assert.False(Assert.Single(Evaluate([crossSite, Signal(kind, count - 1)])).Block);
         }
+    }
+
+    [Fact]
+    public void Connections_that_never_finish_tls_are_reported_but_never_block_on_their_own()
+    {
+        var handshakes = Signal(SecuritySignalKind.TlsHandshakeFailed, SecurityRules.AgentPortFailures * 10);
+        var finding = Assert.Single(Evaluate([handshakes]));
+        Assert.Equal((SecurityIncidentKind.AgentPortAttack, false), (finding.Kind, finding.Block));
+        Assert.DoesNotContain("refuses the address", finding.Detail);
+
+        // They do not make up what is missing from requests without a valid certificate, which no browser can send.
+        Assert.False(Assert.Single(Evaluate([handshakes, Signal(SecuritySignalKind.AgentCertificateUnknown, SecurityRules.AgentPortFailures - 1)])).Block);
+        Assert.True(Assert.Single(Evaluate([handshakes, Signal(SecuritySignalKind.AgentCertificateUnknown, SecurityRules.AgentPortFailures)])).Block);
+    }
+
+    [Fact]
+    public void The_signals_are_read_a_fixed_number_of_times_however_many_networks_there_are()
+    {
+        static int Reads(int networks)
+        {
+            var signals = new CountingList([.. Enumerable.Range(0, networks)
+                .Select(i => Signal(SecuritySignalKind.NotFound, 1, $"2a01:4f8:1:{i:x}::/64"))]);
+            Assert.Empty(Evaluate(signals));
+            return signals.Reads;
+        }
+
+        Assert.Equal(Reads(2), Reads(200));
+    }
+
+    private sealed class CountingList(List<SignalCount> inner) : IReadOnlyList<SignalCount>
+    {
+        public int Reads { get; private set; }
+
+        public int Count => inner.Count;
+
+        public SignalCount this[int index] => inner[index];
+
+        public IEnumerator<SignalCount> GetEnumerator()
+        {
+            Reads++;
+            return inner.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [Fact]

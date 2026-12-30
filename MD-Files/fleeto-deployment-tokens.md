@@ -19,7 +19,7 @@ Before this change that was not workable:
 
 ## 2. Goal
 
-- Build the Intune package **once per site** and never touch it again while the token is not revoked.
+- Build the Intune package **once per site** and never touch it again while the token is not revoked (one exception: section 4, Format).
 - Every endpoint that enrolls with such a token **waits for approval** and can do nothing privileged until a user with the right
   permission approves it in Fleeto.
 - A leaked token can at most add entries to the list of waiting endpoints. The technician rejects them and revokes the token.
@@ -39,6 +39,7 @@ Before this change that was not workable:
 |---|---|---|
 | `Kind` | `EnrollmentTokenKind` { `Standard`, `Deployment` }, stored by name | Default `Standard`: the behaviour of every token before. |
 | `ExpiresAt` | nullable | Null only for a deployment token without expiry. A standard token keeps its required lifetime. |
+| `PublicKey` | bytes? | The key the token signs with (second format, `fet2_`); null for a token of the first format. |
 | `MaxPending` | int? | Deployment tokens only: how many endpoints from the token may wait at the same time (default 25, 1 to 500). Null for a standard token. |
 
 The check constraint `CK_EnrollmentTokens_Kind` holds the rules: a standard token has an expiry and no `MaxPending`; a deployment
@@ -51,6 +52,9 @@ token has no `MaxUses`, is never bound to an endpoint (enroll again stays standa
   developer 2026-11-30).
 - The token list of a site shows the kind, "Never" as expiry, and how many endpoints wait of `MaxPending`.
 - Audit: `enrollment_token.created` holds `Kind`, `ExpiresAt`, `MaxUses` and `MaxPending`, never the token.
+- **Format** (decided 2026-12-26): the agent never sends a token of the second format, it signs its request with it (`ARCHITECTURE.md` §4,
+  Enrollment). A deployment token of the first format (`fet_`) works until 30 days after the update that brought the second. The token list
+  marks it "Replace", and Instance health names the day: create a new token, rebuild the package once and revoke the old token.
 - Retention deletes a revoked token after 30 days as before; a token without expiry that is not revoked is never deleted.
 
 ## 5. Endpoint: approval state
@@ -72,7 +76,8 @@ connect again (the gateway uses `AgentCertificates` as an allow list). The agent
 `AgentEnrollmentHandler` checks the token, CSR and host name as for every token, then for a deployment token:
 
 1. Counts the endpoints with `EnrolledWithTokenId = token` that wait, under the row lock of the token, and refuses at `MaxPending`
-   ("Too many endpoints are waiting for approval for this deployment token. Approve or reject them in Fleeto first.").
+   ("Too many endpoints are waiting for approval for this deployment token. Approve or reject them in Fleeto first."). The gateway
+   gives the same answer before it stores a request (0.9.1), and takes at most 120 enrollments a minute with one token.
 2. Creates the endpoint agent-only with `ApprovalState = Pending` and `EnrolledWithTokenId`.
 3. Issues the agent certificate and signs the first configuration as for every endpoint: the agent connects, reports its inventory
    and can be identified.
@@ -102,7 +107,7 @@ certificate renewal and agent updates.
   the endpoint list, the Summary tab of a waiting endpoint, the dashboard tile and the notifications. In the endpoint list a waiting
   endpoint has the chip "Waiting for approval".
 - **Approve**: all or none, `endpoint.approved` with host name and serial number. In the same step, optionally: another site of the
-  same client (needs Move endpoints and the whole target site) and managed (needs Switch the license tier and a free license). A
+  same client (needs Move endpoints and both sites as a whole) and managed (needs Switch the license tier and a free license). A
   move or switch that fails leaves the endpoints approved and says why.
 - **Reject**: deletes each endpoint that still waits with its certificates; `endpoint.rejected` keeps host name, serial number,
   manufacturer, model, site, token and public address.
@@ -138,7 +143,12 @@ must not be on the command line.
    - `token.txt`: the deployment token and nothing else.
    - `install.ps1`: downloads the agent from the instance for the architecture of Windows (Intune runs 32-bit PowerShell, so the
      script reads `PROCESSOR_ARCHITEW6432`), runs `fleeto-agent.exe install --server <agents host>:<port> --token-file
-     (Join-Path $PSScriptRoot 'token.txt') --ca-fingerprint <fingerprint>` and ends with the exit code of the agent.
+     (Join-Path $PSScriptRoot 'token.txt') --ca-fingerprint <fingerprint>` and ends with the exit code of the agent. It downloads to
+     a new folder below Program Files that only administrators can open, checks the agent with the install key before it starts it
+     (`ARCHITECTURE.md` §4, The first program is checked; without an install key in the build the dialog says that it does not), and
+     removes the folder afterwards. A package made with 0.9.1 or older keeps working, but downloads to
+     the temp folder, which every user of the device can write: rebuild it with the new script.
+     A package that checks the agent holds the install key, so it has to be built again when Steaan replaces that key.
    - `IntuneWinAppUtil.exe -c .\source -s install.ps1 -o .\output -q`
 3. Intune → Win32 app:
    - Install command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1`
@@ -147,12 +157,15 @@ must not be on the command line.
    - Assignment: required, for example to the group of the Autopilot devices
 4. A new device appears under **Waiting for approval** → check serial number and model → **Approve** (optionally to another site
    and managed) or **Reject**.
+   When a device reports that the list of programs is not signed by Fleeto, do not bypass the check: the web address served something else.
 5. Rotation: create a new deployment token, rebuild the package once, upload it, then revoke the old token.
 
 ## 12. Security considerations
 
 - The token is still a secret on the device during installation (in the Intune content cache). Accepted: its power is limited to
   creating waiting endpoints, capped by `MaxPending`, visible, rejected after 14 days, and revocable.
+- `install.ps1` runs as SYSTEM and starts a program from the web address of the instance for as long as the package exists. With the install
+  key it starts only the agent of a release Steaan signed; an older signed release is not refused.
 - No shared API keys across agents: every agent still gets its own certificate; the token only starts a waiting identity.
 - Approval is a privileged action: a permission of its own, the whole site, and an audit entry. No fresh TOTP (decided by the
   developer): somebody who takes over a technician's session can approve an endpoint of their own and switch it to managed, which
@@ -171,6 +184,8 @@ must not be on the command line.
   trigger per database role.
 - Web (`DeploymentTokenTests`): the Intune package reads the token from a file and holds no token; creating a deployment token;
   listing and approving only with the permission and the whole site, never into another client; revoking a token rejects what waits.
+- Web (`InstallScriptTests`): the real script in Windows PowerShell with valid, changed, unsigned and foreign releases; only the agent of the
+  signed list starts, and the exit code of the agent is the one Intune gets.
 - Workers (`EndpointApprovalLoopTests`): every waiting endpoint is announced once to the channels that chose it and route its client.
 - Agent (`tokenfile_test.go`): `--token-file` with plain text, a byte order mark and UTF-16; refusals without the content.
 - Updated: the default dashboard keeps its tiles plus Waiting for approval; the gateway may change none of the new endpoint columns.

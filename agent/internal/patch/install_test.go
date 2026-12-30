@@ -142,6 +142,33 @@ func TestAptInstallsExactlyTheSelectionWhenAFilterLeavesSomethingOut(t *testing.
 	}
 }
 
+func TestAptInstallsTheJudgedVersionsByNameAndNeverANewerOne(t *testing.T) {
+	native := debianArch()
+	job := func(curl string) *agentv1.PatchInstallJob {
+		return &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING,
+			Filter: &agentv1.PatchInstallFilter{RestrictToIds: true, AllowedIds: []string{"libssl3:" + native, "curl:" + native, "libc6:i386"},
+				AllowedVersions: []string{"3.0.2-0ubuntu1.12", curl, "2.35-0ubuntu3.5"}}}
+	}
+	command := func(packages ...string) []string {
+		return append(append(append([]string{"apt-get"}, aptInstallOptions...), "install", "--only-upgrade", "--"), packages...)
+	}
+	// Everything missing was judged in this version: still by name and version, never a dist-upgrade.
+	sys := aptSystem()
+	runInstall(t, sys, job("7.81.0-1ubuntu1.15"))
+	if want := command("libssl3=3.0.2-0ubuntu1.12", "curl=7.81.0-1ubuntu1.15", "libc6:i386=2.35-0ubuntu3.5"); len(sys.installs) != 1 || !slices.Equal(sys.installs[0], want) {
+		t.Fatalf("installs %q, want %q", sys.installs, want)
+	}
+	// curl got a newer version since: it waits for a next round.
+	sys = aptSystem()
+	_, out := runInstall(t, sys, job("7.81.0-1ubuntu1.14"))
+	if want := command("libssl3=3.0.2-0ubuntu1.12", "libc6:i386=2.35-0ubuntu3.5"); len(sys.installs) != 1 || !slices.Equal(sys.installs[0], want) {
+		t.Fatalf("installs %q, want %q", sys.installs, want)
+	}
+	if !strings.Contains(out, "fleeto-patch: excluded curl:"+native+" curl\n") {
+		t.Fatalf("output:\n%s", out)
+	}
+}
+
 func TestAptInstallsNamedUpdatesAndReportsTheRest(t *testing.T) {
 	sys := aptSystem()
 	native := debianArch()
@@ -233,7 +260,15 @@ func TestDnfCommandLines(t *testing.T) {
 			[]string{"dnf", "-y", "-q", "upgrade"}},
 		{"security without vim", &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING,
 			Filter: &agentv1.PatchInstallFilter{SecurityOnly: true, ExcludedNames: []string{"vim-minimal"}}},
-			[]string{"dnf", "-y", "-q", "upgrade", "--security", "--exclude=vim-minimal"}},
+			[]string{"dnf", "-y", "-q", "upgrade", "--exclude=vim-minimal", "--", "openssl-1:3.0.7-27.el9.x86_64",
+				"kernel-5.14.0-503.15.1.el9_5.x86_64"}},
+		{"only what the server listed", &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING,
+			Filter: &agentv1.PatchInstallFilter{RestrictToIds: true, AllowedIds: []string{"openssl:x86_64", "kernel:x86_64"}}},
+			[]string{"dnf", "-y", "-q", "upgrade", "--", "openssl-1:3.0.7-27.el9.x86_64", "kernel-5.14.0-503.15.1.el9_5.x86_64"}},
+		{"everything listed", &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING,
+			Filter: &agentv1.PatchInstallFilter{RestrictToIds: true, AllowedIds: []string{"openssl:x86_64", "kernel:x86_64", "vim-minimal:x86_64"}}},
+			[]string{"dnf", "-y", "-q", "upgrade", "--", "openssl-1:3.0.7-27.el9.x86_64", "kernel-5.14.0-503.15.1.el9_5.x86_64",
+				"vim-minimal-2:8.2.2637-21.el9.x86_64"}},
 		{"named", &agentv1.PatchInstallJob{Scope: agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_SPECIFIED, Updates: []*agentv1.PatchInstallUpdate{
 			{Id: "openssl:x86_64", Version: "1:3.0.7-27.el9"}, {Id: "kernel:x86_64", Version: "5.14.0-503.15.1.el9_5"}}},
 			[]string{"dnf", "-y", "-q", "upgrade", "--", "openssl-1:3.0.7-27.el9.x86_64", "kernel-5.14.0-503.15.1.el9_5.x86_64"}},

@@ -5,9 +5,12 @@ using Npgsql;
 
 namespace Fleeto.Workers.Performance;
 
-/// <summary>A statement as pg_stat_statements counts it since its last reset, folded per query id and normalized again.</summary>
+/// <summary>
+/// A statement as pg_stat_statements counts it since its last reset, folded per query id and normalized again. Web may plan it unless
+/// only the roles of other components sent it; the text is then the one web sent.
+/// </summary>
 public sealed record StatementRow(long QueryId, string Query, long Calls, double TotalMs, long Rows, long SharedBlocksHit, long SharedBlocksRead,
-    long TempBlocksWritten);
+    long TempBlocksWritten, bool WebMayPlan = false);
 
 /// <summary>
 /// The statements of one read, or why there are none, and when pg_stat_statements was last reset: every count is since then. Null
@@ -30,15 +33,16 @@ public static class StatementStatisticsReader
 
     private const string StatementsSql = """
         WITH s AS (
-          SELECT queryid, min(query) AS query, sum(calls)::bigint AS calls, sum(total_exec_time) AS total, sum(rows)::bigint AS rows,
+          SELECT queryid, COALESCE(min(query) FILTER (WHERE r.rolname NOT IN ('fleeto_gateway', 'fleeto_signer', 'fleeto_workers')), min(query)) AS query,
+                 COALESCE(bool_or(r.rolname NOT IN ('fleeto_gateway', 'fleeto_signer', 'fleeto_workers')), false) AS plan, sum(calls)::bigint AS calls, sum(total_exec_time) AS total, sum(rows)::bigint AS rows,
                  sum(shared_blks_hit)::bigint AS hit, sum(shared_blks_read)::bigint AS read, sum(temp_blks_written)::bigint AS temp
-          FROM pg_stat_statements
+          FROM pg_stat_statements LEFT JOIN pg_roles r ON r.oid = userid
           WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) AND queryid IS NOT NULL
           GROUP BY queryid)
-        SELECT queryid AS "QueryId", query AS "Query", calls AS "Calls", total AS "TotalMs", rows AS "Rows", hit AS "Hit", read AS "Read", temp AS "Temp"
+        SELECT queryid AS "QueryId", query AS "Query", calls AS "Calls", total AS "TotalMs", rows AS "Rows", hit AS "Hit", read AS "Read", temp AS "Temp", plan AS "WebMayPlan"
         FROM (SELECT * FROM s ORDER BY total DESC LIMIT 50) top_total
         UNION
-        SELECT queryid, query, calls, total, rows, hit, read, temp
+        SELECT queryid, query, calls, total, rows, hit, read, temp, plan
         FROM (SELECT * FROM s WHERE calls > 0 ORDER BY total / calls DESC LIMIT 20) top_mean
         """;
 
@@ -51,17 +55,20 @@ public static class StatementStatisticsReader
                 return new StatementRead([], NotInstalled);
             }
 
-            var rows = await db.Database.SqlQueryRaw<Row>(StatementsSql).ToListAsync(cancellationToken);
+            var rows = await ReadStatementsAsync(db, cancellationToken);
             var resetAt = await ReadResetAsync(db, cancellationToken);
-            return new StatementRead(rows
-                .Select(r => new StatementRow(r.QueryId, SqlFingerprint.Normalize(r.Query), r.Calls, r.TotalMs, r.Rows, r.Hit, r.Read, r.Temp))
-                .ToList(), null, resetAt);
+            return new StatementRead(rows, null, resetAt);
         }
         catch (PostgresException ex)
         {
             return new StatementRead([], $"Query statistics could not be read: {ex.MessageText}");
         }
     }
+
+    internal static async Task<IReadOnlyList<StatementRow>> ReadStatementsAsync(FleetoDbContext db, CancellationToken cancellationToken) =>
+        (await db.Database.SqlQueryRaw<Row>(StatementsSql).ToListAsync(cancellationToken))
+        .Select(r => new StatementRow(r.QueryId, SqlFingerprint.Normalize(r.Query), r.Calls, r.TotalMs, r.Rows, r.Hit, r.Read, r.Temp, r.WebMayPlan))
+        .ToList();
 
     // The statements stand without it: a database that cannot say when they were reset loses only that line of the diagnostics.
     private static async Task<DateTime?> ReadResetAsync(FleetoDbContext db, CancellationToken cancellationToken)
@@ -86,5 +93,6 @@ public static class StatementStatisticsReader
         public long Hit { get; set; }
         public long Read { get; set; }
         public long Temp { get; set; }
+        public bool WebMayPlan { get; set; }
     }
 }

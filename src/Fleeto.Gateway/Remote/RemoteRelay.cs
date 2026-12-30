@@ -59,9 +59,12 @@ public sealed class RemoteRelay : BackgroundService
     // Relay slots by endpoint, and in all, guarded by the lock on _slots: a slot is held from the verified token until the relay ends.
     private readonly Dictionary<Guid, int> _slots = new();
     private int _slotsTotal;
+    private readonly Dictionary<string, int> _waiting = new(StringComparer.Ordinal);
+    private int _waitingTotal;
     private readonly PartitionedRateLimiter<string> _connectLimiter;
     private readonly IDisposable _statusSubscription;
     private readonly IDisposable _accessSubscription;
+    private readonly IDisposable _endedSubscription;
     private volatile RelayTrust? _trust;
     private volatile bool _ready;
 
@@ -82,6 +85,7 @@ public sealed class RemoteRelay : BackgroundService
         _sessions.RemoteSessionRefused += OnRefused;
         _statusSubscription = _bus.Subscribe(NotificationChannels.EndpointStatus, OnEndpointStatusAsync);
         _accessSubscription = _bus.Subscribe(NotificationChannels.UserAccess, OnUserAccessAsync);
+        _endedSubscription = _bus.Subscribe(NotificationChannels.RemoteParticipantEnded, OnParticipantEndedAsync);
     }
 
     public int Count => _pairings.Count;
@@ -114,6 +118,7 @@ public sealed class RemoteRelay : BackgroundService
         }
 
         var address = BrowserAddress(context);
+        var full = false;
         // The security monitor (0.7.0): a blocked browser address gets no relay, whatever its token.
         var guard = context.RequestServices.GetRequiredService<AgentConnectionGuard>();
         if (guard.IsBlocked(guard.ClientAddress(context)))
@@ -123,10 +128,22 @@ public sealed class RemoteRelay : BackgroundService
             return;
         }
 
-        using var lease = _connectLimiter.AttemptAcquire(address ?? "unknown");
-        if (!lease.IsAcquired)
+        var client = guard.ClientAddress(context);
+        using var lease = _connectLimiter.AttemptAcquire(client is null ? "unknown" : IpNetworks.Format(IpNetworks.AttackerNetwork(client)));
+        // Anybody can open the WebSocket; only the token in its first message says who it is. Until then it holds a place, and there are only
+        // so many, in total and for one line.
+        using var waiting = lease.IsAcquired ? TryWait(client, out full) : null;
+        if (full)
         {
-            context.RequestServices.GetRequiredService<SecuritySignalRecorder>().Record(SecuritySignalKind.RateLimited, guard.ClientAddress(context),
+            context.Response.Headers.RetryAfter = "10";
+            await Problems.WriteAsync(context, StatusCodes.Status503ServiceUnavailable, "Relay busy",
+                "Too many remote sessions are being opened at the moment. Try again in a moment.");
+            return;
+        }
+
+        if (waiting is null)
+        {
+            context.RequestServices.GetRequiredService<SecuritySignalRecorder>().Record(SecuritySignalKind.RateLimited, client,
                 GatewayScannerMiddleware.Subject(context.Request));
             context.Response.Headers.RetryAfter = "60";
             await Problems.WriteAsync(context, StatusCodes.Status429TooManyRequests, "Too many sessions",
@@ -140,12 +157,14 @@ public sealed class RemoteRelay : BackgroundService
             KeepAliveInterval = TimeSpan.FromSeconds(20),
             KeepAliveTimeout = TimeSpan.FromSeconds(60)
         });
-        await RunBrowserAsync(browser, participantId, trust, address, context.RequestAborted);
+        await RunBrowserAsync(browser, participantId, trust, address, context.RequestAborted, waiting);
     }
 
-    internal async Task RunBrowserAsync(WebSocket browser, Guid participantId, RelayTrust trust, string? address, CancellationToken aborted)
+    internal async Task RunBrowserAsync(WebSocket browser, Guid participantId, RelayTrust trust, string? address, CancellationToken aborted,
+        IDisposable? waiting = null)
     {
         var hello = await ReceiveHelloAsync(browser, aborted);
+        waiting?.Dispose();
         // The time of the check is when the token arrived, not when the browser connected: waiting for the hello never extends a token.
         var now = _time.GetUtcNow().UtcDateTime;
         if (hello is null || !TryVerifyToken(hello, trust, participantId, now, out var token, out var payload))
@@ -169,6 +188,55 @@ public sealed class RemoteRelay : BackgroundService
         finally
         {
             ReleaseSlot(endpointId);
+        }
+    }
+
+    /// <summary>Takes a place to wait for the first message. Null when the line of the browser has too many, or with <paramref name="full"/> the relay.</summary>
+    private WaitingPlace? TryWait(IPAddress? client, out bool full)
+    {
+        var line = client is null ? "unknown" : IpNetworks.Format(IpNetworks.LineNetwork(client));
+        lock (_waiting)
+        {
+            var taken = _waiting.GetValueOrDefault(line);
+            full = taken < _options.MaxRelaysWaitingPerLine && _waitingTotal >= _options.MaxRelaysWaiting;
+            if (full || taken >= _options.MaxRelaysWaitingPerLine)
+            {
+                return null;
+            }
+
+            _waiting[line] = taken + 1;
+            _waitingTotal++;
+            return new WaitingPlace(this, line);
+        }
+    }
+
+    private void ReleaseWait(string line)
+    {
+        lock (_waiting)
+        {
+            if (_waiting[line] == 1)
+            {
+                _waiting.Remove(line);
+            }
+            else
+            {
+                _waiting[line]--;
+            }
+
+            _waitingTotal--;
+        }
+    }
+
+    private sealed class WaitingPlace(RemoteRelay relay, string line) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                relay.ReleaseWait(line);
+            }
         }
     }
 
@@ -771,6 +839,10 @@ public sealed class RemoteRelay : BackgroundService
             ? CloseRevokedAsync(cancellationToken)
             : Task.CompletedTask;
 
+    /// <summary>A user ended its own connection in Fleeto (0.9.1). A resync is handled with the one of the user access.</summary>
+    private Task OnParticipantEndedAsync(string payload, CancellationToken cancellationToken) =>
+        Guid.TryParse(payload, out var participantId) && _pairings.ContainsKey(participantId) ? CloseRevokedAsync(cancellationToken) : Task.CompletedTask;
+
     /// <summary>
     /// Ends the connections web marked as revoked (0.6.0): the user may no longer reach the endpoint. Also run every minute,
     /// so a lost notification only delays it.
@@ -900,6 +972,7 @@ public sealed class RemoteRelay : BackgroundService
         _sessions.RemoteSessionRefused -= OnRefused;
         _statusSubscription.Dispose();
         _accessSubscription.Dispose();
+        _endedSubscription.Dispose();
         _connectLimiter.Dispose();
         base.Dispose();
     }

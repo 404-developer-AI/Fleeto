@@ -92,11 +92,16 @@ history of 90 days, incidents and planned maintenance.
   Fleeto and holds no key to it; it answers each snapshot with the results of its own measurements since the last snapshot it
   answered.
   - The workers treat them as untrusted input: only for targets this instance asked for, limited in size, stamped on ingest.
+  - A measurement less than 30 seconds after the one before it is skipped, and the answers of the status host start at most 100 periods per
+    target in 24 hours (2026-12-23, 0.9.1). Above that the status host counts as not measuring that target until the day is over, and the
+    workers decide.
   - They land in the same check and alert model as agent data (one alert pipeline), so a web site that is down opens an alert
     in Fleeto too.
   - The status host keeps unanswered results for 7 days, so an outage of the instance loses none.
-  - A status host without an internet line finds everything down. When no target of any instance answers and no instance was heard for 3
-    minutes, it drops the round (2026-12-20), as the workers do with theirs. A firewall of a client must let both places through: a target
+  - Every instance has a measuring loop and places of its own (at least 10 at the same time), so targets of one that do not answer never
+    delay the measurements of another (2026-12-23, 0.9.1).
+  - A status host without an internet line finds everything down. When no target of any instance answered for a minute and no instance was
+    heard for 3 minutes, it drops the round (2026-12-20), as the workers do with theirs. A firewall of a client must let both places through: a target
     only one of them can reach has nobody to contradict it when that one is cut off.
   - A web site and an internet line are measured from both places, the workers and the status host, and count as down only
     when both agree. While one of the two does not measure, the page shows what the other one sees, and the instance settles
@@ -105,6 +110,8 @@ history of 90 days, incidents and planned maintenance.
   - A target is one HTTP(S) URL, one TCP port or one ping address that a user named in Fleeto; adding or changing one is audited.
   - Private, reserved, loopback and link-local ranges, the metadata addresses of cloud providers and the status host itself are
     refused, judged on the address it really connects to after DNS, and again on every redirect (at most 3).
+  - The certificate of a web site is judged with what the site sends: neither place fetches anything from an address in it. A site that does not
+    send its intermediate certificate counts as down.
   - Per instance at most 200 targets, each measured at most once a minute; set when the instance is linked.
   - It returns only up or down, the status code, the response time and the expiry date of the certificate, never a header or a
     body.
@@ -125,6 +132,12 @@ history of 90 days, incidents and planned maintenance.
 - **Snapshots are untrusted on the status host** (decided 2026-12-19): each one is checked against the format and refused as a
   whole when it does not fit. Limits per instance on the size of a snapshot, the number of pages and components and the
   storage, so one instance never crowds out another. An instance can only write pages under its own domains.
+  - **Every linked instance has an equal share of the room** (2026-12-23, 0.9.1): 192 MB of memory for the pages of all instances together
+    (content, HTML and logo) and 1,000,000 waiting measurements. A snapshot that would exceed the share is refused with 413 and nothing of
+    it is kept, which shows as an instance health notice; of the measurements the oldest leave first. Linking another instance makes every
+    share smaller. A page of five components with a logo takes about 135 KB.
+  - The stored data of an instance that cannot be read, or is larger than its share, never keeps the status host from starting: that
+    instance starts empty (or with the pages that fit), the log says so, and it sends its pages again by itself.
 - **Public texts are plain text** (decided 2026-12-19): no HTML, no markdown, no links, a title of at most 120 characters and a
   text of at most 2,000, escaped when the page is made. The text of an incident Fleeto opens is fixed and generic ("Mail server
   is not reachable"): never the output of a check, an alert title or an error.
@@ -134,7 +147,8 @@ history of 90 days, incidents and planned maintenance.
   - Pages carry `noindex` (also as `X-Robots-Tag`) and `Referrer-Policy: no-referrer`, set no cookies and load nothing from
     another host: no fonts, no analytics. A strict CSP without inline scripts.
   - The general page never links to a client page. The address appears in no log and not in the audit log (which records that
-    it was renewed); the access log of the status host holds the id of the page, not its path.
+    it was renewed); the access log of the status host holds the id of the page, not its path. The request log of the framework is off
+    there for the same reason, and the log of each container has a maximum size.
 - **Permissions and audit** (decided 2026-12-19): three permissions in the catalog.
   - *View status pages*: admin, technician and read-only.
   - *Manage status pages* (pages, components, targets, planned maintenance, public texts, incidents, renewing an address): admin
@@ -147,8 +161,10 @@ history of 90 days, incidents and planned maintenance.
   - An endpoint that moves to another client, is switched to agent-only or is deleted leaves its components; the confirmation
     names them. The link does not go along with a move (`EndpointMoveSql`).
   - A component without a source left is taken off the public page and marked in Fleeto; its history stays in the instance.
+    Its incidents leave the page with it, and one that lasts ends (0.9.1).
   - An expired license (after the grace period): the pages show the notice "temporarily interrupted"; nothing is removed, and
-    they return with a valid license.
+    they return with a valid license. What a user withdraws is still taken away: a page taken offline or deleted, and the old
+    address of a renewed one (message `withdrawn`, §3).
   - Every snapshot lists the pages of the instance, and the status host removes every page that is not on the list. So a
     deleted client disappears from the status host with the next snapshot, also when the status host was unreachable at that
     moment.
@@ -188,7 +204,7 @@ history of 90 days, incidents and planned maintenance.
   risk: when it is gone, the pages are gone and Fleeto goes on. Static pages can be put behind a CDN later without another
   design.
 - **Personal data on the status host** (decided 2026-12-19): only the addresses of visitors, in the access log, kept 7 days to
-  stop abuse. With a provider from the United States in an EU region, that and the published status are what such a provider
+  stop abuse and at most 64 MB a day; the file says when it is full. With a provider from the United States in an EU region, that and the published status are what such a provider
   could be made to hand over; accepted, and named in the data processing agreement of 1.0.0.
 - **Accepted risk: a public page helps an attacker look around** (2026-12-19): it shows what a client runs, when something is
   down and when maintenance is planned. That follows from "no sign-in". What limits it: names chosen by the user, never a host
@@ -283,14 +299,23 @@ and both sides judge a message by the same rules.
 - **Request**: `POST /v1/messages` over TLS, body JSON in UTF-8. The headers carry the instance id and the ed25519 signature. The
   signature covers a fixed context string (`fleeto-status-message-v1`) followed by a zero byte and the exact bytes of the body, and is
   verified before the body is parsed. The context string keeps a signature from being valid for anything else.
-- **Every message**: `format`, `instanceId` (equal to the header), `sentAt` and `kind`:
+- **Every message**: `format`, `instanceId` (equal to the header), `recipient` (0.9.1: the name of the status host it is for; every status
+  host of an instance knows the same key, so another one refuses it), `sentAt` and `kind`:
   - `snapshot`: the pages with their id and content hash, the content of the pages that changed, and the targets to measure.
   - `updateStarted` and `updateEnded`: the announcement of an update of Fleeto.
   - `keyChanged`: the next public key, signed with the current one.
   - `removed`: the instance takes everything off.
-- **Order of the checks at the status host**: size, known instance, signature, format, time (newer than the last one accepted, at most
+  - `withdrawn`: sent once when a user withdraws a page while the license is not valid: the ids and addresses of the pages that stay
+    and the targets that are still measured. It only takes away, and the notice that the monitoring is interrupted stays. A status
+    host older than 0.1.4 refuses it; instance health then says that it needs an update.
+- **Order of the checks at the status host**: size, known instance, signature, format, recipient (when there is one), time (newer than the last one accepted, at most
   5 minutes off), then the content. The time of a message is stored durably before the message takes effect, so a replay is
   refused after a restart too.
+- **Bodies held at the same time**: the body is read before the signature can be judged, so the status host holds one per instance
+  from the network (an IPv4 address, or a /64) of its last accepted message, 3 of those in total, and besides them one per instance from
+  any other network, 2 in total. So somebody who only knows ids cannot keep out an instance that sends already; an instance that is new or
+  moved, and all of them right after a restart of the status host, can have to wait then. It answers 503 above that, and ends a body that did not arrive within a minute with 408. The workers
+  send the next snapshot a minute later.
 - **Refused as a whole**: a message with a wrong value, a limit exceeded or a page under a domain the instance may not use. Unknown
   fields are ignored, so an older status host accepts a newer Fleeto.
 - **Answer**: the version of the status host, the formats it knows, the ids of the pages whose content it misses, and its
@@ -306,6 +331,8 @@ Choices made while mapping the design onto the code:
 - **Uptime is not calculated from alerts.** An alert holds when the workers noticed something, not when it happened, and a switch to
   agent-only or a reset resolves one without a recovery. The status of a component follows the open alerts; its time per day is kept as
   periods of its own, settled again for up to 7 days when buffered results arrive (the limit of `CheckHistoryRules.EffectiveTime`).
+  Settling comes after the current status is stored and in a transaction of its own, so it never holds up the pages. The results are read per
+  endpoint with a time limit; an endpoint that takes longer is left out of that pass and written to the log.
 - **Offline**: an open offline alert shows the component as down. When the agent is back and its buffered results show that the endpoint
   ran, that period is corrected to working. Time inside a central outage (`GatewayOutages`) is not measured. When every endpoint of a
   site is offline at once, the servers of that site are not measured and only the component "Internet line" is down.
@@ -333,12 +360,14 @@ Choices made while mapping the design onto the code:
 - **Renewing the status key** (Settings, Status host): the workers make the new key at once and retire the old one. When the status host
   refuses the new key, they announce it in a message signed with the old one. So it does not matter whether the status host can be
   reached at that moment, or whether its answer got lost.
-- **Leaving a status host**: with another name, or none, in Settings, the workers send `removed` to the one before it and try again until it
-  answers.
+- **Leaving a status host**: with another name, or none, in Settings, the workers send `removed` to every one that was left, all at the
+  same time, and try again until it answers, for at most 30 days: by then it removed the pages by itself. One that still knows the key from
+  before a renewal first gets the new one. A status host that is chosen again keeps its pages.
 - **Announcing an update**: `install.sh` runs `fleeto-workers announce-update check|start|end` in the workers container that is there
   (exit code 0 done, 1 failed, 3 nothing to announce). It never fails an update, and is not used on an instance older than
   0.9.0-alpha.32, whose workers do not know the command. `--announce` and `--no-announce` answer the question; without a terminal and
-  without an option nothing is announced.
+  without an option nothing is announced. A start that fails, also because its 45 seconds are up, is taken back, so the pages keep getting
+  snapshots (0.9.1).
 
 ## 5. The status host on its VPS
 
@@ -346,6 +375,7 @@ Choices made while mapping the design onto the code:
   functions that verify a release and install Docker are those of `install.sh`: `deploy/ci/bundle-install.sh --product status-host` copies them
   into the script, so they exist once.
 - **Commands**: `install`, `update`, `check`, `link`, `unlink`, `list`. An update that does not start goes back to the version before it.
+- **Time limits at the proxy** (0.9.1): a visitor has 15 seconds for the headers and a minute to send a request or read an answer.
 - **Two containers**: the service, without privileges, reachable from the VPS only; and the official Caddy image, pinned by digest, on the
   network of the host, so the address of a visitor survives and the limit per address works.
 - **A proxy of the owner in front** (asked 2026-12-20): at the installation, or later with `update --proxy <address>`, the status host can be

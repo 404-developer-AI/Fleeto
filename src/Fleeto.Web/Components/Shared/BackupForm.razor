@@ -35,7 +35,9 @@
         <MudTextField @bind-Value="_secret" Label="@(_hasSecret ? "Secret key (leave blank to keep the current key)" : "Secret key")"
                       Variant="Variant.Outlined" InputType="InputType.Password" MaxLength="1000" Class="mb-1" />
         <MudText Typo="Typo.caption" Class="muted d-block mb-3">
-            Use credentials that can only write: no read and no delete. Set the retention period as a lifecycle rule on the bucket,
+            Use credentials that can only write: no read and no delete. Turn on versioning with Object Lock on the bucket, because writing also
+            replaces a file that is there: without it, somebody who controls this server could overwrite every backup. Give the
+            lock the retention period of the backups as its default, and add a lifecycle rule that deletes them after that period,
             together with a rule that removes incomplete multipart uploads after a few days: a large backup goes up in parts, and
             the parts of an upload that failed stay until that rule removes them.
         </MudText>
@@ -64,6 +66,21 @@
                 <MudSelectItem T="int" Value="@value">@($"{value:00}:00")</MudSelectItem>
             }
         </MudSelect>
+    }
+
+    @if (_isAdmin)
+    {
+        <MudTextField @bind-Value="_code" Label="Code from your authenticator app" Variant="Variant.Outlined" MaxLength="6"
+                      InputMode="InputMode.numeric" Style="max-width:240px" Class="mb-1" />
+        <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+            Needed when you change where backups go or the public key: a backup holds the whole database. The hour needs no code.
+        </MudText>
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+            Only an admin can change where backups go and the public key. You can change the hour and start a backup.
+        </MudText>
     }
 
     <div class="d-flex gap-2 flex-wrap">
@@ -95,10 +112,13 @@
     private string? _directory;
     private string? _publicKey;
     private int _hour = 2;
+    private string? _code;
+    private bool _isAdmin;
     private bool _busy;
 
     protected override Task OnInitializedAsync() => LoadAsync(async caller =>
     {
+        _isAdmin = caller.IsAdmin;
         var backup = await SettingsSvc.GetBackupAsync(caller);
         _choice = backup.DestinationType switch
         {
@@ -139,9 +159,10 @@
             };
             var input = new BackupInput(type, _endpoint, _region, _bucket, _prefix, _accessKey, _secret, _directory, _publicKey, _hour,
                 _choice == Choice.External ? _external : null);
-            if (await RunAsync(caller => SettingsSvc.SaveBackupAsync(caller, input), "The backup settings were saved."))
+            if (await RunAsync(caller => SettingsSvc.SaveBackupAsync(caller, input, _code), "The backup settings were saved."))
             {
                 _secret = null;
+                _code = null;
                 _hasSecret = _hasSecret || _choice == Choice.S3;
                 await OnSaved.InvokeAsync();
             }

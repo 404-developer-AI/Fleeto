@@ -95,6 +95,8 @@ const (
 
 	problemFeatureUpdate = "A feature update replaces the version of Windows. This job does not say that it may, so it was not installed. " +
 		"Start a deployment with the feature update alone."
+	problemFeatureUpdateLimits = "The Windows Update Agent describes this update otherwise than the last scan did, and the patch policy does not " +
+		"allow that, so it was not installed. Scan the endpoint again; a version the policy does not allow can be deployed by hand."
 	problemFeatureUpdateServer = "A feature update replaces the version of Windows. Fleeto never installs one on Windows Server, where it is " +
 		"another product version with its own license."
 )
@@ -193,7 +195,7 @@ func installWUA(ctx context.Context, sess wuaInstallSession, reg registryReader,
 	}
 	sel := Select(job, report)
 	if len(sel.Refused) > 0 {
-		out.say("%s", problemFeatureUpdate)
+		out.say("%s", sel.RefusedReason)
 	}
 	return installSelected(ctx, sess, reg, sel, report, "Nothing to install: no selected update is missing.", out, wait)
 }

@@ -18,7 +18,8 @@ namespace Fleeto.Workers.Licensing;
 /// <summary>
 /// Watches the license (ARCHITECTURE.md §5, Licensing), at start and every hour:
 /// <list type="bullet">
-/// <item>Advances the protected clock once a day, so setting the system clock back does not extend a license.</item>
+/// <item>Advances the protected clock once a day, so setting the system clock back does not extend a license. A clock that is suddenly
+/// days ahead is recorded only after <see cref="ClockGuard"/> believes it.</item>
 /// <item>Detects state transitions (stored in <see cref="SettingKeys.LicenseLastState"/>). When managed behaviour
 /// starts or stops being allowed it raises an instance-wide configuration change, so every endpoint gets a signed
 /// configuration for its new effective tier. Admins get an email: expiring soon once, grace period daily, expired once.</item>
@@ -36,27 +37,41 @@ public sealed class LicenseMonitorService : WorkerLoop
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly LicenseService _licenses;
     private readonly ISecretProtector _protector;
+    private readonly ClockGuard _clock;
     private DateTimeOffset _lastClockAdvance = DateTimeOffset.MinValue;
     private DateTimeOffset _lastVerification = DateTimeOffset.MinValue;
 
-    public LicenseMonitorService(IFleetoDbContextFactory dbFactory, LicenseService licenses, ISecretProtector protector,
+    public LicenseMonitorService(IFleetoDbContextFactory dbFactory, LicenseService licenses, ISecretProtector protector, ClockGuard clock,
         WorkerHeartbeat heartbeat, TimeProvider time, ILogger<LicenseMonitorService> logger)
         : base("license-monitor", heartbeat, time, logger)
     {
         _dbFactory = dbFactory;
         _licenses = licenses;
         _protector = protector;
+        _clock = clock;
     }
 
     protected override TimeSpan Interval => TimeSpan.FromHours(1);
 
-    protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
+    protected override Task<bool> RunOnceAsync(CancellationToken cancellationToken) => RunAsync(cancellationToken);
+
+    /// <summary>One pass, as the loop runs it.</summary>
+    internal async Task<bool> RunAsync(CancellationToken cancellationToken)
     {
         var now = Time.GetUtcNow();
         if (now - _lastClockAdvance >= Daily)
         {
-            await _licenses.AdvanceClockAsync(cancellationToken);
-            _lastClockAdvance = now;
+            var (trusted, latestSeen) = await _clock.CheckAsync(cancellationToken);
+            if (trusted)
+            {
+                await _licenses.AdvanceClockAsync(cancellationToken);
+                _lastClockAdvance = now;
+            }
+            else
+            {
+                Logger.LogWarning("The clock says {Now}, much later than the latest time this instance has seen ({LatestSeen}). It is recorded once it has run on for a day",
+                    now, latestSeen);
+            }
         }
 
         if (now - _lastVerification >= Daily)

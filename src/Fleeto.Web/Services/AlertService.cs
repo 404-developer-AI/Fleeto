@@ -209,7 +209,7 @@ public sealed class AlertService
         alert.ResolvedReason = $"Resolved manually by {caller.Name}";
         if (alert.ResolvedReason.Length > 500)
         {
-            alert.ResolvedReason = alert.ResolvedReason[..500];
+            alert.ResolvedReason = SafeText.Cut(alert.ResolvedReason, 500);
         }
 
         alert.UpdatedAt = now;
@@ -357,7 +357,7 @@ public sealed class AlertService
         {
             ClientId = alert.ClientId, EndpointId = alert.EndpointId, AlertId = alert.Id, Kind = kind,
             Comment = ServiceSupport.Clean(comment) ?? string.Empty, UserId = caller.UserId,
-            UserName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200], Time = now, HeldUntil = heldUntil
+            UserName = SafeText.Cut(caller.Name, 200), Time = now, HeldUntil = heldUntil
         };
         db.AlertActivities.Add(activity);
         return activity;

@@ -19,17 +19,17 @@ import (
 )
 
 // signerResponse is what fleeto-signer answers: a certificate from the CA and the signing key bound by the CA.
-func signerResponse(t *testing.T, ca *testpki.CA, req *agentv1.EnrollRequest, signingKey ed25519.PublicKey, keyID string) *agentv1.EnrollResponse {
+func signerResponse(t *testing.T, ca *testpki.CA, req *agentv1.EnrollSignedRequest, signingKey ed25519.PublicKey, keyID string) *agentv1.EnrollResponse {
 	t.Helper()
 	certDER, err := ca.IssueAgent(req.GetCsrDer(), testEndpoint, testInstance, time.Now().Add(-time.Minute), 90*24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &agentv1.EnrollResponse{
+	return bindEnrollment(ca, &agentv1.EnrollResponse{
 		EndpointId: testEndpoint, InstanceId: testInstance, CertificateDer: certDER, CaCertificateDer: ca.Cert.Raw,
 		InstanceSigningPublicKey: signingKey, InstanceSigningKeyId: keyID,
 		InstanceSigningKeyCaSignature: ca.SignMessage(SigningKeyMessage(testInstance, keyID, signingKey)),
-	}
+	})
 }
 
 func mustSigningKey(t *testing.T) ed25519.PublicKey {
@@ -45,7 +45,7 @@ func TestEnrollmentPinsTheSigningKeyTheCAVouchesFor(t *testing.T) {
 	ca := mustCA(t)
 	g := newFakeGateway(t, ca, mustServerCert(t, ca, "127.0.0.1"))
 	genuine := mustSigningKey(t)
-	g.respond = func(w http.ResponseWriter, req *agentv1.EnrollRequest) {
+	g.respond = func(w http.ResponseWriter, req *agentv1.EnrollSignedRequest) {
 		writeResponse(w, signerResponse(t, ca, req, genuine, "genuine000000001"))
 	}
 	res, err := Enroll(context.Background(), newRequest(t, g.addr(), ca.Fingerprint()))
@@ -126,7 +126,7 @@ func TestEnrollmentRefusesASigningKeyTheCADidNotSign(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newFakeGateway(t, ca, mustServerCert(t, ca, "127.0.0.1"))
 			genuine := mustSigningKey(t)
-			g.respond = func(w http.ResponseWriter, req *agentv1.EnrollRequest) {
+			g.respond = func(w http.ResponseWriter, req *agentv1.EnrollSignedRequest) {
 				resp := signerResponse(t, ca, req, genuine, "genuine000000001")
 				tamper(resp)
 				writeResponse(w, resp)

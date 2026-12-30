@@ -6,6 +6,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Services;
 using Fleeto.Workers.Alerts;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -40,6 +41,9 @@ public sealed class AutomationTaskService : WorkerLoop
 
     /// <summary>Alerts and managed switches are read again this far back, for rows committed after a later one was read.</summary>
     private static readonly TimeSpan EventLookback = TimeSpan.FromMinutes(2);
+
+    /// <summary>Alerts and managed switches read at a time; a pass reads all of its window.</summary>
+    internal const int EventPageSize = 500;
 
     public const string TaskOffReason = "The task was switched off or deleted before this endpoint's turn.";
     public const string NoLongerAppliesReason = "The task no longer applies to this endpoint.";
@@ -118,6 +122,10 @@ public sealed class AutomationTaskService : WorkerLoop
         await using var db = _dbFactory.CreateSystem();
         var now = Time.GetUtcNow().UtcDateTime;
         var tasks = await db.AutomationTasks.AsNoTracking().Where(t => t.Enabled).OrderBy(t => t.CreatedAt).ToListAsync(cancellationToken);
+        var ids = tasks.Select(t => t.Id).ToList();
+        // A task that is switched off forgets how far it was looked at: switched on again it counts from then, and what it missed in
+        // between (its schedule, alerts, endpoints switched to managed) does not start it.
+        await db.AutomationTaskStates.Where(s => !ids.Contains(s.AutomationTaskId)).ExecuteDeleteAsync(cancellationToken);
         if (tasks.Count == 0)
         {
             return 0;
@@ -131,49 +139,76 @@ public sealed class AutomationTaskService : WorkerLoop
 
         foreach (var task in tasks)
         {
-            var hash = AutomationTasks.ScheduleHash(task);
-            if (!states.TryGetValue(task.Id, out var state))
+            try
             {
-                // New to the workers: count from now, so nothing from before the task existed starts it.
-                state = new AutomationTaskState
-                {
-                    AutomationTaskId = task.Id, LastOccurrenceAt = now, AlertsSeenUntil = now, ManagedSeenUntil = now, ScheduleHash = hash,
-                    NextOccurrenceAt = AutomationTasks.Next(task, now), UpdatedAt = now
-                };
-                db.AutomationTaskStates.Add(state);
-                states[task.Id] = state;
-                touched.Add(task.Id);
-                continue;
+                written += await StartRunsOfAsync(db, task, plans[task.Id], states, license, now, touched, cancellationToken);
             }
-
-            if (state.ScheduleHash != hash)
+            catch (Exception ex) when (IsolatedWork.IsFaultOfItem(ex))
             {
-                // An edited schedule counts from the edit: the old one's occurrences no longer apply.
-                state.ScheduleHash = hash;
-                state.LastOccurrenceAt = now;
-                state.NextOccurrenceAt = AutomationTasks.Next(task, now);
-                state.UpdatedAt = now;
-                touched.Add(task.Id);
+                // One task never holds up the others, of other clients too. It is tried again in the next pass.
+                IsolatedWork.DropChanges(db);
+                touched.Remove(task.Id);
+                Logger.LogError(ex, "The runs of task {TaskId} could not be started; the other tasks go on", task.Id);
             }
-
-            var plan = plans[task.Id];
-            written += await StartScheduledAsync(db, task, plan, state, license, now, cancellationToken);
-            written += await StartForAlertsAsync(db, task, plan, state, license, now, cancellationToken);
-            written += await StartForManagedAsync(db, task, plan, state, license, now, cancellationToken);
-            if (db.ChangeTracker.HasChanges())
-            {
-                touched.Add(task.Id);
-            }
-
-            await db.SaveChangesAsync(cancellationToken);
         }
 
-        await db.SaveChangesAsync(cancellationToken);
         foreach (var taskId in touched)
         {
             await _bus.PublishAsync(NotificationChannels.Tasks, taskId.ToString(), cancellationToken);
         }
 
+        return written;
+    }
+
+    /// <summary>Starts the runs of one task that are due and saves them with its state. Returns the number of runs written.</summary>
+    private async Task<int> StartRunsOfAsync(FleetoDbContext db, AutomationTask task, TaskPlan plan, Dictionary<Guid, AutomationTaskState> states,
+        LicenseStatus license, DateTime now, HashSet<Guid> touched, CancellationToken cancellationToken)
+    {
+        var hash = AutomationTasks.ScheduleHash(task);
+        if (!states.TryGetValue(task.Id, out var state))
+        {
+            // New to the workers: count from now, so nothing from before the task existed starts it.
+            db.AutomationTaskStates.Add(new AutomationTaskState
+            {
+                AutomationTaskId = task.Id, LastOccurrenceAt = now, AlertsSeenUntil = now, ManagedSeenUntil = now, ScheduleHash = hash,
+                NextOccurrenceAt = AutomationTasks.Next(task, now), UpdatedAt = now
+            });
+            touched.Add(task.Id);
+            await db.SaveChangesAsync(cancellationToken);
+            return 0;
+        }
+
+        if (state.ScheduleHash != hash)
+        {
+            // An edited schedule counts from the edit: the old one's occurrences no longer apply.
+            state.ScheduleHash = hash;
+            state.LastOccurrenceAt = now;
+            state.NextOccurrenceAt = AutomationTasks.Next(task, now);
+            state.UpdatedAt = now;
+            touched.Add(task.Id);
+        }
+
+        if (StoredTimes.IsInFuture(state.LastOccurrenceAt ?? now, now) || StoredTimes.IsInFuture(state.AlertsSeenUntil, now) ||
+            StoredTimes.IsInFuture(state.ManagedSeenUntil, now))
+        {
+            Logger.LogWarning("Task {TaskId} was looked at until a time in the future: the clock was wrong. It counts from now", task.Id);
+            state.LastOccurrenceAt = now;
+            state.AlertsSeenUntil = now;
+            state.ManagedSeenUntil = now;
+            state.NextOccurrenceAt = AutomationTasks.Next(task, now);
+            state.UpdatedAt = now;
+            touched.Add(task.Id);
+        }
+
+        var written = await StartScheduledAsync(db, task, plan, state, license, now, cancellationToken);
+        written += await StartForAlertsAsync(db, task, plan, state, license, now, cancellationToken);
+        written += await StartForManagedAsync(db, task, plan, state, license, now, cancellationToken);
+        if (db.ChangeTracker.HasChanges())
+        {
+            touched.Add(task.Id);
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
         return written;
     }
 
@@ -228,47 +263,74 @@ public sealed class AutomationTaskService : WorkerLoop
 
         var checkIds = task.TriggerCheckIds;
         var since = state.AlertsSeenUntil - EventLookback;
-        var alerts = await db.Alerts.AsNoTracking()
-            .Where(a => a.Kind == AlertKind.Check && a.CheckDefinitionId != null && checkIds.Contains(a.CheckDefinitionId.Value) &&
-                        a.OpenedAt > since && a.OpenedAt <= now)
-            .OrderBy(a => a.OpenedAt)
-            .Take(BatchSize)
-            .Select(a => new { a.EndpointId, a.OpenedAt, a.CheckDefinitionId })
-            .ToListAsync(cancellationToken);
-        if (alerts.Count == 0)
+        // An endpoint starts the task at most once in a pass, also when its schedule just did.
+        var handled = db.ChangeTracker.Entries<AutomationTaskRunTarget>().Where(e => e.Entity.AutomationTaskId == task.Id)
+            .Select(e => e.Entity.EndpointId).ToHashSet();
+        Dictionary<Guid, string>? names = null;
+        var (seen, written) = (state.AlertsSeenUntil, 0);
+        // Every alert of the window, page by page: many alerts at once, of one endpoint or with one time, never keep the task from the others.
+        for (var (at, id) = (since, Guid.Empty); ;)
         {
-            return 0;
+            var (fromAt, fromId) = (at, id);
+            var alerts = await db.Alerts.AsNoTracking()
+                .Where(a => a.Kind == AlertKind.Check && a.CheckDefinitionId != null && checkIds.Contains(a.CheckDefinitionId.Value) &&
+                            a.OpenedAt > since && a.OpenedAt <= now &&
+                            (a.OpenedAt > fromAt || (a.OpenedAt == fromAt && a.Id.CompareTo(fromId) > 0)))
+                .OrderBy(a => a.OpenedAt).ThenBy(a => a.Id)
+                .Take(EventPageSize)
+                .Select(a => new { a.Id, a.EndpointId, a.OpenedAt, CheckId = a.CheckDefinitionId!.Value })
+                .ToListAsync(cancellationToken);
+            if (alerts.Count > 0)
+            {
+                (at, id) = (alerts[^1].OpenedAt, alerts[^1].Id);
+                seen = Max(seen, at);
+            }
+
+            var candidates = alerts.Where(a => !handled.Contains(a.EndpointId)).ToList();
+            if (candidates.Count > 0)
+            {
+                // The same alert never starts the task twice, and an endpoint at most once per cooldown.
+                var ids = candidates.Select(a => a.EndpointId).Distinct().ToList();
+                var earliest = candidates[0].OpenedAt - AutomationTasks.CheckAlertCooldown;
+                var recent = (await (
+                        from t in db.AutomationTaskRunTargets
+                        join r in db.AutomationTaskRuns on t.RunId equals r.Id
+                        where t.AutomationTaskId == task.Id && ids.Contains(t.EndpointId) && r.Trigger == TaskTrigger.CheckAlert && r.OccurrenceAt > earliest
+                        group r.OccurrenceAt by t.EndpointId into runs
+                        select new { EndpointId = runs.Key, Last = runs.Max() })
+                    .ToListAsync(cancellationToken)).ToDictionary(r => r.EndpointId, r => r.Last);
+                var starting = candidates
+                    .Where(a => !recent.TryGetValue(a.EndpointId, out var last) || last <= a.OpenedAt - AutomationTasks.CheckAlertCooldown)
+                    .DistinctBy(a => a.EndpointId).ToList();
+                if (starting.Count > 0)
+                {
+                    names ??= await db.CheckDefinitions.AsNoTracking().Where(c => checkIds.Contains(c.Id))
+                        .ToDictionaryAsync(c => c.Id, c => c.Name, cancellationToken);
+                    var endpoints = (await AutomationTaskTargets.LoadAsync(db, task, plan, license, starting.Select(a => a.EndpointId).ToList(),
+                        cancellationToken)).ToDictionary(e => e.Id);
+                    foreach (var alert in starting)
+                    {
+                        handled.Add(alert.EndpointId);
+                        if (endpoints.TryGetValue(alert.EndpointId, out var endpoint))
+                        {
+                            written += await AddRunsAsync(db, task, TaskTrigger.CheckAlert, alert.OpenedAt, names.GetValueOrDefault(alert.CheckId),
+                                [endpoint], null, now, cancellationToken);
+                        }
+                    }
+                }
+            }
+
+            if (alerts.Count < EventPageSize)
+            {
+                break;
+            }
         }
 
         // The lookback finds the same alerts again for a few passes; only a later point is a change (see StartScheduledAsync).
-        var alertsSeen = alerts.Count == BatchSize ? alerts[^1].OpenedAt : Max(state.AlertsSeenUntil, alerts[^1].OpenedAt);
-        if (alertsSeen != state.AlertsSeenUntil)
+        if (seen != state.AlertsSeenUntil)
         {
-            state.AlertsSeenUntil = alertsSeen;
+            state.AlertsSeenUntil = seen;
             state.UpdatedAt = now;
-        }
-
-        var names = await db.CheckDefinitions.AsNoTracking().Where(c => checkIds.Contains(c.Id)).ToDictionaryAsync(c => c.Id, c => c.Name, cancellationToken);
-        var written = 0;
-        foreach (var alert in alerts)
-        {
-            // The same alert never starts the task twice, and an endpoint at most once per cooldown.
-            var cooldownFrom = alert.OpenedAt - AutomationTasks.CheckAlertCooldown;
-            var recent = await (
-                    from t in db.AutomationTaskRunTargets
-                    join r in db.AutomationTaskRuns on t.RunId equals r.Id
-                    where t.AutomationTaskId == task.Id && t.EndpointId == alert.EndpointId && r.Trigger == TaskTrigger.CheckAlert &&
-                          r.OccurrenceAt > cooldownFrom
-                    select t.RunId)
-                .AnyAsync(cancellationToken);
-            if (recent || db.ChangeTracker.Entries<AutomationTaskRunTarget>().Any(e => e.Entity.AutomationTaskId == task.Id && e.Entity.EndpointId == alert.EndpointId))
-            {
-                continue;
-            }
-
-            var endpoints = await AutomationTaskTargets.LoadAsync(db, task, plan, license, [alert.EndpointId], cancellationToken);
-            written += await AddRunsAsync(db, task, TaskTrigger.CheckAlert, alert.OpenedAt, names.GetValueOrDefault(alert.CheckDefinitionId!.Value),
-                endpoints, null, now, cancellationToken);
         }
 
         return written;
@@ -283,40 +345,56 @@ public sealed class AutomationTaskService : WorkerLoop
         }
 
         var since = state.ManagedSeenUntil - EventLookback;
-        var switched = await AutomationTaskTargets.Linked(db, task).AsNoTracking()
-            .Where(e => e.ManagedSince != null && e.ManagedSince > since && e.ManagedSince <= now)
-            .OrderBy(e => e.ManagedSince)
-            .Take(BatchSize)
-            .Select(e => new { e.Id, ManagedSince = e.ManagedSince!.Value })
-            .ToListAsync(cancellationToken);
-        if (switched.Count == 0)
+        var (seen, written) = (state.ManagedSeenUntil, 0);
+        // Page by page, as for alerts: a bulk switch gives more endpoints than a page the same time.
+        for (var (at, id) = (since, Guid.Empty); ;)
         {
-            return 0;
-        }
-
-        var managedSeen = switched.Count == BatchSize ? switched[^1].ManagedSince : Max(state.ManagedSeenUntil, switched[^1].ManagedSince);
-        if (managedSeen != state.ManagedSeenUntil)
-        {
-            state.ManagedSeenUntil = managedSeen;
-            state.UpdatedAt = now;
-        }
-        var written = 0;
-        foreach (var endpoint in switched)
-        {
-            var seen = await (
-                    from t in db.AutomationTaskRunTargets
-                    join r in db.AutomationTaskRuns on t.RunId equals r.Id
-                    where t.AutomationTaskId == task.Id && t.EndpointId == endpoint.Id && r.Trigger == TaskTrigger.Managed &&
-                          r.OccurrenceAt == endpoint.ManagedSince
-                    select t.RunId)
-                .AnyAsync(cancellationToken);
-            if (seen)
+            var (fromAt, fromId) = (at, id);
+            var switched = await AutomationTaskTargets.Linked(db, task).AsNoTracking()
+                .Where(e => e.ManagedSince != null && e.ManagedSince > since && e.ManagedSince <= now &&
+                            (e.ManagedSince > fromAt || (e.ManagedSince == fromAt && e.Id.CompareTo(fromId) > 0)))
+                .OrderBy(e => e.ManagedSince).ThenBy(e => e.Id)
+                .Take(EventPageSize)
+                .Select(e => new { e.Id, ManagedSince = e.ManagedSince!.Value })
+                .ToListAsync(cancellationToken);
+            if (switched.Count > 0)
             {
-                continue;
+                (at, id) = (switched[^1].ManagedSince, switched[^1].Id);
+                seen = Max(seen, at);
+                var ids = switched.Select(e => e.Id).ToList();
+                var earliest = switched[0].ManagedSince;
+                var started = (await (
+                        from t in db.AutomationTaskRunTargets
+                        join r in db.AutomationTaskRuns on t.RunId equals r.Id
+                        where t.AutomationTaskId == task.Id && ids.Contains(t.EndpointId) && r.Trigger == TaskTrigger.Managed && r.OccurrenceAt >= earliest
+                        select new { t.EndpointId, r.OccurrenceAt })
+                    .ToListAsync(cancellationToken)).Select(r => (r.EndpointId, r.OccurrenceAt)).ToHashSet();
+                var starting = switched.Where(e => !started.Contains((e.Id, e.ManagedSince))).ToList();
+                if (starting.Count > 0)
+                {
+                    var endpoints = (await AutomationTaskTargets.LoadAsync(db, task, plan, license, starting.Select(e => e.Id).ToList(),
+                        cancellationToken)).ToDictionary(e => e.Id);
+                    foreach (var start in starting)
+                    {
+                        if (endpoints.TryGetValue(start.Id, out var endpoint))
+                        {
+                            written += await AddRunsAsync(db, task, TaskTrigger.Managed, start.ManagedSince, null, [endpoint], null, now,
+                                cancellationToken);
+                        }
+                    }
+                }
             }
 
-            var endpoints = await AutomationTaskTargets.LoadAsync(db, task, plan, license, [endpoint.Id], cancellationToken);
-            written += await AddRunsAsync(db, task, TaskTrigger.Managed, endpoint.ManagedSince, null, endpoints, null, now, cancellationToken);
+            if (switched.Count < EventPageSize)
+            {
+                break;
+            }
+        }
+
+        if (seen != state.ManagedSeenUntil)
+        {
+            state.ManagedSeenUntil = seen;
+            state.UpdatedAt = now;
         }
 
         return written;
@@ -368,13 +446,23 @@ public sealed class AutomationTaskService : WorkerLoop
     // 2. Jobs
     // -----------------------------------------------------------------------------------------------------------------
 
-    /// <summary>Writes the job of the first step of targets whose turn came. Returns the number of targets handled.</summary>
+    /// <summary>
+    /// Writes the job of the first step of targets whose turn came. Returns the number of targets read, or 0 when nothing could be decided.
+    /// A target that only waits for the previous run of its task is not read, so waiting targets never take the places of the others.
+    /// </summary>
     public async Task<int> StartJobsAsync(CancellationToken cancellationToken)
     {
         await using var db = _dbFactory.CreateSystem();
         var now = Time.GetUtcNow().UtcDateTime;
+        var expiring = now + TimeSpan.FromMinutes(1);
         var targets = await db.AutomationTaskRunTargets
             .Where(t => t.State == TaskTargetState.Pending && t.DueAt <= now)
+            .Where(t => t.ValidUntil <= expiring ||
+                        !db.AutomationTasks.Any(a => a.Id == t.AutomationTaskId && a.Enabled && a.Overlap == TaskOverlap.Wait) ||
+                        !(db.AutomationTaskRunTargets.Any(o => o.AutomationTaskId == t.AutomationTaskId && o.EndpointId == t.EndpointId && o.RunId != t.RunId &&
+                                                               o.State == TaskTargetState.Started && o.FinishedAt == null && o.JobId != null) ||
+                          db.Jobs.Any(j => j.TaskId == t.AutomationTaskId && j.EndpointId == t.EndpointId && j.TaskRunId != t.RunId &&
+                                           (j.State == JobState.PendingSignature || j.State == JobState.Queued || j.State == JobState.Running))))
             .OrderBy(t => t.DueAt)
             .Take(BatchSize)
             .ToListAsync(cancellationToken);
@@ -390,10 +478,10 @@ public sealed class AutomationTaskService : WorkerLoop
         var runIds = targets.Select(t => t.RunId).Distinct().ToList();
         var runs = await db.AutomationTaskRuns.AsNoTracking().Where(r => runIds.Contains(r.Id)).ToDictionaryAsync(r => r.Id, cancellationToken);
         var started = new List<Job>();
+        var waiting = new HashSet<AutomationTaskRunTarget>();
 
         foreach (var target in targets)
         {
-            target.UpdatedAt = now;
             if (!tasks.TryGetValue(target.AutomationTaskId, out var task) || !task.Enabled || !runs.TryGetValue(target.RunId, out var run))
             {
                 Skip(target, TaskOffReason);
@@ -420,9 +508,11 @@ public sealed class AutomationTaskService : WorkerLoop
                 if (task.Overlap == TaskOverlap.Skip)
                 {
                     Skip(target, PreviousRunningReason);
+                    continue;
                 }
 
-                // Waiting: the target stays pending and is looked at again in a next pass.
+                // Waiting for a run that started in this pass: untouched and not published, which would wake this loop again at once.
+                waiting.Add(target);
                 continue;
             }
 
@@ -460,18 +550,24 @@ public sealed class AutomationTaskService : WorkerLoop
             started.Add(job);
         }
 
+        var decided = targets.Where(t => !waiting.Contains(t)).ToList();
+        foreach (var target in decided)
+        {
+            target.UpdatedAt = now;
+        }
+
         await db.SaveChangesAsync(cancellationToken);
         foreach (var endpointId in started.Select(j => j.EndpointId).Distinct())
         {
             await _bus.PublishAsync(NotificationChannels.Jobs, endpointId.ToString(), cancellationToken);
         }
 
-        foreach (var taskId in targets.Select(t => t.AutomationTaskId).Distinct())
+        foreach (var taskId in decided.Select(t => t.AutomationTaskId).Distinct())
         {
             await _bus.PublishAsync(NotificationChannels.Tasks, taskId.ToString(), cancellationToken);
         }
 
-        return targets.Count;
+        return decided.Count == 0 ? 0 : targets.Count;
     }
 
     /// <summary>
@@ -524,7 +620,8 @@ public sealed class AutomationTaskService : WorkerLoop
         }
 
         // The job first: the database lets the workers ask for a signature only for a job of theirs that already exists.
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Part of the transaction of the pass when there is one, so the pass is saved completely or not at all.
+        await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         db.Jobs.Add(job);
         await db.SaveChangesAsync(cancellationToken);
         target.State = TaskTargetState.Started;
@@ -553,7 +650,11 @@ public sealed class AutomationTaskService : WorkerLoop
                 RetryId = retry?.Id, RequestedBy = retry?.RequestedByName, Type = job.Type.ToString(), job.ScriptName, job.ScriptVersionNumber, job.ScriptSha256, job.ValidUntil, RunAs = job.RunAs.ToString()
             }), now));
         await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         return (job, null);
     }
 
@@ -679,17 +780,59 @@ public sealed class AutomationTaskService : WorkerLoop
     /// </summary>
     public async Task<int> FollowOutcomesAsync(CancellationToken cancellationToken)
     {
-        await using var db = _dbFactory.CreateSystem();
-        var now = Time.GetUtcNow().UtcDateTime;
-        // An anonymous projection, so the targets in it are tracked and the changes below are saved.
-        var ended = (await (
+        List<Guid> ids;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            ids = await (
                     from t in db.AutomationTaskRunTargets
                     join j in db.Jobs on t.JobId equals j.Id
                     where t.JobId != null && t.OutcomeHandledAt == null &&
                           j.State != JobState.PendingSignature && j.State != JobState.Queued && j.State != JobState.Running
                     orderby j.CompletedAt
-                    select new { Target = t, j.TaskStepId, j.State, j.Result, j.ExitCode, j.ExitStatus, j.TaskRetryId })
+                    select j.Id)
                 .Take(BatchSize)
+                .ToListAsync(cancellationToken);
+        }
+
+        await IsolatedBatch.RunAsync(ids, batch => FollowBatchAsync(batch, cancellationToken), (jobId, ex) => EndUnstorableAsync(jobId, ex, cancellationToken));
+        // What belongs to no job that ended: runs whose job is gone and alerts nothing resolves any more.
+        return ids.Count + await FollowBatchAsync([], cancellationToken);
+    }
+
+    /// <summary>What a run says on an endpoint whose outcome cannot be stored.</summary>
+    public const string NotStoredReason = "The result of this run could not be stored. See the output of its job.";
+
+    /// <summary>Ends the run on an endpoint whose outcome the database refuses, so it does not come back every pass.</summary>
+    private async Task EndUnstorableAsync(Guid jobId, Exception reason, CancellationToken cancellationToken)
+    {
+        Logger.LogError(reason, "The outcome of task job {JobId} cannot be stored; the run ends on its endpoint as failed, without an alert", jobId);
+        await using var db = _dbFactory.CreateSystem();
+        var now = Time.GetUtcNow().UtcDateTime;
+        await db.AutomationTaskStepRetries
+            .Where(r => r.FinishedAt == null && r.JobId == jobId)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.FinishedAt, now), cancellationToken);
+        await db.AutomationTaskRunTargets.Where(t => t.JobId == jobId).ExecuteUpdateAsync(s => s
+            .SetProperty(t => t.OutcomeHandledAt, now)
+            .SetProperty(t => t.FinishedAt, now)
+            .SetProperty(t => t.Outcome, TaskTargetOutcome.Failed)
+            .SetProperty(t => t.Reason, NotStoredReason)
+            .SetProperty(t => t.UpdatedAt, now), cancellationToken);
+    }
+
+    /// <summary>Handles the steps whose jobs these are, which ended; without any, what belongs to no ended step. Returns the number of runs without a job.</summary>
+    private async Task<int> FollowBatchAsync(IReadOnlyList<Guid> jobIds, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var now = Time.GetUtcNow().UtcDateTime;
+        // An anonymous projection, so the targets in it are tracked and the changes below are saved.
+        var ended = (await (
+                    from t in db.AutomationTaskRunTargets
+                    join j in db.Jobs on t.JobId equals j.Id
+                    where jobIds.Contains(j.Id) && t.OutcomeHandledAt == null &&
+                          j.State != JobState.PendingSignature && j.State != JobState.Queued && j.State != JobState.Running
+                    orderby j.CompletedAt
+                    select new { Target = t, j.TaskStepId, j.State, j.Result, j.ExitCode, j.ExitStatus, j.TaskRetryId })
                 .ToListAsync(cancellationToken))
             .Select(e => new EndedStep(e.Target, e.TaskStepId, e.State, e.Result, e.ExitCode, e.ExitStatus, e.TaskRetryId))
             .ToList();
@@ -800,6 +943,7 @@ public sealed class AutomationTaskService : WorkerLoop
         await db.SaveChangesAsync(cancellationToken);
         await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId).Concat(released), cancellationToken);
         foreach (var endpointId in started.Select(j => j.EndpointId).Distinct())
         {
@@ -811,7 +955,7 @@ public sealed class AutomationTaskService : WorkerLoop
             await _bus.PublishAsync(NotificationChannels.Tasks, taskId.ToString(), cancellationToken);
         }
 
-        return ended.Count + orphans.Count;
+        return orphans.Count;
     }
 
     private sealed record EndedStep(AutomationTaskRunTarget Target, Guid? StepId, JobState State, JobResult? Result, int? ExitCode,
@@ -832,6 +976,13 @@ public sealed class AutomationTaskService : WorkerLoop
     private static async Task<string?> StartNextAsync(FleetoDbContext db, AutomationTask task, TaskPlan plan, AutomationTaskStep next, AutomationTaskRun run,
         AutomationTaskRunTarget target, LicenseStatus license, List<Job> started, DateTime now, CancellationToken cancellationToken)
     {
+        // Steps that changed place during the run can make a step that already ran the next one. It never runs twice in a run.
+        if (await db.Jobs.AnyAsync(j => j.TaskRunId == target.RunId && j.EndpointId == target.EndpointId && j.TaskStepId == next.Id && j.TaskRetryId == null,
+                cancellationToken))
+        {
+            return StepsChangedReason;
+        }
+
         var label = AutomationTasks.StepLabel(next.Position, next.Kind, plan.ScriptOf(next)?.Name);
         var endpoints = await AutomationTaskTargets.LoadAsync(db, task, plan, license, [target.EndpointId], cancellationToken);
         if (endpoints.Count == 0)
@@ -1002,5 +1153,5 @@ public sealed class AutomationTaskService : WorkerLoop
 
     private static DateTime Max(DateTime a, DateTime b) => a > b ? a : b;
     private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

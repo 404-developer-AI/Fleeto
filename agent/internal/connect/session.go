@@ -24,9 +24,16 @@ const (
 	handshakeWait = 45 * time.Second
 	openWait      = 20 * time.Second
 	writeWait     = 30 * time.Second
-	// channelBuffer is how many data frames wait for one local connection before the session waits for it.
-	channelBuffer = 64
+	// maxChunk is the most bytes one data frame carries, in both directions; the agent never sends more (tunnelChunk in package remote).
+	maxChunk = 32 * 1024
+	// maxQueued is how many bytes wait for the local connections of a session together before the session waits for the browser.
+	maxQueued = 32 << 20
+	// stuckAfter is how long a connection may leave its bytes unread once the session waits; then it is closed, so the others go on.
+	stuckAfter = time.Minute
 )
+
+// errStuck is what a connection reads after it was closed for leaving its bytes unread, so a download never looks complete.
+var errStuck = errors.New("the connection was closed because nothing read from it for a minute while the session waited for it")
 
 // Transport is the relay connection: one message per frame. A WebSocket in production, a pipe in tests.
 type Transport interface {
@@ -36,14 +43,11 @@ type Transport interface {
 	Close(reason string) error
 }
 
-// DialRelay opens the relay WebSocket of a ticket with the instance's web URL as Origin, as the gateway requires.
+// DialRelay opens the relay WebSocket of a ticket with the instance's web URL as Origin, as the gateway requires. That URL is always https,
+// also of a development instance, whose relay has no TLS of its own.
 func DialRelay(ctx context.Context, client *http.Client, link Link, ticket *Ticket) (Transport, error) {
-	scheme := "https://"
-	if link.isLocal() && len(ticket.RelayURL) > 3 && ticket.RelayURL[:3] == "ws:" {
-		scheme = "http://"
-	}
 	conn, response, err := websocket.Dial(ctx, ticket.RelayURL, &websocket.DialOptions{
-		HTTPClient: client, HTTPHeader: http.Header{"Origin": {scheme + link.Instance}},
+		HTTPClient: noRedirects(client), HTTPHeader: http.Header{"Origin": {"https://" + link.Instance}},
 	})
 	if err != nil {
 		if response != nil {
@@ -103,14 +107,21 @@ type Session struct {
 	mu       sync.Mutex
 	next     uint16
 	channels map[uint16]*channel
-	ended    chan struct{}
-	endOnce  sync.Once
-	reason   string
+	// waiting holds the channels with bytes nothing read yet, also when the endpoint closed them already; queued counts those bytes.
+	waiting map[*channel]struct{}
+	queued  int
+	// space is signalled when queued went down.
+	space      chan struct{}
+	maxQueued  int
+	stuckAfter time.Duration
+	ended      chan struct{}
+	endOnce    sync.Once
+	reason     string
 }
 
 // Open performs the handshake on a relay connection: the token as the first message, the endpoint's key accepted only by a fingerprint
-// web gave, then the Hello, which must be of a web interface session Fleeto Connect knows, with a certificate to pin.
-func Open(ctx context.Context, transport Transport, ticket *Ticket, private *ecdh.PrivateKey) (*Session, error) {
+// in the verified token, then the Hello, which must be of the web interface the token names, with a certificate to pin.
+func Open(ctx context.Context, transport Transport, ticket *Ticket, token *remote.ConnectToken, private *ecdh.PrivateKey) (*Session, error) {
 	payload, err := base64.StdEncoding.DecodeString(ticket.Token)
 	if err != nil {
 		return nil, errors.New("the session token cannot be read")
@@ -147,7 +158,7 @@ func Open(ctx context.Context, transport Transport, ticket *Ticket, private *ecd
 			continue
 		}
 		keys, err = remote.BrowserHandshake(private, sha256.Sum256(payload), message.EndpointPublicKey, message.Signature,
-			message.CertificatePublicKey, ticket.Fingerprints)
+			message.CertificatePublicKey, token.Fingerprints)
 		if err != nil {
 			return nil, err
 		}
@@ -161,7 +172,7 @@ func Open(ctx context.Context, transport Transport, ticket *Ticket, private *ecd
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{transport: transport, send: send, recv: recv, channels: map[uint16]*channel{}, ended: make(chan struct{})}
+	s := newSession(transport, send, recv)
 	frame, err := s.read(ctx)
 	if err != nil {
 		return nil, err
@@ -174,10 +185,19 @@ func Open(ctx context.Context, transport Transport, ticket *Ticket, private *ecd
 	case len(s.Hello.TunnelCertificate) != 64:
 		return nil, errors.New("the endpoint did not offer a web interface; update the agent")
 	}
-	if _, ok := TargetOf(s.Hello.Kind); !ok {
+	target, ok := TargetOf(s.Hello.Kind)
+	if !ok {
 		return nil, errors.New("the endpoint offered a web interface this Fleeto Connect does not know; install the current Fleeto Connect")
 	}
+	if target.Product != remote.WebInterface(token.GetKind()) {
+		return nil, errors.New("the endpoint offered another web interface than the one that was opened")
+	}
 	return s, nil
+}
+
+func newSession(transport Transport, send, recv *remote.Cipher) *Session {
+	return &Session{transport: transport, send: send, recv: recv, channels: map[uint16]*channel{}, waiting: map[*channel]struct{}{},
+		space: make(chan struct{}, 1), maxQueued: maxQueued, stuckAfter: stuckAfter, ended: make(chan struct{})}
 }
 
 func (s *Session) read(ctx context.Context) ([]byte, error) {
@@ -199,7 +219,8 @@ func (s *Session) read(ctx context.Context) ([]byte, error) {
 	}
 }
 
-// Run reads the frames of the endpoint until the session ends, and returns why it ended.
+// Run reads the frames of the endpoint until the session ends, and returns why it ended. It hands the bytes to the connections without
+// waiting for them, so one that nobody reads holds up neither the others nor the end of the session.
 func (s *Session) Run(ctx context.Context) string {
 	defer s.closeChannels()
 	for {
@@ -224,10 +245,13 @@ func (s *Session) Run(ctx context.Context) string {
 				}
 			}
 		case remote.FrameTunnelData:
-			if len(body) >= 2 {
-				if c := s.channel(binary.BigEndian.Uint16(body)); c != nil {
-					c.deliver(ctx, append([]byte(nil), body[2:]...))
-				}
+			if len(body) > 2+maxChunk {
+				// The agent never does this.
+				s.End("The endpoint sent more data at once than allowed.")
+				return s.reason
+			}
+			if len(body) > 2 {
+				s.deliver(ctx, binary.BigEndian.Uint16(body), append([]byte(nil), body[2:]...))
 			}
 		case remote.FrameTunnelClose:
 			var closed struct {
@@ -335,6 +359,84 @@ func (s *Session) Dial(ctx context.Context) (net.Conn, error) {
 	}
 }
 
+// deliver queues bytes for a connection. Only when the connections of the session together left maxQueued unread does it wait for them, and
+// then no longer than it takes to close the ones that are stuck.
+func (s *Session) deliver(ctx context.Context, id uint16, data []byte) {
+	for {
+		s.mu.Lock()
+		c := s.channels[id]
+		if c == nil {
+			s.mu.Unlock()
+			return
+		}
+		if s.queued+len(data) <= s.maxQueued {
+			if len(c.queue) == 0 {
+				c.waitingSince = time.Now()
+				s.waiting[c] = struct{}{}
+			}
+			c.queue = append(c.queue, data)
+			c.size += len(data)
+			s.queued += len(data)
+			s.mu.Unlock()
+			c.wake()
+			return
+		}
+		wait := s.stuckAfter
+		var stuck []*channel
+		for other := range s.waiting {
+			if left := s.stuckAfter - time.Since(other.waitingSince); left <= 0 {
+				stuck = append(stuck, other)
+			} else {
+				wait = min(wait, left)
+			}
+		}
+		for _, other := range stuck {
+			other.err = errStuck
+			s.discard(other)
+			if s.channels[other.id] == other {
+				delete(s.channels, other.id)
+				go func() {
+					_ = s.sendJSON(context.Background(), remote.FrameTunnelClose, map[string]int{"channel": int(other.id)})
+				}()
+			}
+		}
+		s.mu.Unlock()
+		if len(stuck) > 0 {
+			for _, other := range stuck {
+				other.remoteClosed()
+			}
+			continue
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-s.space:
+		case <-timer.C:
+		case <-s.ended:
+			timer.Stop()
+			return
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		}
+		timer.Stop()
+	}
+}
+
+// discard drops what waits for a connection. s.mu is held.
+func (s *Session) discard(c *channel) {
+	s.queued -= c.size
+	c.queue, c.size = nil, 0
+	delete(s.waiting, c)
+	s.freed()
+}
+
+func (s *Session) freed() {
+	select {
+	case s.space <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Session) channel(id uint16) *channel {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -374,16 +476,22 @@ type channel struct {
 	s          *Session
 	id         uint16
 	openResult chan string
-	incoming   chan []byte
 	pending    []byte
 	done       chan struct{}
 	doneOnce   sync.Once
 	readMu     sync.Mutex
+	// arrived wakes the reader; what arrived is in queue.
+	arrived chan struct{}
+	// These are guarded by the mutex of the session. waitingSince is when the first bytes of the queue started to wait for a read.
+	queue        [][]byte
+	size         int
+	waitingSince time.Time
+	err          error
 	// deadline handling is minimal: net/http sets none on a dialed connection it does not own a deadline for.
 }
 
 func newChannel(s *Session, id uint16) *channel {
-	return &channel{s: s, id: id, openResult: make(chan string, 1), incoming: make(chan []byte, channelBuffer), done: make(chan struct{})}
+	return &channel{s: s, id: id, openResult: make(chan string, 1), arrived: make(chan struct{}, 1), done: make(chan struct{})}
 }
 
 func (c *channel) opened(refusal string) {
@@ -393,12 +501,32 @@ func (c *channel) opened(refusal string) {
 	}
 }
 
-func (c *channel) deliver(ctx context.Context, data []byte) {
+func (c *channel) wake() {
 	select {
-	case c.incoming <- data:
-	case <-c.done:
-	case <-ctx.Done():
+	case c.arrived <- struct{}{}:
+	default:
 	}
+}
+
+// take returns the next bytes that wait, or nil, and why the connection ended when it did not end by a close.
+func (c *channel) take() ([]byte, error) {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	if len(c.queue) == 0 {
+		return nil, c.err
+	}
+	data := c.queue[0]
+	c.queue[0] = nil
+	c.queue = c.queue[1:]
+	c.size -= len(data)
+	c.s.queued -= len(data)
+	c.waitingSince = time.Now()
+	if len(c.queue) == 0 {
+		c.queue = nil
+		delete(c.s.waiting, c)
+	}
+	c.s.freed()
+	return data, nil
 }
 
 func (c *channel) remoteClosed() { c.doneOnce.Do(func() { close(c.done) }) }
@@ -406,17 +534,26 @@ func (c *channel) remoteClosed() { c.doneOnce.Do(func() { close(c.done) }) }
 func (c *channel) Read(p []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
-	if len(c.pending) == 0 {
+	for len(c.pending) == 0 {
+		// Looked at before the queue, so bytes that arrived before the close are read first.
+		closed := false
 		select {
-		case data := <-c.incoming:
-			c.pending = data
 		case <-c.done:
-			// Deliver what arrived before the close.
+			closed = true
+		default:
+		}
+		data, err := c.take()
+		switch {
+		case data != nil:
+			c.pending = data
+		case err != nil:
+			return 0, err
+		case closed:
+			return 0, io.EOF
+		default:
 			select {
-			case data := <-c.incoming:
-				c.pending = data
-			default:
-				return 0, io.EOF
+			case <-c.arrived:
+			case <-c.done:
 			}
 		}
 	}
@@ -433,7 +570,7 @@ func (c *channel) Write(p []byte) (int, error) {
 			return written, net.ErrClosed
 		default:
 		}
-		n := min(len(p), 32*1024)
+		n := min(len(p), maxChunk)
 		frame := make([]byte, 3+n)
 		frame[0] = remote.FrameTunnelData
 		binary.BigEndian.PutUint16(frame[1:3], c.id)
@@ -452,6 +589,9 @@ func (c *channel) Close() error {
 		_ = c.s.sendJSON(context.Background(), remote.FrameTunnelClose, map[string]int{"channel": int(c.id)})
 	}
 	c.remoteClosed()
+	c.s.mu.Lock()
+	c.s.discard(c)
+	c.s.mu.Unlock()
 	return nil
 }
 

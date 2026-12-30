@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 )
 
@@ -29,6 +31,10 @@ type Trust struct {
 	KeyID      string
 	InstanceID string
 	EndpointID string
+	// Since and MinimumConfigVersion belong to the enrollment of this agent: a job issued before Since and a configuration with a lower
+	// version were signed for an earlier enrollment of the same endpoint. Zero for an agent that enrolled before they existed.
+	Since                time.Time
+	MinimumConfigVersion uint64
 }
 
 // ErrAlreadyApplied means the configuration is byte-for-byte the one already applied. It is not a refusal.
@@ -66,7 +72,7 @@ func VerifySignature(sc *agentv1.SignedConfig, trust Trust) (*agentv1.AgentConfi
 	}
 	// Key ids are public identifiers, so a plain comparison is fine; the signature check is what matters.
 	if sc.GetKeyId() != trust.KeyID {
-		return nil, fmt.Errorf("the configuration is signed with key %q, but the pinned instance signing key is %q", sc.GetKeyId(), trust.KeyID)
+		return nil, limits.KeyMismatch("the configuration", sc.GetKeyId(), trust.KeyID)
 	}
 	if len(sc.GetSignature()) != ed25519.SignatureSize {
 		return nil, errors.New("the configuration signature is invalid")
@@ -92,6 +98,9 @@ func VerifySignature(sc *agentv1.SignedConfig, trust Trust) (*agentv1.AgentConfi
 	}
 	if cfg.GetVersion() == 0 {
 		return nil, errors.New("the configuration has no version")
+	}
+	if cfg.GetVersion() < trust.MinimumConfigVersion {
+		return nil, fmt.Errorf("configuration version %d is from before this agent enrolled (version %d)", cfg.GetVersion(), trust.MinimumConfigVersion)
 	}
 	return &cfg, nil
 }

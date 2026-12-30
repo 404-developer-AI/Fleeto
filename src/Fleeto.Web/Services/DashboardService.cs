@@ -144,7 +144,7 @@ public sealed class DashboardService
             .ToListAsync(cancellationToken);
     }
 
-    /// <summary>The newest entries of the audit log in the caller's scope.</summary>
+    /// <summary>The newest entries of the audit log about the caller's clients; those about the instance only with View audit log.</summary>
     public async Task<IReadOnlyList<AuditEntryView>> GetRecentActivityAsync(Caller caller, int limit, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.ClientsView))
@@ -156,9 +156,13 @@ public sealed class DashboardService
         var entries = db.AuditEntries.AsNoTracking();
         if (!caller.Scope.AllClients)
         {
-            // A narrower scope shows the activity of its clients only, not the instance-wide entries every user may see.
             var clients = caller.Scope.ClientIds.ToArray();
             entries = entries.Where(a => a.ClientId != null && clients.Contains(a.ClientId.Value));
+        }
+        else if (!caller.Has(Permissions.AuditView))
+        {
+            // Entries without a client are about users, roles, settings and sign-ins.
+            entries = entries.Where(a => a.ClientId != null);
         }
 
         return await entries

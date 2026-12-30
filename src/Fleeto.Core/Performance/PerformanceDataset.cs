@@ -86,6 +86,9 @@ public sealed record PerfHostSummary(
 public sealed record PerfStatementDelta(long QueryId, string Query, long Calls, double TotalMs, long Rows, long SharedBlocksRead, long TempBlocksWritten)
 {
     public double MeanMs => Calls == 0 ? 0 : TotalMs / Calls;
+
+    /// <summary>False when only another component sent it: a plan is made with the rights of web, so only of statements of web.</summary>
+    public bool WebMayPlan { get; init; }
 }
 
 /// <summary>The database over the period. <see cref="Baseline"/> is false without a snapshot before the period: the deltas are then unknown.</summary>
@@ -117,7 +120,11 @@ public sealed record PerfSessionsSummary(
     double? LongestLockWaitSeconds);
 
 /// <summary>A statement as the components measured it in Diagnose: its normalized text and the methods that sent it.</summary>
-public sealed record PerfFingerprintView(string Hash, string Sql, IReadOnlyList<string> Callers);
+public sealed record PerfFingerprintView(string Hash, string Sql, IReadOnlyList<string> Callers)
+{
+    /// <summary>Whether <see cref="Sql"/> is the text web stored itself: a plan is made with the rights of web, so only of its own statements.</summary>
+    public bool WebMayPlan { get; init; }
+}
 
 /// <summary>One of the heaviest statements of a slow event: its fingerprint, how often it ran in the event and its time.</summary>
 public sealed record PerfEventStatement(string Hash, int Count, double Ms);

@@ -48,7 +48,9 @@ var (
 	packageVersionPattern = regexp.MustCompile(`^[0-9A-Za-z.+~:_\-]{1,100}$`)
 	// dpkgPackagePattern and rpmPackagePattern are a package name alone, as excluded names are given.
 	dpkgPackagePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+.\-]*$`)
-	rpmPackagePattern  = regexp.MustCompile(`^[A-Za-z0-9_+][A-Za-z0-9_.+\-]*$`)
+	// windowsVersion is a version of Windows as Microsoft names it.
+	windowsVersion    = regexp.MustCompile(`^[0-9]{2}H[12]$`)
+	rpmPackagePattern = regexp.MustCompile(`^[A-Za-z0-9_+][A-Za-z0-9_.+\-]*$`)
 )
 
 // validUpdateID reports whether an update id has the form of the engine.
@@ -146,6 +148,9 @@ func ValidateInstallJob(job *agentv1.PatchInstallJob, engine string) error {
 	if err := validateFilter(job.GetRepeatFilter(), engine); err != nil {
 		return err
 	}
+	if err := validateLimits(job, windows); err != nil {
+		return err
+	}
 
 	switch job.GetRestart() {
 	case agentv1.PatchRestart_PATCH_RESTART_IF_REQUIRED:
@@ -176,6 +181,62 @@ func ValidateInstallJob(job *agentv1.PatchInstallJob, engine string) error {
 	return nil
 }
 
+// validateLimits checks the limits of a patch policy in a job; a job without them, as an earlier server signs it, is valid.
+func validateLimits(job *agentv1.PatchInstallJob, windows bool) error {
+	if l := job.GetLimits(); l != nil {
+		if job.GetScope() != agentv1.PatchInstallScope_PATCH_INSTALL_SCOPE_ALL_MISSING {
+			return errors.New("the limits of a patch policy belong to an installation of everything missing")
+		}
+		if !windows && (len(l.GetClassifications()) > 0 || len(l.GetSeverities()) > 0 || l.GetReleasedBefore() != nil) {
+			return errors.New("the limits of the patch policy are for Windows")
+		}
+		if err := validateFilterValues(l.GetClassifications(), l.GetSeverities()); err != nil {
+			return err
+		}
+		if err := validatePatterns(l.GetExcludedPatterns()); err != nil {
+			return err
+		}
+	}
+	if l := job.GetFeatureUpdateLimits(); l != nil {
+		if !job.GetFeatureUpdate() {
+			return errors.New("the job limits a feature update and installs none")
+		}
+		if (l.GetProduct() != 10 && l.GetProduct() != 11) || !windowsVersion.MatchString(l.GetMaxVersion()) {
+			return errors.New("the job does not say which versions of Windows are allowed")
+		}
+		return validatePatterns(l.GetExcludedPatterns())
+	}
+	return nil
+}
+
+// validatePatterns checks excluded names with wildcards.
+func validatePatterns(patterns []string) error {
+	if n := len(patterns); n > MaxExcludedNames {
+		return fmt.Errorf("the job excludes %d titles; at most %d are allowed", n, MaxExcludedNames)
+	}
+	for _, p := range patterns {
+		if strings.TrimSpace(p) == "" || !plainText(p, maxPatternLen) {
+			return fmt.Errorf("the excluded title pattern %q is not plain text of at most %d characters", cut(p, 100), maxPatternLen)
+		}
+	}
+	return nil
+}
+
+// validateFilterValues checks the classifications and severities a job names.
+func validateFilterValues(classifications, severities []string) error {
+	for what, values := range map[string][]string{"classifications": classifications, "severities": severities} {
+		if len(values) > maxFilterValues {
+			return fmt.Errorf("the filter names %d %s; at most %d are allowed", len(values), what, maxFilterValues)
+		}
+		for _, v := range values {
+			if !plainText(v, maxFilterValueLen) {
+				return fmt.Errorf("the filter holds %s that are not plain text", what)
+			}
+		}
+	}
+	return nil
+}
+
 // validateFilter checks a filter of an installation for the engine; a nil filter is valid.
 func validateFilter(f *agentv1.PatchInstallFilter, engine string) error {
 	windows := engine == EngineWindowsUpdate
@@ -199,15 +260,18 @@ func validateFilter(f *agentv1.PatchInstallFilter, engine string) error {
 			return fmt.Errorf("the allowed update id %q is not of the form this endpoint uses", cut(id, 100))
 		}
 	}
-	for what, values := range map[string][]string{"classifications": f.GetClassifications(), "severities": f.GetSeverities()} {
-		if len(values) > maxFilterValues {
-			return fmt.Errorf("the filter names %d %s; at most %d are allowed", len(values), what, maxFilterValues)
+	if versions := f.GetAllowedVersions(); len(versions) > 0 {
+		if windows || !f.GetRestrictToIds() || len(versions) != len(f.GetAllowedIds()) {
+			return errors.New("the versions of the filter do not belong to its allowed updates")
 		}
-		for _, v := range values {
-			if !plainText(v, maxFilterValueLen) {
-				return fmt.Errorf("the filter holds %s that are not plain text", what)
+		for i, version := range versions {
+			if !validVersion(version) {
+				return fmt.Errorf("the allowed version of update %s is missing or holds characters a package version cannot have", f.GetAllowedIds()[i])
 			}
 		}
+	}
+	if err := validateFilterValues(f.GetClassifications(), f.GetSeverities()); err != nil {
+		return err
 	}
 	if n := len(f.GetExcludedPatterns()); n > MaxExcludedNames {
 		return fmt.Errorf("the filter excludes %d titles; at most %d are allowed", n, MaxExcludedNames)

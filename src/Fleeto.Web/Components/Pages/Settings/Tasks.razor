@@ -91,8 +91,8 @@
             { d => d.Clients, _clients },
             { d => d.CanRestart, Can(Permissions.EndpointsRestart) },
             { d => d.DefaultTimeZone, TimeZoneOptions.IanaId(Time.Zone) },
-            { d => d.LoadScripts, clientId => TaskSvc.GetScriptChoicesAsync(Caller!, clientId) },
-            { d => d.LoadChecks, clientId => TaskSvc.GetCheckChoicesAsync(Caller!, clientId) },
+            { d => d.LoadScripts, async clientId => await TaskSvc.GetScriptChoicesAsync(await CurrentCallerAsync(), clientId) },
+            { d => d.LoadChecks, async clientId => await TaskSvc.GetCheckChoicesAsync(await CurrentCallerAsync(), clientId) },
             {
                 d => d.OnSubmit, async input =>
                 {

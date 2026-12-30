@@ -82,9 +82,9 @@ func Collect(ctx context.Context, logger *slog.Logger) *agentv1.Inventory {
 	} else {
 		logger.Warn("inventory: network interfaces could not be listed", "error", err)
 	}
-	software, err := installedSoftware()
-	if err != nil {
-		logger.Warn("inventory: installed software could not be read", "error", err)
+	software, softwareErr := installedSoftware()
+	if softwareErr != nil {
+		logger.Warn("inventory: installed software could not be read", "error", softwareErr)
 	}
 	inv.Software = software
 	if svc, err := services(); err == nil {
@@ -98,6 +98,9 @@ func Collect(ctx context.Context, logger *slog.Logger) *agentv1.Inventory {
 	inv.Desktop = desktop(ctx)
 	// The distribution and the state of its package manager, for vulnerability matching (0.8.0); nil off Linux.
 	inv.Packages = packageInfo(ctx)
+	if inv.Packages != nil {
+		inv.Packages.PackagesUnreadable = packagesUnreadable(software, softwareErr)
+	}
 	// The time zone, for patch rounds in the endpoint's own time (0.9.0); "" when it cannot be read.
 	inv.TimeZone = timeZone()
 

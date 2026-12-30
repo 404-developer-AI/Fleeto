@@ -243,13 +243,9 @@ public static class WebhookPayloads
         DateTime now)
     {
         var listed = notice.Endpoints.Take(PendingApprovalNotice.MaxListed).ToList();
-        var lines = listed.Select(e => $"{e.Hostname} · [{e.ClientCode}] {e.ClientName} · {e.SiteName}").ToList();
-        if (notice.Endpoints.Count > listed.Count)
-        {
-            lines.Add($"And {notice.Endpoints.Count - listed.Count} more.");
-        }
-
-        var text = string.Join("\n", lines);
+        var lines = listed.Select(e =>
+            $"{Name(e.Hostname)} · [{e.ClientCode}] {Name(e.ClientName)} · {Name(e.SiteName)}").ToList();
+        var text = MessageLines.Join(lines, notice.Endpoints.Count, "\n", rest => $"And {rest} more. The approvals page lists them all.");
         var facts = new List<(string Name, string Value)> { ("Instance", instanceFqdn) };
         return format switch
         {
@@ -431,27 +427,33 @@ public static class WebhookPayloads
 
     /// <summary>
     /// Alert notifications combined during a flood (0.6.0), for Slack and Teams only: a generic webhook always gets every
-    /// notification on its own. Newest first, one line per alert with client, site and endpoint.
+    /// notification on its own. Severest first and spread over the endpoints, one line per alert with client, site and endpoint; what does not
+    /// fit is counted.
     /// </summary>
-    public static string Digest(WebhookFormat format, IReadOnlyList<DigestLine> lines, string alertsUrl)
+    public static string Digest(WebhookFormat format, IReadOnlyList<DigestLine> lines, string alertsUrl, int? total = null)
     {
-        var shown = lines.OrderByDescending(l => l.At).Take(DigestMaxLines).ToList();
-        var items = shown.Select(l =>
-            $"{DigestState(l)} · [{l.ClientCode}] {l.SiteName} · {l.Hostname}: {l.Headline}").ToList();
-        if (lines.Count > shown.Count)
+        var count = total ?? lines.Count;
+        var selection = new DigestSelection(DigestMaxLines);
+        foreach (var line in lines)
         {
-            items.Add($"And {lines.Count - shown.Count} more. The alerts page lists them all.");
+            selection.Add(line);
         }
 
-        var headline = $"{lines.Count} alert notifications, combined because more arrived in a short time than Fleeto posts one by one";
+        var shown = selection.Lines();
+        var items = shown.Select(l => $"{DigestState(l)} · [{l.ClientCode}] {Name(l.SiteName)} · {Name(l.Hostname)}: {l.Headline}").ToList();
+        string Text(string separator) => MessageLines.Join(items, count, separator, rest => $"And {rest} more. The alerts page lists them all.");
+
+        var headline = $"{count} alert notifications, combined because more arrived in a short time than Fleeto posts one by one";
         var critical = shown.Any(l => l.Event is not (NotificationEvent.Resolved or NotificationEvent.Acknowledged) && l.Severity == AlertSeverity.Critical);
         return format switch
         {
-            WebhookFormat.Slack => Slack(headline, [], Trim(string.Join('\n', items)), alertsUrl, "Open the alerts"),
-            WebhookFormat.Teams => Teams(headline, [], Trim(string.Join("\n\n", items)), alertsUrl, "Open the alerts", critical ? "Attention" : "Warning"),
+            WebhookFormat.Slack => Slack(headline, [], Text("\n"), alertsUrl, "Open the alerts"),
+            WebhookFormat.Teams => Teams(headline, [], Text("\n\n"), alertsUrl, "Open the alerts", critical ? "Attention" : "Warning"),
             _ => throw new ArgumentOutOfRangeException(nameof(format), format, "A generic webhook gets every notification on its own.")
         };
     }
+
+    private static string Name(string value) => MessageLines.OneLine(value, MessageLines.MaxName);
 
     private static string DigestState(DigestLine line) => line.Event switch
     {
@@ -507,10 +509,12 @@ public static class WebhookPayloads
 
     private static string Slack(string headline, List<(string Name, string Value)> facts, string text, IReadOnlyList<(string Text, string Url)> links)
     {
+        // One line each, whatever is in a name.
+        headline = MessageLines.OneLine(headline);
         var lines = new StringBuilder($"*{SlackEscape(headline)}*");
         foreach (var (name, value) in facts)
         {
-            lines.Append('\n').Append(name).Append(": ").Append(SlackEscape(value));
+            lines.Append('\n').Append(name).Append(": ").Append(SlackEscape(MessageLines.OneLine(value)));
         }
 
         var blocks = new JsonArray
@@ -534,7 +538,8 @@ public static class WebhookPayloads
                 }
             }
         });
-        return Serialize(new JsonObject { ["text"] = headline, ["blocks"] = blocks });
+        // The top-level text is what a notification of Slack shows, and Slack reads mentions and links in it as in a block.
+        return Serialize(new JsonObject { ["text"] = SlackEscape(headline), ["blocks"] = blocks });
     }
 
     private static string Teams(string headline, List<(string Name, string Value)> facts, string text, string url, string linkText, string color) =>
@@ -545,14 +550,14 @@ public static class WebhookPayloads
     {
         var body = new JsonArray
         {
-            new JsonObject { ["type"] = "TextBlock", ["text"] = headline, ["weight"] = "Bolder", ["size"] = "Medium", ["wrap"] = true, ["color"] = color }
+            new JsonObject { ["type"] = "TextBlock", ["text"] = TeamsText(MessageLines.OneLine(headline)), ["weight"] = "Bolder", ["size"] = "Medium", ["wrap"] = true, ["color"] = color }
         };
         if (facts.Count > 0)
         {
             var factArray = new JsonArray();
             foreach (var (name, value) in facts)
             {
-                factArray.Add(new JsonObject { ["title"] = name, ["value"] = value });
+                factArray.Add(new JsonObject { ["title"] = TeamsText(name), ["value"] = TeamsText(MessageLines.OneLine(value)) });
             }
 
             body.Add(new JsonObject { ["type"] = "FactSet", ["facts"] = factArray });
@@ -560,7 +565,7 @@ public static class WebhookPayloads
 
         if (!string.IsNullOrWhiteSpace(text))
         {
-            body.Add(new JsonObject { ["type"] = "TextBlock", ["text"] = text, ["wrap"] = true });
+            body.Add(new JsonObject { ["type"] = "TextBlock", ["text"] = TeamsText(text), ["wrap"] = true });
         }
 
         var card = new JsonObject
@@ -581,9 +586,15 @@ public static class WebhookPayloads
         });
     }
 
+    /// <summary>
+    /// A card shows Markdown, and names and titles come from endpoints: a space keeps [text](address) and [text]: address from becoming a link
+    /// that hides where it goes. A backslash is not taken as an escape by every part of a card.
+    /// </summary>
+    private static string TeamsText(string value) => value.Replace("](", "] (").Replace("]:", "] :");
+
     private static string SlackEscape(string value) => value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
-    private static string Trim(string value) => value.Length <= MaxDetailLength ? value : value[..MaxDetailLength] + "…";
+    private static string Trim(string value) => value.Length <= MaxDetailLength ? value : SafeText.Cut(value, MaxDetailLength) + "…";
 
     private static string Utc(DateTime value) =>
         DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);

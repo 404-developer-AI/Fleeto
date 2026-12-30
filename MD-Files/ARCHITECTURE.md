@@ -119,7 +119,7 @@ AuditEntry (append-only)
 | **Client** | `Id`, `Code` (unique, uppercase), `Name`, `CreatedAt`, `Maintenance` | Tenant boundary inside the instance. Every client-owned table carries its own `ClientId`, denormalized on purpose (see the rule below the table), and every query filters on it. |
 | **Tag**, **ClientTag** | Tag: `Id`, `Name`, `NormalizedName` (unique), `Color` (`Red`, `Orange`, `Amber`, `Lime`, `Green`, `Teal`, `Cyan`, `Blue`, `Pink`, `Brown`, `Gray`), `CreatedAt`, `UpdatedAt`. ClientTag: `ClientId`, `TagId`, `CreatedAt` | Tags on clients (0.6.0), in the way of Proxmox. A tag is created the first time an admin or technician types it on a client, with the color its name points at (a stable hash over the palette without gray); a name is unique regardless of case, at most 32 characters of letters, digits and `-` `_` `.` `+`, and a client carries at most 10. The tag itself is instance-wide, so one name has one color on every client; **ClientTag** is client-owned and deleted with either side. Renaming, recoloring and deleting a tag is for admins who see every client (Settings, Tags), with colors from a fixed palette; a caller limited to clients only sees the tags of those clients. The clients panel shows the tags and filters on them (decided 2026-09-25). Web only (grants). |
 | **Site** | `Id`, `ClientId`, `Name`, `Description`, `Maintenance` | A group of endpoints within a client (example names: "Monitoring", "Agent Only", "XDR Only" for endpoints that also run an XDR agent). A client has at least one site. Holds the link to at most one policy and one patch policy, and to any number of monitoring templates (see *Links on three levels* below the table). Enrollment tokens belong to a site. |
-| **Endpoint** | `Id`, `ClientId`, `SiteId`, `Hostname`, `Description?`, `Class` (`workstation`/`server`), `ClassOverride`, `Tier` (`agent_only`/`managed`), `Os`, `AgentVersion`, `LastSeenAt`, `Source` (`agent`/`integration`), `Maintenance`, `PublicIpAddress?`, `PublicIpSeenAt?`, `WatchdogOnline`, `WatchdogVersion`, `WatchdogLastSeenAt?`, `SignedInUsersJson?`, `SignedInUsersAt?`, `InventoryRequestedAt?`, `ApprovalState` (`Approved`/`Pending`, 0.9.0), `EnrolledWithTokenId?`, `ApprovedAt?`, `ApprovedByUserId?`, `ApprovedByName?`, `ApprovalNotifiedAt?` | Endpoints without an agent exist only for hypervisor inventory (ESXi hosts and VMs from vCenter or Proxmox). `Tier` gates every feature server-side. `IsOnline` and the watchdog columns (0.2.1) are maintained separately for the agent and the watchdog session. `PublicIpAddress` is the address the gateway saw for the latest agent connection (personal data: only the latest value is kept, deleted with the endpoint). `SignedInUsersJson` (0.2.2) is the latest list of signed-in users the agent reported: per user the SID or uid, the account name and the sessions (personal data: only the latest list is kept, deleted with the endpoint). `InventoryRequestedAt` (0.6.0): the last Refresh that asked the agent for its inventory (§3, Refresh). `Description` (0.8.0): free text of at most 200 characters on one line, set in Edit by a user with `endpoints.edit` and never by the agent; shown in the endpoint list, searched by it and shown on the Summary tab; audited with its length only, never its text (decided 2026-11-04). `EndOfLifeExtensionRelease?` (0.8.0): the release for which a user with `endpoints.edit` marked that the client bought a paid extension (§5, End of life). |
+| **Endpoint** | `Id`, `ClientId`, `SiteId`, `Hostname`, `Description?`, `Class` (`workstation`/`server`), `ReportedClass?`, `ClassOverride`, `Tier` (`agent_only`/`managed`), `Os`, `AgentVersion`, `LastSeenAt`, `Source` (`agent`/`integration`), `Maintenance`, `PublicIpAddress?`, `PublicIpSeenAt?`, `WatchdogOnline`, `WatchdogVersion`, `WatchdogLastSeenAt?`, `SignedInUsersJson?`, `SignedInUsersAt?`, `InventoryRequestedAt?`, `ApprovalState` (`Approved`/`Pending`, 0.9.0), `EnrolledWithTokenId?`, `ApprovedAt?`, `ApprovedByUserId?`, `ApprovedByName?`, `ApprovalNotifiedAt?` | Endpoints without an agent exist only for hypervisor inventory (ESXi hosts and VMs from vCenter or Proxmox). `Tier` gates every feature server-side. `IsOnline` and the watchdog columns (0.2.1) are maintained separately for the agent and the watchdog session. `PublicIpAddress` is the address the gateway saw for the latest agent connection (personal data: only the latest value is kept, deleted with the endpoint). `SignedInUsersJson` (0.2.2) is the latest list of signed-in users the agent reported: per user the SID or uid, the account name and the sessions (personal data: only the latest list is kept, deleted with the endpoint). `InventoryRequestedAt` (0.6.0): the last Refresh that asked the agent for its inventory (§3, Refresh). `Description` (0.8.0): free text of at most 200 characters on one line, set in Edit by a user with `endpoints.edit` and never by the agent; shown in the endpoint list, searched by it and shown on the Summary tab; audited with its length only, never its text (decided 2026-11-04). `EndOfLifeExtensionRelease?` (0.8.0): the release for which a user with `endpoints.edit` marked that the client bought a paid extension (§5, End of life). |
 | `Maintenance` (on Client, Site, Endpoint) | `MaintenanceStartedAt?`, `MaintenanceEndsAt?`, `MaintenanceStartedByUserId?`, `MaintenanceStartedByName?`, `MaintenanceReason?` | Maintenance mode (0.2.0), stored as nullable columns on each of the three tables; the history of its periods is `MaintenanceRecord` (0.6.0). Active while `MaintenanceStartedAt` is set and not in the future and `MaintenanceEndsAt` is null or in the future; ending by hand clears the columns, an end time that passes is left in place and every query compares with the current time. The reason is free text and personal data may appear in it: it is never copied into the audit log. See *Maintenance mode* in §4. |
 | **AgentCertificate** | `Id`, `ClientId`, `EndpointId`, `Role` (`agent`/`watchdog`), `Fingerprint`, `IssuedAt`, `ExpiresAt`, `RevokedAt?`, `RevokedBy?`, `RevokedReason?` | One row per issued certificate, renewals included. The gateway refuses every certificate with `RevokedAt` set. `Role` (0.2.1) decides which session the certificate may open; a renewal keeps it. |
 | **EndpointComponentState** | `EndpointId`, `Component` (`agent`/`watchdog`), `ClientId`, `InstalledVersion`, `ServiceState`, `ServiceDetail`, `ServiceStateAt?`, `UpdateVersion`, `UpdateState?`, `UpdateDetail`, `UpdateAt?`, `WaitVersion?`, `WaitReason?`, `WaitUntil?`, `WaitAt?` | Per endpoint and component (0.2.1): the service state its peer reports and the latest update report (`downloading`, `installing`, `installed`, `failed`, `rolled_back`). From 0.2.2 also the offered release the installer holds back and why (`UpdateRing`, `NextAttempt`, `RandomDelay`, `InstallerUpdate`, `RolledBack`), cleared by the next update report that is not a wait. Written by the gateway, deleted with the endpoint. |
@@ -156,6 +156,7 @@ AuditEntry (append-only)
 | **RemoteSession** | `Id`, `ClientId`, `EndpointId`, `Kind` (`RemoteControl`/`RemoteBackground`), `Component` (`agent`/`watchdog`, the serving service), `StartedByUserId`, `StartedByName`, `Reason?`, `CreatedAt`, `StartedAt?`, `EndedAt?`, `EndReason?` | Every session (0.3.0), whether it connected or not. Kept 13 months, then removed with its participants and actions; the audit log keeps its own entries. |
 | **RemoteSessionParticipant** | `Id`, `SessionId`, `ClientId`, `EndpointId`, `UserId`, `UserName`, `Reason?`, `State` (`Requested`, `Signed`, `Connecting`, `Connected`, `Ended`, `Refused`, `Failed`), `BrowserPublicKey` (32 bytes, check constraint), `TokenPayload?`, `TokenSignature?`, `SigningKeyId?`, `SignedAt?`, `ValidUntil?`, `IpAddress?`, `CreatedAt`, `ConnectingAt?`, `ConnectedAt?`, `EndedAt?`, `EndReason?`, `RevokedAt?` | One technician's connection to a session, with its own single-use token (§4 Remote session). `ConnectingAt` needs a signature (check constraint). Web writes it, the signer signs it, the gateway claims, connects and ends it, the workers end what never connected. `RevokedAt` (0.6.0): web found that the user may no longer reach the endpoint (a group changed); the signer refuses it, the gateway no longer claims it and ends the connection. |
 | **RemoteSessionClaim** | `Id`, `ClientId`, `EndpointId`, `UserId`, `UserName`, `Reason?`, `Kind` (`ProxmoxWeb`, `SynologyWeb`), `SecretHash` (32 bytes), `CreatedAt`, `ExpiresAt`, `ClaimedAt?`, `ClaimedFrom?`, `ClaimedBy?`, `Problem?` | The Proxmox web interface (0.8.0, `PROXMOX-WEB.md`): a session that waits for Fleeto Connect. The secret of the fleeto-connect: link, stored as its SHA-256, is claimed once within 50 seconds; only then are the `RemoteSession` (kind `ProxmoxWeb` or, for the Synology web interface, `SynologyWeb`) and the participant, with the id of the claim and the key of Fleeto Connect, written. Web writes it; the workers remove it after a day. |
+| **EndedSignInSession** | `SessionId`, `UserId`, `EndedAt` | A browser session somebody signed out of (0.9.1, §5 Signing out). Kept two days, written by web alone; `RemoteSessionClaim` and `RemoteSessionParticipant` name the session they came from (`SignInSessionId?`), so they end with it. |
 | **Dashboard** | `Id`, `Name` (unique), `Description?`, `Priority` (unique), `PublishedLayout?` (jsonb), `DraftLayout?` (jsonb), `PublishedVersion`, `PublishedAt?`, `PublishedBy?`, `CreatedAt`, `UpdatedAt`, `UpdatedBy?` | A dashboard of the instance (0.8.0, `DASHBOARDS.md`), designed in Settings. The layout holds tiles of the catalog and their settings, never data; tile scopes name clients, sites and tags by id. Only web reads and writes it. |
 | **DashboardRole** | `DashboardId`, `RoleId` | A role whose users see the dashboard; the first published dashboard in priority order linked to one of a user's roles is the one it sees (`DashboardRules.Pick`). |
 | **DashboardVersion** | `DashboardId`, `Version`, `Layout` (jsonb), `PublishedAt`, `PublishedBy` | A published layout; web keeps the last 20, so one can be made the draft again. |
@@ -169,8 +170,8 @@ AuditEntry (append-only)
 | **ColumnLayoutRole** | `LayoutId`, `RoleId` | A role whose users see the layout; the first layout in priority order linked to one of a user's roles applies (`ColumnLayoutRules.Pick`), otherwise `EndpointColumns.Default`. |
 | **DashboardDailyCount** | `ClientId`, `Day` (UTC date), `Warning`, `Critical`, `CountedAt` | Alerts opened per client and day for the dashboard charts, counted by the workers every 10 minutes (`DashboardCountService`) and kept 400 days, also after the alerts are gone. Client-owned. |
 | **RemoteSessionAction** | `Id`, `SessionId`, `ParticipantId?`, `ClientId`, `EndpointId`, `Time`, `Action`, `Target`, `Detail?` | An action inside a remote background session as the endpoint reports it (file, service or process action with its target; written from 0.3.0 step 2). Terminal content is never stored. |
-| **CheckResult** | `Time` (ingest), `ClientId`, `EndpointId`, `CheckDefinitionId`, `Status`, `Value`, `Payload`, `ProcessesJson?` | TimescaleDB hypertable, compressed, retention policy. Deduplicated per endpoint and agent batch sequence number. `ProcessesJson` (0.6.0): the process list of a CPU or memory usage result, null for every other result; a partial index covers the rows that have one. Holds user names (personal data), kept as long as the raw results. |
-| **Alert** | `Id`, `ClientId`, `EndpointId`, `CheckDefinitionId`, `Severity`, `State`, `AcknowledgedBy`, `HeldUntil?`, `HeldAt?`, `HeldBy?`, timestamps | Deduplicated per endpoint and check. On hold while `HeldUntil` is in the future (§4, Alert hold). |
+| **CheckResult** | `Time` (ingest), `ClientId`, `EndpointId`, `CheckDefinitionId`, `Status`, `Value`, `Payload`, `ProcessesJson?` | TimescaleDB hypertable, compressed; the workers drop old days (§5, The clock of the VPS). Deduplicated per endpoint and agent batch sequence number. `ProcessesJson` (0.6.0): the process list of a CPU or memory usage result, null for every other result; a partial index covers the rows that have one. Holds user names (personal data), kept as long as the raw results. |
+| **Alert** | `Id`, `ClientId`, `EndpointId`, `CheckDefinitionId`, `Severity`, `State`, `AcknowledgedBy`, `HeldUntil?`, `HeldAt?`, `HeldBy?`, timestamps | Deduplicated per endpoint and check. On hold while `HeldUntil` is in the future (§4, Alert hold). Resolved ones are kept 13 months, or what Settings, Notification channels says (`retention.resolved-alerts-months`, 1 to 60, 0.9.1), then deleted with their comments; one that is not resolved is never deleted. |
 | **InventorySnapshot** | `EndpointId`, `ClientId`, `ReceivedAt`, `Hash`, hardware facts, `DisksJson`, `NetworkInterfacesJson`, `SoftwareJson`, `ServicesJson`, `Action1AgentId`, `Desktop`, `WindowsUpdate`, `PackageInfoJson`, `TimeZone`, `DistributionUpdates` (0.9.0) | Latest inventory, one row per endpoint. `Desktop` (0.6.0): `graphical`, `none` or empty (an agent older than 0.6.0), see *Remote control only where there is a desktop* in §4. `Action1AgentId` (0.4.0): the id of the Action1 agent installed next to the Fleeto agent, read on the endpoint itself and indexed, so patch state is matched on it instead of on the host name. `ServicesJson` (0.2.0): name, display name, start type and state per service (at most 2,000), used to pick the service of a service check; for a monitoring template the services of the most recent 1,000 inventories of its endpoints are offered. `TimeZone` (0.9.0): the IANA or Windows name the agent reports, for rounds in endpoint time; `DistributionUpdates` (0.9.0): where unattended-upgrades or dnf-automatic stand (`turned_off`, `kept`, `none`, `untouched`). |
 | **CheckResultHourly**, **CheckResultDaily** | `EndpointId`, `CheckDefinitionId`, `Target`, `Bucket`, `ClientId`, `MinValue?`, `MaxValue?`, `SumValue`, `ValueCount`, `ErrorCount`, `NoResponseCount` | Check history rollups (0.2.0), maintained by the workers with the evaluation, kept 13 months. Deleted with their endpoint or check. |
 | **AlertActivity** | `Id`, `ClientId`, `EndpointId`, `AlertId`, `Kind` (acknowledged, held, hold ended, resolved), `Comment`, `UserId?`, `UserName`, `Time`, `HeldUntil?` | What a user did with an alert and why (0.6.0): the comment is required for acknowledge, hold and resolve (at most 1,000 characters), optional for ending a hold. Never changed; deleted with the alert. The audit entry of the action holds the length of the comment, never its text. |
@@ -185,7 +186,7 @@ AuditEntry (append-only)
 | **InstanceHealthIssue** | `Id`, `Key`, `Component`, `Severity`, `Title`, `Detail`, `OpenedAt`, `UpdatedAt`, `ResolvedAt?` | A problem of the VPS or the instance (0.6.0, §4). At most one open per `Key` (unique partial index). Not an `Alert`: it has no client or endpoint. Resolved issues are kept 90 days. |
 | **GatewayHeartbeat** | `Id` (1), `BootId`, `StartedAt`, `SweptAt`, `Agents`, `Watchdogs`, `PreviousBootId?`, `PreviousSweptAt?`, `PreviousAgents` | The heartbeat of the gateway (0.9.0, §4 Online state and last seen): one row, updated every 10 seconds by the running gateway with the time of its last sweep, taken over by a new run. Web and the workers read it to show last seen and to find a stopped gateway. |
 | **GatewayOutage** | `Id`, `Cause` (`GatewayStopped`, `GatewayRestarted`, `MassDisconnect`), `StartedAt`, `EndedAt?`, `AlertsFrom?`, `ConnectedBefore`, `Endpoints`, `Clients`, `BootId?`, `EndedByBootId?` (unique) | A central outage (0.9.0, §4): written only by the workers; holds back the offline and service alerts of the endpoints it disconnected until `AlertsFrom`, and is one instance health problem. Kept 90 days after it ended. |
-| **PerfMinute** | `Minute`, `Id`, `Component`, `Kind`, `Key`, `SubKey`, `Count`, `Errors`, `Sum`, `Min`, `Max`, `Histogram` (`integer[]`), `Bytes`, `DbCount`, `DbMs`, `ExternalMs` | The performance monitor (0.7.0, §4): one flow of one component in one minute, written by the component itself in one binary COPY per minute. A TimescaleDB hypertable (1-day chunks, retention policy at 31 days as a ceiling) where the extension is installed. `Kind`: Interaction, Http, Db, WorkerRun, External, AgentMessage, JobDispatch, Relay, Signing, Broadcast, Notification, Exception, Connection, Circuit, Batch, and in Diagnose Statement (key: fingerprint, sub key: source) and NPlusOne (key: source, sub key: fingerprint, value: repeats in one unit of work). `Key` is a route template, type name or fixed name, never a value; at most 300 keys per kind and minute per process, the rest under `__other__`. `Histogram`: counts per bucket of the fixed log-linear set in `PerfHistogram`, trailing zeros left out, so histograms add up. `TR_PerfMinutes_Component` lets each role write only rows of its own name. Kept 7 days (setting). |
+| **PerfMinute** | `Minute`, `Id`, `Component`, `Kind`, `Key`, `SubKey`, `Count`, `Errors`, `Sum`, `Min`, `Max`, `Histogram` (`integer[]`), `Bytes`, `DbCount`, `DbMs`, `ExternalMs` | The performance monitor (0.7.0, §4): one flow of one component in one minute, written by the component itself in one binary COPY per minute. A TimescaleDB hypertable (1-day chunks, dropped by the workers) where the extension is installed. `Kind`: Interaction, Http, Db, WorkerRun, External, AgentMessage, JobDispatch, Relay, Signing, Broadcast, Notification, Exception, Connection, Circuit, Batch, and in Diagnose Statement (key: fingerprint, sub key: source) and NPlusOne (key: source, sub key: fingerprint, value: repeats in one unit of work). `Key` is a route template, type name or fixed name, never a value; at most 300 keys per kind and minute per process, the rest under `__other__`. `Histogram`: counts per bucket of the fixed log-linear set in `PerfHistogram`, trailing zeros left out, so histograms add up. `TR_PerfMinutes_Component` lets each role write only rows of its own name. Kept 7 days (setting). |
 | **PerfHour** | as **PerfMinute** with `Hour` and `PeakCount` | The minutes of a finished hour added up by the workers, rebuilt whole per hour (idempotent), watermark `perf-rollup`. Kept 90 days (setting). |
 | **PerfRuntimeMinute** | `Id`, `Minute`, `Component`, `Version`, `Level`, `CpuPercent`, `CpuPercentMax`, `Cores`, `WorkingSetBytes`, `HeapBytes`, `GcPauseMs`, `AllocatedBytes`, `ThreadPoolThreads`, `ThreadPoolQueue`, `LockContentions`, `Exceptions`, `Connections`, `DbPoolBusy`, `DbPoolIdle`, `DbPoolMax`, `DbPoolTimeouts`, `OverheadMs` | The runtime of one component in one minute (0.7.0), from samples every 10 seconds. CPU is a share of the whole machine. `Connections`: open circuits (web) or connected agents and watchdogs (gateway). `OverheadMs`: what the monitor itself cost. Own rows only (trigger). |
 | **PerfHostMinute** | `Minute`, `Cores?`, `CpuPercent?`, `StealPercent?`, `IowaitPercent?`, `Load1?`, memory and swap, `DiskLatencyMs?`, `DiskUtilizationPercent?`, disk total and free, `ThrottledPercent?` | The VPS in one minute (0.7.0), read by the workers from /proc and the cgroup. Shared by every instance on the VPS. |
@@ -196,14 +197,14 @@ AuditEntry (append-only)
 | **PerformanceSettings** | `Id` (1), `Json`, `UpdatedAt`, `UpdatedBy?` | The settings of the monitor (0.7.0) as JSON (`PerformanceSettings` in Core): level, the end of Diagnose, its default and longest length and its snapshot intervals, collectors switched off, slow event threshold, snapshot intervals, retention, thresholds that differ from their default. Not secret, so not in the encrypted settings store; read by all four components. |
 | **NotificationChannel** | `Id`, `Name`, `Type` (`Email`, `Webhook`), `Recipients`, `WebhookFormat?` (`Generic`, `Slack`, `Teams`), `WebhookHost?`, `EncryptedWebhook?`, `MinimumSeverity`, `NotifyOnResolve`, `Enabled`, `AllClients`, `InstanceHealth` (0.6.0), `PendingApprovals` (0.9.0) | Instance-wide, admins only. Routing (0.2.0): all clients or the clients in **NotificationChannelClient** (`NotificationChannelId`, `ClientId`, deleted with either side), plus minimum severity and resolves. `InstanceHealth`: the channel also receives instance health problems (§4). `EncryptedWebhook` holds URL and signing secret, bound to the channel id (§5). The type cannot change. |
 | **OutboxEmail**, **OutboxWebhook** | `Id`, recipient or `NotificationChannelId`, `Category`, content or `Payload`, `Attempts`, `NextAttemptAt`, `SentAt?`, `LastError?` | Written in the transaction that changes the alert; delivered by the workers (§4, Alert notifications). Sent rows kept 30 days, given up rows 90 days. |
-| **Integration** | `Id`, `Type`, `Enabled`, `Region?`, `EncryptedCredentials`, `CredentialName`, `Status`, `StatusMessage?`, `LastAttemptAt?`, `LastSuccessAt?` | One external product per instance (unique on `Type`, 0.4.0). Credentials are ciphertext bound to the row, see §5; `CredentialName` is the client id, for display. `Region` is the Action1 region, which decides the base URL. `FollowClients` and `FollowMessage?` (0.6.0): Action1 follows the clients and sites (§4, Following clients and sites) and why that last failed. |
-| **IntegrationMapping** | `Id`, `IntegrationId`, `ClientId`, `ExternalTenantId`, `ExternalTenantName`, `SyncedName` | One external tenant (Action1 organization, Sophos tenant) maps to one client, and a client to one tenant: both unique per integration. Client-owned, so deleting the client removes it. `SyncedName` (0.6.0): the tenant name Fleeto last brought the tenant in step with; set to the tenant's own name when the mapping is made, so following clients renames every mapped tenant to `[CODE] Name` once and then again only when the client is renamed. |
-| **IntegrationAutomation** | `Id`, `IntegrationId`, `ClientId`, `ExternalTenantId`, `PatchPolicyId`, `ExternalAutomationId?`, `SyncedHash`, `NextRunAt?`, `ReadAt?` (0.6.0), `SyncedAt?`, `LastError?` | The Action1 automation of one patch policy for one client (0.6.0), unique per integration, client and patch policy. No foreign key to the client or the patch policy on purpose: the row is how the workers find the automation to remove after either is gone. Written by the workers only; web shows `LastError` on the patch policy. `IntegrationMapping.OtherAutomationsJson` and `OtherAutomationsReadAt` hold the automations of the organization Fleeto does not manage, for the warning on the client. |
+| **Integration** | `Id`, `Type`, `Enabled`, `Region?`, `EncryptedCredentials`, `CredentialName`, `Status`, `StatusMessage?`, `LastAttemptAt?`, `LastSuccessAt?` | One external product per instance (unique on `Type`, 0.4.0). Credentials are ciphertext bound to the row, see §5; `CredentialName` is the client id, for display. `Region` is the Action1 region, which decides the base URL. `FollowClients` and `FollowMessage?` (0.6.0): Action1 follows the clients and sites (§4, Following clients and sites) and why that last failed. `RemovalRequestedAt?` and `RemovalRequestedByName?` (0.9.1): somebody asked to remove it and the workers first delete its automations; only web writes them, and the workers may delete an integration only while they are set (`TR_Integrations_Removal`). |
+| **IntegrationMapping** | `Id`, `IntegrationId`, `ClientId`, `ExternalTenantId`, `ExternalTenantName`, `SyncedName`, `PatchReadAt?`, `PatchReadError?`, `PatchReadFailingSince?` (0.9.1) | One external tenant (Action1 organization, Sophos tenant) maps to one client, and a client to one tenant: both unique per integration. Client-owned, so deleting the client removes it. `SyncedName` (0.6.0): the tenant name Fleeto last brought the tenant in step with; set to the tenant's own name when the mapping is made, so following clients renames every mapped tenant to `[CODE] Name` once and then again only when the client is renamed. `PatchRead*`: when the patch state of the organization was last read as a whole, why the last read failed and since when. `AgentInstallerConfirmedSha256?`, `AgentInstallerConfirmedAt?`, `AgentInstallerConfirmedByName?` (0.9.1): the client, tenant and installer link an admin confirmed, as a hash, written by web only (`TR_IntegrationMappings_InstallerConfirmation`; §9, Installing the Action1 agent). |
+| **IntegrationAutomation** | `Id`, `IntegrationId`, `ClientId`, `ExternalTenantId`, `PatchPolicyId`, `ExternalAutomationId?`, `SyncedHash`, `NextRunAt?`, `ReadAt?` (0.6.0), `SyncedAt?`, `LastError?`, `CreateStartedAt?`, `RemovalFailedAt?` (0.9.1) | The Action1 automation of one patch policy for one client (0.6.0), unique per integration, client and patch policy. No foreign key to the client or the patch policy on purpose: the row is how the workers find the automation to remove after either is gone. Written by the workers only; web shows `LastError` on the patch policy. `IntegrationMapping.OtherAutomationsJson` and `OtherAutomationsReadAt` hold the automations of the organization Fleeto does not manage, for the warning on the client. |
 | **IntegrationSiteGroup** | `Id`, `IntegrationId`, `ClientId`, `SiteId`, `ExternalTenantId`, `ExternalGroupId`, `SyncedName`, `MembersHash`, `MembersSyncedAt?` | The Action1 endpoint group of one site while the integration follows clients (0.6.0), unique per site. Deleted with its site (composite foreign key on `SiteId`, `ClientId`). Web reads, the workers write. |
 | **AgentUninstall** | `Id`, `ClientId`, `ClientCode`, `EndpointId`, `Hostname`, `Fingerprints[]`, `RequestedByUserId`, `RequestedByName`, `RequestedAt`, `ExpiresAt`, `Payload?`, `Signature?`, `SigningKeyId?`, `SignedAt?`, `RefusalReason?`, `AcceptedAt?`, `AcceptedBy?` | The uninstall of a deleted endpoint's agent (0.6.0, §4). Written by web with the deletion, signed by the signer, answered through the gateway, removed by the workers after 30 days or a week after the answer. Not client-owned: it outlives its endpoint and client. `TR_AgentUninstalls_Binding` keeps what web wrote and the signer signed. |
-| **IntegrationOperation** | `Id`, `IntegrationId`, `Kind` (`CreateTenant`, `DeleteTenant`, `DeleteGroup`, `MoveEndpoint`, `RemoveEndpoint`), `TargetClientId?`, `ExternalTenantId`, `ExternalGroupId`, `ExternalEndpointId`, `Name`, `Attempts`, `LastError?`, `NextAttemptAt` | What the product still has to do for a client or site that was created or deleted (0.6.0). Written by web in the transaction of the change, done by the workers, dismissed by an admin. Not client-owned: a deletion outlives its client; a tenant waiting to be created goes with its client (`TargetClientId`, cascade). |
-| **EndpointPatchState**, **EndpointMissingUpdate** | `EndpointId`, `ClientId`, `ExternalEndpointId`, `ExternalTenantId`, `Coverage`, `MissingCritical`, `MissingOther`, `RebootRequired`, `ProductLastSeenAt?`, `ProductAgentVersion`, `UpdatedAt`, `AutomationId?`, `ScheduledPolicyId?`, `ScheduledSince?` (0.6.0), `Engine` (`Action1`, `Fleeto`), `ScanTool`, `ScanProblem?`, `ScanFailingSince?`, `ScanSource`, `ScanSourceServer` (0.9.0); per update `ExternalUpdateId`, `Name`, `Vendor`, `Version`, `InstalledVersion`, `ReleaseDate?`, `KbNumber`, `UpdateType`, `ApprovalStatus`, `Severity`, `Cves` (0.6.0: the fields of `versions[0]` in Action1's answer), `RebootNeeded` (unused, kept for rollback), `FirstSeenAt?`, `Advisory`, `Origin`, `Held`, `Removal`, `SizeBytes?`, `Downloaded`, `IsDriver`, `IsFeatureUpdate` (0.9.0) | Patch state per endpoint as the product last reported it (0.4.0), replaced on every sync and never kept as history. Detail rows exist only for endpoints that miss something. From 0.9.0 also the state of a patch scan of the Fleeto agent (`Engine` `Fleeto`, external ids empty, `ProductLastSeenAt` the last scan that read the updates): a row the next scan still reports keeps its id and `FirstSeenAt`; a Linux update gets its severity, CVEs and advisory from the open vulnerability findings it fixes; a scan that read nothing keeps the rows and counts of the scan before it, and a state whose scans never read the updates is counted nowhere as compliant. The patch state alert opens when the last scan that read the updates (or, before any did, the first that failed) is older than 7 days while the endpoint is online, when scans keep failing for 2 days, and when the first scan did not arrive within 2 days: until it does, a state that only holds `ScanFailingSince` records since when Fleeto waits, shown and counted nowhere. |
-| **PatchDeployment** | `Id`, `ClientId`, `BatchId`, `ExternalTenantId`, `ExternalDeploymentId`, `Scope` (`AllMissing`, `Specified`, `PatchPolicy`), `AutoReboot`, `State` (`Requested`, `Running`, `Completed`, `Failed`, `Abandoned`), `StatusMessage?`, `RequestedByUserId`, `RequestedByName`, `RequestedAt`, `StartedAt?`, `CompletedAt?`, `PolledAt?`, `PatchPolicyId?`, `ExternalAutomationId`, `FollowUntil?` (0.6.0), `Engine` (`Action1`, `Fleeto`), `SecurityOnly`, `RoundAt?` (0.9.0), `AllowRestartPostpone` (0.9.0 §17, default on), `WarnServerUsers` (0.9.0 §17.8, default on), `FeatureUpdate` (0.9.0 §18.6) | One deployment of updates (0.4.0 step 3), always within one client, because the product runs it per tenant; scope `PatchPolicy` is a scheduled run of a patch policy, written by the workers (0.6.0). Web may only insert; the workers own every later change, so no state can be claimed that the product did not report. A deployment of engine `Fleeto` (0.9.0) is never handed to Action1: web writes it `Running` with an installation job per endpoint, and `FleetoDeploymentService` follows the jobs. A round of a patch policy of engine `Fleeto` (0.9.0 step 4) is scope `PatchPolicy` with `RoundAt`, the occurrence in UTC, unique per client and policy, and no user; where the policy allows a new version of Windows the same occurrence has a second one with `FeatureUpdate`, which waits for the first per endpoint; its targets have `DueAt` and get their jobs from the workers when their turn came. |
+| **IntegrationOperation** | `Id`, `IntegrationId`, `Kind` (`CreateTenant`, `DeleteTenant`, `DeleteGroup`, `MoveEndpoint`, `RemoveEndpoint`), `TargetClientId?`, `ExternalTenantId`, `ExternalGroupId`, `ExternalEndpointId`, `Name`, `Attempts`, `LastError?`, `NextAttemptAt`, `ClaimedByEndpointId?`, `ConfirmedAt?`, `ConfirmedByUserId?`, `ConfirmedByName?` | What the product still has to do for a client or site that was created or deleted (0.6.0). Written by web in the transaction of the change, done by the workers, dismissed by an admin. On `CreateTenant` `ExternalTenantId` is the tenant with only the client's name that an admin decides about, and `ConfirmedAt` the choice for a new one (0.9.1). Not client-owned: a deletion outlives its client; a tenant waiting to be created goes with its client (`TargetClientId`, cascade). `ClaimedByEndpointId` names the endpoint a move or (0.9.1) a removal is for. A `NextAttemptAt` in the year 9999 means that Fleeto decided not to carry it out (0.9.1). |
+| **EndpointPatchState**, **EndpointMissingUpdate** | `EndpointId`, `ClientId`, `ExternalEndpointId`, `ExternalTenantId`, `Coverage`, `MissingCritical`, `MissingOther`, `RebootRequired`, `ProductLastSeenAt?`, `ProductAgentVersion`, `UpdatedAt`, `AutomationId?`, `ScheduledPolicyId?`, `ScheduledSince?` (0.6.0), `Engine` (`Action1`, `Fleeto`), `ScanTool`, `ScanProblem?`, `ScanFailingSince?`, `ScanSource`, `ScanSourceServer` (0.9.0), `DetailAttemptedAt?` (0.9.1); per update `ExternalUpdateId`, `Name`, `Vendor`, `Version`, `InstalledVersion`, `ReleaseDate?`, `KbNumber`, `UpdateType`, `ApprovalStatus`, `Severity`, `Cves` (0.6.0: the fields of `versions[0]` in Action1's answer), `RebootNeeded` (unused, kept for rollback), `FirstSeenAt?`, `Advisory`, `Origin`, `Held`, `Removal`, `SizeBytes?`, `Downloaded`, `IsDriver`, `IsFeatureUpdate` (0.9.0) | Patch state per endpoint as the product last reported it (0.4.0), replaced on every sync and never kept as history. Detail rows exist only for endpoints that miss something. From 0.9.0 also the state of a patch scan of the Fleeto agent (`Engine` `Fleeto`, external ids empty, `ProductLastSeenAt` the last scan that read the updates): a row the next scan still reports keeps its id and `FirstSeenAt`; a Linux update gets its severity, CVEs and advisory from the open vulnerability findings it fixes; a scan that read nothing keeps the rows and counts of the scan before it, and a state whose scans never read the updates is counted nowhere as compliant. The patch state alert opens when the last scan that read the updates (or, before any did, the first that failed) is older than 7 days while the endpoint is online, when scans keep failing for 2 days, and when the first scan did not arrive within 2 days: until it does, a state that only holds `ScanFailingSince` records since when Fleeto waits, shown and counted nowhere. For engine `Action1` `ScanProblem` and `ScanFailingSince` (0.9.1) say what Action1 left out and since when; whether a state says something about now is one rule (`PatchStateRules`, §9). |
+| **PatchDeployment** | `Id`, `ClientId`, `BatchId`, `ExternalTenantId`, `ExternalDeploymentId`, `Scope` (`AllMissing`, `Specified`, `PatchPolicy`), `AutoReboot`, `State` (`Requested`, `Running`, `Completed`, `Failed`, `Abandoned`), `StatusMessage?`, `RequestedByUserId`, `RequestedByName`, `RequestedAt`, `StartedAt?`, `CompletedAt?`, `PolledAt?`, `StartAttemptedAt?` (0.9.1), `PatchPolicyId?`, `ExternalAutomationId`, `FollowUntil?` (0.6.0), `Engine` (`Action1`, `Fleeto`), `SecurityOnly`, `RoundAt?` (0.9.0), `AllowRestartPostpone` (0.9.0 §17, default on), `WarnServerUsers` (0.9.0 §17.8, default on), `FeatureUpdate` (0.9.0 §18.6) | One deployment of updates (0.4.0 step 3), always within one client, because the product runs it per tenant; scope `PatchPolicy` is a scheduled run of a patch policy, written by the workers (0.6.0). Web may only insert; the workers own every later change, so no state can be claimed that the product did not report. A deployment of engine `Fleeto` (0.9.0) is never handed to Action1: web writes it `Running` with an installation job per endpoint, and `FleetoDeploymentService` follows the jobs. A round of a patch policy of engine `Fleeto` (0.9.0 step 4) is scope `PatchPolicy` with `RoundAt`, the occurrence in UTC, unique per client and policy, and no user; where the policy allows a new version of Windows the same occurrence has a second one with `FeatureUpdate`, which waits for the first per endpoint; its targets have `DueAt` and get their jobs from the workers when their turn came. |
 | **PatchDeploymentTarget**, **PatchDeploymentUpdate** | Target: `Id`, `DeploymentId`, `ClientId`, `EndpointId`, `ExternalEndpointId`, `Hostname`, `State` (`Pending`, `Running`, `Succeeded`, `Failed`, `Unknown`), `Message?`, `UpdatedAt`, `JobId?` and `Restart?` (`NotRequired`, `Required`, `Restarted`; 0.9.0, engine `Fleeto`), `RestartDueAt?`, `RestartPostponeLeftMinutes?` and `RestartPostponed` (0.9.0 §17: while the restart notice waits, read by the workers from the end of the running job's output; `Restart` stays `Restarted` meanwhile, so no enum value is added that the previous release could not read). Update: `Id`, `DeploymentId`, `ClientId`, `ExternalUpdateId`, `Name`, `Version` | One row per endpoint of a deployment (unique per deployment and endpoint, so a re-read updates it), and one per chosen package. The host name is a copy from the moment it started, so the history reads the same after a rename. `StepsReadAt?` (0.6.0): when the workers last read the endpoint's history from the product, cleared by every change of state. |
 | **PatchDeploymentStep** | `Id`, `TargetId`, `ClientId`, `Position`, `Time?`, `Operation`, `Status`, `Details` | The history the product keeps for one endpoint of a deployment (0.6.0): Action1's "Automation History", such as "Deploy Update, Success, Installing 2026-09 .NET Framework Security Update (KB5126052)". Replaced as a whole on every read, deleted with its target (composite foreign key on `TargetId`, `ClientId`). Web reads, the workers write. |
 | **PatchRequest** | `Id`, `ClientId`, `EndpointId`, `Kind` (`Sync`, `RemoveAgent`), `ExternalTenantId`, `ExternalEndpointId`, `RequestedByUserId`, `RequestedByName`, `RequestedAt`, `CompletedAt?`, `Failure?` | A sync or agent removal a technician asked for on one endpoint (0.6.0). Web inserts, the workers carry it out and write the outcome; kept 7 days, gone with its endpoint. |
@@ -255,7 +256,7 @@ endpoint waits for approval, deletes what was done for the old client, and gives
 | Own checks, check states, hourly and daily history | Alerts and their comments |
 | Links and check adjustments of global policies, templates and tasks | Links, adjustments and history that belong to the old client alone; own checks that run a script of it |
 | Patch state, missing updates, scans, vulnerabilities, end of life, storage scans | Remote sessions, waiting requests, enrollment tokens of the endpoint |
-| A maintenance period that runs; notes when the user chooses it | Past maintenance periods; notes otherwise; group rules that include the endpoint (an exclude stays) |
+| A maintenance period that runs; notes when the user chooses it | Past maintenance periods, also one that ran to its planned end; notes otherwise; group rules that include the endpoint (an exclude stays) |
 
 The composite foreign keys to `Endpoints` are `DEFERRABLE INITIALLY IMMEDIATE` for this and are checked before the function returns, so a
 table it forgets makes the move fail instead of leaving a row behind; a test demands a decision for every new table. `CheckResults` has
@@ -293,7 +294,13 @@ the gateway ends at once and otherwise within a minute. So does moving an endpoi
 rule on either site and the users connected to it (0.9.0). Deleting a user, resetting its two-factor authentication, setting its
 password, unlinking it from Entra ID or linking it so that its password goes, and switching "Microsoft handles the second factor"
 off (for every linked user) end every remote session connection of those users in the same transaction, whatever they still
-reach (0.9.0, security review). API keys keep their own client restriction.
+reach (0.9.0, security review), and every link to a Proxmox or Synology web interface that Fleeto Connect did not finish opening (0.9.1):
+the claim and its connection lock the same row, so none slips in between. API keys keep their own client restriction.
+Every page resolves its caller again for each read and each change (`FleetoPageBase.CurrentCallerAsync`, at most 5 seconds old), so a page
+that stays open never goes on with what the user had when it opened. The permissions of the administration of the instance count only with
+every client, and a group for all clients gives that again once its last exclusion is gone; deleting that excluded client, site or endpoint
+is refused when a member would get such a permission the caller does not hold (`GroupExcludeGuard`, 0.9.1). A shared policy, patch policy,
+monitoring template or task named by a client template counts as used at every client, because later clients get it (`TemplateAccess`).
 
 **Roles and permissions** (0.6.0, decided 2026-10-14). What a user may do is a set of permissions: the union over its roles. The catalog is one
 list in code (`Fleeto.Core.Domain.Permissions`): a stable key such as `remote.control` or `patches.deploy`, a group, a label,
@@ -362,6 +369,11 @@ Three kinds of tables:
   them again. Network checks report -1 for no answer, which the server treats as critical; the agent never
   sends a status. Event log checks count events and never send messages (personal data). A check of a type
   an older agent does not know reports an error, shown as "could not run".
+  A certificate check reads regular files only, never a named pipe or a device, for at most 30 seconds, and refuses a folder with more
+  than 2,000 certificate files or more than 64 MB of them with an error: leaving some out in silence would hide an expired one.
+- **Text in a result can come from a local user** (the name of a file, certificate or process). The agent makes it valid UTF-8 and cuts
+  it above what the server keeps before the result is stored. A result that still cannot be sent is replaced by an error result of that
+  check alone, so a check never keeps its last state in silence, and a stored batch that is too large for a message is dropped and logged.
 - **Script check (0.2.0).** A check that runs a library script; the exit code is the value (judged by the workers by the exit
   codes of the script, 0.6.0: success and info OK, warning a warning, error critical; a code the script does not list: 0 OK,
   1 warning, any other code critical) and the first line of output, at most 200 characters, the
@@ -372,7 +384,7 @@ Three kinds of tables:
   (`CheckSpec.script`): the current version, or where the endpoint's policy requires approval the newest
   version approved by a current admin with two-factor authentication who did not write it, so a check keeps
   running the approved body while a change waits for approval. A script of another client, a deleted script,
-  a policy without an approved version or more than 1 MiB of scripts in one configuration sends the check
+  a policy without an approved version or more than 768 KiB of scripts in one configuration (0.9.1; 1 MiB before) sends the check
   without a script and with the reason, which the agent reports as "could not run". A new version, an
   approval, a rename or a change to an approver's roles or two-factor authentication is a configuration
   change with scope `Script`: every managed endpoint with a check using the script gets a new configuration.
@@ -402,7 +414,8 @@ Three kinds of tables:
     certificate from it;
   - the **instance signing public key**, pinned at enrollment: jobs, policies, check
     definitions and remote control session tokens are accepted only with a valid instance
-    signature. A rotation to a new instance signing key must be signed by the old one.
+    signature. There is no rotation of this key: an agent trusts another one only after it enrolled again
+    (§5, After a leaked instance key).
 - **Agent identity**: the private key is generated on the endpoint and never leaves it.
   Where a TPM is available the key is non-exportable in the TPM, which also stops a cloned
   VM image from carrying a working identity; elsewhere it is a file readable only by
@@ -443,7 +456,9 @@ Three kinds of tables:
   in the protected state directory (`jobs/<id>`) holding the signed job, a started marker, the
   output chunks and the completion; files are removed as their acks arrive, the directory when the
   completion is acknowledged. Leftovers older than 7 days are removed, and at most 1,000 job
-  directories exist, so a flood of refused jobs cannot fill the disk. Scripts are written next to
+  directories exist, with a refusal text of at most 2,000 bytes, so a flood of refused jobs cannot fill the disk. The key id of a message
+  is not signed, so a refusal repeats at most 128 characters of it, and the list of seen jobs takes at most 10,000 jobs without a valid
+  signature. A message that is larger than the protocol allows is left out, so it never holds up what waits behind it. Scripts are written next to
   the job (PowerShell with a UTF-8 byte order mark, Batch as `.cmd`) and run with
   `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`, `cmd.exe /d /s /c`,
   `/bin/sh` or `/bin/bash`. Enrolling again removes the jobs of the previous enrollment.
@@ -531,7 +546,9 @@ Three kinds of tables:
   the length prefix), results batched. Never one HTTP request per check result. Contract:
   `src/Fleeto.Protocol/Protos/agent.proto`.
 - Endpoint class detection: Windows Server / Linux without a desktop session (no display manager unit and no graphical
-  default target) / ESXi guests flagged as servers → `server`; everything else → `workstation`. The technician can override.
+  default target) / ESXi guests flagged as servers → `server`; everything else → `workstation`. fleeto-signer fixes it when the agent
+  enrolls (`DetectedClass`). What the agent reports later goes to `ReportedClass` and changes nothing: the endpoint shows that it differs, and
+  the technician overrides the class by hand.
 
 ## 4. Key flows
 
@@ -543,13 +560,13 @@ installer from a directory under `/opt`, because `/tmp` is mounted without exec 
 embeds the instance FQDN, the token and the SHA-256 fingerprint of the instance CA
 certificate. The command downloads the agent from the instance itself, `GET /agent/download/<platform>-<architecture>`
 (`windows-amd64`, `windows-arm64`, `linux-amd64`, `linux-arm64`), which the web image carries and serves without
-sign-in, rate limited. The agent installs and generates its key pair → fetches `GET /v1/ca` from
+sign-in, rate limited, and checks it before it runs it (see The first program is checked). The agent installs and generates its key pair → fetches `GET /v1/ca` from
 `agents.<fqdn>` without sending anything secret and keeps only the CA certificate whose SHA-256
 equals the install fingerprint (TLS stacks leave a self-signed root out of the handshake, so the
 CA cannot come from the chain) → opens a new connection verified normally against that CA as
 the only root and for the agent host name, and refuses to continue otherwise
-→ sends a certificate signing request with the token → gateway checks the token hash and
-writes a `SigningRequest` → signer checks the token again, issues a 90-day certificate from
+→ sends a certificate signing request, signed with the token (see The token is never sent) → gateway checks that signature and
+writes a `SigningRequest` → signer checks it again, issues a 90-day certificate from
 the internal CA and records an `AgentCertificate` → the gateway returns the certificate, the
 instance CA certificate and the instance signing public key over the same TLS connection,
 with a signature of the instance CA key over the instance id, the key id and the signing public key
@@ -561,6 +578,65 @@ compromised gateway could hand new agents a signing key of its own. The token
 is marked used; the endpoint appears in the site as **agent-only**. The only first-use
 trust is the install command itself, which the technician copies from the web UI over
 HTTPS; tokens expire and are single-use by default to limit a leaked command.
+
+**The first program is checked.** An installed agent verifies every update itself (§5), but the first one is started by the install command,
+as administrator or root. So the command, and `install.ps1` of an Intune package, carry the public **install key** (RSA 3072, §5) and
+download two more files: `/agent/download/manifest.json`, the release manifest, and `/agent/download/manifest.json.installsig`, its
+signature by that key (base64, PKCS#1 v1.5 with SHA-256). They start the downloaded agent only when that signature verifies, the manifest
+is one of Fleeto (`formatVersion` 1, no other `product`) and it lists the SHA-256 of the file for this platform and the component `agent`.
+Anything else ends with the cause and the next step, and nothing is started. `install.sh` places both files in the release folder of the
+instance, which web mounts read-only (`Release:Directory`, `/app/release`).
+- The files are in a new folder that only administrators can change (Windows: below Program Files, closed for everybody but SYSTEM and
+  Administrators before anything is written; Linux: `mktemp` below `/opt` with umask 077), so nobody swaps the agent between the check and
+  the start.
+- Windows calculates the signature in whole numbers (`BigInteger`, compared with the complete padded hash), because PowerShell writes a
+  script that names .NET cryptography to a log every user can read, and the command holds the token. Linux needs `openssl`; without it the
+  command refuses and names the package.
+- The key is compiled into web (`FleetoInstallPublicKey`, Docker build argument `FLEETO_INSTALL_PUBLIC_KEY`). A build **without** the key
+  gives commands and packages without the check, and the dialog says so. A build **with** the key never falls back: without the two
+  files on the server the command refuses, and a key that cannot be read gives no command at all.
+- What it does not do: a command proves that the agent is of a release of Fleeto, not that it is the newest one. Whoever controls the web
+  address can serve an older signed release; the installed agent then only updates to newer ones. And somebody who controls web when the
+  command is created controls the command itself; the check protects saved commands and packages, and a changed download.
+
+**The token is on no command line.** Every user of an endpoint can read the arguments of the programs on it, on Windows also afterwards in
+the log of PowerShell. So the Windows command runs in the PowerShell window it is pasted into, the Linux command goes to `sh` through its
+input (`printf` is part of the shell), and both write the token to a file in the closed folder for `--token-file`. It is still one paste, and
+the command may stay in the history of the administrator who pasted it (PSReadLine, `.bash_history`): only that user and administrators can read
+that. A group policy that logs every PowerShell script block or transcript records it as well, where every user may be able to read it: use a
+single-use token there, which is worthless after the installation. `--token` keeps working for commands made before.
+
+**The token is never sent.** A token of the second format, `fet2_<id>_<secret>`, is the seed of an ed25519 key (SHA-256 over the context
+`fleeto-enrollment-key-v1`, a zero byte and the 32 random bytes of the secret). Fleeto stores the public key with the hash (`EnrollmentTokens.PublicKey`), and the agent sends the id with
+a signature (`fleeto-enroll-request-v1`) over its whole request: the certificate signing request, host name, operating system and version
+(`EnrollSignedRequest`). The gateway therefore never holds something that enrolls another machine, and fleeto-signer refuses a request
+that changed on the way, one for a key that already has a certificate, and the first format for a token that has a public key. .NET
+(`EnrollmentTokens`) and Go (`enroll/request.go`) are kept equal by the same test values on both sides.
+Tokens of the first format, `fet_<id>_<secret>`, were stored as a hash only, so they are sent as they are, as before. They cannot be converted.
+Standard ones end by themselves within 30 days; an Enroll again token of the first format is refused, because it takes over an existing endpoint;
+deployment tokens end 30 days after the first start on the new version (`InstanceInitializer.LimitFirstFormatTokensAsync`, which never makes
+an expiry later). Until then Instance health (`enrollment.tokens`) and the token list ask for a new token and a rebuilt package. During
+those 30 days the gateway still sees the secret of a deployment token when a device enrolls with it, which can only add waiting endpoints.
+
+**Signed work of an earlier enrollment.** The signer returns the moment of the enrollment and the lowest configuration version that counts,
+signed by the instance CA together with the instance, endpoint and certificate (`fleeto-enrollment-v1`). An agent refuses to enroll without
+it, stores both, hands them to the watchdog, and from then on refuses a job without an issue time or issued before that moment
+(`JobPayload.issued_at`, set by the signer) and a configuration with a lower version. An agent that enrolled before this existed has no such
+moment and works as before. After a rollback to a release that writes no issue time, agents that enrolled in between refuse jobs until the
+update runs again; monitoring and configurations keep working.
+
+**Limits on enrollment (0.9.1).** The gateway stores no signing request that fleeto-signer would refuse: after the token was verified it
+refuses a request without a host name, one that is too large (20 KB, a certificate signing request 16 KB) and one with a deployment token that
+has `MaxPending` endpoints waiting. One token enrolls at most 120 endpoints a minute (429 with `Retry-After`), a fifth of what the signer
+handles for the instance, so a leaked token never keeps other sites from enrolling. The signer checks everything again, and requests that wait
+for the limit of their kind no longer hold up those of other kinds.
+Connections to the agent port without a client certificate (enrollment, recovery, the CA) are limited (0.9.1, `AgentConnectionGuard`): 50 at
+the same time per IPv4 address or IPv6 /48 and 1,000 in total, and after 30 seconds one gets no new request, only the answer it waits for.
+A certificate that is not on the allow list (revoked, expired, of a deleted endpoint) counts as none; recovery and an uninstall fit in that
+time. An agent with a valid certificate never counts there: its endpoint has 100 connections of its own, and revoking the certificate ends
+all of them at the latest after 30 seconds. An old certificate request that waited for its rate limit is refused after a minute, the same
+for every kind (`RefusedWhenOldKinds`), and the gateway stores no signing request above 20 KB. Renewals and watchdog certificates also have a
+limit per endpoint: the gateway passes on 10 an hour of each, and the signer handles 20 (`SigningRateLimiter`) and refuses more at once.
 
 **Deployment tokens and approval (0.9.0, decided 2026-11-30, `fleeto-deployment-tokens.md`).** For a package that installs the
 agent by itself, such as a Win32 app in Intune during Autopilot, a technician with "Add endpoints" and the whole site creates a
@@ -598,7 +674,9 @@ true across agent updates, so Intune never installs again. This is a compatibili
 platform names, the shape of `install.ps1` that older dialogs produced (32-bit PowerShell, `$PSScriptRoot\token.txt`, the exit code of
 the agent), and the gateway's `/v1/ca` and `/v1/enroll`. Breaking one is a breaking change that needs a decision in `CLAUDE.md`. A
 package has to be rebuilt only when its token is revoked or expires, the FQDN of the instance changes, or the instance CA is replaced
-(`InternalCertificateAuthority.CaLifetime`, 10 years).
+(`InternalCertificateAuthority.CaLifetime`, 10 years). A package that checks the first program also pins the install key, so replacing that
+key means building those packages again; packages and commands from before the check keep working without it. One exception (decided 2026-12-26): packages with a deployment token of the first format
+are rebuilt once, within 30 days after the update that brought the second (Enrollment, above).
 
 **Certificate renewal.** When two thirds of its lifetime has passed, the agent sends a new
 CSR over its existing mTLS connection → signer issues a new certificate only if the current
@@ -614,7 +692,9 @@ list's expired set (never revoked, expired at most 365 days ago), chained to an 
 was valid, with the CSR key equal to the key the handshake proved → the signer checks on its own that the
 key belongs to the endpoint's most recently issued certificate, that it was never revoked, has expired and
 not longer than 365 days ago, then issues a new 90-day certificate and writes `certificate.recovered` →
-the agent stores it and connects. A refused recovery keeps the old certificate and retries hourly.
+the agent stores it and connects. When that answer never arrived, the agent asks again with the old certificate: the signer delivers the same new
+certificate once more and issues no other, as long as it is the newest of the endpoint, valid, not revoked, for the same key and never
+used to connect. A refused recovery keeps the old certificate and retries hourly.
 Revoking the agent still stops a lost or stolen device, and an older copy of the identity can never come
 back once a newer certificate exists.
 
@@ -625,8 +705,8 @@ the agent enrolls with it (in foreground mode an agent whose certificate expired
 again as it is; the installed service has to be uninstalled first, `fleeto-agent uninstall`, and installed with
 the new command) → the signer takes over the existing endpoint instead of creating one: every earlier
 certificate is revoked (live sessions drop), the batch sequences are cleared because the new agent state
-counts from 1, host name and OS facts are refreshed, and tier, site, checks, alerts, notes and history
-stay → `endpoint.enrolled_again` in the audit log. Decided while building: the technician chooses the
+counts from 1, host name and OS facts are refreshed, jobs that were signed but not started are cancelled, the configuration gets a new
+version, and tier, site, class, checks, alerts, notes and history stay → `endpoint.enrolled_again` in the audit log. Decided while building: the technician chooses the
 endpoint; matching an unknown agent to an endpoint by key or state was left out, because an explicit,
 audited choice cannot attach a machine to the wrong endpoint.
 
@@ -636,8 +716,13 @@ decommissioned machine) → the endpoint and its certificate rows are removed �
 entry is written, the change is published as a database notification and the gateway closes the live
 connection at once → every new connection checks the allow list: a certificate is accepted only when
 it was issued, is not revoked and has not expired, so a deleted endpoint can never reconnect. An agent
-that receives the Revoked disconnect stays idle; one that was offline only ever gets 401 and keeps
-retrying with backoff (at most every 5 minutes).
+that receives the Revoked disconnect stops all work: no checks, jobs, scans or remote sessions. The message is not signed, so it never
+ends an agent for good: the agent, and the watchdog likewise, asks the gateway again every hour (plus up to 10 minutes by chance)
+with a session in which it follows nothing but the acceptance, a disconnect and a verified uninstall command. A revoked certificate gets
+401 every time, which the security monitor shows as a revoked certificate that is still in use; one that is valid is accepted, and the
+agent starts again. An agent that was offline when it was revoked only ever gets 401 and keeps
+retrying with backoff (at most every 5 minutes). A certificate that expires during a session closes it with `DISCONNECT_CODE_RECONNECT`,
+and the agent recovers the certificate when it connects again.
 
 **Uninstalling the agent of a deleted endpoint (0.6.0, decided 2026-10-13).** Deleting an endpoint, or a client, offers "Also
 uninstall the Fleeto agent", checked by default. In the transaction that deletes the endpoint, web writes
@@ -656,7 +741,8 @@ closes with Revoked; 503 with Retry-After while the command is not signed yet. T
 verify the command against the pinned instance signing key and start `fleeto-agent uninstall` in a process of
 their own (Windows: a detached process, which the service manager does not stop with the service; Linux: a
 transient unit through `systemd-run`, because stopping a unit kills its control group), which removes both
-services, keys and files. An agent from before 0.6.0 ignores the command and is closed with Revoked as before.
+services, keys and files. They send `UninstallAccepted` only once that process was started, and it waits 3 seconds before it stops a
+service so the answer still leaves. An agent from before 0.6.0 ignores the command and is closed with Revoked as before.
 Settings, Agent uninstalls lists the waiting and recently removed ones, a waiting one with its expiry and a removed one
 with the day the workers take it off the list; "Stop waiting" deletes the row. The
 workers remove a row after its expiry, or a week after it was accepted. The gateway keeps the allow list in memory, loaded from the database at start,
@@ -759,7 +845,7 @@ offline and back, and the writes at rest.
 directory; the gateway reads it read-only (`Gateway:ReleaseDirectory`), verifies the signature against the release keys it
 was built with, checks every listed binary in its image (`Gateway:AgentBinariesDirectory`) against size and SHA-256, and
 records the release as current (`AgentRelease`, audited as `agent_release.installed`) → every agent and watchdog session
-gets an `UpdateOffer` with the manifest bytes, the signature and `update_allowed`: whether the ring of the endpoint's
+gets an `UpdateOffer` with the manifest bytes, the signature, `paused` and `update_allowed`: whether the ring of the endpoint's
 policy (§2, the most specific of endpoint, site and client, else the default policy) allows the release now. Preview installs at once, Standard 7 days and
 Delayed 14 days after the release was installed on the instance; an admin can pause the release (nobody installs it,
 installations already running finish) or release it to all rings at once (Settings, Agent updates). Offers are
@@ -769,7 +855,8 @@ re-evaluated when a release loads, when an admin changes a control (notification
 is strictly newer than the installed one, allowed, not rolled back before on this endpoint and not waiting for a retry. It
 waits a random 0 to 10 minutes per version, so a release does not reach every endpoint in the same second.
 → it downloads `GET /v1/releases/<version>/<file>` over mTLS (the gateway serves only files of the current manifest, at
-most 20 downloads at a time and 12 per endpoint per hour, answering 503 or 429 with `Retry-After`), checks size and
+most 20 downloads at a time, 2 of them for one endpoint and each at most 30 minutes, and 12 per endpoint per hour that got a place,
+answering 503 or 429 with `Retry-After`), checks size and
 SHA-256, and asks the staged binary for its version (`version --short`, at most 2 minutes since 0.9.0), which must equal the
 manifest version; a binary that reports another version, or no valid version, is skipped for good. A probe that cannot run or ends
 with an exit code (an antivirus holding the new file, a slow first start) says nothing about the release and is a transient
@@ -778,8 +865,12 @@ it and reported "exit status 1", and the version was skipped for good); a timeou
 through that handle and holds it, shared for reading only, while the binary runs, so the file that runs is the file that was
 checked (0.9.0). The watchdog binary the agent installs is checked against the manifest again in the program folder before it
 is put in place.
+→ on Windows it checks that the installed file, the `.previous` next to it and the new copy can be replaced (a running program does not stand
+in the way, a program that holds the file open does; it waits 3 seconds for a virus scanner). If not, the target keeps running and
+the failure names the program with its process id and session; the installation is tried again after an hour. Fleeto never closes such a
+program: end it or restart the endpoint. An installed file whose version cannot be read is reported the same way after two attempts.
 → it writes `update-journal.json`, stops the target service, keeps the previous binary, puts the new one in place (hash
-checked again), starts the service and waits for `health.json` of the target to report the new version with a gateway
+checked again right before), starts the service and waits for `health.json` of the target to report the new version with a gateway
 connection made after the start: 5 minutes, not counting time the installer itself has no connection, at most 30.
 → healthy: the journal is removed and `installed` is reported. Not healthy: the previous binary is restored and started,
 `rolled_back` is reported and that version is never tried again on this endpoint (`update-state.json`). An installer that is
@@ -795,7 +886,9 @@ match the manifest or a failing service change is retried after an hour. After a
 restores the previous binary at its next start from the journal.
 → the watchdog installs the agent this way. The agent installs a missing watchdog from the offered release when the ring
 allows it or the agent already runs that release (without the random delay: it is a repair), and updates the watchdog
-only once it runs the release itself, so a new watchdog never supervises an older agent it was not released with. Neither
+only once it runs the release itself. A missing watchdog is never installed from a release older than the agent that installs it: there is no
+installed version to compare with, and an older signed release can hold a flaw that was fixed since; the refusal is reported. A pause does
+not stop the repair with the release the agent already runs. So a new watchdog never supervises an older agent it was not released with. Neither
 replaces the other while the other's own replacement runs (0.9.0-alpha.8): an `update-journal.json` younger than an hour in the
 state directory of the target postpones the installation by 30 seconds, checked before the download and again before the target
 is stopped. Found on WS-FIL-00 with 0.9.0-alpha.7: the new agent stopped the watchdog to update it while the watchdog still waited
@@ -818,7 +911,9 @@ every 5 minutes) and sends the offer of the release again with `retry_id` → ea
 random delay and also when `update_allowed` is false, until it is installed or rolled back again. Everything else is unchanged: the
 manifest is verified, the version must be newer than the installed one, and the probe and health checks run. Accepted: the offer is
 not signed by the instance, so a compromised gateway could send a retry id; that already holds for `update_allowed`, and either way
-only a binary of the Steaan-signed manifest installs.
+only a binary of the Steaan-signed manifest installs. **A pause holds back a retry too**: the gateway leaves `retry_id` out while the release is
+paused, and `paused` stops an installer that took the retry before the pause. The retry goes on when the release is resumed. An installer
+from before `paused` existed that already took the retry does not know the pause and still installs.
 
 **Recover agent (0.9.0).** A user with Recover agents restarts the agent or the watchdog of a managed endpoint from the right-click
 menu → web offers a service only while the other service is online and runs 0.9.0-alpha.14 or newer, and writes a job of type
@@ -867,7 +962,17 @@ from disk → gateway raises a database notification with the endpoint id → wo
 thresholds, opens/updates/closes alerts → notifies the status change → the UI updates without
 polling. Workers keep a cursor per endpoint (result ids are monotonic per endpoint because an
 agent sends one batch at a time, but not globally in commit order) and sweep for endpoints with
-newer results, so a lost notification makes alerts late and loses nothing. When Postgres is down, the gateway does not
+newer results, so a lost notification makes alerts late and loses nothing. One endpoint gets at most 10 batches at a time
+(`CheckEvaluationOptions.MaxRoundsPerPass`), then waits behind the endpoints queued meanwhile. The target of a result is the word of
+the agent, so `CheckTargets` limits them: one state for a check of one thing (a result under another name counts for that state, and a
+changed check goes on under its new name while the alert of the old one is resolved), at most 100 for a check that lists what it finds
+(all drives, disks, arrays, certificates). At 100, a target without results for 2 days and three intervals makes room; otherwise the
+result is left out of states, history and alerts. After 250 alerts of checks opened or escalated on one endpoint in 24 hours
+(`CheckAlertLimits`, 0.9.1) an alert of a check and target that already opened twice in that time stays open when the check is OK, with a
+line that says why, and keeps its worst severity; it resolves with an OK result once the endpoint is below the limit. The first alert of a
+check always opens, notifies and resolves as usual, so no new problem is missed; a status page shows what stays open like any open alert.
+Escalations are counted in memory and start again with the workers. The sweep resolves alerts of checks that no longer apply in batches with a transaction
+each, and a clean-up that fails never stops the evaluation. When Postgres is down, the gateway does not
 acknowledge and agents keep buffering on disk.
 
 **Process list of CPU and memory usage (0.6.0).** The configuration builder gives a CPU or memory usage check the
@@ -917,7 +1022,8 @@ the same, so thresholds, failures before alert, maintenance, acknowledge and hol
 **Missing updates** (decided 2026-09-27): after every patch sync the workers write, per endpoint with patch state and per applying check, the
 number of days since the release of the oldest missing update that counts (minimum severity from the check, never a
 declined update or one without a release date; `MissingUpdateAge`), or 0 when the endpoint is compliant. An endpoint whose
-missing updates were not read in detail gets no result, because the counts alone say nothing about age. When Action1 stops
+missing updates were not read completely in that same pass gets no result (0.9.1), because the counts alone and an older list say nothing about
+its age now; neither does an endpoint whose state is not current (§9). When Action1 stops
 reporting an endpoint, the states of its missing updates checks are removed and their open alerts resolve. Such a check
 stores a fixed interval (4 hours, the patch sync), and "run now" and "reset" are refused. The second is **Folder growth**
 (below, *Storage analysis*), written after every storage scan. The third is **Scheduled patching**: per endpoint that an
@@ -941,7 +1047,7 @@ hour since 0.7.0 and reused by the samples in between, because table sizes decid
 backup, emails and webhooks that wait, unprocessed endpoint events, endpoints online). `InstanceHealthRules` judges it with
 fixed thresholds: disk 80 and 90% used or full within 14 and 3 days at the growth of the last week (a least-squares line),
 memory under 10 and 5% available or swap half in use, CPU 85 and 95% on average over 15 minutes, connections 80 and 95%, a
-stuck worker task, no backup destination or no successful backup for 36 hours (neither when the backups are made outside
+stuck worker task, an installer link of the Action1 agent no admin confirmed (`integration.action1.installer`, 0.9.1, `InstallerLinkHealth`), no backup destination or no successful backup for 36 hours (neither when the backups are made outside
 Fleeto, 0.6.0), and notifications or events that wait
 longer than 30 or 10 minutes. A finding opens an `InstanceHealthIssue` whose title and detail state cause and next step; a
 worse one escalates it; it resolves once the finding has been away for 15 minutes, so a value around a threshold does not
@@ -1053,7 +1159,9 @@ Fleeto `PERFORMANCE.md`.
   with a `schemaVersion`, and the ZIP with both and the generic plans of the top statements, everything through
   `PerfRedactor`: SQL normalized, values, addresses, tokens and host names masked, and the client codes and endpoint host
   names of the instance masked wherever they slip in. A plan is the generic plan of a statement the monitor stored, looked up
-  by its id, never text from the browser, checked to read only (`PerformancePlanner`) and made through the database function
+  by its id, never text from the browser, and only of a statement web sent itself (`WebMayPlan`, or its own fingerprint): planning can
+  already evaluate a function, so the text of a component with fewer rights is never planned with the rights of web. It is checked to
+  read only (`PerformancePlanner`) and made through the database function
   `fleeto_perf_explain` with web's own rights in a read-only transaction of 5 seconds (Npgsql binds every `$1`, which a
   generic plan must leave open); ANALYZE goes through `fleeto_perf_analyze`, owned by the migrator, which takes a table name
   of the public schema and does nothing else. Both are granted to web only (`DatabaseGrants.FunctionGrants`). The nightly
@@ -1069,7 +1177,9 @@ Fleeto `PERFORMANCE.md`.
   walk takes minutes and touches no file; elsewhere, or when the table cannot be read, it walks the folders without
   following links or reparse points and without leaving the volume. Sizes are size on disk. The whole tree is added up in
   memory (folders only, plus a heap of the 50 largest files), and the report holds the 300 largest folders, root first:
-  a folder is never smaller than one inside it, so every listed folder's parent is listed. A request within 15 minutes of
+  a folder is never smaller than one inside it, so every listed folder's parent is listed. Any user can make folders and files, so a
+  scan never holds a whole folder or the full paths of waiting folders, and stops as incomplete above 2 million folders or 128 MB of
+  folder names. A request within 15 minutes of
   the previous scan is ignored. Logs hold counts and durations, never paths.
 - *To the server.* One `StorageScanReport` per drive, spooled on the agent's disk (at most 20, 7 days) until the gateway
   acknowledges its `scan_id` after the commit, as for check results. The gateway stores it once per scan id, cleans and
@@ -1081,7 +1191,7 @@ Fleeto `PERFORMANCE.md`.
   message that answers every pending request of the endpoint, at once or when the agent connects, never to an agent-only
   endpoint.
 - *Folder growth.* `StorageScanService` in the workers reads the scans stored since its previous pass (woken by
-  `fleeto_storage_scans`, every 5 minutes otherwise) and writes, per applying check and drive, how much the root grew
+  `fleeto_storage_scans`, every 5 minutes otherwise; at most a batch per pass, oldest first, and at once again while there are more) and writes, per applying check and drive, how much the root grew
   since the newest complete scan at least the period old (6 hours of tolerance; before one exists, the oldest complete
   scan a day or older). The detail follows the child that holds at least half of its parent's growth down to the deepest
   such folder; a folder the older scan did not list is left out, because it may only have been below the cut-off. Alert
@@ -1155,8 +1265,12 @@ escalation) → it adds one `OutboxEmail` per recipient and one `OutboxWebhook` 
 request body built there and stored → a database trigger wakes the delivery loops, which also poll every
 30 seconds. Both outboxes claim a batch by moving its next attempt ten minutes ahead, retry after 1, 5 and
 15 minutes, 1 hour and then every 6 hours, give up after 10 attempts (at once for a permanent refusal such
-as an invalid recipient or an HTTP 4xx other than 408, 425 and 429) and keep the last error. Email has one
-circuit breaker; webhooks have one per channel, so a receiver that is down does not hold up the others. A
+as an invalid recipient or an HTTP 4xx other than 408, 425 and 429) and keep the last error. A refused sender and a refusal for now are never
+permanent, and a name that resolves to a private address is not connected to but tried again (0.9.1). What was given up in the last 24
+hours is an instance health problem with its last error, without email addresses (0.9.1). Email has one
+circuit breaker; webhooks have one per channel, so a receiver that is down does not hold up the others. Every webhook
+channel gets a turn of its own in a pass (`DeliverPassAsync`): up to 8 channels at once, one delivery at a time per channel, at most 50, and no new
+one after 10 seconds, so one that answers slowly or has many waiting takes only its own time. A
 webhook is a POST with `X-Fleeto-Event`, `X-Fleeto-Delivery` (the outbox id, the same on every attempt, so a
 receiver can drop duplicates) and, for the generic format, `X-Fleeto-Signature: t=<unix seconds>,v1=<hex>`,
 HMAC-SHA256 over `<t>.<body>` with the channel's signing secret. Slack gets an incoming webhook message and
@@ -1180,11 +1294,13 @@ need a Teams bot with a route into the instance: not built.
 notifications (`NotificationBundler`, rule in `NotificationDigest`, decided with the developer on 2026-09-24): per email
 address, and per Slack or Teams channel, the first 5 within 10 minutes go out on their own; what comes after is written
 into one digest per 10 minutes in the same outbox, for as long as the flood lasts. Opened, escalated, resolved,
-hold-ended and (chat only) acknowledged notifications all count. A generic webhook always gets every notification on its own, and an email that is
+hold-ended and (chat only) acknowledged notifications all count. However many wait, a pass counts and combines all of them, per address and channel
+on its own. A generic webhook always gets every notification on its own, and an email that is
 not an alert is never combined. Each alert notification carries its digest line (JSON) from the moment it is queued; a
 combined row is marked with its digest (`BundledInto`) and counts as done, and the digest is delivered, retried and given
-up like any other row. The digest email lists at most 100 alerts grouped by client and site, a chat digest at most 30,
-the rest counted, each with a link to the alerts page. An advisory lock keeps two workers processes from bundling the
+up like any other row. The digest email lists at most 100 alerts grouped by client and site, a chat digest at most 30
+(`DigestSelection`: the severest first, spread over the endpoints, then the newest) and as many as fit in 2,000 characters, the rest counted
+(`MessageLines`, 0.9.1: whole lines only, and a name is always one line, so it never looks like a line of another alert), each with a link to the alerts page. An advisory lock keeps two workers processes from bundling the
 same rows; when bundling fails, the notifications go out one by one.
 
 **Email delivery (0.2.0).** Settings, Email chooses SMTP or Microsoft Graph. Graph uses an app registration
@@ -1298,7 +1414,8 @@ A job that is not signed within 15 minutes becomes `refused` (the signer did not
 cancelled while it waits for its signature or is queued and not yet delivered; delivery and cancel are
 atomic, so a delivered job cannot be cancelled. Scripts run at most 4 at a time per agent, with a timeout
 from 30 seconds to 24 hours set per version (default 10 minutes); the whole process tree ends at the timeout
-(a job object on Windows, a process group on Linux). A job that was running when the agent
+(a job object on Windows, a process group on Linux). A script as the signed-in user on Windows is in its job object before it runs, and
+does not run when that fails. A job that was running when the agent
 stopped is reported as `interrupted` after the restart and becomes `lost`: it is never started again, since
 running it twice could be worse than not knowing.
 
@@ -1345,7 +1462,7 @@ payload says.
 sends them as `JobOutputChunk` messages of at most 64 KiB, each carrying `JobId`, `Stream`
 (`stdout`/`stderr`) and a `Sequence` number per stream starting at 0 → the gateway stores
 each chunk idempotently (unique on `JobId`, `Stream`, `Sequence`; a duplicate is
-acknowledged and ignored) and acknowledges it after the write → the agent deletes a chunk
+acknowledged and ignored, and wakes no page; of stored chunks every 16th does) and acknowledges it after the write → the agent deletes a chunk
 from disk only after its ack and, after a reconnect, resends every unacknowledged message
 (started, chunks, completion). When the database write fails the gateway sends no ack, so
 the agent sends the message again on the next connection.
@@ -1387,7 +1504,11 @@ review): linking a policy without approval on a more specific level, unlinking, 
 is for, moving an endpoint to another site, overriding its class and changing a client template. `ScriptApprovalGuard` lists the
 endpoints that require approval before the change and refuses, rolling back, when any of them no longer does after it. A
 script check of a monitoring template or an endpoint runs a library script on every endpoint it reaches, so adding, editing,
-switching on, adjusting or copying one needs View scripts and Run scripts (`ScriptChecks`). The setting is off by default and recommended
+switching on, adjusting or copying one needs View scripts and Run scripts (`ScriptChecks`). So does saving, switching on or linking a task with a
+script step, and everything that brings a script check or such a task to an endpoint: creating a client from a client template, moving an
+endpoint and overriding its class (`ScriptPlacementGuard`, 0.9.1); losing them is always allowed. A script holds no characters a reader does
+not see (control, format and bidirectional characters, `ScriptLanguages.Validate`), so who approves it reads what runs; a stored version
+shows them by their code. The setting is off by default and recommended
 for server sites. Scripts live under Settings, Templates, Scripts: View scripts lets a user read
 them, Edit scripts write them and Approve scripts approve them (by default every role, admins and technicians, and admins). Who a script
 is available for (one client or every client) never changes; a copy gives it to every client or another client.
@@ -1415,7 +1536,8 @@ starts in four ways:
 
 The workers (`AutomationTaskService`, every 30 seconds and on `fleeto_tasks`, `fleeto_alerts` and `fleeto_jobs`) keep per task an
 `AutomationTaskState`: the occurrences handled and how far they read alerts and managed switches. A task they see for the first
-time, or whose schedule changed, counts from that moment, so nothing from before starts it. Each start is an `AutomationTaskRun`
+time, or whose schedule changed, counts from that moment, so nothing from before starts it. Alerts and switches are read in pages until
+there are none left, so many at one moment leave none out. Each start is an `AutomationTaskRun`
 per client with an `AutomationTaskRunTarget` per endpoint: due at the run plus the endpoint's share of the random delay
 (`AutomationTasks.DelayFor`, the same for a run and endpoint), valid until the next occurrence when the task catches up (between
 an hour and 7 days, a day for a run that is not scheduled) or an hour when it does not. Agent-only endpoints are left out; one
@@ -1507,7 +1629,7 @@ connection. The flow for one technician (a participant):
 3. Web returns the token, its signature and the public key fingerprints (SHA-256 of the SubjectPublicKeyInfo) of the
    serving service's valid certificates. The browser opens `wss://<fqdn>/relay/v1/sessions/<participant>` (Caddy passes
    it to the gateway's relay port) and sends the token as its first message.
-4. The gateway checks the Origin (the instance's web URL only), a per-address rate limit, the token signature against the
+4. The gateway checks the Origin (the instance's web URL only), a per-address rate limit, a place to wait (§5), the token signature against the
    instance signing keys, the participant in the path, the instance and the validity on its own clock, then **claims the
    participant once**: `Signed` becomes `Connecting` only while the stored token is byte for byte the one presented and
    still valid. It refuses an endpoint whose stored tier is not managed, and sends `RemoteSessionOffer` with the token over
@@ -1546,7 +1668,9 @@ connection. The flow for one technician (a participant):
 Fleeto Connect posts the claim with its own ephemeral key to `/connect/v1/claim`, and web writes the session, the participant and the signing
 request as in step 1 above, so steps 2 to 9 are the same. Inside the session the frames are tunnel channels (`0x20` to `0x23`), which the
 agent connects to `127.0.0.1:8006` on the Proxmox VE host and nothing else; Fleeto Connect speaks TLS to pveproxy over them, pinned to the
-certificate the agent read from pveproxy, and serves the browser on `http://<name>.localhost:<port>/` behind a one-time cookie. The browser
+certificate the agent read from pveproxy, and serves the browser on `http://<name>.localhost:<port>/`, a name of its own per session, behind
+a one-time cookie. Unlike the browser in step 6 it takes the certificate key fingerprints from the token, where the signer puts them for these
+two kinds with the host name of the endpoint, and verifies the token with the instance signing key it pinned (0.9.1). The browser
 shows the pages of Proxmox itself; Fleeto sees none of them. When nothing claims the link within 8 seconds the window proposes to install
 Fleeto Connect (Windows: a per-user exe; Ubuntu: a `.deb`), served by web from `/app/connect` of the web image and listed in the release
 manifest as `connectFiles`. Ending it in the window marks the participant revoked, which the gateway ends.
@@ -1569,7 +1693,7 @@ any session, including the console with the sign-in screen and UAC.
   section), which works on every desktop, RDP sessions and VMs without a GPU. The first image of a new duplication comes from GDI
   (duplication's own first frame is black), a lost duplication (desktop switch, display change) is made again after a second, and
   the cursor is drawn in with GDI either way. With **tiles** the image is cut into 64-pixel tiles; only changed tiles
-  travel, a run of changed tiles in a row as one rectangle, PNG when it has few colors (text, windows) and JPEG otherwise, at a
+  travel (the browser decodes an image only when the size in its header is that of its tile), a run of changed tiles in a row as one rectangle, PNG when it has few colors (text, windows) and JPEG otherwise, at a
   quality that drops on a slow link. The endpoint sends the next frame only after the browser acknowledges the last, so a slow
   link never floods the relay. Frame types are a separate range (`0x10`–`0x1F`) next to the remote background frames.
 - **H.264** (0.3.0 step 5, decided while building 2026-09-18). The browser names the codecs it decodes in `FrameStart`
@@ -1686,9 +1810,16 @@ ignore consent and banner.
   and the agent always draws the technician's name itself, so a policy cannot hide who is asking. Under a custom message the prompt shows
   only the seconds left; under the default one it says access is granted without an answer. The technician's window shows a card with
   who is asked and a bar counting down (`FrameConsent` with `user` and `secondsLeft`). With nobody signed in on the Windows session (the sign-in screen)
-  access is granted at once; when the prompt cannot be shown the session ends, because the policy asked for consent. The outcome is
+  access is granted at once; when the prompt cannot be shown the session ends, because the policy asked for consent. On Linux a desktop session of
+  root is somebody signed in as well; the prompt never runs as root, so such a session ends. The outcome is
   reported for the audit log (`consent.granted`, `consent.refused`, `consent.timeout`, `consent.not_asked`, `consent.failed`, target the
   signed-in account). Everyone who joins a granted session sees the screen at once.
+- **Consent belongs to the person who gave it (0.9.1).** Where the policy requires it, the agent checks who uses the shown session before
+  every start of the helper and while it runs (every half second on Windows, every 2 seconds on Linux). When somebody else comes on the
+  screen, by a console switch or a sign-in on the same session, the helper and the clipboard process stop, input and files are
+  refused, and that person is asked with the same prompt, which names every technician in the session; a refusal ends the session, no
+  answer grants. The sign-in screen, and the same person coming back from it, need no new answer. A technician who signs in at the
+  sign-in screen is asked too, so they wait for the timeout. A session whose user cannot be read counts as somebody being there.
 - The **banner** (when the first technician's token says so) is a click-through, topmost window at the top of the primary monitor
   naming every technician in the session, in the brand's teal. The helper shows it on a desktop thread of its own (a thread that owns
   windows cannot follow the input desktop), so it is part of the captured screen too.
@@ -1701,6 +1832,8 @@ environment, the same pipes and job object as the helper). It does nothing but t
 the screen, mouse and keyboard stay with the helper that runs as SYSTEM, because those need the sign-in screen and UAC. Without a signed-in
 user (the sign-in screen) there is no clipboard, and the technician is told so when they use it. The clipboard process starts when the
 screen does, so a copy on the endpoint is offered without the technician asking, and it moves along when the console switches sessions.
+Its user can suspend it, as they can the consent prompt and the restart notice. So the agent never waits for a process that runs as the user:
+frames wait in a short queue, and a process that does not read for 15 seconds is ended (0.9.1).
 
 - **Text** both ways as UTF-8 (`FrameClipboard`, at most 512 KB). The clipboard process watches the clipboard of its window station with a
   clipboard format listener, and checks its sequence number every second so a notification that does not arrive costs a second instead
@@ -1754,7 +1887,7 @@ the file is encrypted on the VPS (ephemeral X25519 with the backup public key, H
 chunked AES-256-GCM; see §5 Backups) before it touches the network
 → uploaded to the off-VPS destination with write-only credentials → the destination's own
 lifecycle rule deletes backups after the retention period. The VPS can create backups but
-cannot read or delete them. A file above 128 MB goes to S3 as a multipart upload (0.6.0; one PutObject stops at 5 GB),
+cannot read or delete them; that it cannot overwrite one either takes versioning with Object Lock on the bucket (§5, Backups). A file above 128 MB goes to S3 as a multipart upload (0.6.0; one PutObject stops at 5 GB),
 in parts of 64 MB or more, each with its own attempts and time limit; the multipart calls need `s3:PutObject` only. The
 parts of a failed upload are aborted when the credentials allow it, otherwise a second lifecycle rule on the bucket
 removes incomplete uploads.
@@ -1773,7 +1906,9 @@ Per instance, on the VPS
     └─ wraps → data keys (DEKs)      in the DB, one per purpose
                   └─ encrypt →       integration credentials, SMTP, Microsoft Graph secret or certificate key,
                                      webhook URLs and signing secrets, Action1, backup destination credentials,
-                                     TOTP seeds, license document, the data protection key ring of web (0.6.0)
+                                     license document, the data protection key ring of web (0.6.0)
+  web key                            Docker secret, mounted in fleeto-web only (0.9.1)
+    └─ encrypts →                    TOTP seeds, hashes of the recovery codes
   signer key (KEK)                   Docker secret, mounted in fleeto-signer only
     └─ encrypts →                    instance signing key (ed25519): jobs, policies, check definitions, session tokens
                                      internal CA key: agent certificates, gateway server certificate
@@ -1785,18 +1920,38 @@ Per instance, on the VPS
   session. A key stored unencrypted by an earlier version is revoked and deleted when web starts; its sessions sign in again.
 - Hashed, not encrypted (verification only, high-entropy input): API key secrets and
   enrollment tokens, both SHA-256. User passwords: Argon2id.
+- **The web key** (0.9.1, `WebKey`, `SecondFactorSecrets`): the workers hold the root key and make the backup of the whole database, so a
+  data key under the root key does not keep the second factor of the users from them. A key that only web mounts does, and it also covers
+  the hashes of the recovery codes, which are too short to be safe as a hash alone. Each value is bound to its user. For 24 hours after the
+  first start with the key (setting `auth.web-key-since`) web writes these values as the release before did, so an image rollback leaves
+  nobody without a second factor; then `SecondFactorSealing` seals what is stored. That start is written once, by web, and never again: a
+  value that cannot be read or lies in the future ends the 24 hours at once. Without the key (a restore that lost it) the passwords
+  still work, and the two-factor authentication of every user has to be reset.
 - **Lockout** (0.9.0): 5 wrong passwords or codes lock an account for 15 minutes. The attempts on one account go one at a time
   (`SignInGate`, in memory, at most 10 waiting), so a burst cannot outrun the count. A lockout stops new sign-ins and fresh TOTP codes and
   nothing else: anybody who knows an email address can cause one, so it never ends a session and fleeto-signer does not look at it. A new
   password or a reset of two-factor authentication by an admin ends it. The sign-in form gives an unknown address, a linked user, a wrong
-  password and a locked account the same answer after the same work (`Argon2idPasswordHasher.NoAccountHash`).
+  password and a locked account the same answer after the same work (`Argon2idPasswordHasher.NoAccountHash`), and attempts that run together
+  wait for each other on every address, whether it has an account or not (0.9.1).
+- **Limits on the sign-in form over all callers** (0.9.1): a password check takes 46 MiB and a processor on purpose, and a limit per address
+  does not bound the total. So at most half the processors check passwords at the same time (`PasswordCheckLimit`): others wait up to 5
+  seconds, at most 200 of them, and then hear that it is busy, the same for every kind of address, without counting as a failed sign-in. The
+  networks of one IPv6 /48 share 100 attempts in 5 minutes, next to the 10 of each address or /64.
+- **Failed attempts in the audit log** (0.9.1, `FailedAttemptAudit`): the audit log is append-only and nothing removes its entries, so failed
+  sign-ins and wrong API key secrets are written one by one up to a number per 10 minutes: 30 per account or API key, and 100 per way to sign in
+  for everything that names no account. What comes above it is counted in one entry with the number and how many addresses it came from,
+  without an address or a name. The limit per account is apart, so attempts on addresses without an account never hide those on one that has
+  one, and it is above what the rule for an attack on an account needs. The signals of the security monitor count every attempt.
 - Algorithms: AES-256-GCM for data and key wrapping, ed25519 for every signature, X25519
   for key agreement (remote control, backups), mTLS with per-agent certificates.
-- Rotation: DEK rotation re-encrypts the data of that purpose in the background; root key
-  and signer key rotation rewrap only what they protect, which takes seconds. The instance
-  signing key rotates by announcing the new public key to agents in a message signed by
-  the old key. All rotations are audited.
-- Decided: the root key and the signer key live in Docker secret files on the VPS,
+- **Rotation is not built** (the roadmap has it): not of the root key, the data keys, the signer key, the web key, the instance signing key or
+  the internal CA. The format allows it: data keys are wrapped, so another root key only rewraps them.
+- **After a leaked instance key** (the signer key, or the instance signing key or CA key it protects, for example through an image of the
+  VPS): agents pin both public keys, so the leaked key counts until every endpoint enrolled again. Install a new instance under a new FQDN,
+  or remove the old one first, with new secrets; enroll every endpoint again with its install command, which replaces what the agent pins;
+  and take the old instance off the network. Replacing `signer.key` in place does not help: the signer then cannot read its keys. After a
+  leaked root key, renew every credential stored in Settings as well.
+- Decided: the root key, the signer key and the web key live in Docker secret files on the VPS,
   generated by `install.sh`, each with an offline backup made during the key ceremony. Compose
   mounts file secrets as bind mounts that keep the host owner and mode, so the files are
   `0440 root:10001` (10001 is the container user) inside a `secrets/` directory with mode
@@ -1805,13 +1960,17 @@ Per instance, on the VPS
 
 ### Signing: release key versus instance key
 
-Two keys with two jobs, strictly separated:
+Two keys with two jobs, strictly separated, and one that only guards the first installation:
 
 - The **release signing key** belongs to Steaan. Release builds run in CI; CI produces the
   artifacts and their hashes, and a Steaan release manager signs them from the hardware
   token. The public keys (current and standby) are compiled into the agent and into
   `install.sh`. A compromised instance, VPS or CI runner cannot produce an agent binary that
-  any endpoint will install.
+  an installed agent or watchdog will install.
+- The **install key** (RSA 3072) belongs to Steaan as well and is kept and used like the release key, outside CI. It signs the same release
+  manifest once more (`manifest.json.installsig`) for the install commands and Intune packages, because neither Windows PowerShell 5.1 nor every
+  openssl can verify ed25519. Web carries only the public key (§4, The first program is checked). In a build without it, the first program is not
+  checked: the web address then decides what a new endpoint runs. There is no standby key: a saved command or package holds one key.
 - The **instance signing key** belongs to one instance. It can sign jobs for that instance's
   managed endpoints and nothing else: it cannot sign binaries, and no other instance's agents
   trust it.
@@ -1819,8 +1978,8 @@ Two keys with two jobs, strictly separated:
   with its SHA-256 and size, and the agent and watchdog install one only after verifying that manifest against the release
   keys compiled into them. The instance distributes but adds no trust, so a compromised instance can withhold an update,
   hold back a ring or pause a release, and never install a binary of its own. Downgrades are refused (strictly newer
-  versions only), so an attacker cannot push an older signed release with a known flaw; a rolled back version is not tried
-  again. The release workflow builds the binaries reproducibly and fails when those in the web and gateway images differ
+  versions only, and a missing watchdog only from a release at least as new as the agent), so an attacker cannot push an older signed
+  release with a known flaw to an installed agent; a rolled back version is not tried again. The release workflow builds the binaries reproducibly and fails when those in the web and gateway images differ
   from the ones listed in the manifest. Authenticode signing of the Windows binaries is a separate, later step and does not
   replace this check.
 - **Accepted risk:** a release that installs and connects but misbehaves later is not rolled back automatically; pausing
@@ -1841,6 +2000,15 @@ container:
   it the endpoint (0.6.0; admins always), managed tier of every target (a fourth layer of tier enforcement), script approval, validity window, rate
   limits (3,000 jobs per minute). The UI runs a script on one endpoint at a time; notifying every
   admin about bulk jobs arrives with running a script on a selection of endpoints.
+- **What the signer signed is remembered where only the signer writes** (0.9.1): `SignedTaskSteps` (100 days) and `SignedPatchRounds`
+  hold the steps of tasks and the rounds it signed, and `EnrolledKeys` the certificate keys it certified at an enrollment. The
+  limits on task runs, one signature per step, round or planned restart and the refusal of an earlier enrollment do not depend on rows that
+  the workers or the gateway may change or remove. A task runs only for a recent moment and only with the current version of its scripts.
+- **One request never holds up the others** (0.9.1): the signer takes requests by id, configurations after everything else, and marks one it
+  cannot read as failed. Refusals are audited up to 300 a minute; the next entry says how many were left out.
+- **Every configuration that brings other script checks to an endpoint is in the audit log** (0.9.1, `agent_config.scripts_signed`), since
+  those scripts run as SYSTEM or root. The signer refuses a configuration larger than the agent accepts (1 MiB); web and the workers fit it
+  first by leaving out script checks above 768 KiB together, which then report an error.
 - Optional four-eyes approval for scripts per policy (see §4, Script approval).
 - **Accepted residual risk**: the signer decides on database content, and web can write to
   the database (what the other containers may change is limited by the triggers above). An attacker with full control of web can create jobs that pass the checks
@@ -1848,6 +2016,19 @@ container:
   already approved scripts. What the signer does guarantee: the key cannot be stolen from
   web, a bug in web cannot skip the rules, every signature goes through one audited choke
   point, and the attack ends when web is cleaned up rather than when every agent is re-keyed.
+- **Script approval does not hold against full control of web** (0.9.1, accepted risk): web checks the authenticator code and writes the
+  approval, so whoever controls web can write one for a script nobody approved. Approval protects against a colleague, a stolen session and
+  a mistake. To hold against web as well, the approver has to prove it to the signer directly, for example with a passkey whose public key
+  the signer knows; that is on the roadmap.
+- **What each container may change is limited in the database** (0.9.1, `RoleWriteLimitSql`), for the application roles only: a revoked
+  certificate stays revoked, web included; the workers cannot change the class, site or tier of an endpoint, the updates a user chose or a
+  signed job, and write no audit entry in the name of a user; only web does that. The audit log gives every entry its id and time itself.
+  Only the workers write the link of the Action1 installer. A new column or action has to be added there, or it is refused.
+- **The workers write only their own settings** (0.9.1, `RoleWriteLimitSql.Settings`): what they record themselves (license state, expiry
+  warnings, statements of instance health, the state of the status host), a request of web they empty, and the default schedule of the
+  end-of-life report. Everything else in `Settings`, such as the sign-in with Entra ID and the choice of patch management, is written by web
+  alone, and `auth.web-key-since` once. A new setting the workers write has to be added there; a test names every setting. The workers can
+  still read every setting, and they hold the root key, so the secrets in them are not hidden from the workers.
 
 ### What a compromised gateway cannot do (security review of 0.3.0 step 7)
 
@@ -1858,7 +2039,8 @@ each is now closed:
 - **What the signer signs cannot change after it was asked for.** The gateway updates jobs, remote sessions and participants (delivery,
   state, the join, the end), and the signer builds what it signs from those rows. Database triggers (migration `ImmutableSigningBindings`)
   now keep the binding columns as they were inserted, for every role: a job's endpoint, script, version, run-as and validity; a session's
-  endpoint, kind, component and Windows session; a participant's session, endpoint, user and browser key. A signed payload or token cannot
+  endpoint, kind, component and Windows session; a participant's session, endpoint, user and browser key; and in all three the name of
+  the technician, which the person at the endpoint reads in the consent prompt and the banner (migration `GatewayWriteLimits`). A signed payload or token cannot
   be replaced, and nothing goes back to waiting for a signature. Web also writes what it asked for into the signing request, which only web
   may create and nobody may update, and the signer refuses when the rows differ from it.
 - **A watchdog certificate needs the agent.** A watchdog certificate is requested by the gateway over the agent's session. The agent now
@@ -1873,19 +2055,35 @@ each is now closed:
 - **The gateway cannot change what an endpoint is.** A trigger refuses a change of tier, client, site or class by the gateway role, so the
   tier the signer and web check cannot be raised from the connection side. Since 0.9.0 (security review, migration `EndpointColumnsPerRole`)
   the trigger is an allow list: the gateway may change only the online state and what the agent reports (`IsOnline`, `LastSeenAt`, the
-  watchdog columns, `AgentVersion`, `Hostname`, the OS columns, `Architecture`, `DetectedClass`, the public address, the signed-in users,
+  watchdog columns, `AgentVersion`, `Hostname`, the OS columns, `Architecture`, `ReportedClass`, the public address, the signed-in users,
   `AppliedConfigVersion`, `UpdatedAt`); every other column, and every column a later migration adds, is refused, so it can no longer write
   `ManagedSince` (which starts the tasks for an endpoint that becomes managed) or fake maintenance. A test makes every new column of
-  `Endpoints` a decision. The workers cannot change the tier or `ManagedSince` either. **Accepted risk:** `DetectedClass` stays writable
-  because the gateway stores the class the agent detects, so a compromised gateway could make a workstation count as a server, which skips
-  the consent prompt and banner of remote control; a class set by hand wins over it.
+  `Endpoints` a decision. The workers cannot change the tier or `ManagedSince` either. The class decides policies and the consent prompt of
+  remote control, so the gateway stores only what the agent reports (`ReportedClass`, migration `EnrollmentProof`): the trigger moves a change
+  of `DetectedClass` there, which also lets the gateway of the previous release run after a rollback.
+- **The gateway cannot use an enrollment token it sees, nor work from before an enrollment** (§4, Enrollment): the token signs one request
+  and is not in it, and the instance CA signs from when signed jobs and configurations count. The endpoint also decides itself that a round
+  (`PatchInstallJob.round`) never restarts a Proxmox VE host, whatever operating system the gateway reported.
 - **The gateway cannot hand new agents its own signing key** (security review of 0.9.0). The enrollment response carries a signature of
   the instance CA key, which only the signer holds, over the instance id, key id and signing public key, and the agent pins the key only
-  when it verifies against its pinned CA (§4, Enrollment). The CA key signs this one message besides certificates; the ASCII context at
-  its start keeps it apart from a certificate.
+  when it verifies against its pinned CA (§4, Enrollment). The CA key signs this message and the one about the enrollment besides
+  certificates; the ASCII context at their start keeps them apart.
+- **The gateway cannot write another audit entry than its own** (security review of 0.9.0, migration `GatewayWriteLimits`). The audit log
+  cannot be corrected, so a trigger lets the gateway role insert only the actions it performs: the start, join, leave, refusal and end of
+  a remote session, an accepted uninstall, the daily storage limit and an installed agent release. It writes them in its own name, or for a
+  remote session in the name of a technician who takes part in that session, and the database sets the time. A test compares the
+  list with the source of the gateway. The security monitor skips an entry with a time in the future, and one it cannot read stops nothing.
+- **Of a request to run a check the gateway changes only `DeliveredAt`** (column grant), so it cannot turn one into a reset.
+
+- **The gateway cannot stop agents for good or fill their disk** (security review of 0.9.0). An agent or watchdog that is told it is revoked
+  asks again every hour (§4), so it returns by itself once the gateway is in order. Text from messages that are not verified is cut before
+  it is stored, sent back or logged: a value in the log is at most 4 KiB, and each service logs at most 20 MB a day, with a last line that
+  says so. **Accepted remainder:** a flood of messages can use up the log of that day, so what the service does afterwards is not in its
+  own log; the audit log on the server does not depend on it.
 
 Remaining by design: the gateway relays session traffic it cannot read, it can refuse or drop sessions, and it sees which technician works
-on which endpoint. A compromised gateway that keeps a valid relay open is still a denial of service, never a way into a session.
+on which endpoint. A compromised gateway that keeps a valid relay open is still a denial of service, never a way into a session. It can
+still write a wrong moment or outcome in the audit log for a remote session somebody asked for, because only the gateway sees it happen.
 
 ### Agent identity and revocation
 
@@ -1900,6 +2098,8 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   not expired), checked by the gateway on every handshake and pushed to live connections at
   once. No CRL or OCSP infrastructure. Deleting an endpoint removes its certificates, so it can
   never reconnect, except, for 30 days, to receive its signed uninstall command (§4, 0.6.0).
+  Retention removes an expired certificate after 30 days, but keeps the newest one of every service of an endpoint for as long as
+  an agent that was off may get a new certificate with it (`ProtocolLimits.RecoveryGrace`, 365 days; 0.9.1).
   Revoking an endpoint, deleting it and deleting a client lock the endpoint rows as the signer does to
   issue a certificate (`EndpointRevocationService.LockAsync`, 0.9.0): a renewal, recovery or watchdog
   certificate issued at that moment is revoked or removed with the others and its fingerprint reaches
@@ -1916,13 +2116,22 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
 - **The state of the agent on Windows belongs to the system** (0.9.0, security review). A standard user may create folders
   under `C:\ProgramData`, and the owner of a folder can always change its access. So `C:\ProgramData\Fleeto` gets owner
   Administrators and a protected DACL (SYSTEM and Administrators full control, Users read), and every state folder
-  (`Agent`, `Watchdog`, their `updates`) is created with its protected DACL at once. One that exists already and belongs to
-  anybody else is taken over with everything in it (owner Administrators, protected DACL, hard links refused), or refused
-  with its next step when that is not possible; a junction or symlink is always refused. On Linux the state folders are
-  owned by root and a symlink is refused.
+  (`Agent`, `Watchdog`, their `updates`) is created with its owner and protected DACL at once. **An install never uses a folder
+  that was there before**: it renames an existing `C:\ProgramData\Fleeto` away, creates a new one and deletes the old one, whoever
+  owned it, because Windows checks access when a handle is opened and a handle from before keeps its rights under a new DACL.
+  A folder that is in use cannot be renamed; the install then stops with its next step. It also stops when the folder holds an
+  enrollment of the system that still works. A running agent or watchdog that finds a state folder of somebody else replaces it the
+  same way (the watchdog then gets a new identity); only `C:\ProgramData\Fleeto` itself is taken over in place there, because the
+  state in it is in use. A junction or symlink is always refused. On Linux the state folders are owned by root and a symlink is
+  refused.
+- **What the services read from those folders is limited too**: the update journal may only name the binary the service replaces, the
+  `uninstalling` marker counts only when SYSTEM or Administrators (root on Linux) own it, and a marker or journal that started
+  in the future (more than 5 minutes) does not count. The Windows install scripts download the agent to a new folder below
+  Program Files, never to a temp folder, which other users can write when SYSTEM installs.
 - **An agent starts only from a state its CA vouches for**: the stored certificate must be issued by the pinned CA, name the
-  endpoint and no other instance (dates are not checked, so an expired certificate can still be recovered). A forged state
-  file therefore cannot make the agent run a configuration signed with a key of its own.
+  endpoint and no other instance (dates are not checked, so an expired certificate can still be recovered). The CA is in the
+  same file, so this stops a state that was changed in part, not one that was forged as a whole: only the protection of the
+  folder keeps another account from writing that.
 
 ### Jobs
 
@@ -1932,6 +2141,8 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
 - Default validity 24 hours, maximum 7 days, enforced by the signer, the gateway and the agent.
 - The job carries the script body. The signer reads it from the stored version and checks its hash
   against the snapshot web took, so the body that is signed is the body that was approved.
+- One user has at most 1,000 jobs waiting for a signature (`SigningBacklog`, 0.9.1), because fleeto-signer signs one after the other for the
+  whole instance. A run started from a dialog names the version it showed and is refused when the script has another by now.
 - Agent-only endpoints get no jobs at any layer: web refuses to create them, the signer refuses to
   sign them, the gateway sends jobs only to managed sessions and the agent refuses them unless its
   applied signed configuration is managed.
@@ -1947,7 +2158,8 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   and expiry dates, and a serial. The instance verifies the signature and the FQDN match
   offline on every start and once a day. No call home is required to keep working. The
   instance remembers the latest time it has seen, so setting the system clock back does not
-  extend a license. Threat model, stated precisely: this stops accidental or casual clock
+  extend a license. A clock that is suddenly more than two days ahead is recorded only after it ran on for a day (`ClockRules`),
+  and loading a valid license puts a recorded time that lies in the future right. Threat model, stated precisely: this stops accidental or casual clock
   rollback, not someone with control of the host who restores an older database. Licensing
   is a commercial control, not a security boundary; nothing in the security model depends
   on it.
@@ -1990,6 +2202,9 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   the agent; it captures and injects input, never terminals, files or the network. A remote
   control token is served by the agent only, a remote background token by the watchdog only,
   and each service refuses the other's kind (§4 Remote session).
+- Every process the agent or the watchdog creates with another token on Windows goes through `winproc.CreateAsUser` (a test enforces it): it
+  inherits its own three standard handles and nothing else, so a script of the signed-in user never holds a pipe of a script, check or
+  terminal that runs as SYSTEM.
 - Clipboard (0.3.0 step 4): text both ways and files to the endpoint, disabled per policy on every endpoint. It is served by a process with
   the token of the user signed in on the Windows session, which can do no more than that user and never touches the screen, the input or the
   network; the agent starts it only for a session a technician is allowed into. Pasted files are readable
@@ -2006,6 +2221,9 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   upload writes its part file without following a link, in a folder that is not a link, and only replaces the destination when the whole
   file arrived. Files pasted into a session wait in folders the agent creates with their access list in one step (Windows: inside a base
   folder owned by Administrators; Linux: root-owned, in `/run`), so nobody can put a link in their place.
+  Every user a session shows gets a folder of their own there (0.9.1), readable by that user, SYSTEM and administrators only.
+  A folder copied on Linux is never more open than its source: it is made closed and gets the permissions of the source, without write
+  access for others, once it is filled (0.9.1).
 - **A script that runs as the signed-in user, accepted risk (0.2.1).** That user can read the script text while it runs:
   the interpreter has to open the file as them. The script is staged so that they can read it and not change it, and the
   run window says so before the run starts. A script that carries a secret must run as the agent's own account.
@@ -2013,7 +2231,11 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   no frame names a host or port, so the session cannot become a way into the client's network. The token, relay, end-to-end encryption and
   tier checks are those of the remote sessions, with Fleeto Connect holding the key the browser holds there, and the TLS of pveproxy runs
   end to end between Fleeto Connect and the host, so the Proxmox password never reaches Fleeto. Fleeto Connect connects only to an instance
-  the technician allowed, accepts a relay on that instance's host only, and lets only the browser that used its one-time address in.
+  the technician allowed, accepts a relay on that instance's host only, and lets only the browser that used its one-time address in, on Linux
+  only of the same user. The keys of the endpoint are in the token fleeto-signer signs, and Fleeto Connect verifies it with the instance
+  signing key it pinned at the first session (0.9.1), so a compromised web container cannot pose as the endpoint afterwards.
+  **Limits**: the first use still trusts web, web can still open a session to another managed endpoint, and the download of Fleeto Connect and
+  the SHA-256 beside it both come from web (`PROXMOX-WEB.md` §1 and §5).
   **Accepted risk**: the secret of the claim is on the command line of Fleeto Connect for the moment it takes to claim it (one use, 50
   seconds, audited with the claiming address); another local user of a Linux PC could race for it, and would still need a Proxmox account.
 - **Remote terminal (0.3.0), accepted risk.** The interactive terminal (§3) is available to
@@ -2031,7 +2253,7 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   removing the agent is the one thing the instance may do there that it may not do otherwise. A compromised gateway can
   withhold or replay the command to the endpoint it was signed for, never forge one or send it to another endpoint.
 - **Backups made outside Fleeto (0.6.0), accepted risk.** An image of the VPS, for example by Veeam, holds the database
-  together with the root key and the signer key, so whoever reads it can read every secret of the instance and sign as it;
+  together with the root key, the signer key and the web key, so whoever reads it can read every secret of the instance and sign as it;
   a Fleeto backup holds only the database, encrypted to a public key whose private half is offline. The choice is an
   admin's, audited, and the form says that the image belongs in an encrypted repository with restricted access and needs a
   tested restore. Fleeto trusts the description and cannot check that a backup exists.
@@ -2041,7 +2263,8 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   the client's organization, and only on a managed Windows endpoint whose patch policy has the switch on. Full control of
   the workers can therefore get that installation signed on such an endpoint, and nothing else: the database lets the
   workers write no other job, the signer refuses every other type without a user, and switching a patch policy on is an
-  audited change in web.
+  audited change in web. Which organization that agent reports to is not theirs to choose either (0.9.1): the signer uses a link only
+  after an admin confirmed it for that client and organization, in columns only web may write.
 - **A run of a task without a user (0.6.0), accepted risk.** The developer chose a system initiator for the runs Fleeto starts by
   itself, over the user who last changed the task: a task keeps running when that user leaves. Full control of the workers can
   therefore get the first step of an enabled task signed on an endpoint it applies to, at a moment its own trigger names (an
@@ -2062,8 +2285,37 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
 - **Restarts by a user (0.9.0).** Restart now closes the work of a signed-in user without a warning on the endpoint; the confirmation
   says so. Full control of the workers can start a restart a user planned, once and only within its 30 minutes, and no other.
 
+### Workers that get stuck, a wrong clock and a restored database (0.9.1)
+
+- **A run has a limit.** `WorkerLoop` cancels a run that passes `MaxRunDuration` (5 minutes unless the loop says otherwise) and tries again
+  with backoff, so a server that stops answering never holds a loop. A loop whose run goes on all the same for 10 more minutes makes the
+  process stop, and Docker starts the container again; Compose does not restart a container that is only unhealthy. A new loop that can take
+  longer than 5 minutes sets its own limit.
+- **The clock of the VPS can be wrong.** Loops wait on the monotonic clock. The workers restart when the clock is set back by more than 5
+  minutes, so nothing that is kept in memory waits for the old time. A time in the database that lies in the future is never believed
+  (`StoredTimes`): a loop that stores when it last did something, or until when it looked, reads it with `StoredTimes.IsDue` or
+  `StoredTimes.IsInFuture`. The workers compare with the furthest time they saw, so a clock that ran ahead while they ran and is then put
+  right counts as set back too. A last seen in the future is put back to the last write of that endpoint, so its offline alert is not held
+  back; the signer starts its limits again; and the gateway looks every minute whether its server certificate is valid at the time it is now.
+- **A clock that is suddenly more than two days ahead** may be right (the VPS was off) or wrong. For a day `ClockGuard` does not believe it:
+  retention and the automatic rejection of waiting endpoints do nothing, the license clock is not recorded, and Instance health says so.
+  Work that deletes for good asks it first. That is why TimescaleDB has no retention policies of its own: they would follow a wrong clock at
+  once. The workers drop whole days with `fleeto_drop_old_chunks`, which only they may call and which takes only `CheckResults`,
+  `SecuritySignals` and `PerfMinutes`.
+- **Switched off is not postponed.** What a patch policy or a task missed while it was switched off does not start when it is switched on: the
+  workers forget how far they looked (`PatchRoundStates`, `AutomationTaskStates`) and count from then. What was missed because the workers
+  were down is still made up for, within the window of the policy or the task.
+- **A restored database still holds open work.** `fleeto-tool after-restore` (deploy/README.md, Restore) ends the jobs, task runs,
+  installations and planned restarts that had not started, before the containers start, and policies and tasks count from the restore. A
+  task run that was under way starts no further step. Open changes in Action1 (removing or moving something) wait for an admin as "Not
+  carried out", a removal of the integration stops with the integration switched off, and `SyncedHash` of every automation is emptied, so
+  what Action1 holds is written once more instead of trusted.
+- **A rehearsal of a restore** (`install.sh --rehearsal`) has an egress network without a way out, so the copy never sends the open messages,
+  polls Action1 or Microsoft, or writes to the backup storage of the real instance.
+
 ### Backups
 
+- A dump that a stopped process left in the work directory is removed at the next start of the workers: it is not encrypted (0.9.1).
 - Nightly `pg_dump` per instance. No WAL archiving (removed in 0.2.2, decided 2026-09-16): archived WAL cannot be
   restored without physical base backups, so a restore returns to the last nightly dump and up to 24 hours of changes
   can be lost. WAL archiving returns together with base backups for point-in-time recovery (ROADMAP.md, Not yet scheduled).
@@ -2084,6 +2336,11 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   (first-admin setup asks for it). Credentials are write-only (no read, no delete) and stored
   encrypted; retention is a lifecycle rule on the destination, which also covers the GDPR
   rule that backups expire on their own schedule.
+- **Versioning with Object Lock on the bucket is required** (0.9.1). The permission to write a file is also the permission to write it
+  again, so without versions somebody who controls the VPS can replace every earlier backup. With a lock for the retention period an
+  overwritten file keeps its earlier version. The lock is the default retention of the bucket, with a lifecycle rule that deletes after it; every
+  upload carries the MD5 of its bytes, which S3 asks for in such a bucket. Fleeto cannot check it, because its credentials may not read the settings of the bucket; the
+  form and `deploy/README.md` say so. A directory as destination needs the same from the file system behind it.
 - Until a destination is configured the dashboard shows a warning tile and backups exist on
   the VPS only.
 - **Backups made outside Fleeto (0.6.0).** Instead of a destination an admin can choose "Made outside Fleeto" with a
@@ -2092,14 +2349,15 @@ on which endpoint. A compromised gateway that keeps a valid relay open is still 
   workers then make no nightly or manual backup and log no warning; instance health, the dashboard tile and the Backups
   page show the description and count the backups as healthy, because Fleeto cannot see them. The backup `install.sh`
   makes before an update is not affected. See the accepted risk in §5.
-- Restoring onto a fresh VPS needs three things kept offline: the backup private key, the
-  root key and the signer key, plus read credentials for the destination.
+- Restoring onto a fresh VPS needs four things kept offline: the backup private key, the
+  root key, the signer key and the web key, plus read credentials for the destination.
 
 ### Key ceremony (to be written before 0.1.0)
 
 - Steaan: generation and storage of the release signing key and the license signing key on
-  hardware tokens, standby keys, who may sign, and the procedure when a key is compromised.
-- Per instance: generation of the root key and signer key on first install, their offline
+  hardware tokens, standby keys, who may sign, and the procedure when a key is compromised. The same for the install key (RSA 3072,
+  0.9.1), which signs the manifest a second time for the command that installs an agent (`deploy/RELEASING.md`).
+- Per instance: generation of the root key, signer key and web key on first install, their offline
   backups, generation of the backup key pair with the private half offline, who holds what.
 - A rehearsed restore of an instance backup onto a fresh VPS using those keys.
 
@@ -2122,10 +2380,14 @@ The flow is the authorization code flow with PKCE, split over two containers bec
    `fleeto_sign_ins`. It then waits for the row, at most twenty seconds.
 3. The workers exchange the code at the token endpoint with the client secret they read from the settings themselves, so the
    secret never travels to web. They validate the id_token against the signing keys from the tenant's OpenID Connect metadata
-   (issuer, audience, lifetime, signature) and then apply Fleeto's own rules (`SignInTokenRules`): the `tid` claim must be the
-   tenant of the discovered issuer, and a guest of that tenant (`acct=1`, or an `idp` that is not the issuer) is refused.
+   (issuer, audience, lifetime, signature; a key they do not know yet makes them read that metadata again for the same sign-in, at most
+   once in five minutes) and then apply Fleeto's own rules (`SignInTokenRules`): the `tid` claim must be the
+   tenant of the discovered issuer, and a guest of that tenant (`acct=1`, or an `idp` that is not the issuer) is refused,
+   and so is a nonce longer than one of Fleeto.
    They write back only what Fleeto needs — object id, tenant, account name, display name, whether `amr` proves MFA, and the
-   nonce — encrypted and bound to the row. Never a token, never a refresh token, never directory data.
+   nonce — encrypted and bound to the row. Never a token, never a refresh token, never directory data. At most four exchanges run
+   at once and each writes its own result, so a slow answer, a row web gave up on or a token with claims nobody expects never costs another sign-in its result; a row
+   older than the twenty seconds web waits is not sent to Microsoft any more.
 4. Web compares the nonce with its cookie, finds the user whose `EntraObjectId` matches, and deletes the row: an
    authorization code and the claims never outlive the sign-in. A row nobody finished is deleted by the workers after ten
    minutes.
@@ -2146,26 +2408,26 @@ The flow is the authorization code flow with PKCE, split over two containers bec
   account name, so it cannot change the query. The token is reused while it is valid, so typing does not cost a token request
   per keystroke. Rows older than two minutes are deleted by the workers, answered or not: names from the directory do not
   linger. Web has `SELECT, INSERT, DELETE` on the table and never writes an answer.
-- **Two factors either way.** A token whose `amr` claim proves multi-factor authentication signs the user in without the
-  local authenticator step: the session carries `fleeto:second-factor=entra`, and `TwoFactorGate` accepts that only while the
-  user is still linked, so unlinking ends the exemption on the next request rather than when the session expires. A token
-  that does not prove MFA gets the authenticator step on top, exactly as a password does — unless the customer leaves the
-  second factor of linked users to its tenant ("Microsoft handles the second factor of linked users", off by default). The
-  v2.0 id_token carries no `amr` in practice, also after MFA (found testing, 2026-09-24), and Conditional Access is not available to tenants on
-  Security Defaults, so that switch is how most customers skip the Fleeto code; the session then
-  carries `fleeto:second-factor=microsoft`, and switching it off rotates the security stamp of every linked user, so those
-  sessions are refused at once: every page, the Blazor circuit and every service call compare the security stamp of the session
+- **Two factors either way.** A sign-in with Entra ID gets the authenticator step of Fleeto on top, exactly as a password does, unless the
+  customer leaves the second factor of linked users to its tenant ("Microsoft handles the second factor of linked users", off by default).
+  **Only that switch skips the code of Fleeto** (0.9.1): what the token says about multi-factor authentication reaches web through the
+  workers and never replaces it. With the switch on, the session carries `fleeto:second-factor=entra` when `amr` proves two factors and
+  `fleeto:second-factor=microsoft` when it does not say so, for the audit log; `TwoFactorGate` accepts either only while the
+  user is still linked, so unlinking ends the exemption on the next request rather than when the session expires. `amr` proves two factors
+  when it holds `mfa`, or `pwd` together with one other method: a single method, such as a code by text message, is one factor. The
+  v2.0 id_token carries no `amr` in practice, also after MFA (found testing, 2026-09-24). Switching it off rotates the security stamp of every linked user, so those
+  sessions are refused at once (switching it on, or changing the tenant or application while it is on, needs an admin with a fresh code): every page, the Blazor circuit and every service call compare the security stamp of the session
   with the stored one (`TwoFactorGate.HasCurrentStamp`, 0.9.0, security review; the user row was read there already), and the
   5-minute cookie validation stays as the second line. The same holds after a two-factor reset, a password an admin sets, an
   Entra ID unlink and a role change. Enrolling an authenticator and showing recovery codes need a session with the current
-  stamp, and the first authenticator key is created without rotating it, so a session from before a two-factor reset can never
-  enrol an authenticator of its own. Every page and service reads the same rule as the gate
+  stamp, and every sign-in that leads to the setup page creates a new authenticator key and a new stamp, so an earlier session, also
+  one from before a two-factor reset, can never enrol an authenticator of its own or see the key of a later one. Every page and service reads the same rule as the gate
   (`TwoFactorGate.HasSecondFactor`); the signer, which sees no session, counts a user linked to Entra ID as having two
   factors. Approving a script keeps asking a fresh code of the Fleeto authenticator, also of a linked admin. The test in Settings reads whether the tenant has Security Defaults or
   Conditional Access policies on (optional `Policy.Read.All`) and fails when the switch is on while the tenant asks for no
   second factor. The audit entry and the log of
-  every sign-in through Entra ID name the `amr`, `acr` and `acrs` of the token (short names only), so an admin can see why
-  Fleeto did or did not ask its own code.
+  every sign-in through Entra ID name the `amr`, `acr` and `acrs` of the token (short names only), so an admin can see how Microsoft
+  says the person signed in.
 - **A linked user has no local password.** Linking removes it, which also changes the security stamp, so sessions that signed
   in with it end. The password form answers a linked account the same way it answers a wrong password, so it never reveals
   which accounts sign in with Microsoft. An admin gives a user a password again in Settings, Users, which is also the reset
@@ -2177,9 +2439,33 @@ The flow is the authorization code flow with PKCE, split over two containers bec
 - **The sign-in page may send a form on to Microsoft.** "Sign in with Microsoft" posts to web, which answers with a redirect
   to `login.microsoftonline.com`; browsers apply the CSP `form-action` to that redirect as well, so the sign-in page, and only
   that page, adds `https://login.microsoftonline.com` to `form-action`. Every other page keeps `form-action 'self'`.
+- **Accepted risk: the workers are trusted for the sign-in with Microsoft** (0.9.1). They are the only container that can reach Microsoft, so
+  web believes the claims they write. Full control of the workers therefore gives a session of any linked user, also an admin. It does not
+  give a session of a local account, and **while Fleeto asks its own code** not the second factor of a linked user either: web alone can
+  check that code (the web key), the switch that skips it cannot be written by the workers, and a linked user without an authenticator sets
+  one up only with a code of an admin (below). **While "Microsoft handles the second factor" is on, their word is enough**: for a full
+  session of any linked user, and for setting up an authenticator for one that has none, which then also gives the codes that approve a
+  script. Leave the switch off for the strongest protection. Letting web check the token itself is on the roadmap; keys of Microsoft that
+  arrive through the workers would prove nothing against them.
+- **The first authenticator of a linked user** depends on who asks the second factor:
+  - **Fleeto asks its own code** (0.9.1, `AuthenticatorSetupCode`): the user needs a **setup code** once, next to the code of the app. A
+    user manager creates it in Settings, Users for a linked user without an authenticator, never for itself, and gives it to the person. 100
+    random bits, shown once, 7 days, replaced by a newer one, used up by the enrollment. Stored as a hash over the user, its Entra ID account
+    and the code, so linking the user to another account makes it worthless; audited as `user.2fa_setup_code_created` and reported by the
+    security monitor like a reset. A local user needs none: its password is something the workers cannot make up. After a reset of
+    two-factor authentication a linked user needs a new one.
+  - **Microsoft handles the second factor** (0.9.1): the user is sent to Microsoft with `prompt=login`, and only a token with a recent
+    `auth_time` counts, so a session somebody left open cannot give itself a second factor.
 - Why a refusal stays vague in the browser: the page says the sign-in did not work and names the local account as the way in,
   while the reason (another tenant, a guest, no linked user) goes to the audit log. A precise message would tell an outsider
   which accounts exist in this instance.
+
+### Signing out (0.9.1)
+
+Every sign-in puts a random session id in the cookie (`fleeto:session`, `SignInSession`). Signing out writes that id to `EndedSignInSessions`,
+and from then on every request, page and circuit with it is refused, so all tabs of the browser and every copy of the cookie end; its remote
+session connections and unfinished links to a web interface end with it, in the same transaction. Other browsers of the user go on: a new
+security stamp ends all of them. Ids are kept two days, longer than a cookie is valid. A cookie without an id, from before, is refused.
 
 ### Security monitor (0.7.0)
 
@@ -2190,19 +2476,46 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
 
 - **Signals.** Web and the gateway count what they see of attacks in a `SecuritySignalRecorder`, in memory, per minute, kind,
   attacker network and optional subject (an API key id, never a user name or path), and a `SecuritySignalFlusher` writes the
-  minute in one binary COPY to `SecuritySignals`, as the performance monitor does: never a database write per request. A window
-  holds at most 5,000 addresses; beyond that new ones are counted as dropped and logged. An IPv4 address counts on its own, an
-  IPv6 address with its /64. Kinds: refused rate limits (every limiter of web and the gateway), failed sign-ins, failed
+  minute in one binary COPY to `SecuritySignals`, as the performance monitor does: never a database write per request. An IPv4 address counts on its own, an
+  IPv6 address with its /64. A window holds a limited number of keys, and no caller can use them all up (0.9.1): 5,000 for what anybody can
+  cause, 1,000 of their own for failed sign-ins and invalid API keys, 500 for revoked certificates. One line (an IPv4 address, an IPv6 /48)
+  gets 250 keys in a minute; what is over that counts for its network without the subject, or for the whole /48 once 16 of its /64
+  networks sent signals. What still does not fit is stored as the signal `Lost` with its number and no address, and opens the incident
+  "The security monitor cannot count every signal". Kinds: refused rate limits (every limiter of web and the gateway), failed sign-ins, failed
   two-factor setups, invalid setup links, invalid API keys, revoked and unknown agent certificates (the allow list now also
   holds the revoked fingerprints that have not expired, to tell them apart), agent connections that never complete their TLS
   handshake, scanner paths, scanner tools, exploit patterns, other 404s of anonymous callers without a route, and refusals of a
-  blocked address. `TR_SecuritySignals_Component` lets each role write only its own rows; the table is a hypertable with a
-  91-day ceiling where TimescaleDB is installed, and the workers delete after 90 days.
+  blocked address. `TR_SecuritySignals_Component` lets each role write only its own rows; the table is a hypertable
+  where TimescaleDB is installed, and the workers delete after 30 days (90 until 0.9.1; incidents and blocks keep their own
+  time). They also keep at most 2 million signals, oldest removed first (0.9.1), so an attack from many addresses never fills the disk; whole
+  days go through `fleeto_drop_old_chunks`, which only the workers may call. Detection reads the last hour, which always fits.
+- **Limits for one endpoint** (`GatewayOptions`, `DailyLimit`): the endpoints of an instance share the disk of the database, so the gateway
+  stores at most 512 MB of check results of one endpoint in a day, 100,000 remote session actions, and 2,000 events each for connections and
+  for a duplicate identity. An agent keeps at most 256 MB of results during an outage, so a full backlog and a normal day fit together. More
+  results are acknowledged and not stored, because an agent that keeps them would send them for good; that is recorded once a day in the log
+  and, as `endpoint.storage_limit`, in the audit log. The online state is always written. The limits are kept in memory: they hold over
+  reconnects and start again with the gateway. A result that is sent again counts once. The workers keep at most 100 targets of a check per
+  endpoint (§4, Check result), recorded the same way with the kind `check targets`; after 250 alerts of checks opened or
+  escalated on an endpoint in 24 hours they hold repeats back (kind `check alerts`, §4, Check result); and they keep at most 10,000 ended vulnerability findings per
+  endpoint, the newest (kind `ended vulnerability findings`). Certificate requests: see Enrollment in §4.
+- **Work on what endpoints send is shared out per endpoint** in the workers: of the waiting patch scans of an endpoint only the newest is
+  read, each endpoint in a transaction of its own (`PatchScanWriter`); an endpoint is matched against the advisories at most once in 10
+  minutes (`RematchGap`), with at most as many packages as an agent sends (`PackageInventory`), unless it only waited for its feed; and late results for the status pages are read per endpoint with a time limit (`StatusSettlement`).
+- **Limits for callers without a certificate or session** (0.9.1). Every limit per address counts an IPv6 address with its /64. The relay of
+  remote sessions also limits the WebSockets that wait for the message with their token: 1,000 in total and 100 per IPv4 address or IPv6 /48,
+  a place that is free again once the message arrived. Enrollment: see the flow in §4.
 - **Probes a browser makes for another web site** (0.9.0, security review): an `<img src="https://<fqdn>/.env">` on any page
-  makes a visitor's browser send a probe without credentials. Such requests (`Sec-Fetch-Site: cross-site` or
-  `Sec-Fetch-Mode: no-cors`; `SecuritySignal.SubjectOf`, in web, the public API and the gateway) are counted with the subject `cross-site`, raise their incidents, and never lead to an automatic block
-  on their own: a block needs the threshold reached by requests without that metadata. Trade-off: a scanner that sends the header
-  itself is reported, not blocked automatically.
+  makes a visitor's browser send a probe without credentials. Such requests (`Sec-Fetch-Site: cross-site`,
+  `Sec-Fetch-Mode: no-cors`, or (0.9.1) an `Origin` of another host, which a WebSocket always carries, unless the browser says `same-origin`; `SecuritySignal.SubjectOf`, in
+  web, the public API and the gateway) are counted with the subject `cross-site`, raise their incidents, and never lead to an automatic
+  block on their own: a block needs the threshold reached by requests without those headers. Trade-off: a scanner that sends the header
+  itself is reported, not blocked automatically. A visit to the setup page with a wrong link keeps that subject too (0.9.1); a failed
+  sign-in through a form never does, because its antiforgery token shows that it came from a page of the instance. TLS connections to
+  the agent port that are broken off never block on their own either (0.9.1), because a browser does that when a page makes it open that
+  address: a block needs the threshold reached by requests without a valid certificate.
+- **The sign-in limit and other web sites** (0.9.1): the sign-in endpoints share 10 requests per 5 minutes and address (`AuthRateLimit`).
+  A form another web site posts gets 403 before the limiter counts it (`CrossSiteSignInMiddleware`), and the way back from Microsoft has
+  limits of its own, so a page elsewhere cannot use up the attempts of the address of its visitor.
 - **Scanner detection** (`ScannerPatterns`, pure): after routing, so a request that matches a route is never judged by its
   path, only by exploit fragments in its path or query (traversal, also double encoded, null bytes, Log4Shell, SQL and script
   injection) and the User-Agent of scanning tools. A request without a route is also judged by its path (`/.env`, `/.git/`,
@@ -2241,20 +2554,28 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   for a day (15 minutes for set-up findings) resolves. An incident is not an alert: it belongs to no client. An admin acknowledges or
   resolves one with a required comment. Notifications go out in the same transaction to the channels with
   `SecurityIncidents` switched on (email and webhook, `security_incident.opened/escalated/resolved`, never in a digest), except
-  for a scanner, enumeration, flood or agent-port scan that was blocked: those would arrive all day.
+  for a scanner, enumeration, flood or agent-port scan that was blocked, and for broken off TLS connections alone: those would arrive all
+  day. Anybody can cause incidents about an address, in any number, so (0.9.1) at most 10 of a kind in an hour are announced one by one and
+  at most 500 of a kind are open; one incident "Many addresses at once" stands for the others. `NotifiedAt` records what was announced:
+  only that is announced as resolved.
 - **Automatic blocking** (step 2): a finding that asks for it upserts the row of its network in `IpBlocks` as `Automatic`, with
   `Times` counting the blocks within 30 days: 1 hour, 24 hours, then 7 days, a scanner at least 24 hours, never permanent, at most
   10,000 active, and only while `security.monitor` has automatic blocking on. Never for an allowed address, a reserved range, a
   network (IPv4 /24, IPv6 /64) a user signed in from or a managed endpoint connected from in the last 30 days (read every 10
-  minutes); the incident then says why it was not blocked. A manual block is never touched. Each automatic block is audited
+  minutes; an endpoint that is online counts as connected now, however long its session lasts); the incident then says why it was not blocked. **A whole /48** (0.9.1): when a 16th /64 of one IPv6 /48 has to be blocked, one
+  automatic block of the /48 takes the place of the others, at least as long as the longest of them, so one caller with 65,536 networks
+  cannot use up the maximum. What to keep free is read again at that moment, and a /48 that holds an allowed address or a network to keep
+  free is never blocked whole; it then gets at most 256 blocks. Signals counted for a whole /48 block it at once, under the same rules. Accepted: a caller with a much larger range can still take many blocks. A manual block is never touched. Each automatic block is audited
   with the security monitor as actor. Web acknowledges and resolves incidents (`SELECT, UPDATE`); only the workers write them.
 - **Blocklists** (`IpFeeds`, `IpFeedEntries`, `IpFeedService`, step 3): the catalog (`Fleeto.Core.Domain.IpFeeds`) names each
   list, its addresses and format: Spamhaus DROP, abuse.ch Feodo Tracker and FireHOL level1 are on by default, blocklist.de is optional; a row per list holds whether an admin switched it on and the state of the last fetch. Only the
   workers fetch, every 6 hours, an hour after a failure (CrowdSec once a day, also after a failure: its community plan allows one
   pull of an integration a day and answers 429 to more; decided 2026-11-03), at once on `fleeto_ip_feeds` (raised by a trigger when web sets
-  `RefreshRequestedAt`), with a 60-second timeout, a 64 MB ceiling and a circuit breaker per list. `IpFeedParser` keeps only
+  `RefreshRequestedAt`), with a minute per list, at most 16 MB and 1,000,000 lines for a list with all its addresses together, and a circuit breaker per list. Whatever
+  goes wrong with one list is recorded as its attempt and never holds up the others (0.9.1). `IpFeedParser` keeps only
   networks Fleeto may block (no reserved range, nothing wider than /8 or /19); a list of more than 500,000 networks, or one that
-  shrank below half of a list of at least 100, is refused and the previous list stays. A good list replaces its entries with a
+  shrank below half of a list of at least 100, is refused and the previous list stays; so is (0.9.1) one whose networks together cover more
+  than 2% of all IPv4 addresses, or more IPv6 addresses than a /18. A good list replaces its entries with a
   DELETE and a binary COPY in one transaction and raises `Version`; the trigger on `IpFeeds` then wakes web and the gateway,
   whose `IpBlockList` reads the entries of the lists that are on only when the versions changed. A list blocks like an
   automatic block (`BlockedFeed`): never an allowed address, never an agent with a valid certificate, and (0.9.0) never a network
@@ -2279,7 +2600,8 @@ in `VULNERABILITIES.md` §2). Instance-wide, never matched to endpoints.
   a link, a guid and a date, no summary and no CVE identifiers. Its pages answer 403 to a client that is not a browser, and
   Fleeto does not get around that, so it reads the feed only.
 - **Fetching** (`AdvisoryFeedService` in the workers): every hour, with a User-Agent that names Fleeto, at most 2 MB, no
-  redirects (a feed that moves is followed by a release), 30-second timeout and a circuit breaker. `AdvisoryFeedParser` reads the
+  redirects (a feed that moves is followed by a release), at most a minute, and a circuit breaker. The attempt is stored before the feed is
+  read, and a feed nested deeper than 32 levels is refused before its text is read (0.9.1). `AdvisoryFeedParser` reads the
   feed without DTD or external entities, turns every text into one line of plain text, takes CVE identifiers from the title and
   summary, and keeps a link only when it is https on the host of the source (`AdvisoryRules.SafeLink`, checked again when web
   shows it). An item is matched on its guid: new ones are added, changed ones updated, and one the feed drops stays. A failed
@@ -2351,20 +2673,25 @@ Which known vulnerabilities affect the distribution packages of a managed Linux 
 - **Feeds** (`VulnerabilityFeedService`): only what the managed Linux endpoints need, from their package state: the OVAL file of each
   Ubuntu release in use (bzip2 through SharpCompress, read as a stream; kernel records only for the flavours that run, matched by the
   `uname -r` pattern of the file), the newest Ubuntu LTS when a Debian endpoint borrows its priorities, the Debian security tracker
-  JSON and the AlmaLinux OSV zip (read in memory, about 7 MB). Every 6 hours, an hour after a failure, at once when the releases or
-  kernel flavours in use change; conditional requests, no redirects, at most 256 MB, a circuit breaker. A feed that shrinks below half
-  is refused. A download whose records (with Ubuntu's priorities, in a fixed order) hash to the stored `VulnerabilityFeeds.ContentHash`
+  JSON and the AlmaLinux OSV zip (read in memory, about 7 MB). Every 6 hours, an hour after a failure, and an hour after the last
+  attempt when the releases or kernel flavours in use change, since that is the word of an endpoint and every client shares the feed;
+  conditional requests, no redirects, at most 256 MB received and 1 GB unpacked, a circuit breaker. A release with too few records or less
+  than half of the ones before, a file older than the stored one and a format Fleeto does not know are refused; the limits are in
+  `VULNERABILITIES.md` §5. A download whose records (with Ubuntu's priorities, in a fixed order) hash to the stored `VulnerabilityFeeds.ContentHash`
   changes nothing but the state of the fetch: the files change several times a day, mostly outside the releases in use. Otherwise its
   records replace the previous ones in `VulnerabilityFeedRecords` in one transaction: a binary COPY into a temporary table, then only
   the records that are gone are deleted and only the new ones inserted (compared on a hash of the whole row, 0.9.0), Ubuntu's
-  priorities are upserted into `VulnerabilityCves`, and `VulnerabilityFeeds.Version` rises. A feed failing for 48 hours is an instance
-  health problem of the component Vulnerability feeds.
+  priorities are upserted into `VulnerabilityCves`, and `VulnerabilityFeeds.Version` rises. A feed failing for 48 hours, one whose
+  data no longer changes (7 to 21 days, by source) and one last fetched in the future is an instance health problem of the component
+  Vulnerability feeds.
 - **Matching** (`VulnerabilityMatchService`, rules in `Fleeto.Core.Domain.Vulnerabilities`, versions in `PackageVersions`): every minute,
   200 endpoints a pass, each managed Linux endpoint whose inventory hash or feed versions differ from its summary. The records of a
   release are cached in the workers until their feed version changes. New findings are written with COPY, in one transaction with the
   changed and ended ones and the summary; findings that stay the same are read without tracking. Measured at 10,000 endpoints: 5
   minutes for the first match, 80 seconds after a feed change (`VULNERABILITIES.md` §11). A finding is one CVE on one source package
-  (`EndpointVulnerabilities`, at most one open per CVE and package); one that disappears ends as fixed, removed or withdrawn. The counts
+  (`EndpointVulnerabilities`, at most one open per CVE and package); one that disappears ends as fixed (only
+  by comparing versions), removed or withdrawn. What could not be checked (`EndpointVulnerabilitySummaries.NotChecked`: no records for the
+  release, an unreadable package list, a running kernel that is not identified) keeps its findings and is never shown as clean. The counts
   go to `EndpointVulnerabilitySummaries` with the packages the feeds do not cover (at most 500 listed). An endpoint that is no longer a
   managed Linux endpoint loses its findings and summary. Ended findings are kept 13 months, or what Settings, Vulnerabilities says (1 to
   60, `retention.ended-vulnerabilities-months`).
@@ -2388,7 +2715,7 @@ Which known vulnerabilities affect the distribution packages of a managed Linux 
   `VulnerabilityExploits` (temporary table, binary COPY, upsert of what changed, clearing what is no longer listed, deleting a row
   neither says anything about), with the state in `VulnerabilityFeeds` under `kev` and `epss`; `VulnerabilityFeedService` leaves these
   two rows alone, and no endpoint is matched again for them. A list that is empty or shorter than half of the one before, an EPSS file
-  with fewer than 100,000 scores, or a redirect to another host is refused and the previous data stays; 48 hours of failure is an
+  with fewer than 100,000 scores, a list that is incomplete by its own count or dated before the stored one, or a redirect to another host is refused and the previous data stays; 48 hours of failure is an
   instance health problem. Web joins the table to the findings it shows, by CVE.
 - **UI** (`VulnerabilityService`, steps 2 and 3): the Vulnerabilities tab of a managed Linux endpoint (findings per source package with the
   version to update to, the running kernel apart, "Not open" and "Not covered" collapsed, links only to advisory pages of the
@@ -2414,8 +2741,9 @@ security updates, or soon will not.
   `SupportedProducts` lists per operating system what Fleeto offers; a test fails when a product has no source or no line.
 - **Sources**: the workers (`EndOfLifeService`, a `WorkerLoop` named `end-of-life`) fetch `endoflife.date/api/v1/products/<slug>` for
   Windows, Windows Server, Ubuntu, Debian, AlmaLinux and Proxmox VE once a day (after a failure every hour, behind a circuit breaker, no
-  redirects, at most 2 MB), and replace the releases of a product in `EndOfLifeReleases` in one transaction; an answer without releases or
-  with fewer than half of the stored ones is refused and the dates before stay. `EndOfLifeSources` holds the state; 7 days without a
+  redirects, at most 2 MB), and store the releases of a product in `EndOfLifeReleases` in one transaction; an answer without releases or
+  with fewer than half of the stored ones is refused and the dates before stay. A release, date or build the source gave before and now leaves
+  out is kept, and what goes wrong with one product never stops the others, the checks or the report. `EndOfLifeSources` holds the state; 7 days without a
   fetch is an instance health problem (`end-of-life:<product>`). Synology DSM is not on endoflife.date: its dates are
   `EndOfLife.SynologyDsmReleases`, from Synology's Software Life Cycle Policy (2026-10-13), the day after the last month it names.
 - **Report**: on the schedule (setting `end-of-life.schedule`: off, daily, weekly or monthly at an hour in a time zone; it starts from the
@@ -2442,6 +2770,21 @@ container can publish a false status, and a public page shows an attacker what a
 
 ### Other controls
 
+- **Text of an endpoint never stops the work of others** (0.9.1). PostgreSQL refuses a NUL and half a surrogate pair, and one refused
+  value fails everything saved with it. So text that is stored is cut only with `SafeText.Cut` (Fleeto.Core), also in the gateway
+  (`DbText`) and for emails; a test fails on a plain `value[..max]`. As a second layer the workers loops that save rows of many endpoints
+  together (installations by Fleeto, folder growth, missing updates after a scan, task outcomes, the Action1 agent) save through
+  `IsolatedBatch`: a refused value (SQLSTATE class 22 or text that cannot be encoded) splits the batch until only the endpoint it belongs
+  to is left out; matching vulnerabilities does the same per endpoint. An installation ends there as unknown and a task run as failed,
+  with the reason; the Action1 agent and the vulnerabilities of that endpoint are tried again after an hour. The loops that take tasks, rounds
+  and deployments one by one do the same with one that fails (`IsolatedWork`), and what only waits (a previous run, a poll of Action1) never
+  takes the place of what can start. An email whose content the mail server refuses does not count for the pause of the email, and the
+  notifications of a refused digest go out one by one. A refusal after the message counts as one of its content only when the server says so
+  (an enhanced code 5.6.x, or 5.3.4 for the size) or when it took another message since; until then it may be the sender or a quota, and the
+  email is tried again. Any other failure, such as a
+  database that is down, still fails the whole pass, which is tried again.
+- **A check stays on its endpoint** (0.9.1): the agent runs as SYSTEM or root, so a file or certificate check opens no network path (web and
+  the agent both refuse it; a mapped drive or a link to another machine is not recognised), and a service name is never read as an option.
 - Containers non-root, read-only filesystems where possible, no Docker socket in app
   containers, egress from agents limited to the gateway host.
 - Instances on one VPS: separate Compose projects, networks, volumes and secret directories.
@@ -2454,8 +2797,9 @@ container can publish a false status, and a public page shows an attacker what a
 - **Agent addresses behind the host proxy.** Caddy sends a PROXY protocol v2 header before the
   passed-through TLS connection. The gateway reads it in a connection middleware before TLS, and
   only from the trusted proxy (`Gateway:ProxyProtocol:TrustedNetworks`); from anywhere else the bytes go to TLS
-  unread. Since 0.9.0 (security review) that is one address: Caddy runs on the host network and reaches the published
-  loopback ports, which Docker forwards from the gateway address of the edge network, so `install.sh` gives the edge network
+  unread. Since 0.9.0 (security review) that is one address: Caddy runs on the host network and reaches web
+  and the gateway on their fixed address in the edge network (`.10` and `.11`, 0.9.1; published loopback ports before), always from the
+  gateway address of that network, so `install.sh` gives the edge network
   of every instance a fixed /24 from `10.211.0.0/16` (outside Docker's own pool `10.210.0.0/16`, kept in `instance.conf` as
   `EDGE_SUBNET` and `EDGE_GATEWAY`, the network recreated on the first update), and web (X-Forwarded-For and -Proto, never
   -Host: every absolute URL comes from the configured base URL) and the gateway (PROXY v2 and the X-Forwarded-For of the relay
@@ -2470,12 +2814,17 @@ container can publish a false status, and a public page shows an attacker what a
   name resolves to at connect time (`NetworkAddressPolicy`: no loopback, private, carrier-grade NAT,
   link-local or cloud metadata, multicast or reserved ranges, also when embedded in IPv6), so a
   webhook cannot reach the database, other containers or the host, also not through DNS rebinding.
+  The certificate of the receiver is judged with what the receiver sends alone: nothing is fetched from an address in it, so a receiver that
+  leaves out its intermediate certificate fails.
   Webhook URLs and signing secrets are write-only and never written to the audit log.
 - One database role per container with the minimum grants; the gateway has no access to
   encrypted secrets and does not mount the root key. On the database itself PUBLIC has nothing:
   every role gets `CONNECT`, and only `fleeto_workers` also `TEMPORARY`, because the imports of
   the vulnerability feeds stage their rows in temporary tables (granted by `10-fleeto-roles.sh` and
-  again by `DatabaseGrants` on every update, for `current_database()`).
+  again by `DatabaseGrants` on every update, for `current_database()`, which also takes from PUBLIC what a restore by hand gave it).
+- **No database password in the statement statistics** (0.9.1): `pg_stat_statements` keeps the text of a statement without parameters and the
+  workers may read it, so every script that sets a role password switches `track_utility` off first. An instance from before 0.9.1 gets new
+  role passwords once, at the end of its update (`renew_role_passwords`), and the recorded statements are removed.
 - Every privileged action writes an `AuditEntry`; the table has no update or delete path.
   Audit details never copy personal free text such as note bodies (only ids and lengths), so
   deleting an endpoint really removes that data.
@@ -2538,8 +2887,8 @@ with the release token, its signature is checked against the release public key 
 key ceremony record (never from GitHub), and only then run (`deploy/README.md`, First install).
 
 ```
-openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in install.sh -sigfile install.sh.sig
-sudo ./install.sh                                                    # asks for the FQDN and, once, the GitHub tokens
+openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in install.sh -sigfile install.sh.sig &&
+sudo ./install.sh --version 0.1.0                                    # asks for the FQDN and, once, the GitHub tokens
 sudo ./install.sh --fqdn rmm.customer.example --version 0.1.0        # pin a version for that instance
 sudo ./install.sh --fqdn rmm.customer.example --check                # show installed vs. latest, change nothing
 sudo ./install.sh --list                                             # instances on this VPS
@@ -2554,16 +2903,20 @@ token that has only `read:packages`; both are asked once and stored root-only un
 `/opt/fleeto/credentials/`, the registry login lives only in the run's temporary directory. The
 newest published release is the target; a pre-release only when no release exists yet or an
 instance on the VPS already runs a pre-release. The API decides nothing on its own: what it names
-is used only after its manifest verifies. Residual risk: the release token can read the source
+is used only after its manifest verifies. A signature says who made a release, not that it is the newest, so the list never moves a VPS
+back (0.9.1): without `--version` a release older than install.sh itself is refused, and always one older than the host proxy or the
+instance, before anything of it runs. The status host does the same. Residual risk: the release token can read the source
 code, so a root compromise of a VPS exposes the code (not the keys); GitHub serves the release files, there is no separate release host; tokens expire and are one
 pair per VPS (`deploy/README.md`, GitHub tokens).
 
 **Release manifest.** Every release carries a manifest listing the version, the image
 digests of every container, the hash of `install.sh` and (0.2.1) every agent and watchdog binary with its SHA-256 and
-size (`agentBinaries`), signed with the release key outside CI (`deploy/sign-release.ps1`). `install.sh` verifies the
+size (`agentBinaries`), signed with the release key outside CI. `deploy/sign-release.ps1` signs only what the workflow run of a commit on
+`main` that passed CI has made, and only a script that trusts the expected release keys (0.9.1, `deploy/RELEASING.md`). `install.sh` verifies the
 manifest, pulls images by digest only (never by tag) and replaces itself only with a version whose hash is in a verified
 manifest. It copies the verified manifest and its signature to `/opt/fleeto/<instance>/release/` (mounted read-only in
-the gateway, restored with the previous release on a rollback), so the gateway can offer that release to agents.
+the gateway and web, restored with the previous release on a rollback), so the gateway can offer that release to agents and web can hand it
+to the first installation of one.
 
 First run on a VPS: install Docker → install the host-level Caddy (pinned version with the
 layer4 module, admin API on a local socket) with an empty routing table → create
@@ -2573,27 +2926,33 @@ New instance: ask for or take the FQDN → check that both the FQDN and `agents.
 resolve to this VPS (fail early with the DNS records to create; an address that is not on the VPS
 counts only after the operator confirms once that a firewall or NAT forwards TCP 80 and 443 on it) → derive the instance name
 from the FQDN → create `/opt/fleeto/<instance>/` with Compose files → generate the root
-key, signer key and DB passwords into `/opt/fleeto/<instance>/secrets/` (see Keys for
+key, signer key, web key and DB passwords into `/opt/fleeto/<instance>/secrets/` (see Keys for
 ownership and modes; never part of a backup) → verify the release manifest and pull images by
 digest → run migrations → start the stack → the signer creates the instance signing key and
 internal CA → regenerate the host Caddyfile from all instances: the layer4 module runs as a
 listener wrapper on Caddy's own :443 server, sends `tls sni agents.<fqdn>` untouched (after a
-PROXY protocol v2 header with the agent's address) to the gateway's loopback port and lets
+PROXY protocol v2 header with the agent's address) to the gateway's address in the edge network and lets
 everything else fall through to Caddy's TLS, which serves the FQDN with HSTS and proxies to the
-web's loopback port (no second internal hop; real client IPs reach the web through
-X-Forwarded-For), except `/relay/*`, which goes to the gateway's relay port (0.3.0; `RELAY_PORT` in instance.conf, allocated
-from the top of the loopback range and kept; an instance from before 0.3.0 gets one at its next update) → print the URL, the one-time first-admin setup link
+web's address there, over HTTP/1.1 and HTTP/2 only (0.9.1: HTTP/3 would pass the wrapper by) and with time limits (0.9.1: a request or
+answer that stands still for a minute ends, and every one ends after an hour, enough for an agent download on a slow line; a WebSocket has
+no limit; the connection of an agent whose gateway side ended closes within 10 seconds) (no second internal hop; real client IPs reach the web through
+X-Forwarded-For), except `/relay/*`, which goes to the gateway's relay port (0.3.0). An instance on a release from before 0.9.1 is
+still reached on its loopback ports (`service_address` in install.sh), also after a rollback to one → print the URL, the one-time first-admin setup link
 and a reminder to run the key
-ceremony (offline copies of root key and signer key, backup key pair). First-admin setup
+ceremony (offline copies of root key, signer key and web key, backup key pair). First-admin setup
 asks for the backup destination and the backup public key.
 
 Update run for an instance: verify the new release manifest → detect installed version →
 back up the database (kept locally, 0600, until the next successful update; the nightly
 off-VPS backup is separate) → pull the requested images by digest → run migrations →
-restart the stack → health check → on failure roll back to the previous images.
+restart the stack → regenerate the proxy routes → health check → on failure roll back to the previous images.
 `install.sh --all` updates every instance on the VPS in turn. Operational details (VPS
 requirements, DNS, networks, restore outline, per-instance footprint) are in `deploy/README.md`;
 release signing steps in `deploy/RELEASING.md`.
+
+The proxy image builds the layer4 module with a small patch of our own (0.9.1, `deploy/caddy/caddy-l4.patch`, whose tests the image build
+runs): an accept error that passes never stops port 443, and one write to a client may take a minute at most. With a new version of the
+module, renew the patch or drop it.
 
 **Local development** needs no Docker: `tools/dev/setup-dev.ps1` creates the roles, database,
 secrets and development keys against a local PostgreSQL 17, and `tools/dev/start-dev.ps1` runs
@@ -2619,44 +2978,25 @@ runs on the migrated schema, so migrations follow **expand/contract**:
   `fleeto_replaced`, which is dropped afterwards), so a restore that fails leaves the database it had. When a restore
   fails, the instance stays stopped in state `rollback-failed`, the backup moves to `backups/kept/`, and the next run
   starts the update again from the previous configuration.
+- **Which backup a rollback uses** (0.9.1): before the migrations install.sh writes `state/update.conf` with the version whose schema the
+  database gets and the dump from before it. A run after an interrupted update goes back to that dump, never to one it made itself after
+  the migrations, and refuses a version older than that schema. The record goes once the update or a restore is complete; after a rollback
+  of images only the schema version stays.
+- `rollbackMinimumVersion` in the manifest (`deploy/release-minimum-version`) is the lowest version that runs on the new schema. An older
+  instance, which skipped releases, is always rolled back by restoring.
+- The host proxy changes as a whole: image, Compose file and Caddyfile together, checked against the container that runs, and together back
+  when the new one does not become healthy.
 
 Agents self-update from their instance (0.2.1), staged by the update ring of the site policy: see §4, Agent update. The
 instance only distributes the binaries; the agent and watchdog install one only when the release manifest that lists it
 verifies against a Steaan release public key compiled into them.
 
-**Rename to Fleeto (0.2.1).** Until 0.2.1 the code, images, database and endpoint services used the internal name Fleetify.
-Everything now uses Fleeto (decided 2026-09-15, `MD-Files/branding-fleeto.md` §7). Installations from before the rename move
-once, without losing data or enrollments; the release is marked `rollback: restore`, because the previous release cannot
-run under the new names.
+**Rename to Fleeto (0.2.1).** Until 0.2.1 the code, images, database and endpoint services used the internal name Fleetify
+(`MD-Files/branding-fleeto.md` §7). The move of a VPS and of an endpoint from the old layout was removed in 0.9.1: no installation from
+before the rename exists any more. An agent from before it is uninstalled and enrolled again; a certificate
+that names its endpoint the old way is refused.
 
-- **VPS** (`install.sh`, section *Moving a VPS from the Fleetify layout*). The first run of a new install.sh copies the GitHub
-  tokens and confirmed public addresses from `/opt/fleetify`. Updating then moves the whole VPS at once, after confirmation
-  (`--yes`), because every instance's images only run under the new names:
-  1. per instance: a pre-rename `pg_dump`, stop, copy of its directory to `/opt/fleeto/<instance>` (`instance.conf` keys
-     `FLEETIFY_*` become `FLEETO_*`) and of its volumes to `fleeto-<instance>_*`, then, in the copy, database `fleetify`
-     becomes `fleeto` and every `fleetify_*` role its `fleeto_*` counterpart (SCRAM passwords survive a rename; they are set
-     again from the secret files anyway). A failure puts every instance back on the untouched old layout;
-  2. the host proxy moves to `fleeto-caddy` with a copy of its volumes, so no certificate is requested again; its routes
-     keep instances that are still in the old layout reachable (same loopback ports). The old install.sh is replaced by a stub;
-  3. each instance is updated to the release. The migrator renames the database functions and triggers (migration
-     `RenameToFleeto`, generic from the catalog, also for the role and channel names in function bodies and trigger
-     arguments; a function that a later migration already wrote under the new name is kept, and `RestoreSigningRequestOrigin`
-     repairs the signing request rule on instances moved before that was fixed), rewraps the data keys and seals the instance signing key and CA key again with the new associated data
-     labels (`LegacyRenameUpgrade`, before the signer starts), renames the recovery codes marker and has every endpoint
-     configuration signed again. An instance whose update fails runs again from the old layout and moves with the next run; one that succeeds
-     loses its old copy, and `/opt/fleetify` goes once no instance is left in it.
-- **Endpoints.** Agents from before the rename cannot update themselves (self-update arrives with this release). Until they are
-  replaced they stay connected and keep their last configuration, but refuse new configurations and jobs, which are signed
-  with the new contexts. Running the install command of the site again takes such an agent over without enrolling again,
-  when the service `fleetify-agent` exists, the folders `C:\ProgramData\Fleetify`, `Fleetify\Agent` and its state file belong
-  to SYSTEM or Administrators and are no links (0.9.0, so a state planted by a user is never taken over), and it is enrolled
-  with the same gateway and instance CA as the command: the service `fleetify-agent` is stopped, the state
-  directory moves from `C:\ProgramData\Fleetify\Agent` to `C:\ProgramData\Fleeto\Agent` (the identity key stays in the key
-  store under its old name, which the state records), the `fleeto-agent` service is created and started, and only then are
-  the old service, a legacy watchdog with its key and the old program files removed. The install token is not used. A revoked
-  agent, or one of another instance, is refused with the next step, with its full path because the old program folder is
-  not on the PATH (`& 'C:\Program Files\Fleetify\Agent\fleetify-agent.exe' uninstall` in PowerShell as administrator).
-- **Data read under the old names**, never written: agent certificates with `urn:fleetify:endpoint:` (until renewed), license
+- **Data read under the old names**, never written: license
   documents signed with `fleetify-license-v1`, backup files encrypted with the old HKDF salt, and key files with the old
   prefixes. `LegacyNames` holds these names; the branding check allows the old name only in the migration files. They are
   removed once no installation from before 0.2.1 exists.
@@ -2722,7 +3062,12 @@ What the Action1 documentation and a test endpoint told (decisions of 2026-09-20
   minute, and a running deployment once a minute until it ends.
 - Action1 patches Windows 8.1 and Server 2008 or newer, macOS and Linux x64. Windows 7 and Server 2003 are out and are the platforms
   that show "not covered by patch management".
-- There is no downloadable OpenAPI document to pin the contract against.
+- There is no downloadable OpenAPI document to pin the contract against. So an answer is never taken for more than it says (0.9.1): a listing
+  without a list of `items`, one that ends before its `total_items` or passes 200 pages, a single record without an id, and a body that
+  breaks, stalls or cannot be read are failures, never an empty list or "gone". A record without a readable id, or one listed twice, makes a
+  listing partial: what is in it counts, what is missing from it proves nothing. A field that is missing or worded otherwise is unknown. The
+  time limit of a call covers its whole answer. A change whose answer was lost says so (`IntegrationResult.OutcomeUnknown`), because
+  Action1 may have carried it out.
 
 **Every call is made by the workers**, which are the only containers on the egress network; web has no outbound NAT at all
 (§1 and `deploy/compose/compose.yml`). Settings therefore never calls Action1: saving credentials or pressing "Test
@@ -2746,10 +3091,28 @@ says so rather than guessing; from 0.9.0 the Fleeto agent scans it where its eng
 
 **Patch state (0.4.0 step 2).** `PatchSyncService` in the workers reads the endpoints of every mapped organization every
 four hours: one listing per organization gives the counts of missing updates, and only endpoints that miss something cost
-a second call for their detail, capped at 200 endpoints per pass so one large client cannot spend the budget of the
-instance. State is stored per endpoint (`EndpointPatchStates`, `EndpointMissingUpdates`), always replaced, never kept as
+a second call for their detail, at most 200 endpoints per pass: one of every client in turn, so one large client cannot spend the budget of the
+instance, and within a client the endpoint that was never tried or tried longest ago, critical ones first (0.9.1). State is stored per endpoint (`EndpointPatchStates`, `EndpointMissingUpdates`), always replaced, never kept as
 history: Action1 has the history. An endpoint Action1 stops reporting loses its state rather than keeping one that was
-true a week ago.
+true a week ago. When two endpoints of one client report the same Action1 id (a clone, a machine enrolled again, or an agent that names
+another machine), one of them gets the state (`Action1Claims.Holder`): the endpoint that has it keeps it while it is online, whoever
+reported last; once it is offline, one that is online takes over. While both are online the other one gets a patch state alert with target
+`claim`. A sync by hand follows the same rule.
+
+Every organization is read and stored on its own (0.9.1), the one read longest ago first: one that Action1 refuses or that cannot be stored
+holds up no other, and its outcome stays on the mapping (`PatchReadError`), shown per organization in Settings, Integrations. While one is
+unread the integration stays failing, also after the connection itself was tested, and after 2 days it is an instance health problem
+(`workers.action1`).
+
+**Unknown is never good (0.9.1).** Coverage, last contact or counts that Action1 leaves out, words otherwise or dates in the future keep what
+was read before, and `ScanProblem` says what is unknown. `PatchStateRules` (C# and EF Core kept equal by a test) decides whether a state says
+something about now: for Action1 only when the integration is on, nothing is unknown, Action1 patches the endpoint and saw it in the last 7
+days; for Fleeto only while the last scan read the updates and scans arrive. Anything else is shown as "Unknown" or not current with its reason, and counts nowhere as compliant.
+
+**A state that nobody reads any more is forgotten (0.9.1)** within minutes, with its alert and its check results: when the integration is
+removed, the client is not mapped any more or is mapped to another organization, or the endpoint moved to a client with another organization.
+While the integration is only switched off the states stay, shown as not current. Forgetting a state never makes Fleeto patch an endpoint
+where the Action1 agent still runs (`PATCHING.md` §2).
 
 **Deployments (0.4.0 step 3).** A technician deploys updates from the Patches tab of an endpoint (everything missing, or
 the updates they tick in the list) or from the endpoint list on a selection (everything missing). Web writes a
@@ -2767,13 +3130,21 @@ its message and nothing is installed; one that is not finished after a day is ab
 `Unknown`, because an endpoint that was offline all day never reports. When a deployment ends, the patch state of the
 instance is read again instead of showing for up to four hours what was just installed.
 
+**A start whose outcome is unknown (0.9.1).** No answer after the request was sent, an error of Action1 (5xx) or an answer Fleeto cannot read
+does not say whether the deployment runs, so Fleeto never sends it again. `StartAttemptedAt` is saved before the call and the name in Action1
+holds the id of the deployment (`Action1AutomationRun.Carries`): the workers look for it in the runs of the organization for 10 minutes and
+follow it when it is there; otherwise the deployment ends as abandoned with the text that Action1 may have installed the updates. A
+connection that was never made, a refusal and a 429 are certain and handled as before. Every deployment is saved on its own, and a pass stops
+after two passing failures in a row.
+
 **Deployment history (0.6.0).** Per endpoint of a deployment the workers read what Action1 logged
 (`GET /automations/instances/{orgId}/{instanceId}/endpoint-results/{endpointId}/details`: time, action name, status and
 description, the lines of its "Automation History") and replace the `PatchDeploymentStep` rows of that endpoint in one
 transaction. A read is due when the state of the endpoint changed since the last one (a change clears `StepsReadAt`) and,
 while it runs, every 5 minutes; a pending endpoint has nothing to say. At most 10 reads a pass, newest change first, for
 deployments of the last two days, so the budget stays with the sync. A read that fails for good is not repeated until the
-state changes again. The Patches tab of an endpoint opens the history of each deployment, newest line first, and it
+state changes again; one that fails for the moment waits 5 minutes, doubling to an hour, and three failures in a row pause the history alone
+for 15 minutes, never the start or the progress of deployments (0.9.1). The Patches tab of an endpoint opens the history of each deployment, newest line first, and it
 refreshes live. A deployment that is no longer
 running is part of the patch history of its endpoints and is kept as long as the job history.
 
@@ -2796,6 +3167,21 @@ automations by the id it stored, never by the name (which starts with `Fleeto: `
 managed, Fleeto wants no automations and removes them. A refusal is kept on the row with its reason and shown on the
 patch policy; the same body is tried again after 30 minutes. At most 10 calls a pass, with the shared request budget. The
 credentials need `view_automations` and `manage_automations`.
+
+Creating one is safe against a lost answer (0.9.1): `CreateStartedAt` is saved before the call, the name ends in the id of Fleeto's row, and
+after an unknown outcome Fleeto looks for that name in the list of the organization instead of creating a second one. Only when a complete
+list does not hold it 30 minutes later it is created again. An automation written before 0.9.1 gets the id in its name the next time it is
+written. Every outcome is saved at once, one organization that fails does not hold up the others, a pass stops after two passing
+failures in a row, and at most 5 removals go in one pass, a failed one waiting for its next turn. A row is only changed in the organization
+it was made in. What is not in step says so: the Patches tab tells that Action1 goes on with the last schedule until a change, also switching
+the policy off, reached it, and Settings, Integrations counts the automations with a problem.
+
+**Switching off and removing the integration (0.9.1).** Switched off, Fleeto leaves Action1 as it is: the automations go on there with their last
+schedule, which the page and the Patches tab say. Removing it is confirmed with the number of automations of Fleeto. While there are any,
+web only switches the integration off and sets `RemovalRequestedAt` (audited as `integration.removal_requested`); the workers delete the
+automations and then the integration, audited as `integration.removed`. The page shows how many are left and why it does not go on. "Keep the
+integration" stops it, and "Remove it anyway" (admins only) removes the integration at once with the warning that the automations go on in
+Action1; the audit entry holds their ids.
 
 After every pass the workers record on the patch state of each endpoint which automation targets it (`AutomationId`), but
 only once Action1 holds the automation as Fleeto last wrote it; while a change waits, the endpoint keeps what it had. A
@@ -2824,9 +3210,12 @@ so **Sync** reads the endpoint (`GET /endpoints/managed/{orgId}/{endpointId}`,
 which may leave out the counts of missing updates; they are then taken from the list), its missing updates, and the
 automation that targets it (`GET /automations/schedules/{orgId}/{automationId}`: next run and a run that just happened),
 through the same code as the patch sync (`PatchStateWriter`); one request per endpoint a minute. An endpoint Action1 no
-longer holds loses its patch state. **Remove agent** calls `DELETE /endpoints/managed/{orgId}/{endpointId}`: Action1
+longer holds loses its patch state. Every request is carried out on its own (0.9.1): one that cannot be stored ends with that reason. **Remove agent** calls `DELETE /endpoints/managed/{orgId}/{endpointId}`: Action1
 removes the endpoint from the organization and uninstalls its agent (permission `manage_endpoints`); Fleeto forgets the
-patch state at once and audits the outcome. For an agent the Fleeto agent reports but Action1 does not hold in the
+patch state at once and audits the outcome. Right before the call the workers check again (0.9.1) that the user still has the permission and
+reaches the endpoint, and that no other endpoint of any client, online or not, reports the same Action1 id or holds its patch state
+(`Action1Claims.RemovalProblemAsync`): the removal would take the agent from that machine. Otherwise nothing is removed and the request says
+why, without the name of a machine of another client. For an agent the Fleeto agent reports but Action1 does not hold in the
 client's organization, web writes a job of type `Action1AgentRemoval` instead: like the install, fleeto-signer composes
 its fixed body (`Action1AgentRemoval`: `msiexec /x` of every installed "Action1 Agent" by product code, silent, no
 restart).
@@ -2834,12 +3223,16 @@ restart).
 **Following clients and sites (0.6.0, decided 2026-09-25).** With `Integration.FollowClients` on, Action1 is kept in step with Fleeto by
 `IntegrationFollowService` in the workers, woken on `fleeto_integrations` and running every minute. What cannot be read
 from the current state is an `IntegrationOperation` that web writes in the same transaction as the change: a new client
-(`CreateTenant`: map the unmapped organization named `[CODE] Name` or, failing that, with the client's name, or
-`POST /organizations`, and write the mapping),
+(`CreateTenant`: map the unmapped organization named exactly `[CODE] Name`, the name Fleeto gives, or `POST /organizations`, and write the
+mapping. An unmapped organization that has only the name or the code of the client is never mapped by itself (0.9.1): the operation waits
+until an admin chooses under "Waiting for Action1" to map it, with a fresh code as for any mapping, or to create a new one, audited as
+`integration.new_tenant_chosen`; the client itself exists at once),
 a deleted mapped client (`DeleteTenant`: `DELETE /organizations/{orgId}`, which Action1 refuses while the organization
 holds endpoints, and never done when the organization is mapped to another client since) and a deleted site with a group
 (`DeleteGroup`). A refusal is kept with its reason and tried again every 6 hours; a passing failure backs off from
-2 minutes to an hour. Everything else is compared with what the workers last sent: an organization name made of the client
+2 minutes to an hour. A passing failure of one client or site leaves only that one alone for a while, and after four in a row counts as a
+refusal (0.9.1). A name Action1 refuses holds back only its own client or site for those 6 hours, or until it changes. Another account or
+mapping needs an admin with a fresh code. Everything else is compared with what the workers last sent: an organization name made of the client
 code and name (`[ACME] Acme Corporation`, cut at 200 characters; the code is unique and never changes) that differs from
 `SyncedName` renames the organization; a site of a mapped client without an `IntegrationSiteGroup` gets an endpoint group
 (`POST /endpoints/groups/{orgId}`, or the unfollowed group with its name), a renamed site renames it; and the members of a
@@ -2855,15 +3248,18 @@ stays in the old organization. The patch sync therefore notes, for every endpoin
 Fleeto endpoint reported that Action1 id most recently (inventory `ReceivedAt`, so a record left behind under the old client
 never pulls it back). When that endpoint is managed and its client is mapped to another organization, it queues a
 `MoveEndpoint` operation (once per Action1 id). The Action1 id comes from an agent, so it proves nothing on its own (0.9.0,
-security review, decided 2026-11-10): `Action1Claims` lets the move go ahead only when no endpoint of another client still reports the id and an
-endpoint of the client whose organization holds it is the record the machine left behind (it reported the same id, is offline,
-and was last seen at most 15 minutes after the new endpoint enrolled). Otherwise the operation waits under "Waiting for Action1"
-with its cause and is judged again every 6 hours; the workers judge it again right before they call Action1. The gateway
+security review), and neither does a record of the old client that went offline: a machine that is switched off looks the same. So **every
+move between clients waits for an admin** (decided 2026-12-25) under "Waiting for Action1", with what `Action1Claims` knows: the
+record of the old client and when it was last seen, that a user moved the endpoint in Fleeto, or that there is only the word of one
+agent. While an endpoint of another client that reports the id is still in use, it cannot be confirmed. "Confirm move"
+(`IntegrationService.ConfirmMoveAsync`, admins only, audited as `integration.move_confirmed`) holds for the endpoint that was shown
+(`ClaimedByEndpointId`, which only the workers change). The workers judge the move again right before they call Action1 and clear the
+confirmation when another endpoint claims the id or it is in use elsewhere; a waiting move is judged again every 6 hours. The gateway
 stores an Action1 agent id only in the form of a GUID. The workers check the mapping again and call
 `POST /endpoints/managed/{orgId}/{endpointId}/move` with `target_organization_id`, audit it and clear `PatchSyncedAt`, so
 the patch state is read again under the new client at once. An endpoint in an organization that is not mapped is not seen
-and not moved. When a user moved the endpoint itself to another client (0.9.0), web queues the same operation; `Endpoints.MovedFromClientId`
-then stands in for the record left behind, as long as no other endpoint reports the same Action1 id.
+and not moved. When a user moved the endpoint itself to another client (0.9.0), web queues the same operation: already confirmed when
+that user is an admin and no other endpoint reports the same Action1 id, and otherwise waiting for an admin.
 
 Restarting is a choice per deployment, off by default: with it on, Action1 shows the signed-in user Fleeto's own message
 and restarts after 30 minutes (`timeout` is in minutes; before 0.6.0 Fleeto sent seconds, which made Action1 wait 30 hours). With Action1 the
@@ -2876,11 +3272,19 @@ it, one when the product accepts it and one when it ends, with the counts per ou
 Fleeto can put it there as a job of type `Action1Agent`. It is the one job whose script nobody writes: **fleeto-signer
 composes the body itself** from the installer link of the client's organization (`IntegrationMapping.AgentInstallerUrl`,
 read from Action1 with `GET /endpoints/agent-installation/{orgId}/WindowsMSI` once a day, once an hour while there is
-none (apart from the refresh of the organizations) and at once on a connection test, which needs `manage_endpoints`; otherwise pasted by an admin in Settings), and signs that. Web
+none (apart from the refresh of the organizations) and at once on a connection test, which needs `manage_endpoints`; 0.9.1: nobody can enter one, because it decides what runs as SYSTEM, and only the workers may write it), and signs that. Web
 names the endpoint and binds the job to the body that link gives at that moment (its SHA-256 in `ScriptSha256`, which
 `TR_Jobs_Binding` freezes); the signer composes the body again and refuses when the link has changed since, so nothing
 runs that the technician did not ask for. A link is only accepted when it is https, on Action1's own domain and an MSI,
-with nothing in it that could end the quoted string it lands in (`Action1AgentInstall`). The job runs as SYSTEM, installs
+with nothing in it that could end the quoted string it lands in (`Action1AgentInstall`).
+
+The answer of Action1 holds only the link, nothing that says of which organization it is, and an agent installed with the link of another
+organization is managed by whoever manages that one. So a new or changed link **waits for an admin** (0.9.1): Settings, Integrations shows the
+links, the admin compares them with the Action1 console and confirms them with a fresh code
+(`IntegrationService.ConfirmInstallerLinksAsync`, audited as `integration.installer_confirmed` with the link). What is stored is a hash of the
+client, the organization and the link (`Action1AgentInstall.ConfirmationHash`), so another link or organization asks again, and the same one
+does not. Web, the workers and fleeto-signer each refuse an installation without it, by hand and automatic, and instance health shows the
+links that wait. Links from before 0.9.1 are not confirmed. The job runs as SYSTEM, installs
 silently and never restarts. Windows only; Linux is not covered yet. There is no script in the library, so script
 approval does not apply — the same accepted risk as the agent update itself, documented in §5. From 0.6.0 web refuses the
 install when the Fleeto agent reports an Action1 agent, and the job itself stops without changes when it finds one (the
@@ -2889,7 +3293,7 @@ and ends with 10 when the download failed, so a failure can be named (`Action1Ag
 
 **Automatic installation (0.6.0, decided 2026-10-13).** A patch policy with `AutoInstallAgent` on asks Fleeto to install the agent by itself.
 Every 5 minutes `Action1AgentInstallService` in the workers judges every managed Windows endpoint of a mapped client and
-keeps one `Action1AgentInstallState` per endpoint: `Installed` once Action1 reports the endpoint (its patch state exists),
+keeps one `Action1AgentInstallState` per endpoint: `Installed` once Action1 reports the endpoint (it has a patch state from Action1, not one of a scan by Fleeto),
 which is the only proof; `Installing` while the job runs, while the Fleeto agent has to report the new agent (3 hours after
 the job) and while Action1 has to report the endpoint (2 hours after that; Fleeto asks for a sync of the endpoint the
 moment the Fleeto agent reports the agent); `Failed` with the reason of the job (exit code, expired, refused, lost) or of
@@ -2933,7 +3337,7 @@ Windows Update Agent (COM), apt or dnf of the endpoint; Fleeto keeps no catalog.
   occurrence plus its share of the random delay; a due target gets its job without a user and its signing request in one
   transaction. fleeto-signer signs it only while the policy is enabled, of engine Fleeto and the endpoint's effective patch policy, and
   the round is an occurrence of its schedule within its retry window; filters and the wait after release become a list of allowed
-  update ids from the last scan. `PatchRoundService` also keeps `ScheduledSince` of the patch states, so "Scheduled patching" counts
+  update ids from the last scan, with a wait on Linux together with the version that was judged (`PATCHING.md` §6). `PatchRoundService` also keeps `ScheduledSince` of the patch states, so "Scheduled patching" counts
   the rounds by Fleeto as those of Action1.
 - **Switches through the signed configuration**: `microsoft_update` (Windows: register Microsoft Update unless a WSUS serves the
   endpoint), `patch_include_drivers` (Windows: the scans also search drivers), `turn_off_distribution_updates` (Linux: unattended-upgrades
@@ -2966,14 +3370,16 @@ request outlives it; for agent-only after the switch, only for endpoints that re
 following the clients: `PatchRequestService` carries it out (`DELETE /endpoints/managed`, which uninstalls the agent),
 `IntegrationFollowService` leaves it alone. On success an endpoint that still exists loses its patch state and gets
 `Action1AgentStatus.Removed`, only for the organization the endpoint was removed from and the endpoints of the client mapped to
-it: an answer that the id is gone in one organization says nothing about an endpoint of another client (0.9.0); a failure waits in Settings, Integrations under "Waiting for Action1" with its reason (after
-6 hours again when Action1 refused, sooner when it did not answer) until it succeeds or an admin dismisses it.
+it: an answer that the id is gone in one organization says nothing about an endpoint of another client (0.9.0). A failure waits in Settings, Integrations under "Waiting for Action1" with its reason (after
+6 hours again when Action1 refused, sooner when it did not answer) until it succeeds or an admin dismisses it. The removal is judged again right before every attempt (0.9.1): it
+is not carried out while another endpoint has the same Action1 agent, as above, or when the endpoint is managed again while the instance
+patches with Action1. It then stays in that list as "Not carried out" with the reason, is audited, and is not tried again by itself.
 
 The alert kind `patch_state` covers what makes the state untrustworthy, not the updates themselves: Action1 no longer
 patches the endpoint (`subscription_status` inactive, which happens above the licensed number of its subscription: Action1 gives 200 endpoints
 free per enterprise and stops patching the ones above its quota; Fleeto polls the usage, so an unpatched endpoint never looks compliant), or it
-has not seen the endpoint for more than a week. Missing updates are state the UI shows, not an alert, because a patch
-window that has not run yet is normal. The alert follows the ordinary rules: maintenance opens none, an agent-only
+has not seen the endpoint for more than a week, or how the endpoint is doing is unknown for more than a week (0.9.1, target `unknown`), or the endpoint reports the Action1 agent of another one while both are online. Missing updates are state the UI shows, not an alert, because a patch
+window that has not run yet is normal. An open alert resolves only when everything is known and good. The alert follows the ordinary rules: maintenance opens none, an agent-only
 endpoint has none, and a license without the managed tier resolves the ones that are open.
 
 | Integration | Data in | Actions out |

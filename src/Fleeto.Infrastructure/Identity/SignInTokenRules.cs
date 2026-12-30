@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 namespace Fleeto.Infrastructure.Identity;
 
 /// <summary>
@@ -12,6 +13,7 @@ namespace Fleeto.Infrastructure.Identity;
 /// <param name="AccountType">The <c>acct</c> claim: 0 for a member of the tenant, 1 for a guest.</param>
 /// <param name="AuthenticationClass">The <c>acr</c> claim, when the token has one.</param>
 /// <param name="AuthenticationContexts">The <c>acrs</c> claim: the Conditional Access authentication contexts the sign-in satisfied.</param>
+/// <param name="AuthenticatedAt">The <c>auth_time</c> claim, an optional claim of the app registration.</param>
 public sealed record SignInTokenFacts(
     string? Issuer,
     string? TenantId,
@@ -23,7 +25,8 @@ public sealed record SignInTokenFacts(
     string? Account,
     string? DisplayName,
     string? AuthenticationClass = null,
-    IReadOnlyList<string>? AuthenticationContexts = null);
+    IReadOnlyList<string>? AuthenticationContexts = null,
+    DateTimeOffset? AuthenticatedAt = null);
 
 /// <summary>Either the claims Fleeto keeps, or why the token is refused.</summary>
 public sealed record SignInTokenOutcome(SignInClaims? Claims, string? Refusal)
@@ -67,13 +70,20 @@ public static class SignInTokenRules
             return SignInTokenOutcome.Refuse("The sign-in did not name the account. Check that the app registration asks for the profile scope.");
         }
 
-        var mfaProven = facts.AuthenticationMethods.Any(EntraSignIn.MultiFactorMethods.Contains);
+        // Web compares the nonce with the one it made. One that cannot be that is not carried any further.
+        if (facts.Nonce is { Length: > EntraSignIn.RandomValueLength })
+        {
+            return SignInTokenOutcome.Refuse("The sign-in did not belong to the browser that started it. Start it again.");
+        }
+
+        var mfaProven = EntraSignIn.ProvesTwoFactors(facts.AuthenticationMethods);
         return SignInTokenOutcome.Accept(new SignInClaims(objectId.ToString("D"), facts.TenantId!, Trim(facts.Account, 320),
             Trim(facts.DisplayName, 200), mfaProven, facts.Nonce)
         {
             Methods = Names(facts.AuthenticationMethods),
             AuthenticationClass = Names(facts.AuthenticationClass is null ? [] : [facts.AuthenticationClass]).FirstOrDefault(),
-            AuthenticationContexts = Names(facts.AuthenticationContexts ?? [])
+            AuthenticationContexts = Names(facts.AuthenticationContexts ?? []),
+            AuthenticatedAt = facts.AuthenticatedAt
         });
     }
 
@@ -99,5 +109,5 @@ public static class SignInTokenRules
     }
 
     private static string? Trim(string? value, int max) =>
-        string.IsNullOrWhiteSpace(value) ? null : value.Length <= max ? value : value[..max];
+        string.IsNullOrWhiteSpace(value) ? null : SafeText.Cut(value, max);
 }

@@ -21,8 +21,8 @@ const (
 // EnsureProtectedDir creates dir when needed and restricts it to the given access. Files created inside inherit it.
 //
 // For AccessSystem the directory must belong to the system: a directory that is a link is refused, and one that somebody else created
-// before (a local user can create folders in C:\ProgramData) is taken over with everything in it, or refused when that is not possible.
-// Otherwise its creator would keep the rights of an owner over the trust anchors and binaries the service keeps in it.
+// before (a local user can create folders in C:\ProgramData) is replaced by a new, empty one, or refused when that is not possible.
+// Otherwise its creator would keep rights over the trust anchors and binaries the service keeps in it.
 func EnsureProtectedDir(dir string, access Access) error {
 	return ensureProtectedDir(dir, access)
 }

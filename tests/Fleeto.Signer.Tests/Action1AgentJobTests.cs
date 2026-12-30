@@ -29,7 +29,7 @@ public sealed class Action1AgentJobTests
     }
 
     private async Task<(Client Client, Endpoint Endpoint, Guid TechnicianId)> ScopeAsync(string? installerUrl = InstallerUrl,
-        EndpointTier tier = EndpointTier.Managed, string osPlatform = "windows")
+        EndpointTier tier = EndpointTier.Managed, string osPlatform = "windows", bool confirmed = true)
     {
         await _fixture.Database.LoadTestLicenseAsync(1000);
         var client = await _fixture.Database.CreateClientAsync();
@@ -62,7 +62,7 @@ public sealed class Action1AgentJobTests
             ClientId = client.Id,
             ExternalTenantId = "org-" + client.Code,
             ExternalTenantName = client.Code,
-            AgentInstallerUrl = installerUrl ?? string.Empty,
+            AgentInstallerUrl = installerUrl ?? string.Empty, AgentInstallerConfirmedSha256 = confirmed ? Action1AgentInstall.ConfirmationHash(client.Id, "org-" + client.Code, installerUrl ?? string.Empty) : null,
             CreatedAt = _fixture.Now
         });
         await db.SaveChangesAsync();
@@ -257,6 +257,36 @@ public sealed class Action1AgentJobTests
 
         Assert.Equal(JobState.Refused, refused.State);
         Assert.Equal(JobHandler.AgentPlatformReason, refused.RefusalReason);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_link_no_admin_confirmed_for_this_client_and_organization_is_never_signed(bool automatic)
+    {
+        var (client, endpoint, technicianId) = await ScopeAsync(confirmed: false);
+        await LinkPatchPolicyAsync(client, autoInstall: true);
+        var initiator = automatic ? Action1AgentInstall.AutomaticInitiator : technicianId;
+
+        var (_, refused) = await SignAsync(await CreateJobAsync(client, endpoint, initiator));
+        Assert.Equal((JobState.Refused, Action1AgentInstall.NotConfirmedReason), (refused.State, refused.RefusalReason));
+        Assert.Null(refused.Payload);
+
+        // A confirmation of the same link for another client or another organization does not count.
+        foreach (var other in new[]
+                 {
+                     Action1AgentInstall.ConfirmationHash(Guid.NewGuid(), "org-" + client.Code, InstallerUrl),
+                     Action1AgentInstall.ConfirmationHash(client.Id, "org-other", InstallerUrl)
+                 })
+        {
+            await using (var db = _fixture.Database.DbFactory.CreateSystem())
+            {
+                await db.IntegrationMappings.Where(m => m.ClientId == client.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.AgentInstallerConfirmedSha256, other));
+            }
+
+            var (_, again) = await SignAsync(await CreateJobAsync(client, endpoint, initiator));
+            Assert.Equal(JobState.Refused, again.State);
+        }
     }
 
     /// <summary>Links a patch policy to the client (0.6.0), with or without the automatic installation of the agent.</summary>

@@ -31,9 +31,11 @@ readonly CONF="$HOST_ROOT/status-host.conf"
 readonly CADDY_CONFIG_DIR="$HOST_ROOT/caddy"
 # The official Caddy image, pinned by digest (the same version as deploy/caddy/Dockerfile). This script is covered by the signed
 # manifest, so this pin is too.
-readonly CADDY_IMAGE="caddy:2.11.4-alpine@sha256:5f5c8640aae01df9654968d946d8f1a56c497f1dd5c5cda4cf95ab7c14d58648"
+readonly CADDY_IMAGE="caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 readonly APP_UID=10001
-readonly APP_PORT=8080
+# The fixed address of the service in deploy/status-host/compose.yml. Not a port on 127.0.0.1: another account could take that one while
+# the service is stopped.
+readonly APP_ADDRESS="10.213.0.2:8080"
 
 # Read by deploy/ci/bundle-install.sh, which copies these from deploy/install.sh.
 # shellcheck disable=SC2034
@@ -201,7 +203,7 @@ require_host() {
     version_id="$(. /etc/os-release 2>/dev/null && printf '%s' "${VERSION_ID:-}")"
     [[ "$id" == "ubuntu" && "$version_id" =~ ^(22\.04|24\.04)$ && "$(dpkg --print-architecture)" == "amd64" ]] \
         || die "This VPS runs ${id:-unknown} ${version_id:-}; the status host supports Ubuntu 22.04 and 24.04 on amd64." "Use a VPS with a supported Ubuntu version."
-    [[ ! -d /opt/fleeto && ! -d /opt/fleetify ]] \
+    [[ ! -d /opt/fleeto ]] \
         || die "This VPS runs Fleeto. The status host needs a VPS of its own, or the pages are down together with Fleeto." "Run this on another VPS."
 }
 
@@ -405,15 +407,40 @@ CADDY
 	default_sni $fqdn
 	fallback_sni $fqdn
 	servers {
+		# No HTTP/3: nobody needs it here, and it opens a second way in over UDP.
+		protocols h1 h2
+		# Pages and messages are small: nobody keeps a request open for longer.
+		timeouts {
+			read_header 15s
+			read_body 1m
+			write 1m
+			write_idle 30s
+			idle 1m
+		}
 		trusted_proxies static $proxies
 		trusted_proxies_strict
+	}
+CADDY
+    else
+        cat <<'CADDY'
+	servers {
+		# No HTTP/3: nobody needs it here, and it opens a second way in over UDP.
+		protocols h1 h2
+		# Pages and messages are small: nobody keeps a request open for longer.
+		timeouts {
+			read_header 15s
+			read_body 1m
+			write 1m
+			write_idle 30s
+			idle 1m
+		}
 	}
 CADDY
     fi
     cat <<'CADDY'
 }
 
-http://127.0.0.1:2020 {
+http://127.0.0.1:1020 {
 	bind 127.0.0.1
 	respond "ok" 200
 }
@@ -431,14 +458,14 @@ $name {
 	@other not remote_ip $proxies
 	respond @other 403
 	header Strict-Transport-Security "max-age=31536000"
-	reverse_proxy 127.0.0.1:$APP_PORT {
+	reverse_proxy $APP_ADDRESS {
 		header_up X-Forwarded-For {client_ip}
 	}
 }
 CADDY
             continue
         fi
-        printf '\n%s {\n\theader Strict-Transport-Security "max-age=31536000"\n\treverse_proxy 127.0.0.1:%s\n}\n' "$name" "$APP_PORT"
+        printf '\n%s {\n\theader Strict-Transport-Security "max-age=31536000"\n\treverse_proxy %s\n}\n' "$name" "$APP_ADDRESS"
     done < <({ printf '%s\n' "$fqdn"; linked_domains; } | sort -u)
 }
 
@@ -540,6 +567,15 @@ prepare_release() {
     if [[ -z "$ARG_VERSION" ]]; then
         ARG_VERSION="$(latest_version)"
         [[ -n "$ARG_VERSION" ]] || die "There is no published version of the status host." "Publish one first (deploy/RELEASING.md)."
+        # The list of versions is not signed. Every release is, also an old one with weaknesses that were fixed since.
+        if version_lt "$ARG_VERSION" "$INSTALLER_VERSION"; then
+            die "The newest version GitHub lists is $ARG_VERSION, but this script is of $INSTALLER_VERSION. Nothing was changed." \
+                "Check the releases on GitHub with the Steaan release manager: one may have been removed. Use --version to choose one yourself."
+        fi
+    fi
+    # Before anything of that version is used: its script would run as root.
+    if installed && version_lt "$ARG_VERSION" "$(conf_get "$CONF" VERSION)"; then
+        die "The status host runs $(conf_get "$CONF" VERSION); it is not downgraded to $ARG_VERSION." ""
     fi
     load_manifest "$ARG_VERSION"
     ensure_script_of_release "$ARG_VERSION"
@@ -555,9 +591,6 @@ command_update() {
     current="$(conf_get "$CONF" VERSION)"
     fqdn="$(conf_get "$CONF" FQDN)"
     prepare_release
-    if version_lt "$ARG_VERSION" "$current"; then
-        die "The status host runs $current; it is not downgraded to $ARG_VERSION." ""
-    fi
     if [[ -n "$ARG_PROXY" ]]; then
         PROXY="$ARG_PROXY"
         if [[ "$PROXY" == "none" ]]; then

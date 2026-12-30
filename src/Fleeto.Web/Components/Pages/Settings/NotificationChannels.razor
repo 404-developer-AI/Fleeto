@@ -2,6 +2,7 @@
 @attribute [RequirePermission(Permissions.NotificationsManage)]
 @inherits FleetoPageBase
 @inject NotificationChannelService ChannelSvc
+@inject SettingsService SettingsSvc
 @inject IDialogService DialogService
 
 <PageTitle>Notification channels - Fleeto</PageTitle>
@@ -81,6 +82,18 @@
             </RowTemplate>
         </MudTable>
     }
+
+    <div class="fl-panel pa-4 mt-4" style="max-width:640px">
+        <MudText Typo="Typo.subtitle1">Resolved alerts</MudText>
+        <MudText Typo="Typo.body2" Class="muted mb-3">
+            A resolved alert is kept for the history this many months, then deleted with its comments. An alert that is not resolved is never deleted.
+        </MudText>
+        <div class="d-flex align-center gap-3">
+            <MudNumericField T="int" @bind-Value="_months" Label="Months" Min="AlertRetention.MinMonths" Max="AlertRetention.MaxMonths"
+                             Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width:140px" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_saving || _months == _savedMonths)" OnClick="SaveRetentionAsync">Save</MudButton>
+        </div>
+    </div>
 </LoadState>
 
 @code {
@@ -88,7 +101,31 @@
 
     protected override Task OnInitializedAsync() => ReloadAsync();
 
-    private Task ReloadAsync() => LoadAsync(async caller => _channels = await ChannelSvc.ListAsync(caller));
+    private int _months = AlertRetention.DefaultMonths;
+    private int _savedMonths = AlertRetention.DefaultMonths;
+    private bool _saving;
+
+    private Task ReloadAsync() => LoadAsync(async caller =>
+    {
+        _channels = await ChannelSvc.ListAsync(caller);
+        _months = _savedMonths = await SettingsSvc.GetAlertRetentionAsync(caller);
+    });
+
+    private async Task SaveRetentionAsync()
+    {
+        _saving = true;
+        try
+        {
+            if (await RunAsync(caller => SettingsSvc.SaveAlertRetentionAsync(caller, _months), "The retention of resolved alerts was saved."))
+            {
+                _savedMonths = _months;
+            }
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
 
     private static string FormatLabel(WebhookFormat? format) => format switch
     {

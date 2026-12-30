@@ -158,9 +158,9 @@ public sealed class SignInSettingsTests
     public async Task Linking_a_user_and_taking_the_second_factor_back_end_its_remote_session_connections()
     {
         await CleanAsync();
-        var admin = WebFixtureBase.Admin();
+        var (admin, code) = await _fixture.AdminWithCodeAsync();
         Assert.True((await SignIn.SaveAsync(admin, new SignInInput(true, TenantId, ClientId, "secret-value", Today.AddDays(60),
-            MicrosoftHandlesSecondFactor: true))).Success);
+            MicrosoftHandlesSecondFactor: true), code)).Success);
         var userId = await CreateUserAsync(admin, "Connected Technician");
         var local = await CreateUserAsync(admin, "Local Technician");
         var localParticipant = await ConnectedParticipants.AddOnNewEndpointAsync(_fixture.Database, local, "SI-LOCAL");

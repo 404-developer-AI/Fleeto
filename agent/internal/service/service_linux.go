@@ -247,11 +247,13 @@ func Uninstall(out io.Writer) error {
 		return fmt.Errorf("uninstalling the agent requires root: %s", platform.ElevationHint)
 	}
 	var errs []error
-	marker := filepath.Join(platform.DataDir(), update.UninstallMarkerName)
-	if err := os.MkdirAll(platform.DataDir(), 0o755); err == nil {
-		_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
+	marker, err := update.WriteUninstallMarker()
+	if err != nil {
+		fmt.Fprintf(out, "Warning: could not tell the services that the uninstall runs: %v\n", err)
 	}
 	defer os.Remove(marker)
+	// The service that started this uninstall for the instance first answers that it runs.
+	time.Sleep(uninstallAnswerDelay)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

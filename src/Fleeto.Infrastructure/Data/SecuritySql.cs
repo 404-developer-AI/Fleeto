@@ -13,7 +13,7 @@ public static class SecuritySql
         BEGIN
           IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
             PERFORM create_hypertable('"SecuritySignals"', by_range('Minute', INTERVAL '1 day'), migrate_data => true);
-            -- A ceiling: the workers delete signals older than 90 days before this drops them.
+            -- A ceiling: the workers delete signals before this drops them (30 days and 31 here since 0.9.1, RetentionUp). Removed by OldChunksUp.
             PERFORM add_retention_policy('"SecuritySignals"', INTERVAL '91 days');
           END IF;
         END $$;
@@ -63,6 +63,41 @@ public static class SecuritySql
           RETURN NULL;
         END $$;
         CREATE TRIGGER "TR_IpFeeds_Notify" AFTER UPDATE ON "IpFeeds" FOR EACH ROW EXECUTE FUNCTION fleeto_notify_ip_feeds();
+        """;
+
+    /// <summary>
+    /// Signals are kept 30 days (0.9.1, migration SecuritySignalRetention): the ceiling of TimescaleDB follows, and the workers can drop whole
+    /// days, which only the owner of a hypertable may do.
+    /// </summary>
+    public const string RetentionUp = """
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+            PERFORM remove_retention_policy('"SecuritySignals"', if_exists => true);
+            PERFORM add_retention_policy('"SecuritySignals"', INTERVAL '31 days');
+          END IF;
+        END $$;
+
+        CREATE OR REPLACE FUNCTION fleeto_drop_security_signals(cutoff timestamptz) RETURNS void
+          LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+            PERFORM drop_chunks('public."SecuritySignals"'::regclass, older_than => cutoff);
+          END IF;
+        END $$;
+
+        REVOKE ALL ON FUNCTION fleeto_drop_security_signals(timestamptz) FROM PUBLIC;
+        """;
+
+    public const string RetentionDown = """
+        DROP FUNCTION IF EXISTS fleeto_drop_security_signals(timestamptz);
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+            PERFORM remove_retention_policy('"SecuritySignals"', if_exists => true);
+            PERFORM add_retention_policy('"SecuritySignals"', INTERVAL '91 days');
+          END IF;
+        END $$;
         """;
 
     public const string FeedsDown = """

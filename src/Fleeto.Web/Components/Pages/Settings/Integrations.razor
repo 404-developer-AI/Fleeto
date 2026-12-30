@@ -6,6 +6,7 @@
 @using Fleeto.Infrastructure.Integrations.Action1
 @inject IntegrationService IntegrationSvc
 @inject PatchManagementService PatchManagementSvc
+@inject IDialogService DialogService
 
 <PageTitle>Integrations - Fleeto</PageTitle>
 
@@ -45,24 +46,50 @@
                     The region where the Action1 account is registered. Europe keeps the patch data in the EU.
                 </MudText>
 
+                @if (_integration?.RemovalRequestedAt is not null)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                        @_integration.RemovalRequestedBy asked to remove this integration on <TimeText Value="_integration.RemovalRequestedAt" />. Fleeto
+                        deletes its automations in Action1 first (@_integration.Automations left) and then removes the integration.
+                        @if ((_integration.AutomationProblem ?? (_integration.LastAttemptAt >= _integration.RemovalRequestedAt ? _integration.StatusMessage : null)) is { Length: > 0 } stuck)
+                        {
+                            <span> This did not work yet: @stuck</span>
+                        }
+                    </MudAlert>
+                }
                 <MudSwitch T="bool" @bind-Value="_enabled" Color="Color.Primary" Class="mb-1">Enabled</MudSwitch>
+                @if (!_enabled && _integration is { Automations: > 0, RemovalRequestedAt: null })
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                        Switched off, Fleeto leaves Action1 as it is: the @Ui.Count(_integration.Automations, "automation") Fleeto made there go on with the
+                        last schedule. To stop them, switch the patch policies off first, or remove the integration.
+                    </MudAlert>
+                }
+                @if (_integration is { AutomationsWithProblem: > 0, RemovalRequestedAt: null })
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                        @Ui.Count(_integration.AutomationsWithProblem, "automation") could not be brought in step with Fleeto. Action1 goes on with what it
+                        holds. @_integration.AutomationProblem
+                    </MudAlert>
+                }
                 @if (_byFleeto)
                 {
                     <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
                         This instance patches with Fleeto (Settings, Instance). Fleeto keeps the Action1 integration only to remove the Action1
                         agents that remain and to read the endpoints Action1 still reports; it no longer follows clients and sites or makes automations.
-                        Remove the integration once no endpoint has the Action1 agent.
+                        Remove the integration once no endpoint has the Action1 agent, and keep it switched on until then.
                     </MudAlert>
                 }
                 else
                 {
                 <MudSwitch T="bool" @bind-Value="_follow" Color="Color.Primary" Class="mb-1">Keep Action1 in step with clients and sites</MudSwitch>
                 <MudText Typo="Typo.caption" Class="muted d-block mb-3">
-                    A new client gets its own Action1 organization, or the unmapped one with its name. The organization of every
+                    A new client gets its own Action1 organization, or the unmapped one that already carries its client code and name. An unmapped
+                    organization with only its name waits below until an admin decides. The organization of every
                     mapped client is named after its client code and name, such as [ACME] Acme Corporation. Every site of a mapped client
                     becomes an endpoint group with the endpoints of that site. Renaming or deleting a client or site does the same in
-                    Action1; Action1 removes an organization only once it holds no endpoints. An endpoint enrolled again under
-                    another client is moved to the organization of that client. The role of the API credentials needs
+                    Action1; Action1 removes an organization only once it holds no endpoints. An endpoint that
+                    belongs to another client in Fleeto moves to the organization of that client once an admin confirms it below. The role of the API credentials needs
                     permission to manage organizations and endpoints.
                 </MudText>
                 <MudText Typo="Typo.caption" Class="muted d-block mb-3">
@@ -86,9 +113,34 @@
                     </MudText>
                 }
 
+                @if (_isAdmin)
+                {
+                    <MudTextField @bind-Value="_accountCode" Label="Code from your authenticator app" Variant="Variant.Outlined" MaxLength="6"
+                                  InputMode="InputMode.numeric" Style="max-width:240px" Class="mb-1" />
+                    <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+                        Needed when you change the client id, the client secret or the region: the Action1 account decides who can manage the endpoints.
+                        The switches need no code.
+                    </MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption" Class="muted d-block mb-3">
+                        Only an admin can change the client id, the client secret and the region, and map an organization to a client.
+                    </MudText>
+                }
+
                 <div class="d-flex gap-2 flex-wrap">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy">Save</MudButton>
-                    @if (_integration is not null)
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync"
+                               Disabled="@(_busy || _integration?.RemovalRequestedAt is not null)">Save</MudButton>
+                    @if (_integration?.RemovalRequestedAt is not null)
+                    {
+                        <MudButton Variant="Variant.Outlined" OnClick="KeepAsync" Disabled="_busy">Keep the integration</MudButton>
+                        @if (_isAdmin)
+                        {
+                            <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="RemoveAnywayAsync" Disabled="_busy">Remove it anyway</MudButton>
+                        }
+                    }
+                    else if (_integration is not null)
                     {
                         <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy || _integration.TestPending">
                             Test connection
@@ -126,7 +178,7 @@
                     </MudText>
                 }
 
-                @if (_integration.Tenants.Count > 0)
+                @if (_integration.Tenants.Count > 0 && _isAdmin)
                 {
                     <div class="d-flex gap-2 flex-wrap align-end mb-3">
                         <MudSelect T="Guid" @bind-Value="_mapClientId" Label="Client" Variant="Variant.Outlined" Style="min-width:200px">
@@ -141,6 +193,8 @@
                                 <MudSelectItem T="string" Value="@organization.Id">@organization.Name</MudSelectItem>
                             }
                         </MudSelect>
+                        <MudTextField @bind-Value="_mapCode" Label="Code from your authenticator app" Variant="Variant.Outlined" MaxLength="6"
+                                      InputMode="InputMode.numeric" Style="max-width:240px" />
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="MapAsync" Disabled="_busy">Map</MudButton>
                     </div>
                 }
@@ -156,6 +210,7 @@
                         <HeaderContent>
                             <MudTh>Client</MudTh>
                             <MudTh>Action1 organization</MudTh>
+                            <MudTh>Patch state</MudTh>
                             <MudTh>Agent installer link</MudTh>
                             <MudTh />
                         </HeaderContent>
@@ -163,9 +218,39 @@
                             <MudTd>@context.ClientCode — @context.ClientName</MudTd>
                             <MudTd>@(string.IsNullOrEmpty(context.TenantName) ? context.TenantId : context.TenantName)</MudTd>
                             <MudTd>
-                                <MudTextField T="string" Value="@InstallerUrl(context)" ValueChanged="@(value => SaveInstallerUrlAsync(context.Id, value))"
-                                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="false" Disabled="_busy"
-                                              Placeholder="https://app.eu.action1.com/agent/…/Windows/agent.msi" Style="min-width:320px" />
+                                @if (context.PatchReadError is { } unread)
+                                {
+                                    <span>@unread</span>
+                                    <MudText Typo="Typo.caption" Class="muted d-block">Last read: <TimeText Value="context.PatchReadAt" /></MudText>
+                                }
+                                else if (context.PatchReadAt is not null)
+                                {
+                                    <span style="white-space:nowrap">Read <TimeText Value="context.PatchReadAt" /></span>
+                                }
+                                else
+                                {
+                                    <span class="muted">Not read from Action1 yet</span>
+                                }
+                            </MudTd>
+                            <MudTd>
+                                @if (string.IsNullOrEmpty(context.AgentInstallerUrl))
+                                {
+                                    <span class="muted">Not read from Action1 yet</span>
+                                }
+                                else
+                                {
+                                    <span style="overflow-wrap:anywhere">@context.AgentInstallerUrl</span>
+                                    @if (context.InstallerWaits)
+                                    {
+                                        <div><StatusChip Text="Waits for confirmation" Kind="StatusKind.Warning" /></div>
+                                    }
+                                    else if (context.InstallerConfirmedBy is { } confirmedBy)
+                                    {
+                                        <MudText Typo="Typo.caption" Class="muted d-block">
+                                            Confirmed by @confirmedBy, <TimeText Value="context.InstallerConfirmedAt" />
+                                        </MudText>
+                                    }
+                                }
                             </MudTd>
                             <MudTd Style="text-align:right">
                                 <MudIconButton Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" Disabled="_busy"
@@ -173,10 +258,21 @@
                             </MudTd>
                         </RowTemplate>
                     </MudTable>
+                    @if (WaitingLinks.Count > 0)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">
+                            @Ui.Count(WaitingLinks.Count, "installer link") @(WaitingLinks.Count == 1 ? "waits" : "wait") for the confirmation of an admin.
+                            Until then Fleeto does not install the Action1 agent for @(WaitingLinks.Count == 1 ? "that client" : "those clients").
+                        </MudAlert>
+                        @if (_isAdmin)
+                        {
+                            <MudButton Class="mt-2" Variant="Variant.Outlined" OnClick="ConfirmLinksAsync" Disabled="_busy">Check and confirm</MudButton>
+                        }
+                    }
                     <MudText Typo="Typo.caption" Class="muted d-block mt-2">
                         The installer link lets Fleeto install the Action1 agent on a Windows endpoint that patch management does not cover yet.
-                        Fleeto reads it from Action1 where Action1 offers it; otherwise copy it per organization from the Action1 console, under
-                        Endpoints, Add endpoints.
+                        Only Fleeto itself reads it, from Action1: every hour while there is none, and at once with Test connection. The credentials
+                        need the permission manage_endpoints for it.
                     </MudText>
                 }
 
@@ -199,11 +295,32 @@
                                 }
                                 else
                                 {
-                                    <span class="muted">Waiting</span>
+                                    <span class="muted">@(context.Confirmed ? "Confirmed, waiting" : "Waiting")</span>
                                 }
                             </MudTd>
-                            <MudTd Style="white-space:nowrap"><TimeText Value="context.NextAttemptAt" /></MudTd>
-                            <MudTd Style="text-align:right">
+                            <MudTd Style="white-space:nowrap">
+                                @if (context.IsStopped)
+                                {
+                                    <span class="muted">Not carried out</span>
+                                }
+                                else
+                                {
+                                    <TimeText Value="context.NextAttemptAt" />
+                                }
+                            </MudTd>
+                            <MudTd Style="text-align:right;white-space:nowrap">
+                                @if (context.ConfirmFor is not null && _isAdmin)
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
+                                               OnClick="@(() => ConfirmMoveAsync(context))">Confirm move</MudButton>
+                                }
+                                @if (context.ProposedTenant is not null && _isAdmin)
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
+                                               OnClick="@(() => MapProposedAsync(context))">Map this organization</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_busy"
+                                               OnClick="@(() => CreateNewTenantAsync(context))">Create a new organization</MudButton>
+                                }
                                 <MudTooltip Text="Dismiss: Fleeto stops trying and leaves Action1 as it is">
                                     <MudIconButton Icon="@Icons.Material.Outlined.Close" Size="Size.Small" Disabled="_busy"
                                                    OnClick="@(() => DismissAsync(context.Id))" aria-label="Dismiss this change" />
@@ -229,6 +346,9 @@
     private Action1Region _region = Action1Region.Europe;
     private bool _enabled = true;
     private bool _follow;
+    private bool _isAdmin;
+    private string? _accountCode;
+    private string? _mapCode;
 
     /// <summary>The instance patches with Fleeto (0.9.0): Action1 stays only to remove its agents.</summary>
     private bool _byFleeto;
@@ -240,6 +360,7 @@
 
     private Task ReloadAsync() => LoadAsync(async caller =>
     {
+        _isAdmin = caller.IsAdmin;
         _integration = await IntegrationSvc.GetAction1Async(caller);
         _clients = await IntegrationSvc.ListClientsAsync(caller);
         _byFleeto = await PatchManagementSvc.GetManagerAsync(caller) == PatchManager.Fleeto;
@@ -249,6 +370,10 @@
             _region = _integration.Region;
             _enabled = _integration.Enabled;
             _follow = _integration.FollowClients;
+        }
+        else
+        {
+            (_clientId, _clientSecret) = (null, null);
         }
 
         if (_mapClientId == Guid.Empty && _clients.Count > 0)
@@ -275,9 +400,10 @@
         try
         {
             var input = new Action1Input(_clientId, _clientSecret, _region, _enabled, _follow);
-            if (await RunAsync(caller => IntegrationSvc.SaveAction1Async(caller, input), "The Action1 credentials were saved."))
+            if (await RunAsync(caller => IntegrationSvc.SaveAction1Async(caller, input, _accountCode), "The Action1 credentials were saved."))
             {
                 _clientSecret = null;
+                _accountCode = null;
                 await ReloadAsync();
             }
         }
@@ -329,13 +455,116 @@
 
     private async Task RemoveAsync()
     {
+        // Counted again, so the confirmation names what is there now.
+        await ReloadAsync();
+        var automations = _integration?.Automations ?? 0;
+        var message = "Fleeto forgets the credentials, the mappings and what it read from Action1. The Action1 agents stay on the endpoints.";
+        if (automations > 0)
+        {
+            message += $"\n\nFleeto first deletes the {Ui.Count(automations, "automation")} it made in Action1, so no patch policy goes on there. " +
+                       "The integration disappears once that is done, usually within minutes.";
+        }
+
+        if (await ConfirmedAsync("Remove the Action1 integration", message, "Remove integration", Color.Error))
+        {
+            await ChangeAsync(caller => IntegrationSvc.RemoveAction1Async(caller),
+                automations > 0 ? "Fleeto deletes its automations in Action1 and then removes the integration." : "The Action1 integration was removed.");
+        }
+    }
+
+    private async Task RemoveAnywayAsync()
+    {
+        var automations = _integration?.Automations ?? 0;
+        if (await ConfirmedAsync("Remove the integration and leave Action1 as it is",
+                $"{Ui.Count(automations, "automation")} of Fleeto may still be in Action1. They go on there with their last schedule and install updates, and " +
+                "Fleeto does not know them any more. Delete them in the Action1 console; their names start with Fleeto.", "Remove anyway", Color.Error))
+        {
+            await ChangeAsync(caller => IntegrationSvc.RemoveAction1Async(caller, leaveAutomations: true),
+                "The Action1 integration was removed. Delete its automations in the Action1 console.");
+        }
+    }
+
+    private Task KeepAsync() => ChangeAsync(caller => IntegrationSvc.KeepAction1Async(caller),
+        "The integration stays, switched off. Switch it on to let Fleeto write its automations again.");
+
+    private IReadOnlyList<IntegrationMappingView> WaitingLinks => [.. _integration?.Mappings.Where(m => m.InstallerWaits) ?? []];
+
+    private async Task ConfirmLinksAsync()
+    {
+        var shown = WaitingLinks;
+        var parameters = new DialogParameters<CodeConfirmDialog>
+        {
+            { d => d.Title, "Confirm the installer links" },
+            {
+                d => d.Message,
+                "The Action1 agent belongs to the organization whose link installed it, and that organization manages the endpoint. Compare each link with " +
+                "the one the Action1 console shows for the same organization, and confirm only when they are equal."
+            },
+            {
+                d => d.Items,
+                [.. shown.Select(m => new CodeConfirmDialog.Item($"{m.ClientCode}, organization {(m.TenantName.Length > 0 ? m.TenantName : m.TenantId)}",
+                    m.AgentInstallerUrl))]
+            },
+            { d => d.ConfirmText, "Confirm links" },
+            {
+                d => d.OnConfirm,
+                code => RunAsync(caller => IntegrationSvc.ConfirmInstallerLinksAsync(caller,
+                    [.. shown.Select(m => new ShownInstallerLink(m.Id, m.TenantId, m.AgentInstallerUrl))], code), "The installer links were confirmed.")
+            }
+        };
+        await (await DialogService.ShowAsync<CodeConfirmDialog>(null, parameters)).Result;
+        await ReloadAsync();
+    }
+
+    private async Task MapProposedAsync(IntegrationOperationView operation)
+    {
+        if (operation is not { ClientId: { } clientId, ProposedTenant: { } tenant })
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters<CodeConfirmDialog>
+        {
+            { d => d.Title, $"Map the organization {tenant.Name}" },
+            {
+                d => d.Message,
+                "Fleeto then manages this organization for the client: its endpoints, their updates and its automations. Map it only when the organization " +
+                "is of this client, not of another one with the same name."
+            },
+            { d => d.Items, [new("Client", operation.Name), new("Action1 organization", $"{tenant.Name} (id {tenant.Id})")] },
+            { d => d.ConfirmText, "Map organization" },
+            { d => d.OnConfirm, code => RunAsync(caller => IntegrationSvc.SaveMappingAsync(caller, clientId, tenant.Id, tenant.Name, code), "The mapping was saved.") }
+        };
+        await (await DialogService.ShowAsync<CodeConfirmDialog>(null, parameters)).Result;
+        await ReloadAsync();
+    }
+
+    private async Task CreateNewTenantAsync(IntegrationOperationView operation)
+    {
+        if (operation.ProposedTenant is { } tenant &&
+            await ConfirmedAsync($"Create a new organization for {operation.Name}",
+                $"Action1 gets a new organization for this client. The organization {tenant.Name} stays as it is and is not mapped.", "Create organization", Color.Primary))
+        {
+            await ChangeAsync(caller => IntegrationSvc.CreateNewTenantAsync(caller, operation.Id, tenant.Id), "Action1 creates the organization in a moment.");
+        }
+    }
+
+    private async Task<bool> ConfirmedAsync(string title, string message, string confirmText, Color color)
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, title }, { d => d.Message, message }, { d => d.ConfirmText, confirmText }, { d => d.ConfirmColor, color }
+        };
+        return await (await DialogService.ShowAsync<ConfirmDialog>(null, parameters)).Result is { Canceled: false };
+    }
+
+    private async Task ChangeAsync(Func<Caller, Task<ServiceResult>> change, string done)
+    {
         _busy = true;
         try
         {
-            if (await RunAsync(caller => IntegrationSvc.RemoveAction1Async(caller), "The Action1 integration was removed."))
+            if (await RunAsync(change, done))
             {
-                _clientId = null;
-                _clientSecret = null;
                 await ReloadAsync();
             }
         }
@@ -356,27 +585,9 @@
         _busy = true;
         try
         {
-            if (await RunAsync(caller => IntegrationSvc.SaveMappingAsync(caller, _mapClientId, _mapTenantId!, name), "The mapping was saved."))
+            if (await RunAsync(caller => IntegrationSvc.SaveMappingAsync(caller, _mapClientId, _mapTenantId!, name, _mapCode), "The mapping was saved."))
             {
-                await ReloadAsync();
-            }
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
-
-    private static string InstallerUrl(IntegrationMappingView mapping) => mapping.AgentInstallerUrl;
-
-    private async Task SaveInstallerUrlAsync(Guid mappingId, string? url)
-    {
-        _busy = true;
-        try
-        {
-            if (await RunAsync(caller => IntegrationSvc.SaveAgentInstallerUrlAsync(caller, mappingId, url),
-                    string.IsNullOrWhiteSpace(url) ? "The installer link was removed." : "The installer link was saved."))
-            {
+                _mapCode = null;
                 await ReloadAsync();
             }
         }
@@ -418,11 +629,44 @@
         }
     }
 
+    private async Task ConfirmMoveAsync(IntegrationOperationView operation)
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, $"Move {operation.Name} in Action1" },
+            {
+                d => d.Message,
+                $"{operation.LastError} After you confirm, Action1 moves the endpoint" +
+                (operation.FromClient is { } from ? $" from {from}" : string.Empty) + $" to {operation.ToClient ?? "its client"}: users of that client " +
+                "see its missing updates and can install updates on it."
+            },
+            { d => d.ConfirmText, "Move endpoint" },
+            { d => d.ConfirmColor, Color.Primary }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters);
+        if (await dialog.Result is not { Canceled: false } || operation.ConfirmFor is not { } endpointId)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await RunAsync(caller => IntegrationSvc.ConfirmMoveAsync(caller, operation.Id, endpointId), "The move was confirmed. Action1 makes it in a moment.");
+            await ReloadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
     private static string OperationText(IntegrationOperationView operation) => operation.Kind switch
     {
         IntegrationOperationKind.CreateTenant => $"Create the organization of client {operation.Name}",
         IntegrationOperationKind.DeleteTenant => $"Remove organization {operation.Name}",
-        IntegrationOperationKind.MoveEndpoint => $"Move endpoint {operation.Name} to the organization of its client",
+        IntegrationOperationKind.MoveEndpoint => $"Move endpoint {operation.Name}" + (operation.FromClient is { } from ? $" from {from}" : string.Empty) +
+                                                 $" to {operation.ToClient ?? "the organization of its client"}",
         IntegrationOperationKind.RemoveEndpoint => $"Remove endpoint {operation.Name} from Action1, which uninstalls its Action1 agent",
         _ => $"Remove the endpoint group of site {operation.Name}"
     };

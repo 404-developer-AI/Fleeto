@@ -131,6 +131,73 @@ public sealed class BackupTests
     }
 
     [Fact]
+    public async Task Files_of_a_backup_that_a_stopped_process_left_are_removed_and_nothing_else()
+    {
+        var temp = TempDirectory();
+        var (service, _, _) = CreateService(temp);
+        service.EmptyTempDirectory();
+        var work = Directory.CreateDirectory(Path.Combine(temp, "fleeto-backup")).FullName;
+        foreach (var name in new[] { "a.dump", "a.dump.fbk", "notes.txt" })
+        {
+            await File.WriteAllTextAsync(Path.Combine(work, name), "x");
+        }
+
+        service.EmptyTempDirectory();
+        Assert.Equal(["notes.txt"], Directory.GetFiles(work).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task A_run_or_request_from_a_clock_that_ran_ahead_holds_back_no_backup()
+    {
+        var (service, _, _) = CreateService(TempDirectory());
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        var id = Guid.NewGuid();
+        db.BackupRuns.Add(new BackupRun { Id = id, Kind = BackupKind.Nightly, Status = BackupRunStatus.Succeeded, StartedAt = _fixture.Now.AddDays(30), CompletedAt = _fixture.Now.AddDays(30) });
+        await db.SaveChangesAsync();
+        try
+        {
+            var store = _fixture.Settings();
+            await store.SetStringAsync(SettingKeys.BackupRequestedAt, _fixture.Now.AddDays(31).ToString("O", CultureInfo.InvariantCulture), encrypted: false, userId: null);
+            Assert.NotEqual(BackupKind.Manual, await service.DueKindAsync(CancellationToken.None));
+            _fixture.Db.Time.Advance(TimeSpan.FromSeconds(1));
+            await store.SetStringAsync(SettingKeys.BackupRequestedAt, _fixture.Now.ToString("O", CultureInfo.InvariantCulture), encrypted: false, userId: null);
+            Assert.Equal(BackupKind.Manual, await service.DueKindAsync(CancellationToken.None));
+        }
+        finally
+        {
+            await db.BackupRuns.Where(r => r.Id == id).ExecuteDeleteAsync();
+            await db.Settings.Where(s => s.Key == SettingKeys.BackupRequestedAt).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_backup_that_passes_its_limit_is_recorded_as_failed()
+    {
+        var (service, _, _) = CreateService(TempDirectory());
+        var (_, publicKey) = BackupCipher.GenerateKeyPair();
+        using var limit = new CancellationTokenSource();
+        var slow = new CancelOnRead(limit);
+        var run = await service.RunBackupAsync(BackupKind.Manual, new BackupSettings
+        {
+            DestinationType = BackupDestinationType.Directory, DirectoryPath = TempDirectory(), PublicKey = BackupCipher.EncodePublicKey(publicKey)
+        }, slow.Token);
+
+        Assert.Equal((BackupRunStatus.Failed, BackupService.TookTooLongError), (run.Status, run.Error));
+    }
+
+    /// <summary>A token that is cancelled a moment after the run was recorded as started.</summary>
+    private sealed class CancelOnRead
+    {
+        public CancelOnRead(CancellationTokenSource source)
+        {
+            source.CancelAfter(TimeSpan.FromMilliseconds(100));
+            Token = source.Token;
+        }
+
+        public CancellationToken Token { get; }
+    }
+
+    [Fact]
     public async Task A_backup_with_an_invalid_public_key_fails_with_a_reason_and_an_admin_email()
     {
         var admin = await _fixture.CreateAdminAsync();

@@ -42,6 +42,23 @@ public abstract class FleetoPageBase : ComponentBase, IDisposable
         Time.ZoneChanged += OnZoneChanged;
     }
 
+    /// <summary>
+    /// The caller with the rights it has now, for every read and every change: a page that stays open never goes on with the roles and
+    /// groups the user had when it opened. Resolved again after a few seconds (<see cref="CurrentUser"/>); nobody when that fails.
+    /// </summary>
+    protected async Task<Caller> CurrentCallerAsync()
+    {
+        try
+        {
+            return Caller = await CurrentUser.GetAsync();
+        }
+        catch
+        {
+            Caller = null;
+            throw;
+        }
+    }
+
     /// <summary>Resolves the caller and runs the page's load. Errors are logged and shown as a load failure.</summary>
     protected async Task LoadAsync(Func<Caller, Task> load)
     {
@@ -50,8 +67,7 @@ public abstract class FleetoPageBase : ComponentBase, IDisposable
         var scope = measured ? PerfContext.Begin(PerfCircuitHandler.SourceOf(route)) : null;
         try
         {
-            Caller ??= await CurrentUser.GetAsync();
-            await load(Caller);
+            await load(await CurrentCallerAsync());
             LoadFailed = false;
         }
         catch (AccessDeniedException)
@@ -81,8 +97,7 @@ public abstract class FleetoPageBase : ComponentBase, IDisposable
     {
         try
         {
-            Caller = await CurrentUser.GetAsync();
-            var result = await action(Caller);
+            var result = await action(await CurrentCallerAsync());
             if (result.Success)
             {
                 if (successMessage is not null)

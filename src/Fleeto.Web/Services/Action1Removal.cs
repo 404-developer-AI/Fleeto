@@ -19,7 +19,9 @@ internal static class Action1Removal
     /// <summary>
     /// The operation that removes the endpoint from Action1, or null when there is nothing Action1 can remove: no Action1
     /// integration, or neither Action1 nor the Fleeto agent knows an Action1 agent on it. The organization is the one Action1
-    /// reports the endpoint in, or else the organization of the endpoint's client. Not added to the context.
+    /// reports the endpoint in, or else the organization of the endpoint's client; for an endpoint that moved here from another client whose
+    /// organization Action1 did not report yet, the one of that client. The operation names the endpoint, so the workers can judge again
+    /// before they ask Action1. Not added to the context.
     /// </summary>
     public static async Task<IntegrationOperation?> OperationAsync(FleetoDbContext db, Endpoint endpoint, DateTime now,
         CancellationToken cancellationToken)
@@ -45,10 +47,12 @@ internal static class Action1Removal
                 .Where(i => i.EndpointId == endpoint.Id)
                 .Select(i => i.Action1AgentId)
                 .SingleOrDefaultAsync(cancellationToken) ?? string.Empty;
-            tenantId = await db.IntegrationMappings.AsNoTracking()
-                .Where(m => m.IntegrationId == integrationId && m.ClientId == endpoint.ClientId)
-                .Select(m => m.ExternalTenantId)
-                .FirstOrDefaultAsync(cancellationToken) ?? string.Empty;
+            // Without the client scope: the caller may not see the client the endpoint came from, and only the organization is read.
+            var tenants = await db.IntegrationMappings.IgnoreQueryFilters().AsNoTracking()
+                .Where(m => m.IntegrationId == integrationId && (m.ClientId == endpoint.ClientId || m.ClientId == endpoint.MovedFromClientId))
+                .ToDictionaryAsync(m => m.ClientId, m => m.ExternalTenantId, cancellationToken);
+            tenantId = (endpoint.MovedFromClientId is { } from ? tenants.GetValueOrDefault(from) : null)
+                       ?? tenants.GetValueOrDefault(endpoint.ClientId) ?? string.Empty;
         }
 
         if (tenantId.Length == 0 || externalId.Length == 0)
@@ -59,6 +63,7 @@ internal static class Action1Removal
         var operation = IntegrationFollow.Operation(integrationId.Value, IntegrationOperationKind.RemoveEndpoint, null, tenantId, string.Empty,
             endpoint.Hostname, now);
         operation.ExternalEndpointId = externalId;
+        operation.ClaimedByEndpointId = endpoint.Id;
         return operation;
     }
 

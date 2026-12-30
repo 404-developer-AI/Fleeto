@@ -69,7 +69,8 @@ public sealed class InstanceHealthService
 
         await using var db = _dbFactory.CreateSystem();
         var now = _time.GetUtcNow().UtcDateTime;
-        var latest = await db.InstanceHealthSamples.AsNoTracking().OrderByDescending(s => s.Time).Select(s => (DateTime?)s.Time)
+        // A sample from a clock that ran ahead never counts as the latest: it would look fresh until that time comes.
+        var latest = await db.InstanceHealthSamples.AsNoTracking().Where(s => s.Time <= now + StoredTimes.Tolerance).OrderByDescending(s => s.Time).Select(s => (DateTime?)s.Time)
             .FirstOrDefaultAsync(cancellationToken);
         if (latest is not { } measuredAt || now - measuredAt > InstanceHealthRules.StaleAfter)
         {
@@ -98,9 +99,9 @@ public sealed class InstanceHealthService
         await using var db = _dbFactory.CreateSystem();
         var now = _time.GetUtcNow().UtcDateTime;
         var since = now - InstanceHealthRules.TrendWindow;
-        var samples = await db.InstanceHealthSamples.AsNoTracking().Where(s => s.Time >= since).OrderBy(s => s.Time).ToListAsync(cancellationToken);
+        var samples = await db.InstanceHealthSamples.AsNoTracking().Where(s => s.Time >= since && s.Time <= now + StoredTimes.Tolerance).OrderBy(s => s.Time).ToListAsync(cancellationToken);
         var latest = samples.LastOrDefault() ??
-                     await db.InstanceHealthSamples.AsNoTracking().OrderByDescending(s => s.Time).FirstOrDefaultAsync(cancellationToken);
+                     await db.InstanceHealthSamples.AsNoTracking().Where(s => s.Time <= now + StoredTimes.Tolerance).OrderByDescending(s => s.Time).FirstOrDefaultAsync(cancellationToken);
         var open = await db.InstanceHealthIssues.AsNoTracking().Where(i => i.ResolvedAt == null).ToListAsync(cancellationToken);
         var resolvedSince = now.AddDays(-7);
         var resolved = await db.InstanceHealthIssues.AsNoTracking().Where(i => i.ResolvedAt >= resolvedSince)
@@ -131,7 +132,7 @@ public sealed class InstanceHealthService
         var now = _time.GetUtcNow().UtcDateTime;
         var instance = await InstanceQueries.GetInstanceAsync(db, cancellationToken);
         var since = now - InstanceHealthRules.TrendWindow;
-        var samples = await db.InstanceHealthSamples.AsNoTracking().Where(s => s.Time >= since).OrderBy(s => s.Time).ToListAsync(cancellationToken);
+        var samples = await db.InstanceHealthSamples.AsNoTracking().Where(s => s.Time >= since && s.Time <= now + StoredTimes.Tolerance).OrderBy(s => s.Time).ToListAsync(cancellationToken);
         var retentionDays = await _settings.GetStringAsync(SettingKeys.RetentionCheckResultsDays, cancellationToken);
         var report = Diagnostics(instance.Fqdn, now, view!, samples, retentionDays);
 
@@ -196,7 +197,8 @@ public sealed class InstanceHealthService
                 : !fleeto.BackupConfigured ? "No destination configured"
                 : fleeto.LastBackupAt is { } at ? $"Last successful {At(at)}" : "No successful backup yet"),
             Component(HealthComponent.Notifications, "Notifications", s is null ? null
-                : $"{fleeto.OutboxEmails} emails and {fleeto.OutboxWebhooks} webhooks waiting"),
+                : $"{fleeto.OutboxEmails} emails and {fleeto.OutboxWebhooks} webhooks waiting" + (fleeto.GivenUpEmails + fleeto.GivenUpWebhooks == 0 ? string.Empty
+                    : $" · {fleeto.GivenUpEmails} emails and {fleeto.GivenUpWebhooks} webhooks given up in 24 hours")),
             Component(HealthComponent.Performance, "Performance", s is null ? null
                 : "A critical finding of the performance monitor opens a problem here"),
             Component(HealthComponent.Advisories, "Security advisories", s is null ? null
@@ -371,6 +373,7 @@ public sealed class InstanceHealthService
         Line($"- Endpoint events waiting: {fleeto.UnprocessedEvents}{(fleeto.OldestUnprocessedEvent is { } e ? $", oldest {Utc(e)}" : "")}");
         Line($"- Emails waiting: {fleeto.OutboxEmails}{(fleeto.OldestOutboxEmail is { } m ? $", oldest {Utc(m)}" : "")}");
         Line($"- Webhooks waiting: {fleeto.OutboxWebhooks}{(fleeto.OldestOutboxWebhook is { } w ? $", oldest {Utc(w)}" : "")}");
+        Line($"- Given up in 24 hours: {fleeto.GivenUpEmails} emails, {fleeto.GivenUpWebhooks} webhooks");
         // Backups made outside Fleeto have no run Fleeto knows of; "last success never" would read as a problem that is not there.
         Line(fleeto.ExternalBackups is not null
             ? "- Backups: made outside Fleeto, so Fleeto makes none itself"

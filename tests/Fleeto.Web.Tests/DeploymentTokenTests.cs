@@ -44,19 +44,20 @@ public sealed class DeploymentTokenTests
     [Fact]
     public void The_intune_package_reads_the_token_from_a_file_and_picks_the_architecture_of_windows()
     {
-        var package = InstallCommand.BuildDeploymentPackage("https://rmm.example.com/", "agents.rmm.example.com", 443, Fingerprint);
+        var package = InstallCommand.BuildDeploymentPackage("https://rmm.example.com/", "agents.rmm.example.com", 443, Fingerprint, null);
 
         Assert.Contains("--token-file (Join-Path $PSScriptRoot 'token.txt')", package.InstallScript);
         Assert.DoesNotContain("--token '", package.InstallScript);
         Assert.Contains("--server 'agents.rmm.example.com:443'", package.InstallScript);
         Assert.Contains($"--ca-fingerprint '{Fingerprint.ToLowerInvariant()}'", package.InstallScript);
         Assert.Contains("PROCESSOR_ARCHITEW6432", package.InstallScript);
-        Assert.Contains("'https://rmm.example.com/agent/download/windows-' + $a", package.InstallScript);
+        Assert.Contains("$u = 'https://rmm.example.com/agent/download/'", package.InstallScript);
         Assert.Contains("exit $code", package.InstallScript);
+        EnrollmentTests.AssertStagesInAFolderOfAdministrators(package.InstallScript);
         Assert.Equal(@"C:\Program Files\Fleeto\Agent\fleeto-agent.exe", package.DetectionPath);
         Assert.Contains("-File install.ps1", package.InstallCommand);
 
-        Assert.Throws<ArgumentException>(() => InstallCommand.BuildDeploymentPackage("https://rmm.example.com", "agents'; calc", 443, Fingerprint));
+        Assert.Throws<ArgumentException>(() => InstallCommand.BuildDeploymentPackage("https://rmm.example.com", "agents'; calc", 443, Fingerprint, null));
     }
 
     [Fact]

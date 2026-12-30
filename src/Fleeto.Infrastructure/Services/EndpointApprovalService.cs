@@ -69,7 +69,7 @@ public sealed class EndpointApprovalService
                 endpoint.ApprovalState = EndpointApprovalState.Approved;
                 endpoint.ApprovedAt = now;
                 endpoint.ApprovedByUserId = actor.UserId;
-                endpoint.ApprovedByName = actor.Name.Length > 200 ? actor.Name[..200] : actor.Name;
+                endpoint.ApprovedByName = SafeText.Cut(actor.Name, 200);
                 endpoint.UpdatedAt = now;
                 db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.EndpointApproved, "Endpoint", endpoint.Id.ToString(),
                     endpoint.ClientId, AuditActorType.User, actor.UserId.ToString(), actor.Name,
@@ -159,7 +159,7 @@ public sealed class EndpointApprovalService
                     endpoint.SiteId,
                     TokenId = endpoint.EnrolledWithTokenId,
                     endpoint.PublicIpAddress,
-                    Reason = reason.Length > 500 ? reason[..500] : reason
+                    Reason = SafeText.Cut(reason, 500)
                 }, ipAddress), now));
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);

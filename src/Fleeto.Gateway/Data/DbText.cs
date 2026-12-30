@@ -1,3 +1,6 @@
+using Fleeto.Core.Domain;
+using Fleeto.Infrastructure.Security;
+
 namespace Fleeto.Gateway.Data;
 
 /// <summary>
@@ -6,32 +9,13 @@ namespace Fleeto.Gateway.Data;
 /// </summary>
 internal static class DbText
 {
-    public static string Clean(string? value, int maxLength)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
+    public static string Clean(string? value, int maxLength) => string.IsNullOrEmpty(value) ? string.Empty : SafeText.Cut(value, maxLength);
 
-        if (value.Contains('\0'))
-        {
-            value = value.Replace("\0", string.Empty, StringComparison.Ordinal);
-        }
-
-        if (value.Length <= maxLength)
-        {
-            return value;
-        }
-
-        // Do not cut a surrogate pair in half: PostgreSQL rejects invalid UTF-16 after encoding.
-        var length = maxLength;
-        if (length > 0 && char.IsHighSurrogate(value[length - 1]))
-        {
-            length--;
-        }
-
-        return value[..length];
-    }
+    /// <summary>
+    /// A name of the endpoint or of what a check looks at, as enrollment cleans it: one line of printable characters. It becomes part of
+    /// alert titles and of messages about more than one client, where a line break would let it look like a line of Fleeto.
+    /// </summary>
+    public static string Name(string? value, int maxLength) => InputText.Clean(value, maxLength);
 
     public static int ClampToInt(ulong value) => value > int.MaxValue ? int.MaxValue : (int)value;
 

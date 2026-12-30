@@ -1,6 +1,7 @@
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
+using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Security;
 using Fleeto.Infrastructure.Services;
@@ -20,7 +21,7 @@ namespace Fleeto.Signer.Handlers;
 /// Decided from the database, independently of web: the participant is still waiting for its token and was requested within the last
 /// minute; its user exists, has two-factor authentication, is not locked out and is an admin or technician; the endpoint exists in the
 /// participant's client and is managed (license included); the browser key is a usable X25519 key (for the Proxmox web interface, 0.8.0, the key
-/// of Fleeto Connect, on a Proxmox VE host with an agent that serves it). The token carries the effective
+/// of Fleeto Connect, on a Proxmox VE host with an agent that serves it, and the token names the certificate keys of that agent). The token carries the effective
 /// policy's idle timeout and file size cap, for remote control the consent prompt, banner and clipboard as they apply to the endpoint's
 /// class, and is valid for 60 seconds.
 /// </summary>
@@ -46,6 +47,8 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
     public const string SynologyAgentReason =
         "The agent of this endpoint is too old for the Synology web interface. It needs Fleeto " + RemoteSessionRules.MinimumSynologyAgentVersion +
         " or later; the agent updates with its update ring.";
+    public const string CertificateReason =
+        "The agent of this endpoint has no valid certificate. Check its certificate in the endpoint detail, then try again.";
     public const string BindingReason =
         "The remote session request was changed after it was made, so it was not signed. Open the session again, and tell an administrator if it happens again.";
 
@@ -211,6 +214,14 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
                 policy?.RemoteClipboardEnabled ?? true, policy?.RemoteConsentTexts)
             : null;
 
+        // Fleeto Connect takes the keys of the endpoint from the signed token, never from the answer of web (0.9.1).
+        var webInterface = RemoteSessionRules.IsWebInterface(session.Kind);
+        var certificateKeys = webInterface ? await CertificateKeysAsync(db, endpoint.Id, session.Component, now, cancellationToken) : [];
+        if (webInterface && certificateKeys.Count == 0)
+        {
+            return SigningOutcome.Refused(CertificateReason);
+        }
+
         var validUntil = now + RemoteSessionRules.TokenValidity;
         var payload = new RemoteSessionToken
         {
@@ -241,7 +252,9 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
             ConsentTitle = control?.ConsentTexts?.Title ?? string.Empty,
             ConsentMessage = control?.ConsentTexts?.Message ?? string.Empty,
             ConsentAllowLabel = control?.ConsentTexts?.AllowLabel ?? string.Empty,
-            ConsentDenyLabel = control?.ConsentTexts?.DenyLabel ?? string.Empty
+            ConsentDenyLabel = control?.ConsentTexts?.DenyLabel ?? string.Empty,
+            CertificateKeyFingerprints = { certificateKeys },
+            EndpointHostname = webInterface ? endpoint.Hostname : string.Empty
         }.ToByteArray();
 
         participant.TokenPayload = payload;
@@ -274,6 +287,19 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
         return SigningOutcome.Completed(null);
     }
 
+    /// <summary>The SHA-256 of the public key of every valid certificate of the serving service, the newest first.</summary>
+    private static async Task<List<ByteString>> CertificateKeysAsync(FleetoDbContext db, Guid endpointId, AgentComponent component, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var fingerprints = await db.AgentCertificates.IgnoreQueryFilters().AsNoTracking()
+            .Where(c => c.EndpointId == endpointId && c.Role == component && c.RevokedAt == null && c.ExpiresAt > now)
+            .OrderByDescending(c => c.IssuedAt)
+            .Select(c => c.PublicKeyFingerprint)
+            .ToListAsync(cancellationToken);
+        return fingerprints.Distinct(StringComparer.Ordinal).Take(RemoteSessionRules.MaxCertificateKeys)
+            .Select(f => ByteString.CopyFrom(Convert.FromHexString(f))).ToList();
+    }
+
     /// <summary>Marks the participant refused with the signer's reason, after the handler's own writes were rolled back.</summary>
     public async Task<IReadOnlyList<PendingNotification>> OnRefusedAsync(SigningContext context, string reason, CancellationToken cancellationToken)
     {
@@ -282,7 +308,7 @@ public sealed class RemoteSessionTokenHandler : ISigningRequestHandler
             return [];
         }
 
-        var reasonText = reason.Length > 500 ? reason[..500] : reason;
+        var reasonText = SafeText.Cut(reason, 500);
         await context.Db.RemoteSessionParticipants.IgnoreQueryFilters()
             .Where(p => p.Id == participantId && p.ClientId == context.Request.ClientId && p.State == RemoteParticipantState.Requested)
             .ExecuteUpdateAsync(s => s

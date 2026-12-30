@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Fleeto.Core.Entities;
 
 namespace Fleeto.Core.Domain;
 
@@ -26,13 +29,14 @@ public static class Action1AgentInstall
     public const long MaxOutputBytes = 1024 * 1024;
 
     /// <summary>
-    /// True when a link is safe to put in a job: https, on Action1's own domain, ending in an MSI, and free of anything
-    /// that could end the quoted string it is placed in. An admin pastes this link by hand, so it is never trusted.
+    /// True when a link is safe to put in a job: https, on Action1's own domain, ending in an MSI, and made only of characters that
+    /// mean nothing in the quoted string it is placed in: PowerShell also ends one at typographic quotes, so what is allowed is listed
+    /// and not what is refused. The link comes from outside Fleeto, so it is never trusted.
     /// </summary>
     public static bool IsValidInstallerUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || url.Length > 500 ||
-            url.Any(c => c is '\'' or '"' or '`' or '$' or ';' || char.IsWhiteSpace(c) || char.IsControl(c)))
+            !url.All(c => char.IsAsciiLetterOrDigit(c) || c is ':' or '/' or '.' or '-' or '_' or '~' or '%' or '?' or '=' or '&' or '+' or ',' or '@' or '(' or ')'))
         {
             return false;
         }
@@ -43,6 +47,28 @@ public static class Action1AgentInstall
                 parsed.Host.Equals("action1.com", StringComparison.OrdinalIgnoreCase)) &&
                parsed.AbsolutePath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// What an admin confirms (0.9.1): this link, for this client, from this organization. Action1 does not say in its answer which
+    /// organization a link belongs to, and an agent installed with the link of another one reports the endpoint there, so Fleeto uses a link
+    /// only after somebody looked at it. Any change of the three gives another hash.
+    /// </summary>
+    public static string ConfirmationHash(Guid clientId, string organizationId, string installerUrl) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{clientId:N}\n{organizationId}\n{installerUrl}")));
+
+    /// <summary>Why nothing is installed with a link nobody confirmed, for the UI, the workers and the signer.</summary>
+    public const string NotConfirmedReason =
+        "The Action1 agent installer link of this client is new or changed, and an admin has not confirmed it yet. Confirm it in Settings, Integrations.";
+
+    /// <summary>True when the link of this mapping may be installed: a valid link that an admin confirmed as it is now.</summary>
+    public static bool IsConfirmed(IntegrationMapping mapping) =>
+        IsValidInstallerUrl(mapping.AgentInstallerUrl) &&
+        IsConfirmed(mapping.AgentInstallerConfirmedSha256, mapping.ClientId, mapping.ExternalTenantId, mapping.AgentInstallerUrl);
+
+    /// <inheritdoc cref="IsConfirmed(IntegrationMapping)"/>
+    public static bool IsConfirmed(string? confirmedSha256, Guid clientId, string organizationId, string installerUrl) =>
+        confirmedSha256 is not null &&
+        string.Equals(confirmedSha256, ConfirmationHash(clientId, organizationId, installerUrl), StringComparison.Ordinal);
 
     /// <summary>
     /// PowerShell that defines how both jobs find the Action1 agent on an endpoint (0.6.0): its entry in the installed
@@ -141,7 +167,7 @@ public static class Action1AgentInstall
             "The endpoint could not download the Action1 installer. Check that it reaches the Action1 region of this instance over HTTPS, also through a proxy or firewall.",
         1603 => "The Action1 installer failed on the endpoint (msiexec 1603, a fatal error during installation). See the job output on the Jobs tab and the Windows event log.",
         1618 => "Another installation was running on the endpoint at the same time (msiexec 1618).",
-        1619 => "Windows could not open the downloaded Action1 installer (msiexec 1619). Check the installer link in Settings, Integrations.",
+        1619 => "Windows could not open the downloaded Action1 installer (msiexec 1619). Test the connection in Settings, Integrations, so Fleeto reads the link again, and try again.",
         1625 => "A policy on the endpoint forbids installing software (msiexec 1625). Allow the installation, or install the agent by hand.",
         1633 => "The Action1 installer does not support this version of Windows (msiexec 1633).",
         _ => $"The installation ended with exit code {exitCode.ToString(CultureInfo.InvariantCulture)}. See the job output on the Jobs tab."

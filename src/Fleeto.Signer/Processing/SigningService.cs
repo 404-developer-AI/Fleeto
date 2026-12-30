@@ -72,21 +72,17 @@ public sealed class SigningService : BackgroundService
                 continue;
             }
 
-            if (result.RateLimited > 0)
-            {
-                // Leave room for the sliding window to move instead of spinning on requests that must wait.
-                await DelayAsync(RateLimitBackoff, stoppingToken);
-                continue;
-            }
-
-            if (result.Handled >= SigningRequestProcessor.BatchSize)
+            // Requests over the limit of their kind stay pending; those of the other kinds behind them go on at once.
+            if (result.Handled >= SigningRequestProcessor.BatchSize || result is { Handled: > 0, RateLimited: > 0 })
             {
                 continue;
             }
 
             try
             {
-                await _wake.WaitAsync(PollInterval, stoppingToken);
+                // With only requests that must wait, leave room for their sliding window to move instead of spinning; a new request still
+                // wakes the loop, because it may be of another kind.
+                await _wake.WaitAsync(result.RateLimited > 0 ? RateLimitBackoff : PollInterval, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

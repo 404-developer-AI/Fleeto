@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Core.Performance;
@@ -137,6 +138,6 @@ public sealed class PerfProbeService : WorkerLoop
             (PerfProbeKind.Benchmark, NpgsqlException) => "The database did not answer the benchmark queries. Check that it runs.",
             _ => $"It failed with {ex.GetType().Name}. The workers log has the details."
         };
-        return text.Length <= PerfProbe.MaxProblemLength ? text : text[..PerfProbe.MaxProblemLength];
+        return SafeText.Cut(text, PerfProbe.MaxProblemLength);
     }
 }

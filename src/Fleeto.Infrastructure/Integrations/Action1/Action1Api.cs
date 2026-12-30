@@ -15,8 +15,11 @@ public static class Action1Api
     /// <summary>Records a page of 50, the default Action1 uses in the URLs it returns.</summary>
     public const int PageSize = 50;
 
-    /// <summary>Pages one call may walk, so a wrong answer can never keep Fleeto reading forever.</summary>
-    public const int MaxPages = 40;
+    /// <summary>
+    /// Pages one call may walk, so a wrong answer can never keep Fleeto reading forever: 10,000 records. A longer list is a failure, never a
+    /// shorter list.
+    /// </summary>
+    public const int MaxPages = 200;
 
     /// <summary>
     /// The base address of a region. An Action1 account is registered in one region and answers only there; Europe keeps

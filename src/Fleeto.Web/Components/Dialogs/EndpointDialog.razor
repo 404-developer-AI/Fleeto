@@ -9,7 +9,7 @@
                       Disabled="@(!CanChangeClass)" MaxLength="EndpointDescriptionRules.MaxLength" Counter="EndpointDescriptionRules.MaxLength" Immediate="true"
                       HelperText="Shown in the endpoint list, for example what the endpoint is for or where it stands. Never changed by the agent." />
         <MudSelect T="string" @bind-Value="_class" Variant="Variant.Outlined" Label="Endpoint class" Margin="Margin.Dense" Class="mb-4" Disabled="@(!CanChangeClass)"
-                   HelperText="Detected from the OS edition. Override it when the detection does not fit.">
+                   HelperText="@ClassHelp">
             <MudSelectItem T="string" Value="@("detected")">Detected (@Ui.ClassLabel(Endpoint.DetectedClass))</MudSelectItem>
             <MudSelectItem T="string" Value="@("workstation")">Workstation</MudSelectItem>
             <MudSelectItem T="string" Value="@("server")">Server</MudSelectItem>
@@ -33,6 +33,10 @@
     private IMudDialogInstance MudDialog { get; set; } = default!;
 
     [Parameter, EditorRequired] public EndpointDetail Endpoint { get; set; } = default!;
+
+    private string ClassHelp => Endpoint.UnconfirmedClass is { } reported
+        ? $"Detected when the agent was installed. The agent now reports a {Ui.ClassLabel(reported).ToLowerInvariant()}; choose it here if that is right."
+        : "Detected from the OS edition when the agent was installed. Override it when the detection does not fit.";
 
     /// <summary>The class may be overridden and the description changed (0.6.0, description 0.8.0).</summary>
     [Parameter] public bool CanChangeClass { get; set; } = true;

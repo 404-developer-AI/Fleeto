@@ -37,10 +37,10 @@ public sealed class EnrollmentTests
         var validator = new EnrollmentTokenValidator(database.DataSource, database.Time);
 
         var (valid, validRow) = await database.CreateEnrollmentTokenAsync(site);
-        Assert.Equal(client.Id, await validator.ValidateAsync(valid, CancellationToken.None));
+        Assert.Equal(client.Id, (await validator.ValidateAsync(Attempt(valid), CancellationToken.None))?.ClientId);
 
-        var otherSecret = Infrastructure.Security.OpaqueTokens.Create(Infrastructure.Security.OpaqueTokens.EnrollmentPrefix).Token.Split('_', 3)[2];
-        var wrongSecret = $"fet_{validRow.Id:N}_{otherSecret}";
+        var otherSecret = Infrastructure.Security.EnrollmentTokens.Create().Token.Split('_', 3)[2];
+        var wrongSecret = $"fet2_{validRow.Id:N}_{otherSecret}";
         var (expired, _) = await database.CreateEnrollmentTokenAsync(site, lifetime: TimeSpan.FromMinutes(-1));
         var (revoked, revokedRow) = await database.CreateEnrollmentTokenAsync(site);
         var (usedUp, usedUpRow) = await database.CreateEnrollmentTokenAsync(site, maxUses: 1);
@@ -50,16 +50,22 @@ public sealed class EnrollmentTests
             await db.EnrollmentTokens.Where(t => t.Id == usedUpRow.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.UseCount, 1));
         }
 
-        var unknown = $"fet_{Guid.NewGuid():N}_{valid.Split('_', 3)[2]}";
+        var unknown = $"fet2_{Guid.NewGuid():N}_{valid.Split('_', 3)[2]}";
 
         using var harness = _fixture.CreateHarness(o => o.SigningTimeoutSeconds = 1);
-        var handler = new EnrollmentHandler(validator, harness.Signing, harness.AllowList, harness.Metrics, NullLogger<EnrollmentHandler>.Instance);
+        var handler = new EnrollmentHandler(validator, harness.Signing, harness.AllowList, harness.Metrics, Microsoft.Extensions.Options.Options.Create(harness.Options), NullLogger<EnrollmentHandler>.Instance);
         var requestsBefore = await CountSigningRequestsAsync();
 
+        // Whoever knows what is stored of a token, or sends it in the first format, does not hold it.
+        var downgraded = $"fet_{validRow.Id:N}_{valid.Split('_', 3)[2]}";
+        var (firstFormat, firstRow) = await database.CreateEnrollmentTokenAsync(site, firstFormat: true);
+        Assert.NotNull(await validator.ValidateAsync(Attempt(firstFormat), CancellationToken.None));
+        var upgraded = $"fet2_{firstRow.Id:N}_{firstFormat.Split('_', 3)[2]}";
+
         string? firstBody = null;
-        foreach (var token in new[] { wrongSecret, expired, revoked, usedUp, unknown, "fet_garbage", "" })
+        foreach (var token in new[] { wrongSecret, expired, revoked, usedUp, unknown, downgraded, upgraded, "fet_garbage", "" })
         {
-            Assert.Null(await validator.ValidateAsync(token, CancellationToken.None));
+            Assert.Null(await validator.ValidateAsync(Attempt(token), CancellationToken.None));
             var (status, body, _) = await PostAsync(handler, token);
             Assert.Equal(StatusCodes.Status401Unauthorized, status);
             Assert.Contains(EnrollmentHandler.TokenRefusedDetail, body);
@@ -68,6 +74,28 @@ public sealed class EnrollmentTests
         }
 
         Assert.Equal(requestsBefore, await CountSigningRequestsAsync());
+    }
+
+    private static EnrollmentAttempt? Attempt(string token) => EnrollmentAttempt.Read(TestDatabase.EnrollRequest(token, new EnrollSignedRequest()));
+
+    [Fact]
+    public async Task What_the_agent_signed_cannot_be_changed_or_sent_without_its_signature()
+    {
+        var database = _fixture.Database;
+        var client = await database.CreateClientAsync();
+        var (token, _) = await database.CreateEnrollmentTokenAsync(await database.CreateSiteAsync(client.Id));
+        var validator = new EnrollmentTokenValidator(database.DataSource, database.Time);
+        var request = TestDatabase.EnrollRequest(token, new EnrollSignedRequest { Hostname = "WS-1", CsrDer = ByteString.CopyFromUtf8("csr") });
+        Assert.NotNull(await validator.ValidateAsync(EnrollmentAttempt.Read(request), CancellationToken.None));
+        Assert.DoesNotContain(token.Split('_', 3)[2], Encoding.Latin1.GetString(request.ToByteArray()), StringComparison.Ordinal);
+
+        var signed = EnrollSignedRequest.Parser.ParseFrom(request.SignedRequest);
+        signed.CsrDer = ByteString.CopyFromUtf8("other");
+        var changed = new EnrollRequest { SignedRequest = signed.ToByteString(), TokenSignature = request.TokenSignature };
+        Assert.Null(await validator.ValidateAsync(EnrollmentAttempt.Read(changed), CancellationToken.None));
+
+        Assert.Null(EnrollmentAttempt.Read(new EnrollRequest { SignedRequest = request.SignedRequest }));
+        Assert.Null(EnrollmentAttempt.Read(new EnrollRequest(request) { CsrDer = ByteString.CopyFromUtf8("other") }));
     }
 
     [Fact]
@@ -80,7 +108,7 @@ public sealed class EnrollmentTests
         await using var signer = new FakeSigner(_fixture);
         using var harness = _fixture.CreateHarness();
         var handler = new EnrollmentHandler(new EnrollmentTokenValidator(database.DataSource, database.Time), harness.Signing, harness.AllowList,
-            harness.Metrics, NullLogger<EnrollmentHandler>.Instance);
+            harness.Metrics, Microsoft.Extensions.Options.Options.Create(harness.Options), NullLogger<EnrollmentHandler>.Instance);
 
         var (status, _, bytes) = await PostAsync(handler, token);
 
@@ -104,7 +132,7 @@ public sealed class EnrollmentTests
         var (token, _) = await database.CreateEnrollmentTokenAsync(site);
         using var harness = _fixture.CreateHarness(o => o.SigningTimeoutSeconds = 1);
         var handler = new EnrollmentHandler(new EnrollmentTokenValidator(database.DataSource, database.Time), harness.Signing, harness.AllowList,
-            harness.Metrics, NullLogger<EnrollmentHandler>.Instance);
+            harness.Metrics, Microsoft.Extensions.Options.Options.Create(harness.Options), NullLogger<EnrollmentHandler>.Instance);
 
         var (status, body, _, headers) = await PostWithHeadersAsync(handler, token);
 
@@ -118,7 +146,7 @@ public sealed class EnrollmentTests
     {
         using var harness = _fixture.CreateHarness();
         var handler = new EnrollmentHandler(new EnrollmentTokenValidator(_fixture.Database.DataSource, _fixture.Database.Time), harness.Signing, harness.AllowList,
-            harness.Metrics, NullLogger<EnrollmentHandler>.Instance);
+            harness.Metrics, Microsoft.Extensions.Options.Options.Create(harness.Options), NullLogger<EnrollmentHandler>.Instance);
 
         var context = NewContext(Encoding.UTF8.GetBytes("{}"), "application/json");
         await handler.HandleAsync(context);
@@ -144,14 +172,13 @@ public sealed class EnrollmentTests
     private static async Task<(int Status, string Body, byte[] Bytes, IHeaderDictionary Headers)> PostWithHeadersAsync(EnrollmentHandler handler, string token)
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new EnrollRequest
+        var request = TestDatabase.EnrollRequest(token, new EnrollSignedRequest
         {
-            Token = token,
             CsrDer = ByteString.CopyFrom(new CertificateRequest("CN=agent", key, HashAlgorithmName.SHA256).CreateSigningRequest()),
             Hostname = "WS-ENROLL",
             AgentVersion = "0.1.0",
             Os = new OsInfo { Platform = "windows", Name = "Windows 11 Pro", Version = "10.0.26200", Architecture = "amd64" }
-        };
+        });
 
         var context = NewContext(request.ToByteArray(), "application/x-protobuf");
         await handler.HandleAsync(context);

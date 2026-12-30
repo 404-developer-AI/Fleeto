@@ -84,18 +84,15 @@ public sealed class TargetProbe
             MaxResponseHeadersLength = 64,
             ConnectCallback = async (context, token) =>
                 new NetworkStream(await ConnectAsync(context.DnsEndPoint.Host, context.DnsEndPoint.Port, token), ownsSocket: true),
-            SslOptions = new SslClientAuthenticationOptions
+            SslOptions = OutboundCertificates.Options((_, certificate, _, errors) =>
             {
-                RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                if (certificate is X509Certificate2 leaf)
                 {
-                    if (certificate is X509Certificate2 leaf)
-                    {
-                        expires = leaf.NotAfter.ToUniversalTime();
-                    }
+                    expires = leaf.NotAfter.ToUniversalTime();
+                }
 
-                    return errors == SslPolicyErrors.None;
-                },
-            },
+                return errors == SslPolicyErrors.None;
+            }),
         };
         using var client = new HttpClient(handler) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         var watch = Stopwatch.StartNew();
@@ -110,8 +107,8 @@ public sealed class TargetProbe
                 return new ProbeResult(status < 400 ? ProbeOutcome.Up : ProbeOutcome.Down, status, (int)watch.ElapsedMilliseconds, expires);
             }
 
-            var next = new Uri(address, location);
-            if (redirects == MaxRedirects)
+            // The site chooses the Location, so it can be one that does not combine into an address.
+            if (redirects == MaxRedirects || !Uri.TryCreate(address, location, out var next))
             {
                 return new ProbeResult(ProbeOutcome.Down, status, (int)watch.ElapsedMilliseconds, expires);
             }

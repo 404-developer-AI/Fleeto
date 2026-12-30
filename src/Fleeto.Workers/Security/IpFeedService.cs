@@ -18,14 +18,14 @@ namespace Fleeto.Workers.Security;
 /// <summary>
 /// Fetches the blocklists an admin switched on (0.7.0, security monitor step 3, ARCHITECTURE.md §5): every 6 hours, an hour after
 /// a failure (CrowdSec once a day, also after a failure: <see cref="IpFeeds.CrowdSecInterval"/>), and at once when an admin asks. Only the workers reach the internet, as for every external product. A list is
-/// cleaned of what may never be blocked (<see cref="IpFeedParser"/>), refused when it looks broken (too large, or shrunk to less
-/// than half), and otherwise replaces the one before in one transaction, after which web and the gateway load it. A failed or
+/// cleaned of what may never be blocked (<see cref="IpFeedParser"/>), refused when it looks broken (too large, shrunk to less
+/// than half, or covering too much of the internet), and otherwise replaces the one before in one transaction, after which web and the gateway load it. A failed or
 /// refused fetch keeps the previous list and states why on Settings, Security. A switched-off list is emptied.
 /// </summary>
 public sealed class IpFeedService : WorkerLoop
 {
-    /// <summary>The largest list Fleeto downloads.</summary>
-    public const long MaxDownloadBytes = 64L * 1024 * 1024;
+    /// <summary>How long one list may take to download, all its addresses together, so a slow one does not use up the time of the others.</summary>
+    private static readonly TimeSpan DownloadLimit = TimeSpan.FromMinutes(1);
 
     private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(5);
 
@@ -53,6 +53,9 @@ public sealed class IpFeedService : WorkerLoop
     }
 
     protected override TimeSpan Interval => CheckInterval;
+
+    /// <summary>Every list is fetched one after the other, and each may take its whole time limit.</summary>
+    protected override TimeSpan MaxRunDuration => TimeSpan.FromMinutes(15);
 
     protected override void OnStarting() =>
         _subscription = _bus.Subscribe(NotificationChannels.IpFeeds, (_, _) =>
@@ -85,18 +88,28 @@ public sealed class IpFeedService : WorkerLoop
         }
 
         var fetched = new List<string>();
+        Exception? failure = null;
         foreach (var feed in feeds.Where(f => f.Enabled && IsDue(f, now)))
         {
-            await RefreshAsync(feed, cancellationToken);
-            fetched.Add(feed.Key);
+            try
+            {
+                await RefreshAsync(feed, cancellationToken);
+                fetched.Add(feed.Key);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Not even its state could be written: the other lists still get their turn, and the run counts as failed.
+                Logger.LogError(ex, "Refreshing the blocklist {Feed} failed", feed.Key);
+                failure ??= ex;
+            }
         }
 
-        return fetched;
+        return failure is null ? fetched : throw new InvalidOperationException("Not every blocklist could be handled.", failure);
     }
 
     internal static bool IsDue(IpFeed feed, DateTime now) =>
-        feed.RefreshRequestedAt is not null || feed.LastAttemptAt is null ||
-        now - feed.LastAttemptAt >= IpFeeds.IntervalOf(feed.Key, failed: feed.Problem is not null);
+        feed.RefreshRequestedAt is not null ||
+        StoredTimes.IsDue(feed.LastAttemptAt, IpFeeds.IntervalOf(feed.Key, failed: feed.Problem is not null), now);
 
     private async Task RefreshAsync(IpFeed feed, CancellationToken cancellationToken)
     {
@@ -125,14 +138,8 @@ public sealed class IpFeedService : WorkerLoop
                 return;
             }
 
-            var text = new StringBuilder();
-            foreach (var request in requests)
-            {
-                text.Append(await DownloadAsync(request, cancellationToken)).Append('\n');
-            }
-
-            var parsed = IpFeedParser.Parse(info.Format, text.ToString());
-            if (IpFeedParser.Refusal(feed.LastSuccessAt is null ? 0 : feed.EntryCount, parsed.Networks.Count) is { } refusal)
+            var parsed = IpFeedParser.Parse(info.Format, await DownloadAsync(requests, cancellationToken));
+            if (IpFeedParser.Refusal(feed.LastSuccessAt is null ? 0 : feed.EntryCount, parsed.Networks) is { } refusal)
             {
                 breaker.RecordFailure();
                 await WriteStateAsync(feed.Key, now, success: false, refusal, cancellationToken);
@@ -144,8 +151,9 @@ public sealed class IpFeedService : WorkerLoop
             breaker.RecordSuccess();
             Logger.LogInformation("The blocklist {Feed} holds {Count} networks ({Skipped} lines left out)", feed.Key, parsed.Networks.Count, parsed.Skipped);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or InvalidDataException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
+            // Whatever went wrong is recorded, so this list waits for its next attempt and the lists behind it get their turn.
             breaker.RecordFailure();
             var retry = IpFeeds.RetryText(feed.Key);
             var problem = ex switch
@@ -157,6 +165,8 @@ public sealed class IpFeedService : WorkerLoop
                     "previous list stays in use. If it keeps happening, check in the CrowdSec Console whether something else pulls the same integration.",
                 HttpRequestException { StatusCode: { } status } => $"The list answered {(int)status}. Fleeto tries again {retry}; the previous list stays in use.",
                 InvalidDataException => ex.Message,
+                not (HttpRequestException or OperationCanceledException or IOException) =>
+                    $"Fleeto could not handle the list. It tries again {retry}; the previous list stays in use. If it goes on, check the log of the workers.",
                 _ => $"The list could not be reached in time. Fleeto tries again {retry}; the previous list stays in use."
             };
             await WriteStateAsync(feed.Key, now, success: false, problem, cancellationToken);
@@ -185,33 +195,41 @@ public sealed class IpFeedService : WorkerLoop
         return [request];
     }
 
-    private async Task<string> DownloadAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    /// <summary>Downloads every part of a list; together they may take <see cref="IpFeeds.MaxDownloadBytes"/> and <see cref="DownloadLimit"/>.</summary>
+    private async Task<IReadOnlyList<TextReader>> DownloadAsync(IReadOnlyList<HttpRequestMessage> requests, CancellationToken cancellationToken)
     {
-        using (request)
+        // The timeout of the client ends at the headers; this one holds for the bodies too.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(DownloadLimit);
+        var parts = new List<TextReader>();
+        long total = 0;
+        foreach (var request in requests)
         {
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength > MaxDownloadBytes)
+            using (request)
             {
-                throw new InvalidDataException($"The list is larger than {MaxDownloadBytes / 1024 / 1024} MB. The previous list stays in use.");
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var buffer = new MemoryStream();
-            var chunk = new byte[81920];
-            int read;
-            while ((read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
-            {
-                if (buffer.Length + read > MaxDownloadBytes)
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+                response.EnsureSuccessStatusCode();
+                await using var stream = await response.Content.ReadAsStreamAsync(limit.Token);
+                var buffer = new MemoryStream();
+                var chunk = new byte[81920];
+                int read;
+                while ((read = await stream.ReadAsync(chunk, limit.Token)) > 0)
                 {
-                    throw new InvalidDataException($"The list is larger than {MaxDownloadBytes / 1024 / 1024} MB. The previous list stays in use.");
+                    total += read;
+                    if (total > IpFeeds.MaxDownloadBytes)
+                    {
+                        throw new InvalidDataException($"The list is larger than {IpFeeds.MaxDownloadBytes / 1024 / 1024} MB. The previous list stays in use.");
+                    }
+
+                    buffer.Write(chunk, 0, read);
                 }
 
-                buffer.Write(chunk, 0, read);
+                buffer.Position = 0;
+                parts.Add(new StreamReader(buffer, Encoding.UTF8));
             }
-
-            return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
         }
+
+        return parts;
     }
 
     /// <summary>Replaces the entries of a list and raises its version, in one transaction.</summary>
@@ -257,7 +275,7 @@ public sealed class IpFeedService : WorkerLoop
         await using var db = _dbFactory.CreateSystem();
         await db.IpFeeds.Where(f => f.Key == key).ExecuteUpdateAsync(s => s
             .SetProperty(f => f.LastAttemptAt, now)
-            .SetProperty(f => f.Problem, success ? null : problem!.Length > 1000 ? problem[..1000] : problem)
+            .SetProperty(f => f.Problem, success ? null : SafeText.Cut(problem!, 1000))
             .SetProperty(f => f.RefreshRequestedAt, (DateTime?)null), cancellationToken);
     }
 

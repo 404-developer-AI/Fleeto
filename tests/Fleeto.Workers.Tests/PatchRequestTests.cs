@@ -65,12 +65,15 @@ public sealed class PatchRequestTests
         return endpoint;
     }
 
-    private async Task<PatchRequest> RequestAsync(Endpoint endpoint, PatchRequestKind kind, string tenant = "", string action1Id = "")
+    private async Task<PatchRequest> RequestAsync(Endpoint endpoint, PatchRequestKind kind, string tenant = "", string action1Id = "",
+        Guid? requestedBy = null)
     {
+        // A removal is judged by the rights the user has when it is carried out.
+        requestedBy ??= kind == PatchRequestKind.RemoveAgent ? (await _fixture.Db.CreateUserAsync(FleetoRoles.Technician)).Id : Guid.NewGuid();
         var request = new PatchRequest
         {
             Id = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, Kind = kind, ExternalTenantId = tenant,
-            ExternalEndpointId = action1Id, RequestedByUserId = Guid.NewGuid(), RequestedByName = "Tech", RequestedAt = Now
+            ExternalEndpointId = action1Id, RequestedByUserId = requestedBy.Value, RequestedByName = "Tech", RequestedAt = Now
         };
         await using var db = _fixture.Db.DbFactory.CreateSystem();
         db.PatchRequests.Add(request);
@@ -109,6 +112,33 @@ public sealed class PatchRequestTests
         var state = await db.EndpointPatchStates.AsNoTracking().SingleAsync(s => s.EndpointId == endpoint.Id);
         Assert.Equal((Tenant, action1Id, 1, 1), (state.ExternalTenantId, state.ExternalEndpointId, state.MissingCritical, state.MissingOther));
         Assert.Equal(2, await db.EndpointMissingUpdates.CountAsync(u => u.EndpointId == endpoint.Id));
+    }
+
+    [Fact]
+    public async Task A_sync_by_hand_never_takes_the_patch_state_of_another_endpoint_that_is_online()
+    {
+        var (client, _) = await SeedAsync();
+        var action1Id = Guid.NewGuid().ToString();
+        var holder = await EndpointAsync(client, action1Id);
+        var claimant = await EndpointAsync(client, action1Id.ToUpperInvariant());
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.ClientId == client.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.IsOnline, true));
+            db.EndpointPatchStates.Add(new EndpointPatchState
+            {
+                EndpointId = holder.Id, ClientId = client.Id, ExternalEndpointId = action1Id, ExternalTenantId = Tenant, UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var refused = await RequestAsync(claimant, PatchRequestKind.Sync);
+        var allowed = await RequestAsync(holder, PatchRequestKind.Sync);
+        await Service(new FakeAction1 { Endpoints = { action1Id } }).RunAsync(CancellationToken.None);
+
+        Assert.Contains(holder.Hostname, (await ReadAsync(refused.Id)).Failure);
+        Assert.Null((await ReadAsync(allowed.Id)).Failure);
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(holder.Id, (await read.EndpointPatchStates.AsNoTracking().SingleAsync(s => s.ClientId == client.Id)).EndpointId);
     }
 
     [Fact]
@@ -253,6 +283,7 @@ public sealed class PatchRequestTests
             {
                 EndpointId = kept.Id, ClientId = client.Id, ExternalEndpointId = keptId, ExternalTenantId = Tenant, UpdatedAt = Now
             });
+            (await db.Endpoints.SingleAsync(e => e.Id == kept.Id)).Tier = EndpointTier.AgentOnly;
             await db.SaveChangesAsync();
         }
 
@@ -347,12 +378,11 @@ public sealed class PatchRequestTests
     }
 
     /// <summary>
-    /// An endpoint of client A whose agent reported the Action1 id of an endpoint of client B is removed from A's
-    /// organization. Action1 answers that A's organization does not hold it, which counts as done, and the completion
-    /// touches only what belongs to A's organization: B keeps its patch state and its installed Action1 agent.
+    /// An endpoint of client A reports the Action1 id of an endpoint of client B. Nothing is asked of Action1 for it: B keeps its agent, its
+    /// patch state and its status, and the removal stays in Settings with the reason, which does not name the machine of the other client.
     /// </summary>
     [Fact]
-    public async Task A_removal_in_one_organization_never_forgets_the_patch_state_or_Action1_agent_of_another_clients_endpoint()
+    public async Task A_removal_is_not_carried_out_while_an_endpoint_of_another_client_has_the_same_Action1_agent()
     {
         var (clientA, integration) = await SeedAsync();
         var clientB = await _fixture.Db.CreateClientAsync();
@@ -379,8 +409,9 @@ public sealed class PatchRequestTests
             db.IntegrationOperations.Add(new IntegrationOperation
             {
                 Id = Guid.NewGuid(), IntegrationId = integration.Id, Kind = IntegrationOperationKind.RemoveEndpoint, ExternalTenantId = Tenant,
-                ExternalEndpointId = x, Name = reporter.Hostname, NextAttemptAt = Now, CreatedAt = Now
+                ExternalEndpointId = x, Name = reporter.Hostname, NextAttemptAt = Now, CreatedAt = Now, ClaimedByEndpointId = reporter.Id
             });
+            (await db.Endpoints.SingleAsync(e => e.Id == reporter.Id)).Tier = EndpointTier.AgentOnly;
             await db.SaveChangesAsync();
         }
 
@@ -388,17 +419,17 @@ public sealed class PatchRequestTests
         action1.Endpoints[x] = tenantB;
         await Service(action1).RunAsync(CancellationToken.None);
 
-        Assert.Equal([$"DELETE {Tenant}/{x} -> 404"], action1.Calls);
+        Assert.Empty(action1.Calls);
         Assert.Equal(tenantB, action1.Endpoints[x]);
         await using var read = _fixture.Db.DbFactory.CreateSystem();
-        Assert.False(await read.IntegrationOperations.AnyAsync(o => o.IntegrationId == integration.Id));
+        var stopped = await read.IntegrationOperations.AsNoTracking().SingleAsync(o => o.IntegrationId == integration.Id);
+        Assert.True(stopped.IsStopped);
+        Assert.Contains("An endpoint of another client has the same Action1 agent", stopped.LastError);
+        Assert.DoesNotContain(victim.Hostname, stopped.LastError);
         var state = await read.EndpointPatchStates.AsNoTracking().SingleAsync(s => s.EndpointId == victim.Id);
         Assert.Equal((clientB.Id, tenantB, 3), (state.ClientId, state.ExternalTenantId, state.MissingCritical));
         Assert.Equal(Action1AgentStatus.Installed,
             (await read.Action1AgentInstallStates.AsNoTracking().SingleAsync(a => a.EndpointId == victim.Id)).Status);
-        // The endpoint the removal was for is still handled: it is not given the Action1 agent again by itself.
-        Assert.Equal(Action1AgentStatus.Removed,
-            (await read.Action1AgentInstallStates.AsNoTracking().SingleAsync(a => a.EndpointId == reporter.Id)).Status);
         var audit = await read.AuditEntries.AsNoTracking()
             .Where(a => a.Action == AuditActions.PatchAgentRemovalEnded && a.TargetId == reporter.Id.ToString())
             .SingleAsync();

@@ -1,0 +1,333 @@
+diff --git a/layer4/fleeto.go b/layer4/fleeto.go
+new file mode 100644
+index 0000000..4828479
+--- /dev/null
++++ b/layer4/fleeto.go
+@@ -0,0 +1,82 @@
++package layer4
++
++import (
++	"net"
++	"sync"
++	"time"
++)
++
++// writeStallTimeout is how long one write to a client may take. A client that no longer reads otherwise keeps its connection, and the
++// one behind it, for as long as it wants.
++var writeStallTimeout = time.Minute
++
++// stallConn gives every write a deadline of its own. An earlier deadline that a user of the connection sets stays in force.
++type stallConn struct {
++	net.Conn
++
++	mu       sync.Mutex
++	deadline time.Time
++}
++
++func (c *stallConn) Write(p []byte) (int, error) {
++	written := 0
++	for {
++		// In parts, so a large block to a slow client that does read is not cut off.
++		part := p[written:]
++		if len(part) > 16*1024 {
++			part = part[:16*1024]
++		}
++		if err := c.armWrite(); err != nil {
++			return written, err
++		}
++		n, err := c.Conn.Write(part)
++		written += n
++		if err != nil || written == len(p) {
++			return written, err
++		}
++	}
++}
++
++func (c *stallConn) armWrite() error {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	limit := time.Now().Add(writeStallTimeout)
++	if !c.deadline.IsZero() && c.deadline.Before(limit) {
++		limit = c.deadline
++	}
++	return c.Conn.SetWriteDeadline(limit)
++}
++
++func (c *stallConn) SetDeadline(t time.Time) error {
++	if err := c.Conn.SetReadDeadline(t); err != nil {
++		return err
++	}
++	return c.SetWriteDeadline(t)
++}
++
++// SetWriteDeadline keeps the limit above: no deadline, or a later one, never removes it.
++func (c *stallConn) SetWriteDeadline(t time.Time) error {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.deadline = t
++	limit := time.Now().Add(writeStallTimeout)
++	if !t.IsZero() && t.Before(limit) {
++		limit = t
++	}
++	return c.Conn.SetWriteDeadline(limit)
++}
++
++// CloseWrite lets the proxy handler end one direction, as it does with the connection itself.
++func (c *stallConn) CloseWrite() error {
++	if conn, ok := c.Conn.(interface{ CloseWrite() error }); ok {
++		return conn.CloseWrite()
++	}
++	return c.Conn.Close()
++}
++
++// acceptRetry waits before the next attempt after an error that passes, as net/http does: 5 ms, doubled up to a second.
++func acceptRetry(previous time.Duration) time.Duration {
++	next := min(max(previous*2, 5*time.Millisecond), time.Second)
++	time.Sleep(next)
++	return next
++}
+diff --git a/layer4/fleeto_test.go b/layer4/fleeto_test.go
+new file mode 100644
+index 0000000..b705434
+--- /dev/null
++++ b/layer4/fleeto_test.go
+@@ -0,0 +1,147 @@
++package layer4
++
++import (
++	"errors"
++	"net"
++	"os"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"go.uber.org/zap"
++)
++
++type temporaryError struct{}
++
++func (temporaryError) Error() string   { return "too many open files" }
++func (temporaryError) Timeout() bool   { return false }
++func (temporaryError) Temporary() bool { return true }
++
++// failingListener refuses the first connections the way a system without free file descriptors does.
++type failingListener struct {
++	net.Listener
++	failures atomic.Int32
++}
++
++func (l *failingListener) Accept() (net.Conn, error) {
++	if l.failures.Add(-1) >= 0 {
++		return nil, &net.OpError{Op: "accept", Net: "tcp", Err: temporaryError{}}
++	}
++	return l.Listener.Accept()
++}
++
++func wrapped(t *testing.T, failures int32) net.Listener {
++	t.Helper()
++	inner, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	failing := &failingListener{Listener: inner}
++	failing.failures.Store(failures)
++	lw := &ListenerWrapper{logger: zap.NewNop()}
++	lw.compiledRoute = lw.Routes.Compile(lw.logger, time.Second, listenerHandler{})
++	l := lw.WrapListener(failing)
++	t.Cleanup(func() { _ = l.Close() })
++	return l
++}
++
++func accept(t *testing.T, l net.Listener) net.Conn {
++	t.Helper()
++	type result struct {
++		conn net.Conn
++		err  error
++	}
++	accepted := make(chan result, 1)
++	go func() {
++		conn, err := l.Accept()
++		accepted <- result{conn, err}
++	}()
++	select {
++	case r := <-accepted:
++		if r.err != nil {
++			t.Fatalf("the listener stopped: %v", r.err)
++		}
++		t.Cleanup(func() { _ = r.conn.Close() })
++		return r.conn
++	case <-time.After(5 * time.Second):
++		t.Fatal("no connection within 5 seconds")
++		return nil
++	}
++}
++
++func TestFleetoListenerSurvivesTemporaryAcceptErrors(t *testing.T) {
++	l := wrapped(t, 3)
++	client, err := net.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	accept(t, l)
++}
++
++func TestFleetoListenerStopsWhenClosed(t *testing.T) {
++	l := wrapped(t, 1<<30)
++	_ = l.Close()
++	done := make(chan error, 1)
++	go func() {
++		_, err := l.Accept()
++		done <- err
++	}()
++	select {
++	case err := <-done:
++		if !errors.Is(err, net.ErrClosed) {
++			t.Fatalf("got %v", err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the listener did not stop")
++	}
++}
++
++func TestFleetoWriteToPeerThatDoesNotReadEnds(t *testing.T) {
++	previous := writeStallTimeout
++	writeStallTimeout = 200 * time.Millisecond
++	t.Cleanup(func() { writeStallTimeout = previous })
++
++	l := wrapped(t, 0)
++	client, err := net.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	server := accept(t, l)
++
++	ended := make(chan error, 1)
++	go func() {
++		block := make([]byte, 1<<20)
++		for {
++			// What net/http does for a hijacked connection: no deadline of its own.
++			_ = server.SetDeadline(time.Time{})
++			if _, err := server.Write(block); err != nil {
++				ended <- err
++				return
++			}
++		}
++	}()
++	select {
++	case err := <-ended:
++		if !errors.Is(err, os.ErrDeadlineExceeded) {
++			t.Fatalf("got %v", err)
++		}
++	case <-time.After(5 * time.Second):
++		t.Fatal("the write never ended")
++	}
++}
++
++func TestFleetoShorterWriteDeadlineStays(t *testing.T) {
++	l := wrapped(t, 0)
++	client, err := net.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	server := accept(t, l)
++	_ = server.SetWriteDeadline(time.Now().Add(-time.Second))
++	if _, err := server.Write([]byte("x")); !errors.Is(err, os.ErrDeadlineExceeded) {
++		t.Fatalf("got %v", err)
++	}
++}
+diff --git a/layer4/listener.go b/layer4/listener.go
+index e791fdf..c8ab13f 100644
+--- a/layer4/listener.go
++++ b/layer4/listener.go
+@@ -132,6 +132,7 @@ func (l *listener) Close() error {
+ 
+ // loop accept connection from underlying listener and pipe the connection if there are any
+ func (l *listener) loop() {
++	var retry time.Duration
+ 	for {
+ 		conn, err := l.Listener.Accept()
+ 		var nerr net.Error
+@@ -139,12 +140,19 @@ func (l *listener) loop() {
+ 			l.logger.Error("timeout accepting connection", zap.Error(err))
+ 			continue
+ 		}
++		//nolint:staticcheck // Temporary is what net/http goes by too
++		if err != nil && errors.As(err, &nerr) && nerr.Temporary() && !l.closed.Load() {
++			l.logger.Error("accepting connection failed; trying again", zap.Error(err))
++			retry = acceptRetry(retry)
++			continue
++		}
+ 		if err != nil {
+ 			break
+ 		}
++		retry = 0
+ 
+ 		l.wg.Add(1)
+-		go l.handle(conn)
++		go l.handle(&stallConn{Conn: conn})
+ 	}
+ 
+ 	// closing remaining conns in channel to release resources
+diff --git a/modules/l4proxy/fleeto_test.go b/modules/l4proxy/fleeto_test.go
+new file mode 100644
+index 0000000..ac3e55b
+--- /dev/null
++++ b/modules/l4proxy/fleeto_test.go
+@@ -0,0 +1,53 @@
++package l4proxy
++
++import (
++	"net"
++	"testing"
++	"time"
++
++	"github.com/caddyserver/caddy/v2"
++	"github.com/mholt/caddy-l4/layer4"
++	"go.uber.org/zap"
++)
++
++func tcpPair(t *testing.T) (client, server net.Conn) {
++	t.Helper()
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	client, err = net.Dial("tcp", l.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	server, err = l.Accept()
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
++	return client, server
++}
++
++func TestFleetoProxyEndsAfterUpstreamClosed(t *testing.T) {
++	client, down := tcpPair(t)
++	up, upstream := tcpPair(t)
++	done := make(chan struct{})
++	go func() {
++		(&Handler{logger: zap.NewNop(), HalfCloseTimeout: caddy.Duration(200 * time.Millisecond)}).proxy(layer4.WrapConnection(down, nil, zap.NewNop()), []net.Conn{up})
++		close(done)
++	}()
++
++	// The upstream sends its last bytes and ends; the client reads them and stays connected.
++	_, _ = upstream.Write([]byte("bye"))
++	_ = upstream.Close()
++	buf := make([]byte, 3)
++	if _, err := client.Read(buf); err != nil || string(buf) != "bye" {
++		t.Fatalf("got %q, %v", buf, err)
++	}
++	select {
++	case <-done:
++	case <-time.After(5 * time.Second):
++		t.Fatal("the connection of the client stayed open")
++	}
++}

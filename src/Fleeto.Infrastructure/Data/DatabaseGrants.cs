@@ -37,10 +37,11 @@ public static class DatabaseGrants
             // still holds the permission it needs.
             ["RolePermissions"] = Grants(web: ReadWrite, signer: Read, workers: Read),
             // Groups of users (0.6.0): admins manage them in web; the signer reads them to check that the user behind a job or
-            // a remote session token may still reach the endpoint.
-            ["UserGroups"] = Grants(web: ReadWrite, signer: Read),
-            ["UserGroupMembers"] = Grants(web: ReadWrite, signer: Read),
-            ["UserGroupRules"] = Grants(web: ReadWrite, signer: Read),
+            // a remote session token may still reach the endpoint, and the workers to check the same before they ask Action1 for what a
+            // user started.
+            ["UserGroups"] = Grants(web: ReadWrite, signer: Read, workers: Read),
+            ["UserGroupMembers"] = Grants(web: ReadWrite, signer: Read, workers: Read),
+            ["UserGroupRules"] = Grants(web: ReadWrite, signer: Read, workers: Read),
 
             ["Clients"] = Grants(web: ReadWrite, signer: Read, workers: Read),
 
@@ -59,7 +60,8 @@ public static class DatabaseGrants
             // The workers delete only endpoints that wait for approval, after 14 days (0.9.0); a trigger refuses any other deletion of theirs.
             ["Endpoints"] = Grants(web: ReadWrite, gateway: "SELECT, UPDATE", signer: "SELECT, INSERT, UPDATE", workers: "SELECT, UPDATE, DELETE"),
             // The signer revokes the earlier certificates of an endpoint that enrolls again (0.2.0).
-            ["AgentCertificates"] = Grants(web: "SELECT, UPDATE", gateway: Read, signer: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
+            // Web only revokes, and a revocation is final (RoleWriteLimitSql, 0.9.1).
+            ["AgentCertificates"] = Grants(web: """SELECT, UPDATE ("RevokedAt", "RevokedByUserId", "RevokedReason")""", gateway: Read, signer: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
             ["EnrollmentTokens"] = Grants(web: ReadWrite, gateway: Read, signer: "SELECT, UPDATE", workers: "SELECT, DELETE"),
             // The signer reads the Action1 agent of the inventory for the patch engine of a configuration (0.9.0).
             ["InventorySnapshots"] = Grants(web: Read, gateway: "SELECT, INSERT, UPDATE", signer: Read, workers: Read),
@@ -105,8 +107,8 @@ public static class DatabaseGrants
             // one that changes them); the workers apply retention.
             ["MaintenanceRecords"] = Grants(web: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
             ["EndpointEvents"] = Grants(web: Read, gateway: "INSERT", workers: "SELECT, UPDATE, DELETE"),
-            // Web asks, the workers apply a reset, the gateway delivers; nobody else can change a request.
-            ["CheckRunRequests"] = Grants(web: "SELECT, INSERT", gateway: "SELECT, UPDATE", workers: "SELECT, UPDATE, DELETE"),
+            // Web asks, the workers apply a reset, the gateway delivers and changes nothing else of a request.
+            ["CheckRunRequests"] = Grants(web: "SELECT, INSERT", gateway: """SELECT, UPDATE ("DeliveredAt")""", workers: "SELECT, UPDATE, DELETE"),
             // Deleted with their endpoint through the foreign key cascade.
             ["Notes"] = Grants(web: ReadWrite),
             // Storage analysis (0.6.0): the gateway stores what the agent reports, web reads it, the workers evaluate folder growth
@@ -164,12 +166,18 @@ public static class DatabaseGrants
             ["RemoteSessionParticipants"] = Grants(web: "SELECT, INSERT, UPDATE", gateway: "SELECT, UPDATE", signer: "SELECT, UPDATE",
                 workers: "SELECT, UPDATE, DELETE"),
             ["RemoteSessionActions"] = Grants(web: Read, gateway: "SELECT, INSERT", workers: "SELECT, DELETE"),
+            // Signed-out sessions of web (0.9.1): only web knows and checks them, and removes those whose cookie has expired.
+            ["EndedSignInSessions"] = Grants(web: "SELECT, INSERT, DELETE"),
             // Only web takes a claim of Fleeto Connect (0.8.0); the workers remove old ones.
             ["RemoteSessionClaims"] = Grants(web: "SELECT, INSERT, UPDATE", workers: "SELECT, DELETE"),
 
             // Who may request which kind is also enforced by trigger TR_SigningRequests_Origin (migration SigningRequestOrigin).
             // Web requests job signatures (0.2.0), the gateway certificates, the workers configurations.
             ["SigningRequests"] = Grants(web: "SELECT, INSERT", gateway: "SELECT, INSERT", signer: "SELECT, UPDATE", workers: "SELECT, INSERT, DELETE"),
+            // What the signer signed (0.9.1): nobody else writes or deletes it, or a step or round could be signed twice.
+            ["SignedTaskSteps"] = Grants(signer: "SELECT, INSERT, DELETE"),
+            ["SignedPatchRounds"] = Grants(signer: "SELECT, INSERT, DELETE"),
+            ["EnrolledKeys"] = Grants(signer: "SELECT, INSERT"),
             ["EndpointConfigs"] = Grants(web: Read, gateway: Read, signer: "SELECT, INSERT, UPDATE", workers: Read),
             ["ConfigChangeEvents"] = Grants(web: "SELECT, INSERT", workers: ReadWrite),
 
@@ -220,7 +228,8 @@ public static class DatabaseGrants
             // updates a row, so it cannot write an answer of its own.
             ["MicrosoftRequests"] = Grants(web: "SELECT, INSERT, DELETE", workers: ReadWrite),
             // Integrations (0.4.0): an admin configures them in web; the workers poll and write back the status of the last attempt.
-            ["Integrations"] = Grants(web: ReadWrite, workers: "SELECT, UPDATE"),
+            // They delete one only after an admin asked for its removal (TR_Integrations_Removal, 0.9.1), once its automations are gone.
+            ["Integrations"] = Grants(web: ReadWrite, workers: "SELECT, UPDATE, DELETE"),
             // The workers keep the tenant name and the agent installer link of a mapping current (0.4.0); the signer reads
             // the link, because it composes the job that installs the product's agent and trusts no URL from web.
             // From 0.6.0 the workers also map the organization they created for a new client.
@@ -229,7 +238,9 @@ public static class DatabaseGrants
             // the change in Fleeto, the workers make the calls. Web deletes an operation an admin dismisses; a site group is
             // removed by web only through the cascade of its site.
             ["IntegrationSiteGroups"] = Grants(web: Read, workers: ReadWrite),
-            ["IntegrationOperations"] = Grants(web: "SELECT, INSERT, DELETE", workers: ReadWrite),
+            // An admin confirms a move between clients in web, which changes only that part of the operation.
+            ["IntegrationOperations"] = Grants(
+                web: """SELECT, INSERT, DELETE, UPDATE ("ConfirmedAt", "ConfirmedByUserId", "ConfirmedByName", "NextAttemptAt")""", workers: ReadWrite),
             // The automations of patch policies (0.6.0): only the workers write what they made in the product; web shows it.
             ["IntegrationAutomations"] = Grants(web: Read, workers: ReadWrite),
             ["BackupRuns"] = Grants(web: Read, workers: ReadWrite),
@@ -345,13 +356,14 @@ public static class DatabaseGrants
     /// Functions an application role may call. Every one is created with EXECUTE revoked from PUBLIC, so only these roles can.
     /// The performance monitor (0.7.0 step 2): web runs ANALYZE on one table when an admin asks, and plans a stored statement. The
     /// workers analyze the vulnerability findings before they count them per site (0.8.0 step 2). Web moves an endpoint to another
-    /// client (0.9.0, <see cref="EndpointMoveSql"/>).
+    /// client (0.9.0, <see cref="EndpointMoveSql"/>). The workers drop whole days of check results, security signals and measurements (0.9.1).
     /// </summary>
     public static readonly IReadOnlyList<(string Function, string Role)> FunctionGrants =
     [
         ("fleeto_perf_analyze(text)", DatabaseRoles.Web),
         ("fleeto_perf_explain(text)", DatabaseRoles.Web),
         ("fleeto_perf_analyze(text)", DatabaseRoles.Workers),
+        ("fleeto_drop_old_chunks(text, timestamptz)", DatabaseRoles.Workers),
         ("fleeto_move_endpoint(uuid, uuid, boolean, timestamptz)", DatabaseRoles.Web),
     ];
 
@@ -398,8 +410,34 @@ public static class DatabaseGrants
         }
 
         // The workers stage the vulnerability feed imports in temporary tables (0.8.0). The role script revokes everything on the
-        // database from PUBLIC, TEMPORARY included, and only runs on a fresh database, so the grant is applied here on every update.
+        // database from PUBLIC, TEMPORARY included, and only runs on a fresh database, so both are applied here on every update: a
+        // database made by hand for a restore starts with the rights PostgreSQL gives PUBLIC (0.9.1).
         // current_database() so the restore database of install.sh gets it too. The other roles keep CONNECT only.
+        sql.AppendLine("DO $$ BEGIN EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database()); END $$;");
+        foreach (var role in DatabaseRoles.Application)
+        {
+            sql.AppendLine($"DO $$ BEGIN EXECUTE format('GRANT CONNECT ON DATABASE %I TO {role}', current_database()); END $$;");
+        }
+
+        // Granted by the role script and install.sh; missing on a database made by hand, and the role may not exist in development.
+        sql.AppendLine($"""
+            DO $$ BEGIN
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{DatabaseRoles.Backup}') THEN
+                EXECUTE format('GRANT CONNECT ON DATABASE %I TO {DatabaseRoles.Backup}', current_database());
+              END IF;
+            END $$;
+            """);
+
+        // A temporary table or type comes before one of the schema, and a type even before the built-in ones, in every lookup, so every
+        // trigger names the order itself (0.9.1). Applied here, because replacing a function in a later migration drops the setting.
+        sql.AppendLine("""
+            DO $$ DECLARE f regprocedure; BEGIN
+              FOR f IN SELECT p.oid::regprocedure FROM pg_proc p
+                       WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fleeto\_%' AND p.prorettype = 'trigger'::regtype
+                         AND p.proconfig IS NULL
+              LOOP EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, public, pg_temp', f); END LOOP;
+            END $$;
+            """);
         sql.AppendLine($"""
             DO $$ BEGIN EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO {DatabaseRoles.Workers}', current_database()); END $$;
             """);

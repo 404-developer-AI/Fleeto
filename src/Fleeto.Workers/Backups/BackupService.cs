@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Workers.Email;
 using System.Globalization;
 using Fleeto.Core.Entities;
@@ -23,6 +24,8 @@ namespace Fleeto.Workers.Backups;
 public sealed class BackupService : WorkerLoop
 {
     public const string InterruptedError = "The backup was interrupted because the workers stopped. The next backup runs on schedule.";
+
+    public const string TookTooLongError = "The backup took longer than Fleeto allows and was stopped. The next backup runs on schedule.";
 
     private static readonly TimeSpan NotConfiguredLogInterval = TimeSpan.FromDays(1);
 
@@ -55,6 +58,7 @@ public sealed class BackupService : WorkerLoop
         if (!_recovered)
         {
             await MarkInterruptedRunsAsync(cancellationToken);
+            EmptyTempDirectory();
             _recovered = true;
         }
 
@@ -95,12 +99,14 @@ public sealed class BackupService : WorkerLoop
         var settings = await _settings.GetAsync<BackupSettings>(SettingKeys.Backup, cancellationToken);
 
         await using var db = _dbFactory.CreateSystem();
-        var lastStartedAt = await db.BackupRuns.AsNoTracking().OrderByDescending(r => r.StartedAt).Select(r => (DateTime?)r.StartedAt)
+        // A run or a request from a clock that ran ahead says nothing about now: it would hold back every backup until that date.
+        var latest = now + StoredTimes.Tolerance;
+        var lastStartedAt = await db.BackupRuns.AsNoTracking().Where(r => r.StartedAt <= latest).OrderByDescending(r => r.StartedAt).Select(r => (DateTime?)r.StartedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
         if (requestedText is not null &&
             DateTime.TryParse(requestedText, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var requestedAt) &&
-            (lastStartedAt is null || requestedAt > lastStartedAt))
+            requestedAt <= latest && (lastStartedAt is null || requestedAt > lastStartedAt))
         {
             return BackupKind.Manual;
         }
@@ -113,7 +119,7 @@ public sealed class BackupService : WorkerLoop
         }
 
         var ranTonight = await db.BackupRuns.AsNoTracking()
-            .AnyAsync(r => r.Kind == BackupKind.Nightly && r.StartedAt >= scheduledToday, cancellationToken);
+            .AnyAsync(r => r.Kind == BackupKind.Nightly && r.StartedAt >= scheduledToday && r.StartedAt <= latest, cancellationToken);
         return ranTonight ? null : BackupKind.Nightly;
     }
 
@@ -134,7 +140,7 @@ public sealed class BackupService : WorkerLoop
         }
 
         Logger.LogInformation("{Kind} backup {RunId} started", kind, run.Id);
-        var tempDirectory = Path.Combine(string.IsNullOrWhiteSpace(_options.TempDirectory) ? Path.GetTempPath() : _options.TempDirectory, "fleeto-backup");
+        var tempDirectory = TempDirectory;
         var dumpFile = Path.Combine(tempDirectory, $"{run.Id:N}.dump");
         var encryptedFile = dumpFile + ".fbk";
 
@@ -179,10 +185,12 @@ public sealed class BackupService : WorkerLoop
 
             Logger.LogInformation("Backup {RunId} succeeded: {Size} bytes to {ObjectKey}", run.Id, size, objectKey);
         }
-        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested && HostIsStopping))
         {
-            var error = ex is BackupFailureException ? ex.Message : $"The backup failed unexpectedly ({ex.GetType().Name}): {ex.Message}";
-            error = error.Length <= 2000 ? error : error[..2000];
+            var error = ex is BackupFailureException ? ex.Message
+                : ex is OperationCanceledException && cancellationToken.IsCancellationRequested ? TookTooLongError
+                : $"The backup failed unexpectedly ({ex.GetType().Name}): {ex.Message}";
+            error = SafeText.Cut(error, 2000);
             Logger.LogError(ex, "Backup {RunId} failed: {Error}", run.Id, error);
             await RecordFailureAsync(run, error);
         }
@@ -237,6 +245,33 @@ public sealed class BackupService : WorkerLoop
         {
             // The run stays Running and is marked interrupted on the next start.
             Logger.LogError(ex, "Recording the failure of backup {RunId} failed", run.Id);
+        }
+    }
+
+    private string TempDirectory =>
+        Path.Combine(string.IsNullOrWhiteSpace(_options.TempDirectory) ? Path.GetTempPath() : _options.TempDirectory, "fleeto-backup");
+
+    /// <summary>
+    /// Removes the files of a backup that a stopped process left behind: the dump is the whole database, not encrypted, and on a VPS this
+    /// directory survives a restart. Only at the start, when no backup runs.
+    /// </summary>
+    internal void EmptyTempDirectory()
+    {
+        try
+        {
+            if (!Directory.Exists(TempDirectory))
+            {
+                return;
+            }
+
+            foreach (var file in Directory.EnumerateFiles(TempDirectory).Where(f => f.EndsWith(".dump", StringComparison.Ordinal) || f.EndsWith(".dump.fbk", StringComparison.Ordinal)))
+            {
+                TryDelete(file);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Logger.LogWarning("The temporary backup directory could not be read: {Error}", ex.Message);
         }
     }
 

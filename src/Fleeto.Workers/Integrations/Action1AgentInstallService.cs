@@ -7,6 +7,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Services;
 using Fleeto.Workers.Alerts;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -54,7 +55,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
     public const string RemovedReason = "The Action1 agent was removed from this endpoint through Fleeto.";
 
     public const string NoInstallerReason =
-        "There is no Action1 agent installer link for this client yet. Fleeto reads it from Action1 every hour, or add it in Settings, Integrations.";
+        "There is no Action1 agent installer link for this client yet. Fleeto reads it from Action1 every hour; the credentials in Settings, Integrations need the permission manage_endpoints.";
 
     public const string OfflineReason = "No Action1 agent is installed on this endpoint. Fleeto installs it as soon as the endpoint is online.";
 
@@ -62,6 +63,13 @@ public sealed class Action1AgentInstallService : WorkerLoop
     private readonly INotificationBus _bus;
     private readonly AlertNotificationService _notifier;
     private readonly LicenseService _licenses;
+
+    /// <summary>Endpoints whose state could not be stored, with the time they are tried again. Lost at a restart, which only tries them sooner.</summary>
+    private readonly Dictionary<Guid, DateTime> _putOff = [];
+    private int _starts;
+
+    /// <summary>How long an endpoint whose state could not be stored is left out.</summary>
+    internal static readonly TimeSpan RetryAfterFailure = TimeSpan.FromHours(1);
 
     public Action1AgentInstallService(IFleetoDbContextFactory dbFactory, INotificationBus bus, AlertNotificationService notifier,
         LicenseService licenses, WorkerHeartbeat heartbeat, TimeProvider time, ILogger<Action1AgentInstallService> logger)
@@ -84,8 +92,36 @@ public sealed class Action1AgentInstallService : WorkerLoop
     /// <summary>One pass over every endpoint in view.</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        await using var db = _dbFactory.CreateSystem();
         var now = Time.GetUtcNow().UtcDateTime;
+        foreach (var id in _putOff.Where(p => p.Value <= now).Select(p => p.Key).ToList())
+        {
+            _putOff.Remove(id);
+        }
+
+        List<Guid> ids;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            ids = await db.Endpoints
+                .Where(e => e.Tier == EndpointTier.Managed && db.IntegrationMappings.Any(m => m.ClientId == e.ClientId) ||
+                            db.Action1AgentInstallStates.Any(s => s.EndpointId == e.Id))
+                .OrderBy(e => e.Id)
+                .Select(e => e.Id)
+                .ToListAsync(cancellationToken);
+        }
+
+        _starts = 0;
+        await IsolatedBatch.RunAsync([.. ids.Where(id => !_putOff.ContainsKey(id))], batch => RunBatchAsync(batch, now, cancellationToken), (id, ex) =>
+        {
+            _putOff[id] = now + RetryAfterFailure;
+            Logger.LogError(ex, "The Action1 agent state of endpoint {EndpointId} cannot be stored; tried again in an hour", id);
+            return Task.CompletedTask;
+        });
+    }
+
+    private async Task RunBatchAsync(IReadOnlyList<Guid> batch, DateTime now, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var integration = await db.Integrations.AsNoTracking().Include(i => i.Mappings)
             .SingleOrDefaultAsync(i => i.Type == IntegrationType.Action1, cancellationToken);
         if (integration is not { Enabled: true })
@@ -98,20 +134,21 @@ public sealed class Action1AgentInstallService : WorkerLoop
         // so a removal and the Windows Update switch that goes with an installed agent keep working.
         var byFleeto = await PatchManagers.GetAsync(db, cancellationToken) == PatchManager.Fleeto;
         var license = await _licenses.GetStatusAsync(db, cancellationToken);
-        var installers = integration.Mappings.GroupBy(m => m.ClientId).ToDictionary(g => g.Key, g => g.First().AgentInstallerUrl);
+        var installers = integration.Mappings.GroupBy(m => m.ClientId).ToDictionary(g => g.Key, g => g.First());
         var clientIds = installers.Keys.ToList();
 
         var endpoints = (await db.Endpoints.AsNoTracking()
-                .Where(e => clientIds.Contains(e.ClientId) && e.Tier == EndpointTier.Managed)
+                .Where(e => batch.Contains(e.Id) && clientIds.Contains(e.ClientId) && e.Tier == EndpointTier.Managed)
                 .Select(e => new Candidate(e.Id, e.ClientId, e.Hostname, e.OsPlatform, e.IsOnline, e.Tier))
                 .ToListAsync(cancellationToken))
             .Where(e => TierRules.EffectiveTier(e.Tier, license) == EndpointTier.Managed && ScriptLanguages.RunsOn(ScriptLanguage.PowerShell, e.OsPlatform))
             .ToDictionary(e => e.Id);
         var ids = endpoints.Keys.ToList();
 
-        var rows = await db.Action1AgentInstallStates.ToDictionaryAsync(r => r.EndpointId, cancellationToken);
+        var rows = await db.Action1AgentInstallStates.Where(r => batch.Contains(r.EndpointId)).ToDictionaryAsync(r => r.EndpointId, cancellationToken);
         var transitions = new List<AlertTransition>();
         var changed = new HashSet<Guid>();
+        var starts = _starts;
 
         // Out of view (no longer managed, Windows or mapped): its checks lose their result once. The row stays, so an agent
         // removed through Fleeto is not installed again when the endpoint comes back into view; it goes with its endpoint.
@@ -128,7 +165,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
         // Out of view, Action1 no longer patches it for Fleeto: an agent that turned automatic Windows Update off turns it back on.
         foreach (var row in rows.Values.Where(r => !endpoints.ContainsKey(r.EndpointId) && r.Status == Action1AgentStatus.Installed))
         {
-            Reset(row, Action1AgentStatus.Missing);
+            Reset(row, WithoutAgent(row));
             row.UpdatedAt = now;
             AddWindowsUpdateChange(db, row.EndpointId, now);
         }
@@ -146,8 +183,9 @@ public sealed class Action1AgentInstallService : WorkerLoop
                     .ToDictionaryAsync(p => p.Id, p => p.Name, cancellationToken);
             var policyOf = policies.Where(p => p.PatchPolicyId is { } id && automatic.ContainsKey(id))
                 .ToDictionary(p => p.EndpointId, p => automatic[p.PatchPolicyId!.Value]);
+            // Only a state Action1 reported (0.9.1): a scan of the Fleeto agent has a patch state too and says nothing about Action1.
             var covered = (await db.EndpointPatchStates.AsNoTracking()
-                    .Where(s => ids.Contains(s.EndpointId))
+                    .Where(s => ids.Contains(s.EndpointId) && s.Engine == PatchEngine.Action1 && s.ExternalEndpointId != "")
                     .Select(s => s.EndpointId)
                     .ToListAsync(cancellationToken))
                 .ToHashSet();
@@ -170,7 +208,6 @@ public sealed class Action1AgentInstallService : WorkerLoop
                     .ToListAsync(cancellationToken))
                 .ToHashSet();
 
-            var starts = 0;
             foreach (var endpoint in endpoints.Values)
             {
                 if (!rows.TryGetValue(endpoint.Id, out var row))
@@ -199,12 +236,14 @@ public sealed class Action1AgentInstallService : WorkerLoop
                 }
                 else if (start == Next.Install)
                 {
-                    var url = installers.GetValueOrDefault(endpoint.ClientId);
-                    if (!Action1AgentInstall.IsValidInstallerUrl(url))
+                    var mapping = installers.GetValueOrDefault(endpoint.ClientId);
+                    var url = mapping?.AgentInstallerUrl;
+                    if (mapping is null || !Action1AgentInstall.IsConfirmed(mapping))
                     {
+                        // The signer refuses it as well; a job that is refused every pass would only fill the list of jobs.
                         if (row.Status == Action1AgentStatus.Missing)
                         {
-                            row.Failure = NoInstallerReason;
+                            row.Failure = Action1AgentInstall.IsValidInstallerUrl(url) ? Action1AgentInstall.NotConfirmedReason : NoInstallerReason;
                         }
                     }
                     else if (!endpoint.IsOnline)
@@ -275,6 +314,8 @@ public sealed class Action1AgentInstallService : WorkerLoop
 
         await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        _starts = starts;
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
         foreach (var endpointId in written)
         {
@@ -321,6 +362,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
                 if (byHand)
                 {
                     row.Attempts = 0;
+                    row.RemovalId = null;
                 }
 
                 row.JobId = job.Id;
@@ -363,10 +405,15 @@ public sealed class Action1AgentInstallService : WorkerLoop
             return Next.Nothing;
         }
 
-        if (row.Status is Action1AgentStatus.Installed or Action1AgentStatus.NotReported or Action1AgentStatus.Installing)
+        if (row.Status is Action1AgentStatus.Installed or Action1AgentStatus.NotReported or Action1AgentStatus.Installing ||
+            (row.Status == Action1AgentStatus.Missing && row.RemovalId is not null))
         {
-            // The agent is gone, or an installation lost its job: start over.
-            Reset(row, Action1AgentStatus.Missing);
+            // The agent is gone, or an installation lost its job: start over, unless it was removed through Fleeto.
+            Reset(row, WithoutAgent(row));
+            if (row.Status == Action1AgentStatus.Removed)
+            {
+                return Next.Nothing;
+            }
         }
 
         if (!automatic)
@@ -487,6 +534,10 @@ public sealed class Action1AgentInstallService : WorkerLoop
     private static void AddWindowsUpdateChange(FleetoDbContext db, Guid endpointId, DateTime now) =>
         db.ConfigChangeEvents.Add(new ConfigChangeEvent { Scope = ConfigChangeScope.Endpoint, ScopeId = endpointId, CreatedAt = now });
 
+    /// <summary>The status of an endpoint without the agent: an agent removed through Fleeto stays removed until a technician installs it.</summary>
+    private static Action1AgentStatus WithoutAgent(Action1AgentInstallState row) =>
+        row.RemovalId is null ? Action1AgentStatus.Missing : Action1AgentStatus.Removed;
+
     private static void Reset(Action1AgentInstallState row, Action1AgentStatus status)
     {
         row.Status = status;
@@ -524,7 +575,8 @@ public sealed class Action1AgentInstallService : WorkerLoop
         };
 
         // The job first: the database lets the workers ask for a signature only for a job of theirs that already exists.
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Part of the transaction of the pass when there is one, so the pass is saved completely or not at all.
+        await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         db.Jobs.Add(job);
         await db.SaveChangesAsync(cancellationToken);
         db.SigningRequests.Add(new SigningRequest
@@ -548,7 +600,11 @@ public sealed class Action1AgentInstallService : WorkerLoop
                 PatchPolicy = policyName
             }), now));
         await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         return job.Id;
     }
 
@@ -650,7 +706,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
         _ => null
     };
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     private sealed record Candidate(Guid Id, Guid ClientId, string Hostname, string OsPlatform, bool IsOnline, EndpointTier Tier);
 

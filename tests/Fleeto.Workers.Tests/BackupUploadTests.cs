@@ -40,16 +40,23 @@ public sealed class BackupUploadTests : IDisposable
         public List<string> Aborted { get; } = [];
         public int FailPart { get; set; }
 
+        /// <summary>Whether the request that starts and the one that ends the upload had a limit on how long they may take.</summary>
+        public List<bool> Limited { get; } = [];
+
         public override Task<PutObjectResponse> PutObjectAsync(PutObjectRequest request, CancellationToken cancellationToken = default)
         {
             PutObjects++;
             Objects[request.Key] = File.ReadAllBytes(request.FilePath);
+            Assert.Equal(Convert.ToBase64String(System.Security.Cryptography.MD5.HashData(Objects[request.Key])), request.MD5Digest);
             return Task.FromResult(new PutObjectResponse { HttpStatusCode = HttpStatusCode.OK });
         }
 
         public override Task<InitiateMultipartUploadResponse> InitiateMultipartUploadAsync(InitiateMultipartUploadRequest request,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(new InitiateMultipartUploadResponse { UploadId = "upload-1", Key = request.Key, BucketName = request.BucketName });
+            CancellationToken cancellationToken = default)
+        {
+            Limited.Add(cancellationToken.CanBeCanceled);
+            return Task.FromResult(new InitiateMultipartUploadResponse { UploadId = "upload-1", Key = request.Key, BucketName = request.BucketName });
+        }
 
         public override async Task<UploadPartResponse> UploadPartAsync(UploadPartRequest request, CancellationToken cancellationToken = default)
         {
@@ -62,6 +69,8 @@ public sealed class BackupUploadTests : IDisposable
             file.Position = request.FilePosition ?? 0;
             var bytes = new byte[request.PartSize ?? 0];
             await file.ReadExactlyAsync(bytes, cancellationToken);
+            // A bucket with a default Object Lock retention refuses a write without it.
+            Assert.Equal(Convert.ToBase64String(System.Security.Cryptography.MD5.HashData(bytes)), request.MD5Digest);
             Parts[request.PartNumber ?? 0] = bytes;
             return new UploadPartResponse { ETag = $"\"etag-{request.PartNumber}\"", PartNumber = request.PartNumber };
         }
@@ -71,6 +80,7 @@ public sealed class BackupUploadTests : IDisposable
         {
             Assert.Equal(Enumerable.Range(1, Parts.Count), request.PartETags.Select(p => p.PartNumber ?? 0));
             Assert.All(request.PartETags, p => Assert.Equal($"\"etag-{p.PartNumber}\"", p.ETag));
+            Limited.Add(cancellationToken.CanBeCanceled);
             Objects[request.Key] = Parts.OrderBy(p => p.Key).SelectMany(p => p.Value).ToArray();
             return Task.FromResult(new CompleteMultipartUploadResponse { Key = request.Key });
         }
@@ -146,6 +156,7 @@ public sealed class BackupUploadTests : IDisposable
         Assert.Equal(BackupDestinations.MinPartSize, s3.Parts[1].Length);
         Assert.Equal(File.ReadAllBytes(file), s3.Objects["fleeto/large.dump.fbk"]);
         Assert.Empty(s3.Aborted);
+        Assert.Equal([true, true], s3.Limited);
     }
 
     [Fact]

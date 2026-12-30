@@ -2,7 +2,9 @@ using Fleeto.Workers.Email;
 using System.Globalization;
 using Fleeto.Core.Domain;
 using Fleeto.Infrastructure.Data;
+using Fleeto.Infrastructure.Security;
 using Fleeto.Infrastructure.Settings;
+using Fleeto.Protocol;
 using Fleeto.Workers.Checks;
 using Fleeto.Infrastructure.Email;
 using Fleeto.Workers.Webhooks;
@@ -105,7 +107,8 @@ public sealed class RetentionService : WorkerLoop
 
     private const string DeleteSigningRequestsSql = """
         DELETE FROM "SigningRequests" WHERE "Id" IN (
-          SELECT "Id" FROM "SigningRequests" WHERE "State" <> 'Pending' AND "CreatedAt" < @cutoff LIMIT 5000)
+          SELECT "Id" FROM "SigningRequests" WHERE "State" <> 'Pending' AND "CreatedAt" < @cutoff
+            AND NOT ("Kind" = 'AgentRecovery' AND "State" = 'Completed' AND "CreatedAt" >= @recovered) LIMIT 5000)
         """;
 
     private const string DeleteCheckRunRequestsSql = """
@@ -172,6 +175,14 @@ public sealed class RetentionService : WorkerLoop
     private const string DeleteSecuritySignalsSql = """
         DELETE FROM "SecuritySignals" WHERE ("Minute", "Id") IN (SELECT "Minute", "Id" FROM "SecuritySignals" WHERE "Minute" < @cutoff LIMIT 5000)
         """;
+
+    private const string OldestKeptSignalSql = """
+        SELECT (SELECT "Minute" FROM "SecuritySignals" ORDER BY "Minute" DESC OFFSET @skip LIMIT 1) AS "Value"
+        """;
+
+    private const string DropSecuritySignalsSql = "SELECT fleeto_drop_old_chunks('SecuritySignals', @cutoff)";
+
+    private const string DropCheckResultsSql = "SELECT fleeto_drop_old_chunks('CheckResults', @cutoff)";
 
     private const string DeleteEndedIpBlocksSql = """
         DELETE FROM "IpBlocks" WHERE "Id" IN (
@@ -262,9 +273,21 @@ public sealed class RetentionService : WorkerLoop
           SELECT "Id" FROM "RemoteSessions" WHERE "CreatedAt" < @cutoff AND "EndedAt" IS NOT NULL LIMIT 5000)
         """;
 
+    // Never an alert that is not resolved. An alert opened before it resolved, so the index on OpenedAt narrows the search.
+    private const string DeleteResolvedAlertsSql = """
+        DELETE FROM "Alerts" WHERE "Id" IN (
+          SELECT "Id" FROM "Alerts" WHERE "State" = 'Resolved' AND "ResolvedAt" < @cutoff AND "OpenedAt" < @cutoff LIMIT 5000)
+        """;
+
     private const string DeleteAgentCertificatesSql = """
         DELETE FROM "AgentCertificates" WHERE "Id" IN (
-          SELECT "Id" FROM "AgentCertificates" WHERE "ExpiresAt" < @cutoff LIMIT 5000)
+          SELECT c."Id" FROM "AgentCertificates" c
+          WHERE c."ExpiresAt" < @cutoff
+            -- The newest certificate of a service of an endpoint: an agent that was off for months gets a new one with it.
+            AND (c."ExpiresAt" < @recovery OR EXISTS (
+              SELECT 1 FROM "AgentCertificates" n
+              WHERE n."EndpointId" = c."EndpointId" AND n."Role" = c."Role" AND (n."IssuedAt", n."Id") > (c."IssuedAt", c."Id")))
+          LIMIT 5000)
         """;
 
     // EnrollmentTokens has no "used at" column: a used-up token counts from its creation, which is never later than its last use.
@@ -285,14 +308,19 @@ public sealed class RetentionService : WorkerLoop
 
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly SettingsStore _settings;
+    private readonly ClockGuard _clock;
 
-    public RetentionService(IFleetoDbContextFactory dbFactory, SettingsStore settings, WorkerHeartbeat heartbeat, TimeProvider time,
+    public RetentionService(IFleetoDbContextFactory dbFactory, SettingsStore settings, ClockGuard clock, WorkerHeartbeat heartbeat, TimeProvider time,
         ILogger<RetentionService> logger)
         : base("retention", heartbeat, time, logger)
     {
         _dbFactory = dbFactory;
         _settings = settings;
+        _clock = clock;
     }
+
+    /// <summary>The most security signals kept; a test sets a small number.</summary>
+    internal int MaxSecuritySignals { get; init; } = SecurityMonitorRules.MaxSignals;
 
     protected override TimeSpan Interval => TimeSpan.FromHours(1);
 
@@ -313,6 +341,13 @@ public sealed class RetentionService : WorkerLoop
     {
         var now = Time.GetUtcNow().UtcDateTime;
         var deleted = new Dictionary<string, int>();
+        if (await _clock.CheckAsync(cancellationToken) is { Trusted: false } clock)
+        {
+            Logger.LogWarning("The clock says {Now}, much later than the latest time this instance has seen ({LatestSeen}). Nothing is removed until the clock has run on for a day",
+                now, clock.LatestSeen);
+            return deleted;
+        }
+
         var failed = new List<string>();
 
         bool timescale;
@@ -321,9 +356,20 @@ public sealed class RetentionService : WorkerLoop
             timescale = await db.Database.SqlQueryRaw<bool>(TimescaleInstalledSql).SingleAsync(cancellationToken);
         }
 
-        if (!timescale)
+        var days = await CheckResultsDaysAsync(cancellationToken);
+        if (timescale)
         {
-            var days = await CheckResultsDaysAsync(cancellationToken);
+            // Whole days: deleting rows out of compressed days would take far longer than dropping them.
+            await StepAsync("CheckResults (days)", failed, async () =>
+            {
+                await using var db = _dbFactory.CreateSystem();
+                db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
+                await db.Database.ExecuteSqlRawAsync(DropCheckResultsSql, [new NpgsqlParameter("cutoff", now.AddDays(-days))], cancellationToken);
+                return 0;
+            });
+        }
+        else
+        {
             deleted["CheckResults (age)"] = await StepAsync("CheckResults (age)", failed, () => DeleteInBatchesAsync(DeleteOldCheckResultsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-days))], cancellationToken));
         }
 
@@ -335,7 +381,9 @@ public sealed class RetentionService : WorkerLoop
         deleted["CheckResultsHourly"] = await StepAsync("CheckResultsHourly", failed, () => DeleteInBatchesAsync(DeleteHourlyRollupsSql, () => [new NpgsqlParameter("cutoff", rollupCutoff)], cancellationToken));
         deleted["CheckResultsDaily"] = await StepAsync("CheckResultsDaily", failed, () => DeleteInBatchesAsync(DeleteDailyRollupsSql, () => [new NpgsqlParameter("cutoff", rollupCutoff)], cancellationToken));
         deleted["IngestBatches"] = await StepAsync("IngestBatches", failed, () => DeleteInBatchesAsync(DeleteIngestBatchesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
-        deleted["SigningRequests"] = await StepAsync("SigningRequests", failed, () => DeleteInBatchesAsync(DeleteSigningRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
+        deleted["SigningRequests"] = await StepAsync("SigningRequests", failed, () => DeleteInBatchesAsync(DeleteSigningRequestsSql,
+            // The certificate of a recovery can be asked for again as long as it is valid, when its answer got lost.
+            () => [new NpgsqlParameter("cutoff", now.AddDays(-7)), new NpgsqlParameter("recovered", now - InternalCertificateAuthority.AgentCertificateLifetime)], cancellationToken));
         deleted["CheckRunRequests"] = await StepAsync("CheckRunRequests", failed, () => DeleteInBatchesAsync(DeleteCheckRunRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
         deleted["StorageScans"] = await StepAsync("StorageScans", failed, () => DeleteInBatchesAsync(DeleteStorageScansSql,
             () => [new NpgsqlParameter("daily", now - StorageRules.DailyRetention), new NpgsqlParameter("weekly", now - StorageRules.WeeklyRetention)],
@@ -365,8 +413,7 @@ public sealed class RetentionService : WorkerLoop
             () => [new NpgsqlParameter("cutoff", now - InstanceHealthRules.SampleRetention)], cancellationToken));
         deleted["InstanceHealthIssues"] = await StepAsync("InstanceHealthIssues", failed, () => DeleteInBatchesAsync(DeleteHealthIssuesSql,
             () => [new NpgsqlParameter("cutoff", now - InstanceHealthRules.ResolvedRetention)], cancellationToken));
-        deleted["SecuritySignals"] = await StepAsync("SecuritySignals", failed, () => DeleteInBatchesAsync(DeleteSecuritySignalsSql,
-            () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.SignalRetention)], cancellationToken));
+        deleted["SecuritySignals"] = await StepAsync("SecuritySignals", failed, () => PurgeSecuritySignalsAsync(now, cancellationToken));
         deleted["IpBlocks"] = await StepAsync("IpBlocks", failed, () => DeleteInBatchesAsync(DeleteEndedIpBlocksSql,
             () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.EndedBlockRetention)], cancellationToken));
         deleted["SecurityIncidents"] = await StepAsync("SecurityIncidents", failed, () => DeleteInBatchesAsync(DeleteSecurityIncidentsSql,
@@ -380,9 +427,13 @@ public sealed class RetentionService : WorkerLoop
             await _settings.GetStringAsync(SettingKeys.RetentionEndedVulnerabilitiesMonths, cancellationToken));
         deleted["EndpointVulnerabilities (ended)"] = await StepAsync("EndpointVulnerabilities (ended)", failed, () => DeleteInBatchesAsync(DeleteEndedVulnerabilitiesSql,
             () => [new NpgsqlParameter("cutoff", now.AddMonths(-vulnerabilityMonths))], cancellationToken));
+        var alertMonths = AlertRetention.Months(await _settings.GetStringAsync(SettingKeys.RetentionResolvedAlertsMonths, cancellationToken));
+        deleted["Alerts (resolved)"] = await StepAsync("Alerts (resolved)", failed, () => DeleteInBatchesAsync(DeleteResolvedAlertsSql,
+            () => [new NpgsqlParameter("cutoff", now.AddMonths(-alertMonths))], cancellationToken));
         deleted["UserSignInNetworks"] = await StepAsync("UserSignInNetworks", failed, () => DeleteInBatchesAsync(DeleteSignInNetworksSql,
             () => [new NpgsqlParameter("cutoff", now - SecurityMonitorRules.SignInNetworkRetention)], cancellationToken));
-        deleted["AgentCertificates"] = await StepAsync("AgentCertificates", failed, () => DeleteInBatchesAsync(DeleteAgentCertificatesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken));
+        deleted["AgentCertificates"] = await StepAsync("AgentCertificates", failed, () => DeleteInBatchesAsync(DeleteAgentCertificatesSql,
+            () => [new NpgsqlParameter("cutoff", now.AddDays(-30)), new NpgsqlParameter("recovery", now - ProtocolLimits.RecoveryGrace)], cancellationToken));
         deleted["EnrollmentTokens"] = await StepAsync("EnrollmentTokens", failed, () => DeleteInBatchesAsync(DeleteEnrollmentTokensSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-30))], cancellationToken));
         deleted["GatewayOutages"] = await StepAsync("GatewayOutages", failed, () => DeleteInBatchesAsync(DeleteGatewayOutagesSql,
             () => [new NpgsqlParameter("cutoff", now - GatewayOutageRules.Retention)], cancellationToken));
@@ -415,6 +466,31 @@ public sealed class RetentionService : WorkerLoop
             failed.Add(name);
             return 0;
         }
+    }
+
+    /// <summary>
+    /// Security signals after their retention, or earlier when there are more than <see cref="MaxSecuritySignals"/>. On TimescaleDB whole
+    /// days go first, which gives the disk back at once; the rest is deleted by row.
+    /// </summary>
+    private async Task<int> PurgeSecuritySignalsAsync(DateTime now, CancellationToken cancellationToken)
+    {
+        var cutoff = now - SecurityMonitorRules.SignalRetention;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
+            var oldestKept = await db.Database.SqlQueryRaw<DateTime?>(OldestKeptSignalSql, new NpgsqlParameter("skip", MaxSecuritySignals - 1))
+                .SingleAsync(cancellationToken);
+            if (oldestKept > cutoff)
+            {
+                Logger.LogWarning("More than {Max} security signals: those before {Cutoff:u} are removed before their retention ends",
+                    MaxSecuritySignals, oldestKept);
+                cutoff = oldestKept.Value;
+            }
+
+            await db.Database.ExecuteSqlRawAsync(DropSecuritySignalsSql, [new NpgsqlParameter("cutoff", cutoff)], cancellationToken);
+        }
+
+        return await DeleteInBatchesAsync(DeleteSecuritySignalsSql, () => [new NpgsqlParameter("cutoff", cutoff)], cancellationToken);
     }
 
     private async Task<int> CheckResultsDaysAsync(CancellationToken cancellationToken)

@@ -17,7 +17,7 @@ public static class FollowTemplateFlow
 
     /// <summary>True when the client now follows a client template.</summary>
     /// <param name="run">The page's way to run a service call and show its result (<c>FleetoPageBase.RunAsync</c>).</param>
-    public static async Task<bool> ShowAsync(IDialogService dialogs, Caller caller, ClientService clients, IReadOnlyList<ClientTemplateListItem> templates,
+    public static async Task<bool> ShowAsync(IDialogService dialogs, Func<Task<Caller>> caller, ClientService clients, IReadOnlyList<ClientTemplateListItem> templates,
         ClientOption client, Func<Func<Caller, Task<ServiceResult>>, string, Task<bool>> run)
     {
         if (templates.Count == 0)
@@ -32,12 +32,12 @@ public static class FollowTemplateFlow
             {
                 d => d.LoadPreview, async templateId =>
                 {
-                    var result = await clients.PreviewFollowTemplateAsync(caller, client.Id, templateId);
+                    var result = await clients.PreviewFollowTemplateAsync(await caller(), client.Id, templateId);
                     return result.Success ? (result.Value, null) : (null, result.Problem);
                 }
             },
             {
-                d => d.OnSubmit, (templateId, replace) => run(c => clients.FollowTemplateAsync(c, client.Id, templateId, replace),
+                d => d.OnSubmit, (preview, replace) => run(c => clients.FollowTemplateAsync(c, client.Id, preview.TemplateId, replace, preview.Fingerprint),
                     $"Client {client.Code} now follows the client template.")
             }
         };

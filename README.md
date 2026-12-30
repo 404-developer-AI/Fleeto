@@ -2,7 +2,7 @@
 
 Remote monitoring and management (RMM) by Steaan.
 
-Status: 0.9.0 released. Windows and Linux agents, enrollment with mTLS, agent-only and
+Status: 0.9.1 released. Windows and Linux agents, enrollment with mTLS, agent-only and
 managed endpoints with licensing, checks and alerts, dashboard, backups, jobs, scripts and tasks, remote control and remote
 background, patch management through Action1 or by the Fleeto agent itself on Windows and Linux, with patch
 policies, storage analysis, instance health, user groups and roles with permissions, sign-in with Microsoft Entra ID, a
@@ -46,7 +46,7 @@ pwsh tools/dev/setup-dev.ps1          # asks for the password of the PostgreSQL 
 
 The script is idempotent. It creates, outside the repository, `%LOCALAPPDATA%\Fleeto\dev` (on Linux
 `~/.local/share/Fleeto/dev`; below, `%LOCALAPPDATA%` stands for either) with the root key,
-signer key and database passwords (readable only by you), the PostgreSQL roles and the database `fleeto_dev`,
+signer key, web key and database passwords (readable only by you), the PostgreSQL roles and the database `fleeto_dev`,
 development license and release signing keys, a development license for `localhost`, and
 `Directory.Build.local.props` (public keys only, gitignored). It then builds the solution, applies the migrations and
 prints a one-time setup link for the first admin.
@@ -82,7 +82,7 @@ Then:
 
    ```powershell
    agent\dist\windows-amd64\fleeto-agent.exe run --foreground --state-dir .\agent-dev --key-store file `
-       --server localhost:7200 --token fet_... --ca-fingerprint <fingerprint from the install command>
+       --server localhost:7200 --token fet2_... --ca-fingerprint <fingerprint from the install command>
    ```
 
    `fleeto-agent.exe status --state-dir .\agent-dev` shows the enrollment state. Remove the service again with

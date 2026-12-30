@@ -48,7 +48,7 @@ else
                         <td style="text-align:right">@PerformanceRules.Pct(measuredTotal > 0 ? s.Sum / measuredTotal * 100 : 0)</td>
                         <td class="mono" style="font-size:0.75rem;overflow-wrap:anywhere">@string.Join(", ", s.Series.GroupBy(x => x.SubKey).OrderByDescending(g => g.Sum(x => x.Sum)).Take(3).Select(g => g.Key))</td>
                         <td class="mono" style="font-size:0.75rem;overflow-wrap:anywhere">@(fingerprint is { Callers.Count: > 0 } ? string.Join(", ", fingerprint.Callers) : "unknown")</td>
-                        <td style="white-space:nowrap">@PlanButton(PerfPlanTarget.Fingerprint, s.Hash)</td>
+                        <td style="white-space:nowrap">@PlanButton(PerfPlanTarget.Fingerprint, s.Hash, fingerprint is { WebMayPlan: true })</td>
                     </tr>
                     @if (_sql.Contains(key) && fingerprint is not null)
                     {
@@ -99,7 +99,7 @@ else
 
 <MudText Typo="Typo.h6" Class="section-title mb-2">
     Statement statistics
-    <PerfInfo Text="PostgreSQL's own statistics (pg_stat_statements), read by the workers: the difference between the snapshot before the period and the last in it. They count every role, also migrations." />
+    <PerfInfo Text="PostgreSQL's own statistics (pg_stat_statements), read by the workers: the difference between the snapshot before the period and the last in it. They count every role, also migrations. Plan is offered for statements of web only." />
 </MudText>
 @if (View.Data.Statements.Count == 0)
 {
@@ -124,7 +124,7 @@ else
                         <td style="text-align:right">@PerformanceRules.Count(s.Rows)</td>
                         <td style="text-align:right">@PerformanceRules.Count(s.SharedBlocksRead)</td>
                         <td style="text-align:right">@PerformanceRules.Count(s.TempBlocksWritten)</td>
-                        <td style="white-space:nowrap">@PlanButton(PerfPlanTarget.Statement, id)</td>
+                        <td style="white-space:nowrap">@PlanButton(PerfPlanTarget.Statement, id, s.WebMayPlan)</td>
                     </tr>
                     @PlanRow(PerfPlanTarget.Statement, id, 9)
                 }
@@ -315,8 +315,8 @@ else
         }
     }
 
-    private RenderFragment PlanButton(PerfPlanTarget target, string id) => @<span>
-        @if (View.CanManage)
+    private RenderFragment PlanButton(PerfPlanTarget target, string id, bool webMayPlan) => @<span>
+        @if (View.CanManage && webMayPlan)
         {
             var key = $"{target}:{id}";
             <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_busy" OnClick="@(() => PlanAsync(target, id))">@(_plans.ContainsKey(key) ? "Hide plan" : "Plan")</MudButton>

@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Text.RegularExpressions;
 
 namespace Fleeto.Core.Dashboards;
@@ -272,7 +273,7 @@ public static partial class DashboardRules
             : null;
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     [GeneratedRegex("^[a-z0-9-]{1,40}$")]
     private static partial Regex TileIdPattern();

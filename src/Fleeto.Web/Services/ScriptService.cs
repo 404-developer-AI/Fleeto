@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
@@ -76,10 +73,53 @@ public static class ScriptChecks
             .OrderBy(t => t.Name)
             .Select(t => t.Name)
             .FirstOrDefaultAsync(cancellationToken);
+        if (name is not null)
+        {
+            return $"The monitoring template {name} holds a script check, which runs a script on every endpoint it applies to, so only somebody who may view and run scripts can link it. Ask an admin, or choose another monitoring template.";
+        }
+
+        // A task linked to the template runs its scripts on the same endpoints.
+        var tasks = WithScript(db, db.AutomationTasks.IgnoreQueryFilters().Where(t => t.Enabled));
+        name = await db.MonitoringTemplates.AsNoTracking()
+            .Where(t => addedTemplateIds.Contains(t.Id) &&
+                        db.MonitoringTemplateAutomationTasks.Any(l => l.MonitoringTemplateId == t.Id && tasks.Any(k => k.Id == l.AutomationTaskId)))
+            .OrderBy(t => t.Name)
+            .Select(t => t.Name)
+            .FirstOrDefaultAsync(cancellationToken);
         return name is null
             ? null
-            : $"The monitoring template {name} holds a script check, which runs a script on every endpoint it applies to, so only somebody who may view and run scripts can link it. Ask an admin, or choose another monitoring template.";
+            : $"A task that runs a script is linked to the monitoring template {name}, so only somebody who may view and run scripts can link it. Ask an admin, or choose another monitoring template.";
     }
+
+    /// <summary>The tasks among <paramref name="tasks"/> with a script step; one without step rows is a task of one script.</summary>
+    internal static IQueryable<AutomationTask> WithScript(FleetoDbContext db, IQueryable<AutomationTask> tasks) =>
+        tasks.Where(t => db.AutomationTaskSteps.Any(s => s.AutomationTaskId == t.Id && s.Kind == TaskStepKind.Script) ||
+                         !db.AutomationTaskSteps.Any(s => s.AutomationTaskId == t.Id));
+
+    public const string TaskProblem =
+        "The task runs a script by itself on every endpoint it is linked to, so only somebody who may view and run scripts can save, switch on or link it. Ask an admin.";
+
+    public const string VersionProblem =
+        "Checks or tasks run this script by themselves, so a new version runs on their endpoints. Only somebody who may view and run scripts can save one. Ask an admin, or make a copy of the script and change that.";
+
+    public static string ClassProblem(string templateName) =>
+        $"The monitoring template {templateName} holds a script check or has a linked task that runs a script, which would start running on more endpoints. Only somebody who may view and run scripts can do that. Ask an admin, or keep the endpoints the template is for.";
+
+    /// <summary>The template runs a script by itself: an enabled script check, or an enabled task with a script linked to it, of any client.</summary>
+    public static async Task<bool> TemplateRunsScriptAsync(FleetoDbContext db, Guid templateId, CancellationToken cancellationToken)
+    {
+        var tasks = WithScript(db, db.AutomationTasks.IgnoreQueryFilters().Where(t => t.Enabled));
+        return await db.CheckDefinitions.IgnoreQueryFilters()
+                   .AnyAsync(c => c.MonitoringTemplateId == templateId && c.Type == CheckType.Script && c.Enabled, cancellationToken) ||
+               await db.MonitoringTemplateAutomationTasks.IgnoreQueryFilters()
+                   .AnyAsync(l => l.MonitoringTemplateId == templateId && tasks.Any(t => t.Id == l.AutomationTaskId), cancellationToken);
+    }
+
+    /// <summary>A check or a task of any client uses the script, so its current version runs without anybody starting it.</summary>
+    public static async Task<bool> RunsByItselfAsync(FleetoDbContext db, Guid scriptId, CancellationToken cancellationToken) =>
+        await CountChecksAsync(db, scriptId, cancellationToken) > 0 ||
+        await db.AutomationTaskSteps.IgnoreQueryFilters().AnyAsync(s => s.ScriptId == scriptId, cancellationToken) ||
+        await db.AutomationTasks.IgnoreQueryFilters().AnyAsync(t => t.ScriptId == scriptId, cancellationToken);
 
     public static ConfigChangeEvent ChangeEvent(Guid scriptId, DateTime now) =>
         new() { Scope = ConfigChangeScope.Script, ScopeId = scriptId, CreatedAt = now };
@@ -153,11 +193,7 @@ public static class ScriptChecks
 /// </summary>
 public sealed class ScriptService
 {
-    /// <summary>A two-factor code used for an approval cannot be used again within this period.</summary>
-    internal static readonly TimeSpan CodeReuseWindow = TimeSpan.FromMinutes(3);
-
     internal const string ApprovalTokenProvider = "Fleeto";
-    internal const string ApprovalTokenName = "ScriptApprovalLastCode";
 
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -416,6 +452,12 @@ public sealed class ScriptService
             return ServiceResult<int>.Fail(accessProblem);
         }
 
+        // Script checks and tasks run the current version by themselves, so saving one runs it (0.9.1).
+        if (!ScriptChecks.MayManage(caller) && await ScriptChecks.RunsByItselfAsync(db, script.Id, cancellationToken))
+        {
+            return ServiceResult<int>.Fail(ScriptChecks.VersionProblem);
+        }
+
         var current = await db.ScriptVersions.AsNoTracking().SingleOrDefaultAsync(v => v.Id == script.CurrentVersionId, cancellationToken);
         var normalized = ScriptLanguages.Normalize(script.Language, body!);
         if (current is not null && current.Sha256 == ScriptLanguages.Sha256(normalized) && current.TimeoutSeconds == timeoutSeconds)
@@ -465,63 +507,21 @@ public sealed class ScriptService
             return ServiceResult.Ok();
         }
 
-        var normalizedCode = new string((code ?? string.Empty).Where(char.IsAsciiDigit).ToArray());
-        if (normalizedCode.Length != 6)
+        // Also of an approver that signs in with Microsoft: the code is the proof that this person, now, approves this version.
+        var codeProblem = await FreshTotp.VerifyAsync(_scopeFactory, caller, code, "Approving a script", _time.GetUtcNow(), async () =>
         {
-            return ServiceResult.Fail("Enter the 6-digit code from your authenticator app.");
-        }
-
-        await using (var scope = _scopeFactory.CreateAsyncScope())
+            db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.ScriptVersionApproved, "ScriptVersion", version.Id.ToString(), version.ClientId,
+                new { Outcome = "refused: wrong two-factor code", version.Number }), _time.GetUtcNow().UtcDateTime));
+            await db.SaveChangesAsync(cancellationToken);
+        });
+        if (codeProblem is not null)
         {
-            // One code at a time per account, so a burst of guesses cannot outrun the lockout.
-            using var turn = await scope.ServiceProvider.GetRequiredService<SignInGate>().EnterAsync(caller.UserId, cancellationToken);
-            if (turn is null)
-            {
-                return ServiceResult.Fail("Too many codes were entered at once. Wait a moment, then try again.");
-            }
-
-            var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-            var user = await users.FindByIdAsync(caller.UserId.ToString());
-            if (user is null || !user.TwoFactorEnabled)
-            {
-                // Approval asks a fresh code of the Fleeto authenticator, also of an admin that signs in with Microsoft: the code
-                // is the proof that this admin, now, approves this version.
-                return ServiceResult.Fail(user?.IsLinkedToEntra == true
-                    ? "Approving a script asks a code from the Fleeto authenticator app, also when you sign in with Microsoft. Set one up at /account/setup-2fa, then approve the script."
-                    : "Your account has no two-factor authentication. Set it up, then approve the script.");
-            }
-
-            if (await users.IsLockedOutAsync(user))
-            {
-                return ServiceResult.Fail("Your account is locked after too many wrong codes. Try again later.");
-            }
-
-            var now = _time.GetUtcNow();
-            var codeHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(caller.UserId.ToString("N") + ":" + normalizedCode)));
-            var last = await users.GetAuthenticationTokenAsync(user, ApprovalTokenProvider, ApprovalTokenName);
-            if (last?.Split('|') is [var lastHash, var lastTicks] && lastHash == codeHash && long.TryParse(lastTicks, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) &&
-                now.UtcTicks - ticks < CodeReuseWindow.Ticks)
-            {
-                return ServiceResult.Fail("This code was already used. Wait for the next code in your authenticator app.");
-            }
-
-            if (!await users.VerifyTwoFactorTokenAsync(user, users.Options.Tokens.AuthenticatorTokenProvider, normalizedCode))
-            {
-                await users.AccessFailedAsync(user);
-                db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.ScriptVersionApproved, "ScriptVersion", version.Id.ToString(), version.ClientId,
-                    new { Outcome = "refused: wrong two-factor code", version.Number }), now.UtcDateTime));
-                await db.SaveChangesAsync(cancellationToken);
-                return ServiceResult.Fail("The code is not valid. Enter the current code from your authenticator app.");
-            }
-
-            await users.ResetAccessFailedCountAsync(user);
-            await users.SetAuthenticationTokenAsync(user, ApprovalTokenProvider, ApprovalTokenName,
-                codeHash + "|" + now.UtcTicks.ToString(CultureInfo.InvariantCulture));
+            return ServiceResult.Fail(codeProblem);
         }
 
         var approvedAt = _time.GetUtcNow().UtcDateTime;
         version.ApprovedByUserId = caller.UserId;
-        version.ApprovedByName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name;
+        version.ApprovedByName = SafeText.Cut(caller.Name, 200);
         version.ApprovedAt = approvedAt;
         version.ApprovedSha256 = version.Sha256;
         db.ConfigChangeEvents.Add(ScriptChecks.ChangeEvent(version.ScriptId, approvedAt));
@@ -588,7 +588,7 @@ public sealed class ScriptService
         return new ScriptVersion
         {
             Id = Guid.NewGuid(), ScriptId = script.Id, ClientId = script.ClientId, Number = number, Body = normalized, Sha256 = ScriptLanguages.Sha256(normalized),
-            TimeoutSeconds = timeoutSeconds, AuthorUserId = caller.UserId, AuthorName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name, CreatedAt = now
+            TimeoutSeconds = timeoutSeconds, AuthorUserId = caller.UserId, AuthorName = SafeText.Cut(caller.Name, 200), CreatedAt = now
         };
     }
 

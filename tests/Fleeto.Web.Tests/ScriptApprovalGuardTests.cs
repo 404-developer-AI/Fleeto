@@ -78,6 +78,26 @@ public class ScriptApprovalGuardTests
         Assert.True(await ApprovalOnAsync(endpoint.Id));
     }
 
+    /// <summary>
+    /// Two changes that are each harmless may not together take an endpoint out from under approval, so a change waits for the one that is
+    /// being made, also when that one is by somebody who may approve scripts.
+    /// </summary>
+    [Fact]
+    public async Task Changes_to_effective_policies_take_turns()
+    {
+        var (_, endpoint, _, caller) = await SetupAsync();
+        var harmless = await Policies.CreateAsync(caller, null, Input("Also approval", true));
+        Assert.True(harmless.Success, harmless.Problem);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        await ScriptApprovalGuard.BeforeAsync(db, WebFixtureBase.Admin(), e => e.EndpointId == endpoint.Id, CancellationToken.None);
+
+        var waiting = Links.SetAsync(caller, LinkLevel.Endpoint, endpoint.Id, new LinksInput(harmless.Value, null, []));
+        Assert.NotSame(waiting, await Task.WhenAny(waiting, Task.Delay(TimeSpan.FromSeconds(2))));
+        await transaction.CommitAsync();
+        Assert.True((await waiting.WaitAsync(TimeSpan.FromSeconds(30))).Success);
+    }
+
     [Fact]
     public async Task Linking_a_policy_without_approval_on_a_more_specific_level_is_refused()
     {

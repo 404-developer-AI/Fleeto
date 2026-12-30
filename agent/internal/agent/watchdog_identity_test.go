@@ -142,6 +142,28 @@ func TestANewWatchdogIdentitySurvivesTheRevocationOfThePreviousOne(t *testing.T)
 	}
 }
 
+// The watchdog refuses work of an earlier enrollment as the agent does, so its identity belongs to the enrollment of the agent.
+func TestTheWatchdogFollowsTheEnrollmentOfTheAgent(t *testing.T) {
+	f := newIdentityFixture(t)
+	first := f.repairWithNewCertificate(t)
+	agentState := f.manager.a.State()
+	if first.SignedSince.IsZero() || !first.SignedSince.Equal(agentState.SignedSince) || first.MinimumConfigVersion != agentState.MinimumConfigVersion {
+		t.Fatalf("the watchdog has %s and %d, the agent %s and %d", first.SignedSince, first.MinimumConfigVersion, agentState.SignedSince,
+			agentState.MinimumConfigVersion)
+	}
+	f.checkKeeps(t, first)
+
+	earlier := *first
+	earlier.SignedSince = first.SignedSince.Add(-time.Hour)
+	if err := f.store.Save(&earlier); err != nil {
+		t.Fatal(err)
+	}
+	second := f.repairWithNewCertificate(t)
+	if !second.SignedSince.Equal(agentState.SignedSince) {
+		t.Fatal("the identity of an earlier enrollment was kept")
+	}
+}
+
 // A state file or key that cannot be read for a moment is no reason for a new certificate, because that revokes the one in use. One that
 // stays unreadable is replaced.
 func TestAWatchdogIdentityIsReplacedOnlyWhenItStaysUnreadable(t *testing.T) {

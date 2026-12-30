@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
@@ -25,7 +26,8 @@ namespace Fleeto.Workers.Security;
 /// a user signed in from or a managed endpoint connected from in the last 30 days. Every opened, escalated or resolved incident
 /// goes to the notification channels that chose security incidents, in the same transaction, except an attack that is blocked
 /// by itself and needs nobody (a scanner, enumeration, a flood): those are on the page, not in every inbox, because every server
-/// on the internet is scanned all day.
+/// on the internet is scanned all day. Of incidents about an address only the first of a kind in an hour go out one by one; one incident
+/// stands for the rest.
 /// </summary>
 public sealed class SecurityMonitorService : WorkerLoop
 {
@@ -43,6 +45,15 @@ public sealed class SecurityMonitorService : WorkerLoop
     private static readonly HashSet<SecurityIncidentKind> Background =
     [
         SecurityIncidentKind.Scanner, SecurityIncidentKind.Enumeration, SecurityIncidentKind.RateLimitFlood, SecurityIncidentKind.AgentPortAttack
+    ];
+
+    /// <summary>
+    /// Incidents about one address that anybody on the internet can cause without signing in, so their number has no natural limit: only
+    /// the first of a kind in an hour are announced one by one, and one incident stands for the rest.
+    /// </summary>
+    private static readonly HashSet<SecurityIncidentKind> PerAddress =
+    [
+        .. Background, SecurityIncidentKind.BruteForce, SecurityIncidentKind.PasswordSpraying, SecurityIncidentKind.ApiKeyMisuse
     ];
 
     private static readonly string[] EventActions =
@@ -135,7 +146,7 @@ public sealed class SecurityMonitorService : WorkerLoop
             .ToList();
 
         var failed = (await db.AuditEntries.AsNoTracking()
-                .Where(a => a.Action == AuditActions.LoginFailed && a.Time >= hourAgo && a.IpAddress != null)
+                .Where(a => a.Action == AuditActions.LoginFailed && a.Time >= hourAgo && a.Time <= now && a.IpAddress != null)
                 .OrderByDescending(a => a.Time).Take(20_000)
                 .Select(a => new { a.Time, a.ActorId, a.ActorName, a.IpAddress })
                 .ToListAsync(cancellationToken))
@@ -145,8 +156,9 @@ public sealed class SecurityMonitorService : WorkerLoop
             .OfType<FailedSignIn>()
             .ToList();
 
+        // An entry with a time in the future would be read on every pass until then; it counts once its time has come.
         var entries = await db.AuditEntries.AsNoTracking()
-            .Where(a => EventActions.Contains(a.Action) && a.Time >= hourAgo)
+            .Where(a => EventActions.Contains(a.Action) && a.Time >= hourAgo && a.Time <= now)
             .OrderBy(a => a.Id).Take(5_000)
             .ToListAsync(cancellationToken);
         var admins = entries.Any(e => e.Action == AuditActions.LockedOut)
@@ -206,12 +218,15 @@ public sealed class SecurityMonitorService : WorkerLoop
         var since = now - SecurityRules.TrustedNetworkAge;
         var signIns = await db.UserSignInNetworks.AsNoTracking().Where(n => n.LastSeen >= since).Select(n => n.Network).Distinct()
             .ToListAsync(cancellationToken);
-        var agents = await db.Endpoints.AsNoTracking().Where(e => e.PublicIpAddress != null && e.PublicIpSeenAt >= since)
+        // Managed only: anybody with an enrollment token can make an agent-only endpoint appear at an address.
+        // The time is written when a session opens, so an endpoint that is online counts as seen now, however long its session lasts.
+        var agents = await db.Endpoints.AsNoTracking()
+            .Where(e => e.Tier == EndpointTier.Managed && e.PublicIpAddress != null && (e.IsOnline || e.PublicIpSeenAt >= since))
             .Select(e => e.PublicIpAddress!).Distinct().ToListAsync(cancellationToken);
         var allows = await db.IpAllows.AsNoTracking().Select(a => a.Network).ToListAsync(cancellationToken);
         return new Trusted(
             signIns.ToHashSet(StringComparer.Ordinal),
-            agents.Select(Network).OfType<string>().ToHashSet(StringComparer.Ordinal),
+            agents.Select(OfficeNetwork).OfType<string>().ToHashSet(StringComparer.Ordinal),
             allows.Select(a => IpNetworks.TryParse(a, out var n) ? n : (IPNetwork?)null).OfType<IPNetwork>().ToList());
     }
 
@@ -233,32 +248,52 @@ public sealed class SecurityMonitorService : WorkerLoop
             return "it is an allowed address";
         }
 
-        if (trusted.SignInNetworks.Contains(IpNetworks.Format(IpNetworks.SignInNetwork(parsed.BaseAddress))))
+        // A network wider than an attacker's own (a /48) may hold any number of networks to keep free.
+        var wide = parsed.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6 && parsed.PrefixLength < 64;
+        var office = IpNetworks.Format(IpNetworks.SignInNetwork(parsed.BaseAddress));
+        if (wide ? Holds(parsed, trusted.SignInNetworks) : trusted.SignInNetworks.Contains(office))
         {
             return "a user signed in from its network in the last 30 days";
         }
 
-        return trusted.AgentNetworks.Contains(network) ? "a managed endpoint connected from it in the last 30 days" : null;
+        return (wide ? Holds(parsed, trusted.AgentNetworks) : trusted.AgentNetworks.Contains(office))
+            ? "a managed endpoint connected from its network in the last 30 days"
+            : null;
     }
+
+    private static bool Holds(IPNetwork wide, IEnumerable<string> networks) =>
+        networks.Any(n => IpNetworks.TryParse(n, out var parsed) && IpNetworks.Overlaps(wide, parsed));
 
     private async Task ApplyAsync(FleetoDbContext db, IReadOnlyList<SecurityFinding> findings, SecurityMonitorSettings settings, Trusted trusted,
         DateTime now, CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        var open = await db.SecurityIncidents.Where(i => i.ResolvedAt == null).ToListAsync(cancellationToken);
-        var transitions = new List<(SecurityIncident Incident, NotificationEvent Event, bool Handled)>();
-        var blockedNow = new Dictionary<string, DateTime?>(StringComparer.Ordinal);
+        var open = await db.SecurityIncidents.Where(i => i.ResolvedAt == null).ToDictionaryAsync(i => i.Key, StringComparer.Ordinal, cancellationToken);
+        var openPerKind = open.Values.Where(i => i.Network is not null).GroupBy(i => i.Kind).ToDictionary(g => g.Key, g => g.Count());
+        var hourAgo = now.AddHours(-1);
+        var notifiedPerKind = await db.SecurityIncidents.AsNoTracking().Where(i => i.NotifiedAt > hourAgo && i.Network != null)
+            .GroupBy(i => i.Kind).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(g => g.Key, g => g.Count, cancellationToken);
+        var unannounced = new Dictionary<SecurityIncidentKind, (AlertSeverity Severity, int Unlisted)>();
+        var transitions = new List<(SecurityIncident Incident, NotificationEvent Event)>();
+        var blocks = await ReadBlocksAsync(db, findings, trusted, now, cancellationToken);
 
         foreach (var finding in findings)
         {
             var (note, until, handled) = finding is { Block: true, Network: { } network }
-                ? await BlockAsync(db, finding, network, settings, trusted, blockedNow, now, cancellationToken)
-                : (null, (DateTime?)null, false);
+                ? await BlockAsync(db, finding, network, settings, blocks, now, cancellationToken)
+                // Broken off TLS connections alone never block, and reach the agent port of every server on the internet.
+                : (null, (DateTime?)null, finding.Kind == SecurityIncidentKind.AgentPortAttack);
             var detail = note is null ? finding.Detail : $"{finding.Detail} {note}";
+            var limited = finding.Network is not null && PerAddress.Contains(finding.Kind);
 
-            var incident = open.FirstOrDefault(i => i.Key == finding.Key);
-            if (incident is null)
+            if (!open.TryGetValue(finding.Key, out var incident))
             {
+                if (limited && openPerKind.GetValueOrDefault(finding.Kind) >= SecurityRules.MaxOpenPerKind)
+                {
+                    unannounced[finding.Kind] = (finding.Severity, unannounced.GetValueOrDefault(finding.Kind).Unlisted + 1);
+                    continue;
+                }
+
                 incident = new SecurityIncident
                 {
                     Id = Guid.NewGuid(),
@@ -274,14 +309,32 @@ public sealed class SecurityMonitorService : WorkerLoop
                     BlockedUntil = until
                 };
                 db.SecurityIncidents.Add(incident);
-                open.Add(incident);
-                transitions.Add((incident, NotificationEvent.Opened, handled));
+                open.Add(incident.Key, incident);
+                transitions.Add((incident, NotificationEvent.Opened));
+                if (finding.Network is not null)
+                {
+                    openPerKind[finding.Kind] = openPerKind.GetValueOrDefault(finding.Kind) + 1;
+                }
+
+                if (handled)
+                {
+                    continue;
+                }
+
+                if (limited && notifiedPerKind.GetValueOrDefault(finding.Kind) >= SecurityRules.NotificationsPerKind)
+                {
+                    unannounced[finding.Kind] = (finding.Severity, unannounced.GetValueOrDefault(finding.Kind).Unlisted);
+                    continue;
+                }
+
+                incident.NotifiedAt = now;
+                notifiedPerKind[finding.Kind] = notifiedPerKind.GetValueOrDefault(finding.Kind) + 1;
                 continue;
             }
 
             if (finding.Severity > incident.Severity)
             {
-                transitions.Add((incident, NotificationEvent.Escalated, handled));
+                transitions.Add((incident, NotificationEvent.Escalated));
                 incident.Severity = finding.Severity;
             }
 
@@ -292,15 +345,20 @@ public sealed class SecurityMonitorService : WorkerLoop
             incident.BlockedUntil = until ?? incident.BlockedUntil;
         }
 
-        foreach (var incident in open.Where(i => i.ResolvedAt is null && findings.All(f => f.Key != i.Key) &&
-                                                 now - i.LastSeenAt >= SecurityRules.QuietPeriodOf(i.Kind)))
+        foreach (var (kind, (severity, unlisted)) in unannounced)
+        {
+            CountMany(db, open, transitions, kind, severity, openPerKind.GetValueOrDefault(kind) + unlisted, now);
+        }
+
+        var found = findings.Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var incident in open.Values.Where(i => !found.Contains(i.Key) && now - i.LastSeenAt >= SecurityRules.QuietPeriodOf(i.Kind)))
         {
             incident.ResolvedAt = now;
-            transitions.Add((incident, NotificationEvent.Resolved, Background.Contains(incident.Kind) && incident.BlockedUntil is not null));
+            transitions.Add((incident, NotificationEvent.Resolved));
         }
 
         await db.SaveChangesAsync(cancellationToken);
-        var notify = transitions.Where(t => !t.Handled).Select(t => (t.Incident, t.Event)).ToList();
+        var notify = transitions.Where(t => t.Incident.NotifiedAt is not null).ToList();
         if (notify.Count > 0)
         {
             await AddNotificationsAsync(db, notify, now, cancellationToken);
@@ -308,33 +366,106 @@ public sealed class SecurityMonitorService : WorkerLoop
         }
 
         await transaction.CommitAsync(cancellationToken);
-        foreach (var (incident, notificationEvent, _) in transitions)
+        foreach (var group in transitions.GroupBy(t => (t.Event, t.Incident.Kind, t.Incident.Severity)))
         {
-            Logger.LogWarning("Security incident {Event}: {Kind} ({Severity})", notificationEvent, incident.Kind, incident.Severity);
+            Logger.LogWarning("Security incident {Event}: {Kind} ({Severity}), {Count} in this pass", group.Key.Event, group.Key.Kind, group.Key.Severity,
+                group.Count());
         }
     }
 
     /// <summary>
-    /// Blocks the network of a finding when it may be, or explains why not. Returns the sentence for the incident, the end of the
-    /// block, and whether the attack is handled (blocked by Fleeto, so a background attack needs no notification).
+    /// The one incident that stands for the many of a kind that are not announced, or not even listed, one by one: a caller with an IPv6
+    /// prefix, or a page that many people visit, must not fill every inbox and hold up the alerts behind it.
+    /// </summary>
+    private static void CountMany(FleetoDbContext db, Dictionary<string, SecurityIncident> open,
+        List<(SecurityIncident Incident, NotificationEvent Event)> transitions, SecurityIncidentKind kind, AlertSeverity severity, int addresses, DateTime now)
+    {
+        var key = $"many:{kind}";
+        if (!open.TryGetValue(key, out var incident))
+        {
+            incident = new SecurityIncident { Id = Guid.NewGuid(), Key = key, Kind = kind, Severity = severity, OpenedAt = now, NotifiedAt = now };
+            db.SecurityIncidents.Add(incident);
+            open.Add(key, incident);
+            transitions.Add((incident, NotificationEvent.Opened));
+        }
+
+        incident.Count = Math.Max(incident.Count, addresses);
+        incident.LastSeenAt = now;
+        incident.Title = $"Many addresses at once: {Describe(kind)}";
+        incident.Detail = $"Up to {incident.Count} addresses at the same time. Fleeto announces {SecurityRules.NotificationsPerKind} incidents of one kind an " +
+                          $"hour one by one and lists {SecurityRules.MaxOpenPerKind}; this incident stands for the others. Fleeto still blocks every " +
+                          "address it may block. Check Settings, Security for what they have in common, and block their network there if needed.";
+    }
+
+    private static string Describe(SecurityIncidentKind kind) => kind switch
+    {
+        SecurityIncidentKind.Scanner => "vulnerability scanners",
+        SecurityIncidentKind.Enumeration => "requests for pages that do not exist",
+        SecurityIncidentKind.RateLimitFlood => "requests over the rate limit",
+        SecurityIncidentKind.AgentPortAttack => "refused connections to the agent gateway",
+        SecurityIncidentKind.BruteForce => "failed sign-ins",
+        SecurityIncidentKind.PasswordSpraying => "sign-ins to many accounts",
+        _ => "calls with an invalid API key"
+    };
+
+    /// <summary>The blocks a pass needs, read once: those of the networks it found and every automatic one that is active.</summary>
+    private static async Task<Blocks> ReadBlocksAsync(FleetoDbContext db, IReadOnlyList<SecurityFinding> findings, Trusted trusted, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var blocks = new Blocks(trusted);
+        var networks = findings.Where(f => f is { Block: true, Network: not null }).Select(f => f.Network!).ToHashSet(StringComparer.Ordinal);
+        if (networks.Count == 0)
+        {
+            return blocks;
+        }
+
+        networks.UnionWith(networks.Select(PrefixOf).OfType<string>().ToList());
+        var wanted = networks.ToList();
+        foreach (var block in await db.IpBlocks
+                     .Where(b => wanted.Contains(b.Network) || (b.Source == IpBlockSource.Automatic && b.ExpiresAt > now)).ToListAsync(cancellationToken))
+        {
+            blocks.ByNetwork[block.Network] = block;
+            if (block.Source == IpBlockSource.Automatic && block.ExpiresAt > now)
+            {
+                blocks.Count(block);
+            }
+        }
+
+        return blocks;
+    }
+
+    private static bool IsWhole48(string network) =>
+        IpNetworks.TryParse(network, out var parsed) && parsed.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6 && parsed.PrefixLength == 48;
+
+    /// <summary>The /48 of an IPv6 /64, or null for anything else.</summary>
+    private static string? PrefixOf(string network) =>
+        IpNetworks.TryParse(network, out var parsed) && parsed.BaseAddress.AddressFamily == AddressFamily.InterNetworkV6 && parsed.PrefixLength == 64
+            ? IpNetworks.Format(IpNetworks.NetworkOf(parsed.BaseAddress, 48))
+            : null;
+
+    /// <summary>
+    /// Blocks the network of a finding when it may be, or explains why not. Once enough /64 networks of one IPv6 /48 are blocked, one
+    /// block of the whole /48 takes their place, unless it holds a network that is kept free. Returns the sentence for the incident, the
+    /// end of the block, and whether the attack is handled (blocked by Fleeto, so a background attack needs no notification).
     /// </summary>
     private async Task<(string? Note, DateTime? Until, bool Handled)> BlockAsync(FleetoDbContext db, SecurityFinding finding, string network,
-        SecurityMonitorSettings settings, Trusted trusted, Dictionary<string, DateTime?> blockedNow, DateTime now, CancellationToken cancellationToken)
+        SecurityMonitorSettings settings, Blocks blocks, DateTime now, CancellationToken cancellationToken)
     {
         var background = Background.Contains(finding.Kind);
-        if (blockedNow.TryGetValue(network, out var already))
+        // Web and the gateway count a caller that sends from very many /64 networks for its whole /48.
+        var whole48 = IsWhole48(network);
+        var prefix = whole48 ? network : PrefixOf(network);
+        if (blocks.Active(network, now) is { } existing)
         {
-            return (Until(already), already, background);
+            return (whole48 ? UntilWhole(network, existing.ExpiresAt) : Until(existing.ExpiresAt), existing.ExpiresAt, background);
         }
 
-        var existing = await db.IpBlocks.SingleOrDefaultAsync(b => b.Network == network, cancellationToken);
-        if (existing is not null && (existing.ExpiresAt is null || existing.ExpiresAt > now))
+        if (prefix is not null && blocks.Active(prefix, now) is { } whole)
         {
-            blockedNow[network] = existing.ExpiresAt;
-            return (Until(existing.ExpiresAt), existing.ExpiresAt, background);
+            return (UntilWhole(prefix, whole.ExpiresAt), whole.ExpiresAt, background);
         }
 
-        if (WhyNotBlocked(network, trusted) is { } reason)
+        if (WhyNotBlocked(network, blocks.Trusted) is { } reason)
         {
             return ($"Not blocked: {reason}.", null, false);
         }
@@ -344,14 +475,52 @@ public sealed class SecurityMonitorService : WorkerLoop
             return ("Not blocked: automatic blocking is off in Settings, Security. Block the address there if needed.", null, false);
         }
 
-        if (await db.IpBlocks.CountAsync(b => b.Source == IpBlockSource.Automatic && b.ExpiresAt > now, cancellationToken) >= SecurityRules.MaxAutomaticBlocks)
+        var inside = prefix is null ? [] : blocks.Inside(prefix);
+        if (prefix is not null && (whole48 || inside.Count + 1 >= SecurityRules.BlocksPerPrefix))
+        {
+            // What to keep free is read again first: a block this wide must not rest on a reading of ten minutes ago.
+            if (!blocks.TrustedIsFresh)
+            {
+                blocks.Trusted = _trusted = await ReadTrustedAsync(db, now, cancellationToken);
+                _nextTrusted = Time.GetUtcNow() + TrustedInterval;
+                blocks.TrustedIsFresh = true;
+                if (WhyNotBlocked(network, blocks.Trusted) is { } newReason)
+                {
+                    return ($"Not blocked: {newReason}.", null, false);
+                }
+            }
+
+            if (WhyNotBlocked(prefix, blocks.Trusted) is null && (inside.Count > 0 || blocks.ActiveAutomatic < SecurityRules.MaxAutomaticBlocks))
+            {
+                var latest = inside.Count == 0 ? null : inside.Max(b => b.ExpiresAt);
+                db.IpBlocks.RemoveRange(inside);
+                blocks.Forget(prefix);
+                var block = Write(db, blocks, prefix, whole48 ? "Attacks from many networks inside it" : $"Attacks from {inside.Count + 1} networks inside it", finding, now, latest, inside.Count);
+                return (UntilWhole(prefix, block.ExpiresAt), block.ExpiresAt, background);
+            }
+
+            if (inside.Count >= SecurityRules.MaxBlocksPerPrefix)
+            {
+                return ($"Not blocked: {inside.Count} networks of {prefix} are blocked already, and it holds a network that is never blocked " +
+                        "automatically. Block the others by hand in Settings, Security if needed.", null, false);
+            }
+        }
+
+        if (blocks.ActiveAutomatic >= SecurityRules.MaxAutomaticBlocks)
         {
             return ($"Not blocked: {SecurityRules.MaxAutomaticBlocks} addresses are blocked automatically already.", null, false);
         }
 
-        var times = existing is not null && existing.Source == IpBlockSource.Automatic && now - existing.CreatedAt <= SecurityRules.RepeatWindow
-            ? existing.Times + 1
-            : 1;
+        var added = Write(db, blocks, network, finding.Title, finding, now, null, 0);
+        return (Until(added.ExpiresAt), added.ExpiresAt, background);
+    }
+
+    /// <summary>Writes one automatic block with its audit entry; a repeat within 30 days lasts longer.</summary>
+    private static IpBlock Write(FleetoDbContext db, Blocks blocks, string network, string reason, SecurityFinding finding, DateTime now,
+        DateTime? notBefore, int replaced)
+    {
+        var block = blocks.ByNetwork.GetValueOrDefault(network);
+        var times = block is { Source: IpBlockSource.Automatic } && now - block.CreatedAt <= SecurityRules.RepeatWindow ? block.Times + 1 : 1;
         var duration = SecurityRules.BlockDuration(times);
         if (finding.MinimumBlock is { } minimum && minimum > duration)
         {
@@ -359,27 +528,36 @@ public sealed class SecurityMonitorService : WorkerLoop
         }
 
         var until = now + duration;
-        var reason2 = Truncate(finding.Title, 500);
-        if (existing is null)
+        if (notBefore > until)
         {
-            existing = new IpBlock { Id = Guid.NewGuid(), Network = network, Source = IpBlockSource.Automatic, CreatedByName = "Security monitor" };
-            db.IpBlocks.Add(existing);
+            until = notBefore.Value;
         }
 
-        existing.Source = IpBlockSource.Automatic;
-        existing.Reason = reason2;
-        existing.CreatedAt = now;
-        existing.ExpiresAt = until;
-        existing.CreatedById = null;
-        existing.CreatedByName = "Security monitor";
-        existing.Times = times;
-        db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.IpBlockCreated, "IpBlock", existing.Id.ToString(), null,
+        if (block is null)
+        {
+            block = new IpBlock { Id = Guid.NewGuid(), Network = network };
+            db.IpBlocks.Add(block);
+            blocks.ByNetwork[network] = block;
+        }
+
+        block.Source = IpBlockSource.Automatic;
+        block.Reason = Truncate(reason, 500);
+        block.CreatedAt = now;
+        block.ExpiresAt = until;
+        block.CreatedById = null;
+        block.CreatedByName = "Security monitor";
+        block.Times = times;
+        blocks.Count(block);
+        db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.IpBlockCreated, "IpBlock", block.Id.ToString(), null,
             AuditActorType.System, "security-monitor", "Security monitor",
-            new { Network = network, Reason = reason2, ExpiresAt = until, Times = times, Kind = finding.Kind.ToString() }), now));
-        blockedNow[network] = until;
-        return (Until(until), until, background);
+            new { Network = network, block.Reason, ExpiresAt = until, Times = times, Kind = finding.Kind.ToString(), Replaced = replaced }), now));
+        return block;
     }
 
+    private static string UntilWhole(string prefix, DateTime? until) =>
+        until is { } at
+            ? $"Fleeto blocked its whole network {prefix} until {at:yyyy-MM-dd HH:mm} UTC, after attacks from many addresses in it."
+            : $"Its whole network {prefix} is blocked until an admin lifts the block.";
     private static string Until(DateTime? until) =>
         until is { } at ? $"Fleeto blocked the address until {at:yyyy-MM-dd HH:mm} UTC." : "The address is blocked until an admin lifts the block.";
 
@@ -450,12 +628,18 @@ public sealed class SecurityMonitorService : WorkerLoop
     private static string? Network(string? address) =>
         IPAddress.TryParse(address, out var parsed) ? IpNetworks.Format(IpNetworks.AttackerNetwork(parsed)) : null;
 
+    /// <summary>The network kept free for an address: an IPv4 /24, because an office can leave through any address of it, or an IPv6 /64.</summary>
+    private static string? OfficeNetwork(string? address) =>
+        IPAddress.TryParse(address, out var parsed) ? IpNetworks.Format(IpNetworks.SignInNetwork(parsed)) : null;
+
+    /// <summary>The number of endpoints of a batch of jobs, or null when the details hold none: one odd entry never stops a pass.</summary>
     private static int? EndpointsOf(string detailsJson)
     {
         try
         {
             using var document = JsonDocument.Parse(detailsJson);
-            return document.RootElement.TryGetProperty("Endpoints", out var value) && value.TryGetInt32(out var count) ? count : null;
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("Endpoints", out var value) &&
+                   value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) ? count : null;
         }
         catch (JsonException)
         {
@@ -463,10 +647,54 @@ public sealed class SecurityMonitorService : WorkerLoop
         }
     }
 
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Truncate(string value, int max) => SafeText.Cut(value, max);
 
     /// <summary>What is never blocked automatically: networks users signed in from, networks of managed endpoints, allowed addresses.</summary>
     internal sealed record Trusted(HashSet<string> SignInNetworks, HashSet<string> AgentNetworks, IReadOnlyList<IPNetwork> Allows);
+
+    /// <summary>The blocks of one pass in memory, kept in step with what the pass adds and removes.</summary>
+    private sealed class Blocks(Trusted trusted)
+    {
+        private readonly Dictionary<string, List<IpBlock>> _inside = new(StringComparer.Ordinal);
+
+        public Trusted Trusted { get; set; } = trusted;
+
+        public bool TrustedIsFresh { get; set; }
+
+        public Dictionary<string, IpBlock> ByNetwork { get; } = new(StringComparer.Ordinal);
+
+        public int ActiveAutomatic { get; private set; }
+
+        /// <summary>The block of exactly this network, manual or automatic, when it has not ended.</summary>
+        public IpBlock? Active(string network, DateTime now) =>
+            ByNetwork.TryGetValue(network, out var block) && (block.ExpiresAt is null || block.ExpiresAt > now) ? block : null;
+
+        /// <summary>The active automatic blocks of /64 networks inside a /48.</summary>
+        public IReadOnlyList<IpBlock> Inside(string prefix) => _inside.TryGetValue(prefix, out var blocks) ? blocks : [];
+
+        public void Count(IpBlock block)
+        {
+            ActiveAutomatic++;
+            if (PrefixOf(block.Network) is { } prefix)
+            {
+                if (!_inside.TryGetValue(prefix, out var blocks))
+                {
+                    _inside[prefix] = blocks = [];
+                }
+
+                blocks.Add(block);
+            }
+        }
+
+        public void Forget(string prefix)
+        {
+            if (_inside.Remove(prefix, out var blocks))
+            {
+                ActiveAutomatic -= blocks.Count;
+                blocks.ForEach(b => ByNetwork.Remove(b.Network));
+            }
+        }
+    }
 
     private sealed class SignalRow
     {

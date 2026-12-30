@@ -74,7 +74,7 @@
     }
 
     private async Task<IReadOnlyList<UserListItem>> MemberChoicesAsync() =>
-        Caller is null ? [] : (await UserSvc.ListAsync(Caller)).Where(u => !u.IsAdmin).ToList();
+        (await UserSvc.ListAsync(await CurrentCallerAsync())).Where(u => !u.IsAdmin).ToList();
 
     private async Task CreateAsync() => await ShowAsync(null);
 
@@ -85,7 +85,7 @@
             return;
         }
 
-        var detail = await GroupSvc.GetAsync(Caller, group.Id);
+        var detail = await GroupSvc.GetAsync(await CurrentCallerAsync(), group.Id);
         if (detail is null)
         {
             Snackbar.Add("This group no longer exists.", Severity.Warning);

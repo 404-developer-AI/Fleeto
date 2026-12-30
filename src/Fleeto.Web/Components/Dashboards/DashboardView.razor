@@ -125,9 +125,33 @@
         };
     }
 
-    private Task ReloadTilesAsync(Func<DashboardTile, bool> which) => Caller is null
-        ? Task.CompletedTask
-        : RunTilesAsync(Caller, _candidates.Where(which).ToList());
+    private async Task ReloadTilesAsync(Func<DashboardTile, bool> which)
+    {
+        if (Caller is null)
+        {
+            return;
+        }
+
+        Caller caller;
+        try
+        {
+            caller = await CurrentCallerAsync();
+        }
+        catch (AccessDeniedException)
+        {
+            Navigation.NavigateTo("/access-denied");
+            return;
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "Reloading dashboard tiles failed");
+            return;
+        }
+
+        // A role can have lost the permission of a tile since the page opened.
+        await RunTilesAsync(caller, _candidates.Where(t => which(t) && DashboardTiles.Find(t.Type) is { } type &&
+            (type.ForEveryone || DashboardTiles.CanSee(type, caller.Has))).ToList());
+    }
 
     private async Task RunTilesAsync(Caller caller, List<DashboardTile> tiles)
     {

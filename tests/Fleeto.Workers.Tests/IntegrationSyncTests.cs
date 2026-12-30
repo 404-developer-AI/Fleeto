@@ -285,8 +285,93 @@ public sealed class IntegrationSyncTests
         Assert.Equal(url, (await read.IntegrationMappings.AsNoTracking().SingleAsync(m => m.ClientId == client.Id)).AgentInstallerUrl);
     }
 
+    [Fact]
+    public async Task A_link_read_for_the_earlier_organization_is_never_stored_for_the_new_one()
+    {
+        const string link = "https://app.eu.action1.com/agent/1111/Windows/agent.msi";
+        var integration = await SeedAsync();
+        var client = await _fixture.Db.CreateClientAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.IntegrationMappings.Add(new IntegrationMapping
+            {
+                Id = Guid.NewGuid(), IntegrationId = integration.Id, ClientId = client.Id, ExternalTenantId = "org-1", ExternalTenantName = "Contoso", CreatedAt = _fixture.Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // An admin maps the client to another organization while the workers wait for the link of the first one.
+        var handler = new StubHandler
+        {
+            AgentInstaller = link,
+            OnInstaller = async () =>
+            {
+                await using var db = _fixture.Db.DbFactory.CreateSystem();
+                await db.IntegrationMappings.Where(m => m.ClientId == client.Id)
+                    .ExecuteUpdateAsync(u => u.SetProperty(m => m.ExternalTenantId, "org-2").SetProperty(m => m.ExternalTenantName, "Fabrikam"));
+            }
+        };
+        await Service(handler).SyncAsync(CancellationToken.None);
+
+        await using var read = _fixture.Db.DbFactory.CreateSystem();
+        var mapping = await read.IntegrationMappings.SingleAsync(m => m.ClientId == client.Id);
+        Assert.Equal(("org-2", "", null), (mapping.ExternalTenantId, mapping.AgentInstallerUrl, mapping.AgentInstallerReadAt));
+        Assert.Equal(IntegrationStatus.Ok, (await ReadAsync(integration.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Odd_organizations_are_left_out_or_cut_and_do_not_fail_the_list()
+    {
+        var integration = await SeedAsync();
+        var handler = new StubHandler
+        {
+            Tenants = "[" + string.Join(",",
+                """{"id":"org-1","name":"Contoso"}""", """{"id":"org-1","name":"Contoso again"}""", """{"id":"bad\u0000id","name":"x"}""",
+                """{"id":"org-3","name":"half \ud83d"}""", """{"id":"org-4","name":"nul \u0000"}""",
+                "{\"id\":\"org-5\",\"name\":\"" + new string('n', 5000) + "\"}") + "]"
+        };
+
+        await Service(handler).SyncAsync(CancellationToken.None);
+
+        var stored = await ReadAsync(integration.Id);
+        Assert.Equal((IntegrationStatus.Ok, null), (stored.Status, stored.SyncRequestedAt));
+        var ids = System.Text.Json.JsonDocument.Parse(stored.TenantsJson).RootElement.EnumerateArray().ToList();
+        Assert.Equal(["org-1", "org-3", "org-4", "org-5"], ids.Select(t => t.GetProperty("id").GetString()));
+        Assert.Equal("Contoso", ids[0].GetProperty("name").GetString());
+        Assert.Equal(ExternalTenants.MaxNameLength, ids[3].GetProperty("name").GetString()!.Length);
+    }
+
+    [Fact]
+    public async Task An_answer_Fleeto_cannot_handle_shows_as_a_failure_and_is_not_read_again_every_minute()
+    {
+        var integration = await SeedAsync();
+
+        var handler = new StubHandler { Break = true };
+        var service = Service(handler);
+
+        await service.SyncAsync(CancellationToken.None);
+
+        var stored = await ReadAsync(integration.Id);
+        Assert.Equal((IntegrationStatus.Failing, null), (stored.Status, stored.SyncRequestedAt));
+        Assert.Contains("tries again", stored.StatusMessage);
+        await service.SyncAsync(CancellationToken.None);
+        await service.SyncAsync(CancellationToken.None);
+        var calls = handler.TenantCalls;
+        await service.SyncAsync(CancellationToken.None);
+        Assert.Equal(calls, handler.TenantCalls);
+    }
+
     private sealed class StubHandler : HttpMessageHandler
     {
+        /// <summary>Runs while the workers wait for the installer link.</summary>
+        public Func<Task>? OnInstaller { get; init; }
+
+        /// <summary>The items of the list of organizations, word for word.</summary>
+        public string Tenants { get; init; } = """[{"id":"org-1","name":"Contoso"},{"id":"org-2","name":"Fabrikam"}]""";
+
+        /// <summary>Fails in a way the client does not turn into a message.</summary>
+        public bool Break { get; init; }
+
         public int Calls { get; private set; }
 
         /// <summary>How often the organizations themselves were listed.</summary>
@@ -296,7 +381,17 @@ public sealed class IntegrationSyncTests
         /// <summary>The Windows installer link Action1 hands out, or null when it does not offer one.</summary>
         public string? AgentInstaller { get; init; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (OnInstaller is not null && request.RequestUri!.AbsolutePath.Contains("/agent-installation/", StringComparison.Ordinal))
+            {
+                await OnInstaller();
+            }
+
+            return await AnswerAsync(request);
+        }
+
+        private Task<HttpResponseMessage> AnswerAsync(HttpRequestMessage request)
         {
             Calls++;
             if (request.RequestUri!.AbsolutePath.EndsWith("/oauth2/token", StringComparison.Ordinal))
@@ -319,8 +414,7 @@ public sealed class IntegrationSyncTests
             }
 
             TenantCalls++;
-            return Task.FromResult(Json(HttpStatusCode.OK,
-                """{"items":[{"id":"org-1","name":"Contoso"},{"id":"org-2","name":"Fabrikam"}],"total_items":2}"""));
+            return Break ? throw new InvalidOperationException("Not an answer") : Task.FromResult(Json(HttpStatusCode.OK, $$"""{"items":{{Tenants}},"total_items":2}"""));
         }
 
         private static HttpResponseMessage Json(HttpStatusCode status, string body) =>

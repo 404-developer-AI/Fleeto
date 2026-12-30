@@ -1,6 +1,9 @@
 package patch
 
 import (
+	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
@@ -30,6 +33,8 @@ const (
 	maxTitleLen = 200
 	// severityUnspecified matches an update without a severity in a severity filter.
 	severityUnspecified = "Unspecified"
+	// classificationUnknown matches an update with a classification Fleeto does not know in the limits of a policy.
+	classificationUnknown = "Unknown"
 )
 
 // Target is one update the installation installs.
@@ -59,8 +64,10 @@ type Selection struct {
 	Outcomes []Outcome
 	// Refused are named updates this job may not install: a feature update without permission for it. They are reported as failed.
 	Refused []Target
+	// RefusedReason says why, for the output.
+	RefusedReason string
 	// Narrowed is set when the selection leaves out something a full upgrade would install: the job named updates, or its filter
-	// left out or excluded a missing update. Without it apt runs a dist-upgrade.
+	// left out or excluded a missing update, or names the versions to install. Without it apt runs a dist-upgrade.
 	Narrowed bool
 }
 
@@ -72,7 +79,9 @@ func Select(job *agentv1.PatchInstallJob, report *agentv1.PatchScanReport) Selec
 	}
 	var sel Selection
 	filter := job.GetFilter()
-	allowed := allowedIDs(filter)
+	allowed := allowedUpdates(filter)
+	// With judged versions the command names every package with its version, so apt never picks another one.
+	sel.Narrowed = len(filter.GetAllowedVersions()) > 0
 	for _, u := range report.GetUpdates() {
 		switch {
 		case u == nil || u.GetRemoval():
@@ -85,9 +94,13 @@ func Select(job *agentv1.PatchInstallJob, report *agentv1.PatchScanReport) Selec
 		case !passesFilter(u, filter, windows):
 			// Outside the filter: not part of this installation, so not listed.
 			sel.Narrowed = true
-		case allowed != nil && !allowed[u.GetId()]:
-			// Not on the list fleeto-signer made (its deferral has not passed, or on Linux its severity is not selected): left out,
-			// so the installation never installs more than the server allowed.
+		case allowed != nil && !allowed.has(u):
+			// Not on the list fleeto-signer made (its deferral has not passed, or on Linux its severity is not selected), or a newer version
+			// than the one it judged: left out, so the installation never installs more than the server allowed.
+			sel.Outcomes = append(sel.Outcomes, Outcome{StatusExcluded, u.GetId(), u.GetName()})
+			sel.Narrowed = true
+		case !withinLimits(u, job.GetLimits(), windows):
+			// On the list, but this search says something else about it than the scan the list was made from.
 			sel.Outcomes = append(sel.Outcomes, Outcome{StatusExcluded, u.GetId(), u.GetName()})
 			sel.Narrowed = true
 		default:
@@ -128,6 +141,11 @@ func selectSpecified(job *agentv1.PatchInstallJob, report *agentv1.PatchScanRepo
 			sel.Outcomes = append(sel.Outcomes, Outcome{StatusExcluded, id, title})
 		case found.GetIsFeatureUpdate() && !job.GetFeatureUpdate():
 			sel.Refused = append(sel.Refused, targetOf(found, named.GetVersion(), title))
+			sel.RefusedReason = problemFeatureUpdate
+		case !featureUpdateWithinLimits(found, job.GetFeatureUpdateLimits()):
+			// Under its own title: that of the job is what the limits do not agree with.
+			sel.Refused = append(sel.Refused, targetOf(found, named.GetVersion(), found.GetName()))
+			sel.RefusedReason = problemFeatureUpdateLimits
 		default:
 			sel.Targets = append(sel.Targets, targetOf(found, named.GetVersion(), title))
 		}
@@ -135,15 +153,29 @@ func selectSpecified(job *agentv1.PatchInstallJob, report *agentv1.PatchScanRepo
 	return sel
 }
 
-// allowedIDs is the set of filter.allowed_ids when filter.restrict_to_ids is set, and nil otherwise. With restrict_to_ids and an
-// empty list the set is empty, so nothing is installed.
-func allowedIDs(f *agentv1.PatchInstallFilter) map[string]bool {
+// allowedSet is what a restricted installation may install: the id of an update, with the version fleeto-signer judged, or empty when
+// it judged the id alone.
+type allowedSet map[string]string
+
+// has reports whether the update is on the list, in the version of the list when it names one.
+func (s allowedSet) has(u *agentv1.PatchUpdate) bool {
+	version, ok := s[u.GetId()]
+	return ok && (version == "" || version == u.GetVersion())
+}
+
+// allowedUpdates reads filter.allowed_ids and filter.allowed_versions when filter.restrict_to_ids is set, and is nil otherwise. With
+// restrict_to_ids and an empty list the set is empty, so nothing is installed. ValidateInstallJob checked that the lists match.
+func allowedUpdates(f *agentv1.PatchInstallFilter) allowedSet {
 	if !f.GetRestrictToIds() {
 		return nil
 	}
-	set := make(map[string]bool, len(f.GetAllowedIds()))
-	for _, id := range f.GetAllowedIds() {
-		set[id] = true
+	versions := f.GetAllowedVersions()
+	set := make(allowedSet, len(f.GetAllowedIds()))
+	for i, id := range f.GetAllowedIds() {
+		set[id] = ""
+		if i < len(versions) {
+			set[id] = versions[i]
+		}
 	}
 	return set
 }
@@ -206,6 +238,88 @@ func matchesPattern(pattern, title string) bool {
 		rest = rest[i+len(part):]
 	}
 	return strings.HasSuffix(rest, last)
+}
+
+// withinLimits judges an update of this search by the limits of the patch policy; without limits everything passes.
+func withinLimits(u *agentv1.PatchUpdate, l *agentv1.PatchInstallLimits, windows bool) bool {
+	if l == nil {
+		return true
+	}
+	if matchesAny(l.GetExcludedPatterns(), u.GetName()) {
+		return false
+	}
+	if !windows {
+		return true
+	}
+	if c := l.GetClassifications(); len(c) > 0 {
+		classification := u.GetClassification()
+		if !knownClassification(classification) {
+			classification = classificationUnknown
+		}
+		if !containsFold(c, classification) {
+			return false
+		}
+	}
+	if s := l.GetSeverities(); len(s) > 0 && !containsFold(s, severityOf(u)) {
+		return false
+	}
+	if before := l.GetReleasedBefore(); before != nil && u.GetReleasedAt() != nil && !u.GetReleasedAt().AsTime().Before(before.AsTime()) {
+		return false
+	}
+	return true
+}
+
+// The product and the version of Windows a title names, as FeatureUpdateRules on the server reads them.
+var (
+	windowsProductPattern = regexp.MustCompile(`(?i)\bWindows (10|11)\b`)
+	windowsVersionPattern = regexp.MustCompile(`(?i)\b[0-9]{2}H[12]\b`)
+)
+
+// featureUpdateWithinLimits reports whether the update a round names is, by its own title, a version of Windows the patch policy allows.
+// A title that names no version, or more than one, does not pass.
+func featureUpdateWithinLimits(u *agentv1.PatchUpdate, l *agentv1.FeatureUpdateLimits) bool {
+	if l == nil {
+		return true
+	}
+	product := onlyMatch(windowsProductPattern, u.GetName())
+	version := onlyMatch(windowsVersionPattern, u.GetName())
+	return u.GetIsFeatureUpdate() && product == fmt.Sprintf("WINDOWS %d", l.GetProduct()) &&
+		version != "" && version <= strings.ToUpper(l.GetMaxVersion()) && !matchesAny(l.GetExcludedPatterns(), u.GetName())
+}
+
+// onlyMatch returns the one thing a pattern finds in a text, in upper case, or nothing when it finds none or different ones.
+func onlyMatch(pattern *regexp.Regexp, text string) string {
+	found := ""
+	for _, match := range pattern.FindAllString(text, -1) {
+		match = strings.ToUpper(match)
+		if found != "" && found != match {
+			return ""
+		}
+		found = match
+	}
+	return found
+}
+
+func matchesAny(patterns []string, title string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool { return matchesPattern(p, title) })
+}
+
+func knownClassification(classification string) bool {
+	for _, name := range classificationNames {
+		if strings.EqualFold(name, classification) {
+			return true
+		}
+	}
+	return false
+}
+
+// severityOf is the severity of a Windows update as a policy names it. One Fleeto does not know counts as none, as on the server.
+func severityOf(u *agentv1.PatchUpdate) string {
+	severity := strings.TrimSpace(u.GetSeverity())
+	if containsFold([]string{"Critical", "Important", "Moderate", "Low"}, severity) {
+		return severity
+	}
+	return severityUnspecified
 }
 
 // passesFilter applies the filter of ALL_MISSING: security only on Linux; classifications, severities, the release date and drivers

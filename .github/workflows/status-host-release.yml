@@ -23,22 +23,28 @@ jobs:
     permissions:
       # contents: write only to create the draft release; nothing is pushed to the repository.
       contents: write
+      # Whether CI passed for the commit of the tag.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: The commit is on main and passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash deploy/ci/check-release-source.sh
+
       - name: Check tag, version and key
         id: meta
-        env:
-          RELEASE_KEYS: ${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
         run: |
           version="${GITHUB_REF_NAME#status-host-v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]{1,10}(\.[0-9A-Za-z]{1,10}){0,4})?$ ]] || { echo "::error::Tag $GITHUB_REF_NAME is not status-host-vMAJOR.MINOR.PATCH"; exit 1; }
           project="$(grep -oP '<Version>\K[^<]+' src/Fleeto.StatusHost/Fleeto.StatusHost.csproj)"
           [[ "$project" == "$version" ]] || { echo "::error::Tag $version does not match version $project of Fleeto.StatusHost.csproj"; exit 1; }
-          [[ -n "$RELEASE_KEYS" ]] || { echo "::error::Repository variable FLEETO_RELEASE_PUBLIC_KEYS must be set"; exit 1; }
+          release_keys="$(bash deploy/ci/public-keys.sh deploy/keys/release-public-keys.txt)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release_keys=$release_keys" >> "$GITHUB_OUTPUT"
 
       - name: Image as a file
         env:
@@ -51,7 +57,7 @@ jobs:
       - name: Bundle the script and write the unsigned manifest
         env:
           VERSION: ${{ steps.meta.outputs.version }}
-          RELEASE_KEYS: ${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+          RELEASE_KEYS: ${{ steps.meta.outputs.release_keys }}
         run: |
           bash deploy/ci/bundle-install.sh --product status-host --version "$VERSION" --release-public-keys "$RELEASE_KEYS" --out dist/status-host.sh
           # The product keeps a signed file of the status host from ever passing for one of Fleeto, and the other way round.
@@ -60,6 +66,17 @@ jobs:
             '{formatVersion: 1, product: "status-host", version: $version, scriptSha256: $script, imageSha256: $image}' > dist/manifest.json
           (cd dist && sha256sum status-host.sh status-host-image.tar.gz manifest.json > SHA256SUMS)
           cat dist/manifest.json dist/SHA256SUMS
+
+      # What the signing script compares the draft with: a draft can be changed by anybody who may write to the repository.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: status-host-${{ steps.meta.outputs.version }}-unsigned
+          path: |
+            dist/status-host.sh
+            dist/manifest.json
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Draft GitHub release with the unsigned files
         env:

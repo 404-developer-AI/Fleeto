@@ -52,6 +52,11 @@
                     Local accounts always keep the Fleeto code.
                 </li>
                 <li>
+                    Under <strong>Token configuration</strong>, choose <strong>Add optional claim</strong>, <strong>ID</strong>, and add
+                    <strong>auth_time</strong>. A user who signs in without the Fleeto code needs it to set up an authenticator later,
+                    for example to approve scripts: Fleeto then asks to sign in with Microsoft again and checks the time.
+                </li>
+                <li>
                     Save this page and choose <strong>Test settings</strong>. Then add or link users in
                     <MudLink Href="/settings/users">Users</MudLink> and switch the sign-in on.
                 </li>

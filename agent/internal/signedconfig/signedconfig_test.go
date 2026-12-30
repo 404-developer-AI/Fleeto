@@ -107,6 +107,18 @@ func TestOlderOrEqualVersionIsRefused(t *testing.T) {
 	}
 }
 
+func TestAVersionFromBeforeTheEnrollmentIsRefused(t *testing.T) {
+	pub, priv := newKey(t)
+	trust := trustFor(pub)
+	trust.MinimumConfigVersion = 5
+	if _, err := VerifySignature(sign(t, priv, managedConfig(4)), trust); err == nil {
+		t.Fatal("a configuration of an earlier enrollment must be refused")
+	}
+	if _, err := Verify(sign(t, priv, managedConfig(5)), trust, 0, nil); err != nil {
+		t.Fatalf("the first configuration of this enrollment must be accepted: %v", err)
+	}
+}
+
 func TestIdenticalResendIsReportedAsAlreadyApplied(t *testing.T) {
 	pub, priv := newKey(t)
 	sc := sign(t, priv, managedConfig(3))

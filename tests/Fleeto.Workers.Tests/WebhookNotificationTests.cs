@@ -29,23 +29,28 @@ public sealed class WebhookNotificationTests
     private sealed class FakeSender : IWebhookSender
     {
         public Func<Uri, WebhookDeliveryException?> Behaviour { get; set; } = _ => null;
-        public List<(Uri Url, string Body, Dictionary<string, string> Headers)> Sent { get; } = [];
+        public System.Collections.Concurrent.ConcurrentQueue<(Uri Url, string Body, Dictionary<string, string> Headers)> Sent { get; } = [];
+        public Func<Uri, CancellationToken, Task>? Answer { get; set; }
 
-        public Task SendAsync(Uri url, string body, IReadOnlyList<KeyValuePair<string, string>> headers, CancellationToken cancellationToken)
+        public async Task SendAsync(Uri url, string body, IReadOnlyList<KeyValuePair<string, string>> headers, CancellationToken cancellationToken)
         {
+            if (Answer is { } answer)
+            {
+                await answer(url, cancellationToken);
+            }
+
             if (Behaviour(url) is { } failure)
             {
                 throw failure;
             }
 
-            Sent.Add((url, body, headers.ToDictionary(h => h.Key, h => h.Value)));
-            return Task.CompletedTask;
+            Sent.Enqueue((url, body, headers.ToDictionary(h => h.Key, h => h.Value)));
         }
     }
 
-    private OutboxWebhookService Outbox(IWebhookSender sender, int breakerFailures = 1000) =>
+    private OutboxWebhookService Outbox(IWebhookSender sender, int breakerFailures = 1000, double turnSeconds = 10) =>
         new(_fixture.Db.DbFactory, _fixture.Db.Bus, sender, _fixture.Bundler(), _fixture.Db.SecretProtector,
-            MsOptions.Create(new WebhookOptions { CircuitBreakerFailures = breakerFailures, CircuitBreakerPauseMinutes = 5 }), _fixture.Heartbeat(),
+            MsOptions.Create(new WebhookOptions { CircuitBreakerFailures = breakerFailures, CircuitBreakerPauseMinutes = 5, ChannelTurnSeconds = turnSeconds }), _fixture.Heartbeat(),
             _fixture.Db.Time, NullLogger<OutboxWebhookService>.Instance);
 
     private async Task ClearDeliveriesAsync()
@@ -227,6 +232,63 @@ public sealed class WebhookNotificationTests
     }
 
     [Fact]
+    public async Task A_receiver_that_answers_slowly_holds_up_only_its_own_channel_and_what_is_left_is_due_again()
+    {
+        await ClearDeliveriesAsync();
+        var (slow, _) = await WebhookChannelAsync(WebhookFormat.Generic, "https://slow.test.example/hook");
+        var (fast, _) = await WebhookChannelAsync(WebhookFormat.Generic, "https://fast.test.example/hook");
+        try
+        {
+            var waiting = new List<Guid>();
+            for (var i = 0; i < 60; i++)
+            {
+                waiting.Add(await EnqueueAsync(slow.Id));
+            }
+
+            // The other one waits shorter, so its turn starts last.
+            _fixture.Db.Time.Advance(TimeSpan.FromSeconds(1));
+            var other = await EnqueueAsync(fast.Id);
+            var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var (atOnce, most) = (0, 0);
+            var sender = new FakeSender();
+            sender.Answer = async (url, cancellationToken) =>
+            {
+                if (url.Host == "fast.test.example")
+                {
+                    delivered.TrySetResult();
+                    return;
+                }
+
+                most = Math.Max(most, Interlocked.Increment(ref atOnce));
+                // Answers only after the other channel had its turn, and slower than the time of a turn.
+                await delivered.Task.WaitAsync(TimeSpan.FromSeconds(15), cancellationToken);
+                await Task.Delay(300, cancellationToken);
+                Interlocked.Decrement(ref atOnce);
+            };
+
+            Assert.Equal(2, await Outbox(sender, turnSeconds: 0.2).DeliverPendingAsync(CancellationToken.None));
+
+            Assert.NotNull((await ReadAsync(other)).SentAt);
+            Assert.Equal(1, most);
+            var rows = await Task.WhenAll(waiting.Select(ReadAsync));
+            Assert.Single(rows, w => w.SentAt is not null);
+            Assert.All(rows.Where(w => w.SentAt is null), w => Assert.True(w.NextAttemptAt <= _fixture.Now && w.Attempts == 0));
+
+            // Many waiting deliveries of one channel leave room for the others in the same pass.
+            sender.Answer = null;
+            var second = await EnqueueAsync(fast.Id);
+            var outbox = Outbox(sender);
+            Assert.Equal(51, await outbox.DeliverPendingAsync(CancellationToken.None));
+            Assert.NotNull((await ReadAsync(second)).SentAt);
+            Assert.Equal(9, await outbox.DeliverPendingAsync(CancellationToken.None));
+        }
+        finally
+        {
+            await DeleteChannelsAsync(slow.Id, fast.Id);
+        }
+    }
+
+    [Fact]
     public async Task A_delivery_of_a_disabled_channel_is_dropped()
     {
         await ClearDeliveriesAsync();
@@ -265,6 +327,19 @@ public sealed class WebhookNotificationTests
             sender.SendAsync(new Uri(url), "{}", [], CancellationToken.None));
 
         Assert.True(error.IsPermanent);
+        Assert.Contains("private or local address", error.Message);
+    }
+
+    [Fact]
+    public async Task A_name_that_resolves_to_a_private_address_is_not_connected_to_and_tried_again()
+    {
+        using var sender = new HttpWebhookSender(MsOptions.Create(new WebhookOptions { TimeoutSeconds = 5 }),
+            (_, _) => Task.FromResult<System.Net.IPAddress[]>([System.Net.IPAddress.Loopback]));
+
+        var error = await Assert.ThrowsAsync<WebhookDeliveryException>(() =>
+            sender.SendAsync(new Uri("https://hooks.example.com:9/hook"), "{}", [], CancellationToken.None));
+
+        Assert.False(error.IsPermanent);
         Assert.Contains("private or local address", error.Message);
     }
 }

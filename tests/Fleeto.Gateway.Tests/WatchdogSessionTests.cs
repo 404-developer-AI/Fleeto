@@ -328,7 +328,9 @@ public sealed class WatchdogSessionTests
         }
 
         await harness.Releases.RefreshControlAsync(CancellationToken.None);
-        Assert.False((await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.UpdateOffer)).UpdateOffer.UpdateAllowed);
+        var paused = (await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.UpdateOffer)).UpdateOffer;
+        Assert.False(paused.UpdateAllowed);
+        Assert.True(paused.Paused);
 
         // A user rolls the release out again to this endpoint (0.9.0): the offer carries the retry id; an expired one or one of another
         // release is not sent.
@@ -356,10 +358,36 @@ public sealed class WatchdogSessionTests
             await db.SaveChangesAsync();
         }
 
+        // While the release is paused the id stays behind, also for an endpoint that connects now.
         await harness.Manager.RefreshUpdateRetriesAsync(CancellationToken.None);
+        harness.Manager.SendOffer(session, force: true);
+        var held = (await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.UpdateOffer)).UpdateOffer;
+        Assert.Empty(held.RetryId);
+        Assert.True(held.Paused);
+
+        // Resumed, outside the ring: the id goes along.
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.AgentReleases.Where(r => r.Version == version)
+                .ExecuteUpdateAsync(s => s.SetProperty(r => r.PausedAt, (DateTime?)null).SetProperty(r => r.ReleasedToAllAt, (DateTime?)null));
+        }
+
+        await harness.Releases.RefreshControlAsync(CancellationToken.None);
         var retried = (await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.UpdateOffer)).UpdateOffer;
         Assert.Equal(retryId.ToString("D"), retried.RetryId);
         Assert.False(retried.UpdateAllowed);
+        Assert.False(retried.Paused);
+
+        // Pausing an endpoint outside the ring changes nothing about update_allowed, but the installers have to hear it.
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.AgentReleases.Where(r => r.Version == version).ExecuteUpdateAsync(s => s.SetProperty(r => r.PausedAt, _fixture.Database.Time.GetUtcNow().UtcDateTime));
+        }
+
+        await harness.Releases.RefreshControlAsync(CancellationToken.None);
+        var pausedAgain = (await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.UpdateOffer)).UpdateOffer;
+        Assert.True(pausedAgain.Paused);
+        Assert.Empty(pausedAgain.RetryId);
 
         // Downloads: only with a valid certificate, only files of the verified release.
         var credential = await _fixture.IssueAsync(endpoint);

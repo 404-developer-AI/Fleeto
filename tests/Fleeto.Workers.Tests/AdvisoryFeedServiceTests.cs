@@ -139,4 +139,35 @@ public sealed class AdvisoryFeedServiceTests
         Assert.InRange((source.FailingSince!.Value - failedAt).Duration(), TimeSpan.Zero, TimeSpan.FromMilliseconds(1));
         Assert.True(source.LastSuccessAt < failedAt - TimeSpan.FromMinutes(59));
     }
+
+    [Fact]
+    public async Task An_attempt_is_stored_whatever_the_feed_does_and_a_time_in_the_future_is_not_believed()
+    {
+        await ResetAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.AdvisorySources.ExecuteUpdateAsync(s => s.SetProperty(x => x.LastAttemptAt, _fixture.Now.AddDays(400))
+                .SetProperty(x => x.FailingSince, _fixture.Now.AddDays(400)));
+        }
+
+        var service = new AdvisoryFeedService(_fixture.Db.DbFactory, _fixture.Heartbeat(), _fixture.Db.Time, NullLogger<AdvisoryFeedService>.Instance,
+            new ThrowingHandler());
+        await service.RefreshDueAsync(CancellationToken.None);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var source = await db.AdvisorySources.AsNoTracking().SingleAsync(s => s.Key == AdvisorySources.Ccb);
+            Assert.Contains("could not handle the feed", source.Problem);
+            Assert.Equal(_fixture.Now, source.LastAttemptAt!.Value, TimeSpan.FromSeconds(1));
+            Assert.Equal(_fixture.Now, source.FailingSince!.Value, TimeSpan.FromSeconds(1));
+        }
+
+        await ResetAsync();
+    }
+
+    private sealed class ThrowingHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("not foreseen");
+    }
 }

@@ -21,6 +21,25 @@ public class CrossClientTests
     }
 
     [Fact]
+    public async Task A_class_the_agent_reports_later_is_shown_until_a_technician_sets_the_class()
+    {
+        var db = _fixture.Database;
+        var endpoint = await db.CreateEndpointAsync(await db.CreateSiteAsync((await db.CreateClientAsync()).Id), EndpointTier.Managed);
+        await using (var system = db.DbFactory.CreateSystem())
+        {
+            await system.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.DetectedClass, EndpointClass.Workstation).SetProperty(e => e.ReportedClass, EndpointClass.Server));
+        }
+
+        var endpoints = _fixture.Services.GetRequiredService<EndpointService>();
+        var admin = WebFixtureBase.Admin();
+        Assert.Equal(EndpointClass.Server, (await endpoints.GetAsync(admin, endpoint.Id))!.UnconfirmedClass);
+
+        Assert.True((await endpoints.SetClassOverrideAsync(admin, endpoint.Id, EndpointClass.Server)).Success);
+        Assert.Null((await endpoints.GetAsync(admin, endpoint.Id))!.UnconfirmedClass);
+    }
+
+    [Fact]
     public async Task Restricted_caller_cannot_read_or_change_another_clients_sites_and_endpoints()
     {
         var db = _fixture.Database;

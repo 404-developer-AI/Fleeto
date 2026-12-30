@@ -169,14 +169,50 @@ public sealed class BackupDestinations
     private async Task UploadToS3Async(BackupSettings settings, string localFile, string objectKey, CancellationToken cancellationToken)
     {
         using var client = _createS3(settings, S3Config(settings));
+        var md5 = await Md5Async(localFile, 0, new FileInfo(localFile).Length, cancellationToken);
         await client.PutObjectAsync(new PutObjectRequest
         {
             BucketName = settings.S3Bucket,
             Key = objectKey,
             FilePath = localFile,
             ContentType = "application/octet-stream",
+            MD5Digest = md5,
             UseChunkEncoding = false
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// The Content-MD5 of a piece of the file. S3 refuses every write to a bucket with a default Object Lock retention without it, and with it
+    /// the storage refuses a piece that was damaged on the way. It is no protection against anybody; the backup itself is encrypted and
+    /// authenticated.
+    /// </summary>
+    internal static async Task<string> Md5Async(string file, long position, long size, CancellationToken cancellationToken)
+    {
+        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        stream.Position = position;
+        using var md5 = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.MD5);
+        var buffer = new byte[1 << 20];
+        while (size > 0)
+        {
+            var read = await stream.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, size)), cancellationToken);
+            if (read == 0)
+            {
+                throw new IOException("The backup file is shorter than when its upload started.");
+            }
+
+            md5.AppendData(buffer, 0, read);
+            size -= read;
+        }
+
+        return Convert.ToBase64String(md5.GetHashAndReset());
+    }
+
+    /// <summary>Every request to the storage has a limit, so a server that stops answering never holds the backups.</summary>
+    private CancellationTokenSource RequestTimeout(CancellationToken cancellationToken)
+    {
+        var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromMinutes(Math.Max(1, _options.UploadTimeoutMinutes)));
+        return timeout;
     }
 
     private async Task UploadToS3InPartsAsync(BackupSettings settings, string localFile, string objectKey, CancellationToken cancellationToken)
@@ -184,12 +220,13 @@ public sealed class BackupDestinations
         var fileSize = new FileInfo(localFile).Length;
         var (partSize, parts) = PlanParts(fileSize, PartSize);
         using var client = _createS3(settings, S3Config(settings));
+        using var startTimeout = RequestTimeout(cancellationToken);
         var upload = await client.InitiateMultipartUploadAsync(new InitiateMultipartUploadRequest
         {
             BucketName = settings.S3Bucket,
             Key = objectKey,
             ContentType = "application/octet-stream"
-        }, cancellationToken);
+        }, startTimeout.Token);
 
         try
         {
@@ -199,10 +236,10 @@ public sealed class BackupDestinations
                 var position = (number - 1) * partSize;
                 var size = Math.Min(partSize, fileSize - position);
                 var part = number;
+                var md5 = await Md5Async(localFile, position, size, cancellationToken);
                 var response = await Retry.WithBackoffAsync(async ct =>
                     {
-                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        timeout.CancelAfter(TimeSpan.FromMinutes(Math.Max(1, _options.UploadTimeoutMinutes)));
+                        using var timeout = RequestTimeout(ct);
                         return await client.UploadPartAsync(new UploadPartRequest
                         {
                             BucketName = settings.S3Bucket,
@@ -212,6 +249,7 @@ public sealed class BackupDestinations
                             FilePath = localFile,
                             FilePosition = position,
                             PartSize = size,
+                            MD5Digest = md5,
                             UseChunkEncoding = false
                         }, timeout.Token);
                     },
@@ -221,13 +259,14 @@ public sealed class BackupDestinations
                 etags.Add(new PartETag(part, response.ETag));
             }
 
+            using var endTimeout = RequestTimeout(cancellationToken);
             await client.CompleteMultipartUploadAsync(new CompleteMultipartUploadRequest
             {
                 BucketName = settings.S3Bucket,
                 Key = objectKey,
                 UploadId = upload.UploadId,
                 PartETags = etags
-            }, cancellationToken);
+            }, endTimeout.Token);
             _logger.LogInformation("Uploaded {ObjectKey} in {Parts} parts ({Bytes} bytes)", objectKey, parts, fileSize);
         }
         catch

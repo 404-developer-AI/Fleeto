@@ -220,7 +220,8 @@ public sealed class SignInTwoFactorTests
         Assert.True(await Gate.RequiresSetupAsync(await SessionAsync(local, TwoFactorGate.DelegatedSecondFactor)));
 
         var today = _fixture.Database.Time.GetUtcNow().UtcDateTime.Date;
-        Assert.True((await SignIn.SaveAsync(admin, new SignInInput(true, TenantId, ClientId, null, today.AddDays(60), MicrosoftHandlesSecondFactor: true))).Success);
+        var (coded, code) = await _fixture.AdminWithCodeAsync();
+        Assert.True((await SignIn.SaveAsync(coded, new SignInInput(true, TenantId, ClientId, null, today.AddDays(60), MicrosoftHandlesSecondFactor: true), code)).Success);
         Assert.True((await SignIn.GetAsync(admin)).MicrosoftHandlesSecondFactor);
         var linkedStamp = await StampAsync(linked);
         var localStamp = await StampAsync(local);

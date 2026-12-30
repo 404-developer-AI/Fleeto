@@ -3,6 +3,7 @@ using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Services;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -43,6 +44,9 @@ public sealed class StorageScanService : WorkerLoop
 
     protected override TimeSpan Interval => TimeSpan.FromMinutes(5);
 
+    /// <summary>It writes the scans of every endpoint that reported one.</summary>
+    protected override TimeSpan MaxRunDuration => TimeSpan.FromMinutes(15);
+
     protected override void OnStarting() =>
         _subscription = _bus.Subscribe(NotificationChannels.StorageScans, (_, _) =>
         {
@@ -60,8 +64,8 @@ public sealed class StorageScanService : WorkerLoop
     }
 
     /// <summary>
-    /// Writes folder growth results for the scans stored since the previous pass, each scan once. Returns the number of scans
-    /// looked at.
+    /// Writes folder growth results for the scans stored since the previous pass, each scan once. Returns the number of new
+    /// scans.
     /// </summary>
     public async Task<int> EvaluateNewScansAsync(CancellationToken cancellationToken)
     {
@@ -72,26 +76,33 @@ public sealed class StorageScanService : WorkerLoop
             _evaluated.Remove(old);
         }
 
+        // The scans already looked at are left out here and not afterwards, so a full page always holds new ones and the next pass goes on.
+        var evaluated = _evaluated.Keys.ToList();
         await using var db = _dbFactory.CreateSystem();
-        var scans = await db.StorageScans.AsNoTracking()
-            .Where(s => s.ReceivedAt > since)
-            .OrderBy(s => s.ReceivedAt)
+        var fresh = await db.StorageScans.AsNoTracking()
+            .Where(s => s.ReceivedAt > since && !evaluated.Contains(s.Id))
+            .OrderBy(s => s.ReceivedAt).ThenBy(s => s.Id)
             .Select(s => new { s.Id, s.EndpointId, s.Volume, s.ReceivedAt })
             .Take(BatchSize)
             .ToListAsync(cancellationToken);
-        var fresh = scans.Where(s => !_evaluated.ContainsKey(s.Id)).ToList();
         if (fresh.Count > 0)
         {
-            var written = await FolderGrowthChecks.WriteResultsAsync(db,
-                fresh.Select(s => (s.EndpointId, s.Volume)).Distinct().ToList(), now, cancellationToken);
-            if (written.Count > 0)
-            {
-                await db.SaveChangesAsync(cancellationToken);
-                foreach (var endpointId in written)
+            await IsolatedBatch.RunAsync(fresh.Select(s => (s.EndpointId, s.Volume)).Distinct().ToList(),
+                async scanned =>
                 {
-                    await _bus.PublishAsync(NotificationChannels.CheckResults, endpointId.ToString(), cancellationToken);
-                }
-            }
+                    await using var results = _dbFactory.CreateSystem();
+                    var written = await FolderGrowthChecks.WriteResultsAsync(results, scanned, now, cancellationToken);
+                    await results.SaveChangesAsync(cancellationToken);
+                    foreach (var endpointId in written)
+                    {
+                        await _bus.PublishAsync(NotificationChannels.CheckResults, endpointId.ToString(), cancellationToken);
+                    }
+                },
+                (scanned, ex) =>
+                {
+                    Logger.LogError(ex, "The folder growth result of endpoint {EndpointId} cannot be stored; it is left out", scanned.EndpointId);
+                    return Task.CompletedTask;
+                });
 
             foreach (var scan in fresh)
             {
@@ -99,8 +110,10 @@ public sealed class StorageScanService : WorkerLoop
             }
         }
 
-        _watermark = scans.Count >= BatchSize ? scans[^1].ReceivedAt : now;
-        return scans.Count;
+        // Never back: what was looked at before the overlap is no longer remembered.
+        var seen = fresh.Count >= BatchSize ? fresh[^1].ReceivedAt : now;
+        _watermark = _watermark is { } last && last > seen ? last : seen;
+        return fresh.Count;
     }
 
     /// <summary>
@@ -221,9 +234,9 @@ public static class FolderGrowthChecks
                         ClientId = endpoint.ClientId,
                         EndpointId = endpoint.Id,
                         CheckDefinitionId = check.Id,
-                        Target = volume.Length <= 256 ? volume : volume[..256],
+                        Target = SafeText.Cut(volume, 256),
                         Value = StorageRules.ToGigabytes(growth.GrowthBytes),
-                        Detail = detail.Length <= 1000 ? detail : detail[..1000]
+                        Detail = SafeText.Cut(detail, 1000)
                     });
                     any = true;
                 }

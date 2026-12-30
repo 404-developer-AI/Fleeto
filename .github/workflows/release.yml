@@ -3,9 +3,7 @@
 # happens outside CI with the Steaan release key (MD-Files/ARCHITECTURE.md section 5): deploy/sign-release.ps1 signs,
 # uploads the signatures and publishes the release; see deploy/RELEASING.md.
 #
-# Repository variables (public keys only, never private keys):
-#   FLEETO_LICENSE_PUBLIC_KEYS   semicolon-separated base64 ed25519 license public keys (current first)
-#   FLEETO_RELEASE_PUBLIC_KEYS   semicolon-separated base64 ed25519 release public keys (current first)
+# The public keys that are compiled in are files in deploy/keys/, so a change of them is a reviewed commit, not a setting on GitHub.
 #
 # Third-party actions are pinned by full commit SHA (the comment names the version).
 name: Release
@@ -34,28 +32,48 @@ jobs:
       # contents: write only to create the draft release; nothing is pushed to the repository.
       contents: write
       packages: write
+      # Whether CI passed for the commit of the tag.
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: The commit is on main and passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash deploy/ci/check-release-source.sh
+
       - name: Check tag, version, keys and rollback mode
         id: meta
-        env:
-          LICENSE_KEYS: ${{ vars.FLEETO_LICENSE_PUBLIC_KEYS }}
-          RELEASE_KEYS: ${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]{1,10}(\.[0-9A-Za-z]{1,10}){0,4})?$ ]] || { echo "::error::Tag $GITHUB_REF_NAME is not vMAJOR.MINOR.PATCH with an optional pre-release (v0.2.0-alpha.1)"; exit 1; }
           props_version="$(grep -oP '<Version>\K[^<]+' Directory.Build.props)"
           [[ "$props_version" == "$version" ]] || { echo "::error::Tag $version does not match Directory.Build.props version $props_version"; exit 1; }
-          [[ -n "$LICENSE_KEYS" && -n "$RELEASE_KEYS" ]] || { echo "::error::Repository variables FLEETO_LICENSE_PUBLIC_KEYS and FLEETO_RELEASE_PUBLIC_KEYS must be set"; exit 1; }
+          license_keys="$(bash deploy/ci/public-keys.sh deploy/keys/license-public-keys.txt)"
+          release_keys="$(bash deploy/ci/public-keys.sh deploy/keys/release-public-keys.txt)"
+          install_key="$(grep -v '^#' deploy/keys/install-public-key.txt | tr -d '[:space:]' || true)"
+          if [[ -n "$install_key" ]]; then
+            base64 -d <<<"$install_key" | openssl rsa -pubin -inform DER -noout -text | grep -q '(3072 bit)' || { echo "::error::deploy/keys/install-public-key.txt is not an RSA 3072 public key"; exit 1; }
+          fi
           rollback="$(grep -v '^#' deploy/release-rollback | tr -d '[:space:]')"
           [[ "$rollback" == "images" || "$rollback" == "restore" ]] || { echo "::error::deploy/release-rollback must contain images or restore"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "rollback=$rollback" >> "$GITHUB_OUTPUT"
+          minimum="$(grep -v '^#' deploy/release-minimum-version | tr -d '[:space:]')"
+          [[ "$minimum" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "::error::deploy/release-minimum-version must contain a version"; exit 1; }
+          {
+            echo "version=$version"
+            echo "rollback=$rollback"
+            echo "minimum=$minimum"
+            echo "license_keys=$license_keys"
+            echo "release_keys=$release_keys"
+            echo "install_key=$install_key"
+          } >> "$GITHUB_OUTPUT"
 
+      # BuildKit by digest: it builds everything the release key signs. Its own Dockerfile frontend is used, so no Dockerfile names one.
       - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        with:
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -68,7 +86,7 @@ jobs:
       - name: Agent binaries for the manifest
         env:
           VERSION: ${{ steps.meta.outputs.version }}
-          RELEASE_KEYS: ${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+          RELEASE_KEYS: ${{ steps.meta.outputs.release_keys }}
         run: |
           docker buildx build --target agent-binaries --output "type=local,dest=$RUNNER_TEMP/agent-binaries" -f src/Fleeto.Web/Dockerfile \
             --build-arg FLEETO_VERSION="$VERSION" --build-arg FLEETO_RELEASE_PUBLIC_KEYS="$RELEASE_KEYS" .
@@ -98,9 +116,10 @@ jobs:
           sbom: false
           tags: ${{ env.REGISTRY }}/fleeto-web:${{ steps.meta.outputs.version }}
           build-args: |
+            FLEETO_INSTALL_PUBLIC_KEY=${{ steps.meta.outputs.install_key }}
             FLEETO_VERSION=${{ steps.meta.outputs.version }}
-            FLEETO_LICENSE_PUBLIC_KEYS=${{ vars.FLEETO_LICENSE_PUBLIC_KEYS }}
-            FLEETO_RELEASE_PUBLIC_KEYS=${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+            FLEETO_LICENSE_PUBLIC_KEYS=${{ steps.meta.outputs.license_keys }}
+            FLEETO_RELEASE_PUBLIC_KEYS=${{ steps.meta.outputs.release_keys }}
 
       - name: gateway
         id: gateway
@@ -115,8 +134,8 @@ jobs:
           tags: ${{ env.REGISTRY }}/fleeto-gateway:${{ steps.meta.outputs.version }}
           build-args: |
             FLEETO_VERSION=${{ steps.meta.outputs.version }}
-            FLEETO_LICENSE_PUBLIC_KEYS=${{ vars.FLEETO_LICENSE_PUBLIC_KEYS }}
-            FLEETO_RELEASE_PUBLIC_KEYS=${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+            FLEETO_LICENSE_PUBLIC_KEYS=${{ steps.meta.outputs.license_keys }}
+            FLEETO_RELEASE_PUBLIC_KEYS=${{ steps.meta.outputs.release_keys }}
 
       - name: signer
         id: signer
@@ -130,8 +149,8 @@ jobs:
           sbom: false
           tags: ${{ env.REGISTRY }}/fleeto-signer:${{ steps.meta.outputs.version }}
           build-args: |
-            FLEETO_LICENSE_PUBLIC_KEYS=${{ vars.FLEETO_LICENSE_PUBLIC_KEYS }}
-            FLEETO_RELEASE_PUBLIC_KEYS=${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+            FLEETO_LICENSE_PUBLIC_KEYS=${{ steps.meta.outputs.license_keys }}
+            FLEETO_RELEASE_PUBLIC_KEYS=${{ steps.meta.outputs.release_keys }}
 
       - name: workers
         id: workers
@@ -145,8 +164,8 @@ jobs:
           sbom: false
           tags: ${{ env.REGISTRY }}/fleeto-workers:${{ steps.meta.outputs.version }}
           build-args: |
-            FLEETO_LICENSE_PUBLIC_KEYS=${{ vars.FLEETO_LICENSE_PUBLIC_KEYS }}
-            FLEETO_RELEASE_PUBLIC_KEYS=${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+            FLEETO_LICENSE_PUBLIC_KEYS=${{ steps.meta.outputs.license_keys }}
+            FLEETO_RELEASE_PUBLIC_KEYS=${{ steps.meta.outputs.release_keys }}
 
       - name: tool
         id: tool
@@ -160,8 +179,8 @@ jobs:
           sbom: false
           tags: ${{ env.REGISTRY }}/fleeto-tool:${{ steps.meta.outputs.version }}
           build-args: |
-            FLEETO_LICENSE_PUBLIC_KEYS=${{ vars.FLEETO_LICENSE_PUBLIC_KEYS }}
-            FLEETO_RELEASE_PUBLIC_KEYS=${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+            FLEETO_LICENSE_PUBLIC_KEYS=${{ steps.meta.outputs.license_keys }}
+            FLEETO_RELEASE_PUBLIC_KEYS=${{ steps.meta.outputs.release_keys }}
 
       - name: caddy
         id: caddy
@@ -213,7 +232,8 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           ROLLBACK: ${{ steps.meta.outputs.rollback }}
-          RELEASE_KEYS: ${{ vars.FLEETO_RELEASE_PUBLIC_KEYS }}
+          MINIMUM: ${{ steps.meta.outputs.minimum }}
+          RELEASE_KEYS: ${{ steps.meta.outputs.release_keys }}
           WEB_DIGEST: ${{ steps.web.outputs.digest }}
           GATEWAY_DIGEST: ${{ steps.gateway.outputs.digest }}
           SIGNER_DIGEST: ${{ steps.signer.outputs.digest }}
@@ -229,7 +249,7 @@ jobs:
             --image "web=$WEB_DIGEST" --image "gateway=$GATEWAY_DIGEST" --image "signer=$SIGNER_DIGEST" \
             --image "workers=$WORKERS_DIGEST" --image "tool=$TOOL_DIGEST" --image "caddy=$CADDY_DIGEST" \
             --install-sh dist/releases/"$VERSION"/install.sh \
-            --rollback "$ROLLBACK" \
+            --rollback "$ROLLBACK" --rollback-minimum-version "$MINIMUM" \
             --agent-binaries "$RUNNER_TEMP/agent-binaries" \
             --connect-files "$RUNNER_TEMP/connect-files" \
             --out dist/releases/"$VERSION"/manifest.json

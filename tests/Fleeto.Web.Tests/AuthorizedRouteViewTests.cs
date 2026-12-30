@@ -20,18 +20,19 @@ public sealed class AuthorizedRouteViewTests : BunitContext
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
     private readonly PendingAuthorization _authorization = new();
+    private ClaimsPrincipal _user = new(new ClaimsIdentity([new Claim(ClaimTypes.Name, "tech")], "test"));
 
     public AuthorizedRouteViewTests()
     {
         Services.AddAuthorizationCore(o => o.AddPolicy("test", p => p.RequireAssertion(_ => true)));
         Services.AddSingleton<IAuthorizationService>(_authorization);
-        var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "tech")], "test"));
-        Services.AddCascadingValue(_ => Task.FromResult(new AuthenticationState(user)));
+        Services.AddCascadingValue(_ => Task.FromResult(new AuthenticationState(_user)));
     }
 
-    private IRenderedComponent<AuthorizedRouteView> RenderView(Type page) =>
+    private IRenderedComponent<AuthorizedRouteView> RenderView(Type page, Type? layout = null) =>
         Render<AuthorizedRouteView>(p => p
             .Add(v => v.RouteData, new RouteData(page, new Dictionary<string, object?>()))
+            .Add(v => v.DefaultLayout, layout)
             .Add(v => v.Authorizing, b => b.AddMarkupContent(0, "<p class=\"authorizing\">Checking</p>"))
             .Add(v => v.NotAuthorized, _ => b => b.AddMarkupContent(0, "<p class=\"refused\">Refused</p>")));
 
@@ -81,6 +82,34 @@ public sealed class AuthorizedRouteViewTests : BunitContext
 
         _authorization.Complete(true);
         view.WaitForComponent<OtherProtectedPage>(Wait);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_layout_surrounds_a_page_that_is_checked_or_refused_only_for_a_signed_in_user(bool signedIn)
+    {
+        if (!signedIn)
+        {
+            _user = new ClaimsPrincipal(new ClaimsIdentity());
+        }
+
+        var view = RenderView(typeof(ProtectedPage), typeof(MenuLayout));
+        view.Find(".authorizing");
+        Assert.Equal(signedIn, view.FindAll(".menu").Count == 1);
+
+        _authorization.Complete(false);
+        view.WaitForElement(".refused", Wait);
+        Assert.Equal(signedIn, view.FindAll(".menu").Count == 1);
+    }
+
+    private sealed class MenuLayout : LayoutComponentBase
+    {
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+        {
+            builder.AddMarkupContent(0, "<p class=\"menu\">Menu</p>");
+            builder.AddContent(1, Body);
+        }
     }
 
     [Authorize(Policy = "test")]

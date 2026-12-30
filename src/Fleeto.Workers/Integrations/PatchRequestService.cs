@@ -5,6 +5,7 @@ using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Integrations.Action1;
 using Fleeto.Infrastructure.Licensing;
+using Fleeto.Infrastructure.Services;
 using Fleeto.Workers.Alerts;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -74,88 +75,201 @@ public sealed class PatchRequestService : WorkerLoop
 
     protected override Task<bool> RunOnceAsync(CancellationToken cancellationToken) => RunAsync(cancellationToken);
 
-    /// <summary>One pass over the waiting requests, oldest first. Returns true when more wait.</summary>
+    /// <summary>
+    /// One pass over the waiting requests, oldest first. Returns true when more wait. Every request and every removal has a context of its
+    /// own: one that cannot be carried out or stored ends with a reason and never holds up the others.
+    /// </summary>
     public async Task<bool> RunAsync(CancellationToken cancellationToken)
     {
-        await using var db = _dbFactory.CreateSystem();
-        var pending = await db.PatchRequests.Where(r => r.CompletedAt == null)
-            .OrderBy(r => r.RequestedAt)
-            .Take(MaxPerPass + 1)
-            .ToListAsync(cancellationToken);
-        var start = Time.GetUtcNow().UtcDateTime;
-        var removals = await db.IntegrationOperations
-            .Where(o => o.Kind == IntegrationOperationKind.RemoveEndpoint && o.NextAttemptAt <= start)
-            .OrderBy(o => o.CreatedAt)
-            .Take(MaxPerPass + 1)
-            .ToListAsync(cancellationToken);
-        if (pending.Count == 0 && removals.Count == 0)
+        List<Guid> pending;
+        List<(Guid Id, Guid IntegrationId)> removals;
+        Integration? integration;
+        LicenseStatus license;
+        await using (var db = _dbFactory.CreateSystem())
         {
-            return false;
+            pending = await db.PatchRequests.Where(r => r.CompletedAt == null)
+                .OrderBy(r => r.RequestedAt)
+                .Select(r => r.Id)
+                .Take(MaxPerPass + 1)
+                .ToListAsync(cancellationToken);
+            var start = Time.GetUtcNow().UtcDateTime;
+            removals = [.. (await db.IntegrationOperations.AsNoTracking()
+                    .Where(o => o.Kind == IntegrationOperationKind.RemoveEndpoint && o.NextAttemptAt <= start)
+                    .OrderBy(o => o.CreatedAt)
+                    .Take(MaxPerPass + 1)
+                    .Select(o => new { o.Id, o.IntegrationId })
+                    .ToListAsync(cancellationToken))
+                .Select(o => (o.Id, o.IntegrationId))];
+            if (pending.Count == 0 && removals.Count == 0)
+            {
+                return false;
+            }
+
+            integration = await db.Integrations.AsNoTracking().Include(i => i.Mappings)
+                .SingleOrDefaultAsync(i => i.Type == IntegrationType.Action1, cancellationToken);
+            license = await _licenses.GetStatusAsync(db, cancellationToken);
         }
 
-        var integration = await db.Integrations.Include(i => i.Mappings)
-            .SingleOrDefaultAsync(i => i.Type == IntegrationType.Action1, cancellationToken);
         using var client = integration is { Enabled: true } ? _clients.TryCreate(integration) : null;
-        var license = await _licenses.GetStatusAsync(db, cancellationToken);
-
-        foreach (var request in pending.Take(MaxPerPass))
+        foreach (var id in pending.Take(MaxPerPass))
         {
-            var now = Time.GetUtcNow().UtcDateTime;
-            var outcome = new Outcome();
-            var endpoint = await db.Endpoints.SingleOrDefaultAsync(e => e.Id == request.EndpointId, cancellationToken);
-            var mapping = integration?.Mappings.FirstOrDefault(m => m.ClientId == request.ClientId);
-            string? failure;
-            if (integration is not { Enabled: true })
+            try
             {
-                failure = "Patch management is not connected. Check Settings, Integrations.";
+                await HandleAsync(id, integration, client, license, cancellationToken);
             }
-            else if (client is null)
+            catch (Exception ex) when (PatchStateWriter.IsFailureOfOne(ex))
             {
-                failure = "The Action1 credentials could not be read. Enter them again in Settings, Integrations.";
+                Logger.LogError(ex, "Patch request {RequestId} could not be carried out", id);
+                await FailAsync(id, cancellationToken);
             }
-            else if (endpoint is null || TierRules.EffectiveTier(endpoint.Tier, license) != EndpointTier.Managed)
-            {
-                failure = "This endpoint is not managed, so patch management does not apply to it.";
-            }
-            else if (request.Kind == PatchRequestKind.RemoveAgent)
-            {
-                failure = await RemoveAsync(db, client, request, endpoint, outcome, now, cancellationToken);
-            }
-            else if (mapping is null)
-            {
-                failure = "No Action1 organization is mapped to this client. Map one in Settings, Integrations.";
-            }
-            else
-            {
-                failure = await SyncAsync(db, client, mapping, endpoint, outcome, now, cancellationToken);
-            }
-
-            request.CompletedAt = now;
-            request.Failure = failure is null ? null : Cut(failure, 1000);
-            await db.SaveChangesAsync(cancellationToken);
-            await FinishAsync(db, request, outcome, now, cancellationToken);
         }
 
         if (client is not null && integration is { Enabled: true })
         {
-            foreach (var operation in removals.Take(MaxPerPass).Where(o => o.IntegrationId == integration.Id))
+            foreach (var (id, _) in removals.Take(MaxPerPass).Where(o => o.IntegrationId == integration.Id))
             {
-                await RemoveEndpointAsync(db, client, operation, cancellationToken);
+                try
+                {
+                    await using var db = _dbFactory.CreateSystem();
+                    if (await db.IntegrationOperations.SingleOrDefaultAsync(o => o.Id == id, cancellationToken) is { } operation)
+                    {
+                        await RemoveEndpointAsync(db, client, operation, cancellationToken);
+                    }
+                }
+                catch (Exception ex) when (PatchStateWriter.IsFailureOfOne(ex))
+                {
+                    Logger.LogError(ex, "The removal {OperationId} of an Action1 endpoint could not be stored", id);
+                    await PutOffAsync(id, cancellationToken);
+                }
             }
         }
 
-        return pending.Count > MaxPerPass || removals.Count > MaxPerPass;
+        // Removals wait while Action1 cannot be reached with these credentials: going on at once would find the same ones again.
+        return pending.Count > MaxPerPass || (client is not null && removals.Count > MaxPerPass);
+    }
+
+    private async Task HandleAsync(Guid requestId, Integration? integration, Action1Client? client, LicenseStatus license, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        if (await db.PatchRequests.SingleOrDefaultAsync(r => r.Id == requestId && r.CompletedAt == null, cancellationToken) is not { } request)
+        {
+            // Gone with its endpoint since the pass began.
+            return;
+        }
+
+        var now = Time.GetUtcNow().UtcDateTime;
+        var outcome = new Outcome();
+        var endpoint = await db.Endpoints.AsNoTracking().SingleOrDefaultAsync(e => e.Id == request.EndpointId, cancellationToken);
+        var mapping = integration?.Mappings.FirstOrDefault(m => m.ClientId == request.ClientId);
+        string? failure;
+        if (integration is not { Enabled: true })
+        {
+            failure = "Patch management is not connected. Check Settings, Integrations.";
+        }
+        else if (client is null)
+        {
+            failure = "The Action1 credentials could not be read. Enter them again in Settings, Integrations.";
+        }
+        else if (endpoint is null || TierRules.EffectiveTier(endpoint.Tier, license) != EndpointTier.Managed)
+        {
+            failure = "This endpoint is not managed, so patch management does not apply to it.";
+        }
+        else if (request.Kind == PatchRequestKind.RemoveAgent)
+        {
+            failure = await RemoveAsync(db, client, request, endpoint, outcome, now, cancellationToken);
+        }
+        else if (mapping is null)
+        {
+            failure = "No Action1 organization is mapped to this client. Map one in Settings, Integrations.";
+        }
+        else
+        {
+            failure = await SyncAsync(db, client, mapping, endpoint, outcome, now, cancellationToken);
+        }
+
+        request.CompletedAt = now;
+        request.Failure = failure is null ? null : Cut(failure, 1000);
+        await FinishAsync(db, request, outcome, now, cancellationToken);
+    }
+
+    /// <summary>Ends a request that could not be carried out or stored, in a context without what went wrong.</summary>
+    private async Task FailAsync(Guid requestId, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        var now = Time.GetUtcNow().UtcDateTime;
+        const string failure = "Fleeto could not carry this out: the outcome could not be stored. Try again; the log of the workers has the cause.";
+        await db.PatchRequests.Where(r => r.Id == requestId && r.CompletedAt == null)
+            .ExecuteUpdateAsync(r => r.SetProperty(x => x.CompletedAt, now).SetProperty(x => x.Failure, failure), cancellationToken);
+        await _bus.PublishAsync(NotificationChannels.PatchRequests, requestId.ToString(), cancellationToken);
+    }
+
+    /// <summary>Plans the next attempt of a removal whose outcome could not be stored; asking Action1 again for an endpoint that is gone is harmless.</summary>
+    private async Task PutOffAsync(Guid operationId, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        var next = Time.GetUtcNow().UtcDateTime + TimeSpan.FromHours(1);
+        const string failure = "Fleeto could not store the outcome of this removal. It tries again; the log of the workers has the cause.";
+        await db.IntegrationOperations.Where(o => o.Id == operationId)
+            .ExecuteUpdateAsync(o => o.SetProperty(x => x.NextAttemptAt, next).SetProperty(x => x.LastError, failure)
+                .SetProperty(x => x.Attempts, x => x.Attempts + 1), cancellationToken);
+    }
+
+    /// <summary>
+    /// Why a removal that waited must not be carried out any more, or null when it may (0.9.1). An endpoint that is managed again while the
+    /// instance patches with Action1 keeps its agent; a deleted one, an agent-only one and every one of an instance that patches with Fleeto
+    /// still loses it. Never while another endpoint has the same Action1 agent.
+    /// </summary>
+    private static async Task<string?> RemovalProblemAsync(FleetoDbContext db, IntegrationOperation operation, CancellationToken cancellationToken)
+    {
+        var own = operation.ClaimedByEndpointId;
+        if (own is null && await Action1Claims.HoldersAsync(db, operation.ExternalEndpointId, cancellationToken) is [var only] &&
+            string.Equals(only.Hostname, operation.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            // A removal of 0.9.1 or older names only the host.
+            own = only.EndpointId;
+        }
+
+        var endpoint = own is null
+            ? null
+            : await db.Endpoints.AsNoTracking().Where(e => e.Id == own).Select(e => new { e.ClientId, e.Hostname, e.Tier }).SingleOrDefaultAsync(cancellationToken);
+        if (endpoint is { Tier: EndpointTier.Managed } && await PatchManagers.GetAsync(db, cancellationToken) == PatchManager.Action1)
+        {
+            return $"{endpoint.Hostname} is managed again, so its Action1 agent was not removed. Dismiss this here; to remove the agent, choose " +
+                   "Remove Action1 agent on the Patches tab of the endpoint.";
+        }
+
+        return await Action1Claims.RemovalProblemAsync(db, operation.ExternalEndpointId, own, endpoint?.ClientId, cancellationToken);
     }
 
     /// <summary>
     /// Removes an endpoint that left Fleeto, or went to agent-only, from its Action1 organization, which uninstalls its
-    /// Action1 agent (0.6.0). A failure stays in Settings, Integrations under "Waiting for Action1" until it succeeds or an
-    /// admin dismisses it. An endpoint that still exists loses its patch state at once, and Fleeto does not install the
-    /// agent on it again by itself.
+    /// Action1 agent (0.6.0). Judged again right before it is asked (<see cref="RemovalProblemAsync"/>). A failure stays in Settings,
+    /// Integrations under "Waiting for Action1" until it succeeds or an admin dismisses it. An endpoint that still exists loses its patch
+    /// state at once, and Fleeto does not install the agent on it again by itself.
     /// </summary>
     private async Task RemoveEndpointAsync(FleetoDbContext db, Action1Client client, IntegrationOperation operation, CancellationToken cancellationToken)
     {
         var now = Time.GetUtcNow().UtcDateTime;
+        if (await RemovalProblemAsync(db, operation, cancellationToken) is { } problem)
+        {
+            operation.LastError = Cut(problem, 1000);
+            operation.NextAttemptAt = IntegrationOperation.Never;
+            var ownClientId = await db.Endpoints.Where(e => e.Id == operation.ClaimedByEndpointId).Select(e => (Guid?)e.ClientId)
+                .SingleOrDefaultAsync(cancellationToken);
+            db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.PatchAgentRemovalEnded, "Endpoint",
+                operation.ClaimedByEndpointId?.ToString() ?? operation.ExternalEndpointId, ownClientId, AuditActorType.System, "fleeto-workers",
+                "fleeto-workers", new
+                {
+                    Hostname = operation.Name,
+                    Removed = false,
+                    Failure = problem,
+                    Action1EndpointId = operation.ExternalEndpointId
+                }), now));
+            await db.SaveChangesAsync(cancellationToken);
+            Logger.LogWarning("Action1 endpoint {Endpoint} was not removed: {Message}", operation.ExternalEndpointId, problem);
+            return;
+        }
+
         var removed = await client.DeleteEndpointAsync(operation.ExternalTenantId, operation.ExternalEndpointId, cancellationToken);
         if (!removed.Ok)
         {
@@ -171,7 +285,12 @@ public sealed class PatchRequestService : WorkerLoop
             return;
         }
 
-        db.IntegrationOperations.Remove(operation);
+        // With the ones for the same agent that Fleeto did not carry out: there is nothing left to remove.
+        db.IntegrationOperations.RemoveRange(await db.IntegrationOperations
+            .Where(o => o.Id == operation.Id || (o.IntegrationId == operation.IntegrationId && o.Kind == IntegrationOperationKind.RemoveEndpoint &&
+                                                 o.NextAttemptAt == IntegrationOperation.Never && o.ExternalTenantId == operation.ExternalTenantId &&
+                                                 o.ExternalEndpointId == operation.ExternalEndpointId))
+            .ToListAsync(cancellationToken));
         var outcome = new Outcome();
         var key = operation.ExternalEndpointId.ToLower();
         // Only what belongs to the organization the endpoint was removed from: the patch state Action1 reported there, and
@@ -235,8 +354,7 @@ public sealed class PatchRequestService : WorkerLoop
                 Action1EndpointId = operation.ExternalEndpointId,
                 StillInFleeto = first is not null
             }), now));
-        await _notifier.AddNotificationsAsync(db, outcome.Transitions, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
+        await PatchStateWriter.SaveWithNotificationsAsync(db, _notifier, outcome.Transitions, cancellationToken);
         await AlertCleanup.PublishAsync(_bus, outcome.Transitions.Select(t => t.AlertId), cancellationToken);
         foreach (var id in ids)
         {
@@ -262,6 +380,13 @@ public sealed class PatchRequestService : WorkerLoop
             return "The Fleeto agent reports no Action1 agent on this endpoint, so there is nothing to read from Action1. Install the Action1 agent first.";
         }
 
+        // As in the sync of the organization: an endpoint never takes the state of another one that is online by asking for a sync.
+        var reporters = (await Action1Claims.ReportersAsync(db, endpoint.ClientId, agentId, cancellationToken))[agentId].ToList();
+        if (reporters.Count > 0 && Action1Claims.Holder(reporters) is var holder && holder.Id != endpoint.Id)
+        {
+            return $"Endpoint {holder.Hostname} reports the same Action1 agent and has its patch state. Check which machine runs this Action1 agent.";
+        }
+
         var existing = await db.EndpointPatchStates.SingleOrDefaultAsync(s => s.EndpointId == endpoint.Id, cancellationToken);
         var read = await client.GetEndpointAsync(mapping.ExternalTenantId, agentId, cancellationToken);
         if (!read.Ok)
@@ -281,44 +406,40 @@ public sealed class PatchRequestService : WorkerLoop
             return "Action1 does not hold this endpoint in the organization of this client. Check in the Action1 console where its agent registered.";
         }
 
-        var created = existing is null;
-        var (critical, other) = existing is null ? (0, 0) : (existing.MissingCritical, existing.MissingOther);
         var wasCompliant = existing?.IsCompliant ?? true;
-        var state = PatchStateWriter.Store(db, existing, endpoint, reported.Endpoint, mapping.ExternalTenantId, now);
+        var item = reported.Endpoint;
         string? failure = null;
-        if (reported.CountsKnown && state.IsCompliant)
+        IReadOnlyList<Action1MissingUpdate>? updates = null;
+        var complete = item is { MissingCritical: 0, MissingOther: 0 };
+        if (!complete)
+        {
+            // Action1 may leave the counts out of a single endpoint: the list of missing updates then gives them.
+            updates = await PatchStateWriter.ReadDetailAsync(client, mapping.ExternalTenantId, endpoint.Id, agentId, Logger, cancellationToken);
+            if (updates is null)
+            {
+                failure = "The missing updates of this endpoint could not be read from Action1, so the tab shows what was read before. Try again in a few minutes.";
+            }
+            else if (!item.CountsKnown)
+            {
+                item = PatchStateWriter.WithCounts(item, updates);
+            }
+        }
+
+        var state = PatchStateWriter.Store(db, existing, endpoint, item, mapping.ExternalTenantId, now);
+        state.DetailAttemptedAt = complete ? null : now;
+        if (complete)
         {
             await PatchStateWriter.ClearDetailAsync(db, endpoint.Id, cancellationToken);
         }
-        else
+        else if (updates is not null)
         {
-            // Action1 may leave the counts out of a single endpoint: the list of missing updates then gives them.
-            var updates = await PatchStateWriter.ReadDetailAsync(db, client, mapping.ExternalTenantId, endpoint, state, now, Logger, cancellationToken);
-            if (updates is not null && !reported.CountsKnown)
-            {
-                state.MissingCritical = updates.Count(u => u.Severity == PatchSeverity.Critical);
-                state.MissingOther = updates.Count - state.MissingCritical;
-            }
-            else if (updates is null && !reported.CountsKnown)
-            {
-                if (created)
-                {
-                    db.EndpointPatchStates.Remove(state);
-                    return "Action1 answered, but the missing updates of this endpoint could not be read. Try again in a few minutes.";
-                }
-
-                (state.MissingCritical, state.MissingOther) = (critical, other);
-                failure = "The missing updates of this endpoint could not be read from Action1, so they show what was read before. Try again in a few minutes.";
-            }
-            else if (updates is null)
-            {
-                failure = "The missing updates of this endpoint could not be read from Action1, so they show what was read before. Try again in a few minutes.";
-            }
+            await PatchStateWriter.StoreDetailAsync(db, endpoint, updates, now, cancellationToken);
         }
 
         var inMaintenance = (await PatchStateWriter.InMaintenanceAsync(db, endpoint.ClientId, now, cancellationToken)).Contains(endpoint.Id);
         await PatchStateWriter.AlertAsync(db, endpoint, state, inMaintenance, outcome.Transitions, now, cancellationToken);
-        outcome.Synced = true;
+        // Only a list read now gives the checks a result: with an older one they would count updates that are installed.
+        outcome.Synced = complete || updates is not null;
         outcome.Evaluate = true;
 
         if (state.AutomationId is { } automationId &&
@@ -359,7 +480,8 @@ public sealed class PatchRequestService : WorkerLoop
 
     /// <summary>
     /// Removes the endpoint from its organization, after which Action1 uninstalls its agent, and forgets its patch state at
-    /// once instead of at the next sync. Returns the cause of a failure.
+    /// once instead of at the next sync. Judged again right before it is asked: the user, and whether another endpoint has the same Action1
+    /// agent. Returns the cause of a failure.
     /// </summary>
     private async Task<string?> RemoveAsync(FleetoDbContext db, Action1Client client, PatchRequest request, Endpoint endpoint, Outcome outcome,
         DateTime now, CancellationToken cancellationToken)
@@ -368,6 +490,15 @@ public sealed class PatchRequestService : WorkerLoop
         if (request.ExternalTenantId.Length == 0 || request.ExternalEndpointId.Length == 0)
         {
             failure = "Action1 did not report this endpoint when the removal was asked, so there was nothing to remove.";
+        }
+        else if (!await ScriptCheckResolver.UserHasPermissionAsync(db, request.RequestedByUserId, Permissions.Action1AgentRemove, cancellationToken) ||
+                 !await UserAccessResolver.MayReachAsync(db, request.RequestedByUserId, endpoint.ClientId, endpoint.SiteId, endpoint.Id, cancellationToken))
+        {
+            failure = "The user who asked for this may no longer remove the Action1 agent from this endpoint, so nothing was removed.";
+        }
+        else if (await Action1Claims.RemovalProblemAsync(db, request.ExternalEndpointId, endpoint.Id, endpoint.ClientId, cancellationToken) is { } problem)
+        {
+            failure = problem;
         }
         else
         {
@@ -402,11 +533,13 @@ public sealed class PatchRequestService : WorkerLoop
     }
 
     /// <summary>
-    /// Writes what follows from a request after it was saved: the checks Fleeto evaluates from the patch state, the alerts
+    /// Saves a request with what follows from it, completely or not at all: the checks Fleeto evaluates from the patch state, the alerts
     /// that changed, and the notifications the Patches tab and the deployment service wait for.
     /// </summary>
     private async Task FinishAsync(FleetoDbContext db, PatchRequest request, Outcome outcome, DateTime now, CancellationToken cancellationToken)
     {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
         var endpointIds = new[] { request.EndpointId };
         var written = new List<Guid>();
         if (outcome.Synced)
@@ -426,8 +559,8 @@ public sealed class PatchRequestService : WorkerLoop
             outcome.Transitions.AddRange(transitions);
         }
 
-        await _notifier.AddNotificationsAsync(db, outcome.Transitions, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
+        await PatchStateWriter.SaveWithNotificationsAsync(db, _notifier, outcome.Transitions, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         await AlertCleanup.PublishAsync(_bus, outcome.Transitions.Select(t => t.AlertId), cancellationToken);
         foreach (var endpointId in written.Distinct())
         {
@@ -442,7 +575,7 @@ public sealed class PatchRequestService : WorkerLoop
         await _bus.PublishAsync(NotificationChannels.PatchRequests, request.Id.ToString(), cancellationToken);
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     /// <summary>What a request changed, for the work that follows its save.</summary>
     private sealed class Outcome

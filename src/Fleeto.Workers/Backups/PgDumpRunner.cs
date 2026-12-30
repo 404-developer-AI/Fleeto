@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
@@ -250,5 +251,5 @@ public sealed class PgDumpRunner
         }
     }
 
-    private static string Cap(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cap(string value, int max) => SafeText.Cut(value, max);
 }

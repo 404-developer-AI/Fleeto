@@ -170,14 +170,8 @@ public sealed class EndOfLifeReportService
     {
         var setting = await db.Settings.AsNoTracking().Where(s => s.Key == SettingKeys.EndOfLifeSchedule).Select(s => (DateTime?)s.UpdatedAt)
             .SingleOrDefaultAsync(cancellationToken);
-        var last = await db.EndOfLifeReports.AsNoTracking().Where(r => r.Scheduled).MaxAsync(r => (DateTime?)r.CreatedAt, cancellationToken);
-        var from = (last, setting) switch
-        {
-            ({ } l, { } s) => l > s ? l : s,
-            ({ } l, null) => l,
-            (null, { } s) => s,
-            _ => DateTime.UtcNow
-        };
+        var reports = await db.EndOfLifeReports.AsNoTracking().Where(r => r.Scheduled).Select(r => r.CreatedAt).ToListAsync(cancellationToken);
+        var from = EndOfLife.ScheduleFrom(reports, setting, DateTime.UtcNow);
         return EndOfLife.NextRun(schedule, from);
     }
 

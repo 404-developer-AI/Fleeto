@@ -102,8 +102,10 @@ public sealed class JobService
     /// reason; when none remains, nothing is created. With <paramref name="allSignedInUsers"/> (0.2.2) an endpoint gets one job per
     /// user its agent last reported, each signed for that user, so every user has their own result and output.
     /// </summary>
+    /// <param name="versionNumber">The version the user chose in the dialog; the run is refused when the script has another one by now.</param>
     public async Task<ServiceResult<JobRunResult>> RunAsync(Caller caller, Guid scriptId, IReadOnlyCollection<Guid> endpointIds, TimeSpan validity,
-        JobRunAs runAs = JobRunAs.Service, string? runAsUserId = null, bool allSignedInUsers = false, CancellationToken cancellationToken = default)
+        JobRunAs runAs = JobRunAs.Service, string? runAsUserId = null, bool allSignedInUsers = false, int? versionNumber = null,
+        CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.ScriptsRun))
         {
@@ -151,21 +153,37 @@ public sealed class JobService
             return ServiceResult<JobRunResult>.NotFound("script");
         }
 
-        var endpoints = await (
+        if (versionNumber is { } chosenVersion && chosenVersion != version.Number)
+        {
+            return ServiceResult<JobRunResult>.Fail(ScriptRules.VersionChangedProblem(script.Name, version.Number));
+        }
+
+        var visible = await (
                 from e in db.Endpoints.AsNoTracking().Where(e => ids.Contains(e.Id))
                 join ep in EffectivePolicies.Query(db) on e.Id equals ep.EndpointId
-                select new
-                {
-                    e.Id, e.ClientId, e.Hostname, e.Tier, e.OsPlatform, e.Source, e.AgentVersion, e.SignedInUsersJson,
-                    ApprovalRequired = db.Policies.IgnoreQueryFilters().Where(p => p.Id == ep.PolicyId).Select(p => (bool?)p.ScriptApprovalRequired).FirstOrDefault() == true,
-                    // The signer reads the cap again when it signs; this is the value the job starts with.
-                    MaxOutputBytes = db.Policies.IgnoreQueryFilters().Where(p => p.Id == ep.PolicyId).Select(p => (long?)p.MaxOutputBytes).FirstOrDefault()
-                })
+                select new { e.Id, e.ClientId, e.Hostname, e.Tier, e.OsPlatform, e.Source, e.AgentVersion, e.SignedInUsersJson, ep.PolicyId })
             .ToListAsync(cancellationToken);
-        if (endpoints.Count == 0)
+        if (visible.Count == 0)
         {
             return ServiceResult<JobRunResult>.NotFound("endpoint");
         }
+
+        // The policies in a query of their own: IgnoreQueryFilters holds for a whole query, so inside the one above it would also read
+        // endpoints the caller does not see.
+        var policyIds = visible.Select(e => e.PolicyId).Distinct().ToList();
+        var policies = await db.Policies.IgnoreQueryFilters().AsNoTracking().Where(p => policyIds.Contains(p.Id))
+            .Select(p => new { p.Id, p.ScriptApprovalRequired, p.MaxOutputBytes }).ToDictionaryAsync(p => p.Id, cancellationToken);
+        var endpoints = visible.Select(e =>
+        {
+            var policy = e.PolicyId is { } policyId && policies.TryGetValue(policyId, out var found) ? found : null;
+            return new
+            {
+                e.Id, e.ClientId, e.Hostname, e.Tier, e.OsPlatform, e.Source, e.AgentVersion, e.SignedInUsersJson,
+                ApprovalRequired = policy?.ScriptApprovalRequired == true,
+                // The signer reads the cap again when it signs; this is the value the job starts with.
+                policy?.MaxOutputBytes
+            };
+        }).ToList();
 
         var license = await _licenses.GetStatusAsync(db, cancellationToken);
         var now = _time.GetUtcNow().UtcDateTime;
@@ -216,7 +234,7 @@ public sealed class JobService
                     MaxOutputBytes = ScriptRules.OutputCap(endpoint.MaxOutputBytes ?? ScriptRules.DefaultMaxOutputBytes), RunAs = runAs,
                     RunAsUserId = user?.Id, RunAsChosenAccount = user?.Account,
                     CreatedAt = now, ValidUntil = now + validity, InitiatedByUserId = caller.UserId,
-                    InitiatedByName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name
+                    InitiatedByName = SafeText.Cut(caller.Name, 200)
                 };
                 created.Add(job);
                 db.Jobs.Add(job);
@@ -245,6 +263,12 @@ public sealed class JobService
                 : $"No job was started. None of the endpoints can run this script, for example {skipped[0].Hostname}: {skipped[0].Problem}");
         }
 
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await SigningBacklog.ProblemAsync(db, caller, created.Count, cancellationToken) is { } backlogProblem)
+        {
+            return ServiceResult<JobRunResult>.Fail(backlogProblem);
+        }
+
         // Above the threshold every admin is told, in the same transaction as the jobs: the notice cannot be lost once the run exists.
         var notified = await AddAdminNoticeAsync(db, caller, created, skipped.Count, now, cancellationToken);
         if (created.Count > 1)
@@ -257,6 +281,7 @@ public sealed class JobService
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         await PublishAsync(created.Select(j => j.EndpointId), cancellationToken);
         return ServiceResult<JobRunResult>.Ok(new JobRunResult(batchId, created.Count, skipped, notified));
     }

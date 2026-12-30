@@ -30,14 +30,14 @@ public sealed class ApiKeyAuthenticator
     private static readonly TimeSpan LastUsedPrecision = TimeSpan.FromMinutes(1);
 
     private readonly IFleetoDbContextFactory _dbFactory;
-    private readonly IAuditLog _audit;
+    private readonly FailedAttemptAudit _failures;
     private readonly TimeProvider _time;
     private readonly ILogger<ApiKeyAuthenticator> _logger;
 
-    public ApiKeyAuthenticator(IFleetoDbContextFactory dbFactory, IAuditLog audit, TimeProvider time, ILogger<ApiKeyAuthenticator> logger)
+    public ApiKeyAuthenticator(IFleetoDbContextFactory dbFactory, FailedAttemptAudit failures, TimeProvider time, ILogger<ApiKeyAuthenticator> logger)
     {
         _dbFactory = dbFactory;
-        _audit = audit;
+        _failures = failures;
         _time = time;
         _logger = logger;
     }
@@ -65,9 +65,9 @@ public sealed class ApiKeyAuthenticator
 
         if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(key.SecretHash), Encoding.ASCII.GetBytes(secretHash)))
         {
-            // Someone knows the id of a real key but not its secret: worth an audit entry. The address rate limit caps how many.
+            // Someone knows the id of a real key but not its secret: worth an audit entry, up to a number per key.
             _logger.LogWarning("Refused a public API call with a wrong secret for API key {ApiKeyId} from {IpAddress}", key.Id, ipAddress);
-            await _audit.WriteAsync(new AuditRecord(AuditActions.ApiKeyAuthenticationFailed, "ApiKey", key.Id.ToString(), null, AuditActorType.ApiKey,
+            await _failures.WriteForAccountAsync(new AuditRecord(AuditActions.ApiKeyAuthenticationFailed, "ApiKey", key.Id.ToString(), null, AuditActorType.ApiKey,
                 key.Id.ToString(), key.Name, new { Reason = "wrong_secret" }, ipAddress), cancellationToken);
             return ApiAuthentication.Fail(InvalidKeyProblem);
         }

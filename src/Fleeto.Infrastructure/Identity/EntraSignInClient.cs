@@ -1,4 +1,7 @@
+using Fleeto.Core.Domain;
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -18,6 +21,9 @@ namespace Fleeto.Infrastructure.Identity;
 public sealed class EntraSignInClient : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    /// <summary>How long a sign-in waits for new metadata; web waits <see cref="EntraSignIn.ExchangeWait"/> for the whole exchange.</summary>
+    private static readonly TimeSpan RefreshWait = TimeSpan.FromSeconds(5);
 
     private readonly EntraSignInSettings _settings;
     private readonly IConfigurationManager<OpenIdConnectConfiguration> _configuration;
@@ -73,7 +79,26 @@ public sealed class EntraSignInClient : IDisposable
             return SignInTokenOutcome.Refuse("Microsoft refused the sign-in. Check the client secret and the redirect URI in Settings, Sign-in.");
         }
 
-        var parameters = new TokenValidationParameters
+        var result = await ValidateAsync(idToken, configuration);
+        if (result.Exception is SecurityTokenSignatureKeyNotFoundException &&
+            await NewerConfigurationAsync(configuration, cancellationToken) is { } newer)
+        {
+            // Microsoft signs with a new key before the metadata in memory names it. The code is used up, so the same token is judged again.
+            configuration = newer;
+            result = await ValidateAsync(idToken, configuration);
+        }
+
+        if (!result.IsValid)
+        {
+            _logger.LogWarning(result.Exception, "The id_token of a sign-in with Microsoft Entra ID did not validate");
+            return SignInTokenOutcome.Refuse("The sign-in could not be verified. Try again; a local account still works.");
+        }
+
+        return SignInTokenRules.Check(FactsOf((JsonWebToken)result.SecurityToken), configuration.Issuer);
+    }
+
+    private Task<TokenValidationResult> ValidateAsync(string idToken, OpenIdConnectConfiguration configuration) =>
+        new JsonWebTokenHandler().ValidateTokenAsync(idToken, new TokenValidationParameters
         {
             ValidIssuer = configuration.Issuer,
             IssuerSigningKeys = configuration.SigningKeys,
@@ -85,17 +110,39 @@ public sealed class EntraSignInClient : IDisposable
             RequireSignedTokens = true,
             RequireExpirationTime = true,
             ClockSkew = TimeSpan.FromMinutes(5)
-        };
+        });
 
-        var handler = new JsonWebTokenHandler();
-        var result = await handler.ValidateTokenAsync(idToken, parameters);
-        if (!result.IsValid)
+    /// <summary>
+    /// Metadata read after <paramref name="current"/>, or null when there is none within <see cref="RefreshWait"/>. The library reads it in the
+    /// background and at most once in five minutes, so a token with an unknown key never becomes a request to Microsoft each time.
+    /// </summary>
+    private async Task<OpenIdConnectConfiguration?> NewerConfigurationAsync(OpenIdConnectConfiguration current, CancellationToken cancellationToken)
+    {
+        _configuration.RequestRefresh();
+        var waited = Stopwatch.StartNew();
+        while (true)
         {
-            _logger.LogWarning(result.Exception, "The id_token of a sign-in with Microsoft Entra ID did not validate");
-            return SignInTokenOutcome.Refuse("The sign-in could not be verified. Try again; a local account still works.");
-        }
+            try
+            {
+                var configuration = await _configuration.GetConfigurationAsync(cancellationToken);
+                if (!ReferenceEquals(configuration, current))
+                {
+                    return configuration;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "The Microsoft Entra ID metadata of tenant {Tenant} could not be read again", _settings.TenantId);
+                return null;
+            }
 
-        return SignInTokenRules.Check(FactsOf((JsonWebToken)result.SecurityToken), configuration.Issuer);
+            if (waited.Elapsed >= RefreshWait)
+            {
+                return null;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+        }
     }
 
     /// <summary>The claims Fleeto looks at, read from a validated token.</summary>
@@ -114,7 +161,8 @@ public sealed class EntraSignInClient : IDisposable
             Claim(token, "preferred_username") ?? Claim(token, "upn") ?? Claim(token, "email"),
             Claim(token, "name"),
             Claim(token, "acr"),
-            Strings(token, "acrs"));
+            Strings(token, "acrs"),
+            Time(token, "auth_time"));
     }
 
     /// <summary>A claim that is an array of strings, or a single string, as a list; empty when the token does not have it.</summary>
@@ -129,6 +177,13 @@ public sealed class EntraSignInClient : IDisposable
             ? values
             : token.TryGetPayloadValue<string>(type, out var value) && value is not null ? [value] : [];
     }
+
+    /// <summary>A claim that is a number of seconds since 1970; null when the token does not have it or it is no usable time.</summary>
+    private static DateTimeOffset? Time(JsonWebToken token, string type) =>
+        long.TryParse(Claim(token, type), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) &&
+        seconds <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+            : null;
 
     private static string? Claim(JsonWebToken token, string type) => token.TryGetClaim(type, out var claim) ? claim.Value : null;
 
@@ -158,7 +213,7 @@ public sealed class EntraSignInClient : IDisposable
             // Microsoft's own message can name the app registration and the tenant, so it goes to the log, never to the
             // browser: the person signing in gets the message of the caller instead.
             _logger.LogWarning("Microsoft refused the token request with {Status}: {Body}", (int)response.StatusCode,
-                body.Length > 500 ? body[..500] : body);
+                SafeText.Cut(body, 500));
             return null;
         }
 

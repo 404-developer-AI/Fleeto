@@ -45,21 +45,25 @@ public sealed class LicenseService
     public async Task<DateTime> ProtectedNowAsync(FleetoDbContext db, CancellationToken cancellationToken = default)
     {
         var now = _time.GetUtcNow().UtcDateTime;
+        return await LatestSeenAsync(db, cancellationToken) is { } latest && latest > now ? latest : now;
+    }
+
+    /// <summary>The latest time the instance has seen, as recorded; null when there is none.</summary>
+    public static async Task<DateTime?> LatestSeenAsync(FleetoDbContext db, CancellationToken cancellationToken = default)
+    {
         var stored = await db.Settings.AsNoTracking()
             .Where(s => s.Key == ClockSettingKey)
             .Select(s => s.Value)
             .FirstOrDefaultAsync(cancellationToken);
-
-        if (stored is not null && DateTime.TryParse(stored, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var latest) &&
-            latest > now)
-        {
-            return latest;
-        }
-
-        return now;
+        return stored is not null && DateTime.TryParse(stored, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var latest)
+            ? latest
+            : null;
     }
 
-    /// <summary>Records the current time as the latest seen time. Called by the workers once a day and at start.</summary>
+    /// <summary>
+    /// Records the current time as the latest seen time. Called by the workers once a day and at start, only while the clock is believed
+    /// (<see cref="ClockRules"/>): a clock that ran far ahead for a moment must not end the license for good.
+    /// </summary>
     public async Task AdvanceClockAsync(CancellationToken cancellationToken = default)
     {
         await using var db = _dbFactory.CreateSystem();
@@ -112,6 +116,23 @@ public sealed class LicenseService
     }
 
     /// <summary>
+    /// A clock that ran ahead earlier: an admin who loads a valid license puts the recorded time right again. Returns the time it was, null
+    /// when nothing was wrong. The caller saves.
+    /// </summary>
+    internal static async Task<DateTime?> ResetFutureClockAsync(FleetoDbContext db, DateTime now, CancellationToken cancellationToken)
+    {
+        if (await LatestSeenAsync(db, cancellationToken) is not { } latest || latest <= now)
+        {
+            return null;
+        }
+
+        var clock = await db.Settings.SingleAsync(s => s.Key == ClockSettingKey, cancellationToken);
+        clock.Value = now.ToString("O", CultureInfo.InvariantCulture);
+        clock.UpdatedAt = now;
+        return latest;
+    }
+
+    /// <summary>
     /// Verifies and activates a license document. The previous license is deactivated, never deleted.
     /// Raises an instance-wide configuration change so every endpoint gets a configuration for its new effective tier.
     /// </summary>
@@ -154,13 +175,14 @@ public sealed class LicenseService
             db.Licenses.Add(license);
         }
 
+        var clockReset = await ResetFutureClockAsync(db, now, cancellationToken);
         db.ConfigChangeEvents.Add(new ConfigChangeEvent { Scope = ConfigChangeScope.Instance, CreatedAt = now });
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         await _audit.WriteAsync(new AuditRecord(AuditActions.LicenseLoaded, "License", document.Serial, null,
             AuditActorType.User, userId.ToString(), userName,
-            new { document.Serial, document.CustomerName, document.ManagedEndpointCount, document.ExpiresAt }, ipAddress), cancellationToken);
+            new { document.Serial, document.CustomerName, document.ManagedEndpointCount, document.ExpiresAt, ClockResetFrom = clockReset }, ipAddress), cancellationToken);
 
         return new LicenseLoadResult(true, null, document);
     }

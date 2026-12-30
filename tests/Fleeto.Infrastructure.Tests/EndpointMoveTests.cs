@@ -245,6 +245,29 @@ public class EndpointMoveTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_maintenance_period_goes_along_only_while_it_runs(bool ranOut)
+    {
+        var setup = await SetupAsync();
+        var (start, end) = ranOut ? (Now.AddHours(-3), Now.AddHours(-1)) : (Now.AddHours(-3), Now.AddHours(1));
+        await using (var db = _db.DbFactory.CreateSystem())
+        {
+            // A trigger writes the record of the period.
+            await db.Endpoints.Where(e => e.Id == setup.Endpoint.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(e => e.MaintenanceStartedAt, start).SetProperty(e => e.MaintenanceEndsAt, end)
+                .SetProperty(e => e.MaintenanceStartedByName, "Tess").SetProperty(e => e.MaintenanceReason, "Work for the old client"));
+        }
+
+        Assert.Null(await MoveAsync(setup));
+        await using var read = _db.DbFactory.CreateSystem();
+        var endpoint = await read.Endpoints.AsNoTracking().SingleAsync(e => e.Id == setup.Endpoint.Id);
+        Assert.Equal(ranOut ? 0 : 1, await read.MaintenanceRecords.CountAsync(m => m.EndpointId == setup.Endpoint.Id));
+        Assert.Equal(ranOut ? null : "Work for the old client", endpoint.MaintenanceReason);
+        Assert.Equal(ranOut, endpoint.MaintenanceStartedAt is null && endpoint.MaintenanceEndsAt is null && endpoint.MaintenanceStartedByName is null);
+    }
+
+    [Theory]
     [InlineData("job")]
     [InlineData("session")]
     [InlineData("same_client")]

@@ -20,7 +20,7 @@ public sealed class InstanceHealthTests
     public InstanceHealthTests(WorkersFixture fixture) => _fixture = fixture;
 
     private InstanceHealthService Service() =>
-        new(_fixture.Db.DbFactory, _fixture.Settings(), new HostMetricsReader(), _fixture.Heartbeat(), _fixture.Db.Bus, _fixture.Db.Time,
+        new(_fixture.Db.DbFactory, _fixture.Settings(), new HostMetricsReader(), _fixture.Clock(), _fixture.Heartbeat(), _fixture.Db.Bus, _fixture.Db.Time,
             NullLogger<InstanceHealthService>.Instance);
 
     private static HostHealth Disk(long totalGb, long freeGb) => HostHealth.Unknown with { DiskTotalBytes = totalGb * Gb, DiskFreeBytes = freeGb * Gb };
@@ -119,5 +119,59 @@ public sealed class InstanceHealthTests
         Assert.Null(HostMetricsReader.ParseCpu("intr 1 2 3"));
 
         Assert.Equal(0.42, HostMetricsReader.ParseLoad1("0.42 0.50 0.61 1/345 6789\n"));
+    }
+
+    [Fact]
+    public async Task Notifications_that_were_given_up_are_a_problem_for_a_day_without_naming_an_address()
+    {
+        await _fixture.ClearOutboxAsync();
+        var channel = Guid.NewGuid();
+        var off = Guid.NewGuid();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.OutboxWebhooks.ExecuteDeleteAsync();
+            var now = _fixture.Now;
+            foreach (var (id, enabled) in new[] { (channel, true), (off, false) })
+            {
+                db.NotificationChannels.Add(new NotificationChannel
+                {
+                    Id = id, Name = $"Lost {id:N}", Type = NotificationChannelType.Webhook, WebhookFormat = WebhookFormat.Generic, Enabled = enabled,
+                    WebhookHost = "hooks.example.com", EncryptedWebhook = "x",
+                    CreatedAt = now, UpdatedAt = now
+                });
+                db.OutboxWebhooks.Add(new OutboxWebhook
+                {
+                    Id = Guid.NewGuid(), NotificationChannelId = id, Category = "alert.opened", Payload = "{}", CreatedAt = now,
+                    Attempts = Webhooks.OutboxWebhookService.MaxAttempts, NextAttemptAt = Email.OutboxEmailService.GivenUpSince(now), LastError = "HTTP 404."
+                });
+            }
+
+            OutboxEmail Lost(DateTime givenUp, string error) => new()
+            {
+                Id = Guid.NewGuid(), ToAddress = "ops@example.com", Category = "alert.opened", Subject = "s", CreatedAt = givenUp, LastError = error,
+                Attempts = Email.OutboxEmailService.MaxAttempts, NextAttemptAt = Email.OutboxEmailService.GivenUpSince(givenUp)
+            };
+            db.OutboxEmails.AddRange(Lost(now.AddHours(-1), "550 <ops@example.com>\nrefused"), Lost(now.AddHours(-30), "older"));
+            await db.SaveChangesAsync();
+        }
+
+        var service = Service();
+        var findings = await service.SampleAsync(HostHealth.Unknown, CancellationToken.None);
+
+        var email = Assert.Single(findings, f => f.Key == "notifications.email.lost");
+        Assert.StartsWith("1 email was given up", email.Title);
+        Assert.Contains("The last error: 550 <(address)> refused.", email.Detail);
+        Assert.DoesNotContain("ops@example.com", email.Detail);
+        Assert.StartsWith("1 webhook notification was given up", Assert.Single(findings, f => f.Key == "notifications.webhooks.lost").Title);
+
+        _fixture.Db.Time.Advance(TimeSpan.FromHours(25));
+        Assert.DoesNotContain(await service.SampleAsync(HostHealth.Unknown, CancellationToken.None), f => f.Key.EndsWith(".lost", StringComparison.Ordinal));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.OutboxWebhooks.ExecuteDeleteAsync();
+            await db.NotificationChannels.Where(c => c.Id == channel || c.Id == off).ExecuteDeleteAsync();
+        }
+
+        await _fixture.ClearOutboxAsync();
     }
 }

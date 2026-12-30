@@ -205,6 +205,11 @@ public static class AutomationTasks
             yield return "Choose a start time between 00:00 and 23:59.";
         }
 
+        if (task.StartDate < MinDate || task.StartDate > MaxDate || task.EndDate < MinDate || task.EndDate > MaxDate)
+        {
+            yield return $"Choose dates between {MinDate:yyyy-MM-dd} and {MaxDate:yyyy-MM-dd}. Leave the end date empty for a task without an end.";
+        }
+
         if (task.EndDate is { } end && end < task.StartDate)
         {
             yield return "The end date is before the start date. Choose an end date on or after the start date.";
@@ -274,6 +279,10 @@ public static class AutomationTasks
         return result;
     }
 
+    /// <summary>The dates a schedule may start and end on.</summary>
+    public static readonly DateOnly MinDate = new(2000, 1, 1);
+    public static readonly DateOnly MaxDate = new(2100, 12, 31);
+
     /// <summary>The first occurrence after <paramref name="afterUtc"/>, or null when the schedule has ended or has none.</summary>
     public static DateTime? Next(AutomationTask task, DateTime afterUtc)
     {
@@ -282,15 +291,21 @@ public static class AutomationTasks
             return null;
         }
 
+        // A stored date can lie outside the range a task is saved with now. Counted in day numbers, so no date ever runs over the calendar.
+        if (task.StartDate > MaxDate)
+        {
+            return null;
+        }
+
         var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(afterUtc, zone)).AddDays(-1);
-        if (day < task.StartDate.AddDays(-1))
+        if (day.DayNumber < task.StartDate.DayNumber - 1)
         {
             day = task.StartDate.AddDays(-1);
         }
 
-        for (var i = 0; i < MaxLookaheadDays; i++, day = day.AddDays(1))
+        for (var i = 0; i < MaxLookaheadDays && day < DateOnly.MaxValue; i++, day = day.AddDays(1))
         {
-            if (task.EndDate is { } end && day > end.AddDays(1))
+            if (task.EndDate is { } end && day.DayNumber > end.DayNumber + 1)
             {
                 return null;
             }
@@ -310,6 +325,14 @@ public static class AutomationTasks
     /// <summary>True when <paramref name="occurrenceUtc"/> is exactly an occurrence of the schedule (fleeto-signer checks a run with it).</summary>
     public static bool IsOccurrence(AutomationTask task, DateTime occurrenceUtc) =>
         Occurrences(task, occurrenceUtc.AddMinutes(-1), occurrenceUtc).Contains(occurrenceUtc);
+
+    /// <summary>
+    /// True while what started a run (its occurrence, alert or endpoint becoming managed) can still have a valid job: not later than now, a
+    /// minute of clock difference aside, and not longer ago than the random delay and the longest validity.
+    /// </summary>
+    public static bool IsRecent(AutomationTask task, DateTime occurrenceUtc, DateTime nowUtc) =>
+        occurrenceUtc <= nowUtc.AddMinutes(1) &&
+        occurrenceUtc >= nowUtc - TimeSpan.FromMinutes(Math.Clamp(task.RandomDelayMinutes, 0, MaxRandomDelayMinutes) + 5) - ScriptRules.MaxValidity;
 
     /// <summary>A text that changes whenever the schedule does, so the workers start counting again after an edit.</summary>
     public static string ScheduleHash(AutomationTask task) => string.Join('|', task.ScheduleKind, task.TimeZone,
@@ -468,7 +491,7 @@ public static class AutomationTasks
         };
         var where = step is null ? string.Empty : $" at {step}";
         var text = $"Task {taskName} {cause}{where} on {hostname}. Open the run on the task to see its output.";
-        return text.Length <= 500 ? text : text[..500];
+        return SafeText.Cut(text, 500);
     }
 
     /// <summary>
@@ -480,7 +503,7 @@ public static class AutomationTasks
         var code = exitCode is { } c ? $" (exit code {c})" : string.Empty;
         var where = step is null ? string.Empty : $" at {step}";
         var text = $"Task {taskName} ended with a warning{code}{where} on {hostname}. Open the run on the task to see its output.";
-        return text.Length <= 500 ? text : text[..500];
+        return SafeText.Cut(text, 500);
     }
 
     /// <summary>True when a job that ended in this state counts as a failed run; an expired job is a missed run, a cancelled one nothing.</summary>

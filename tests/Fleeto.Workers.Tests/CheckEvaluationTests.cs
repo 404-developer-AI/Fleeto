@@ -102,6 +102,25 @@ public sealed class CheckEvaluationTests
     }
 
     [Fact]
+    public async Task Results_are_evaluated_again_after_a_clock_that_ran_ahead_is_put_right()
+    {
+        var (site, endpoint) = await ManagedEndpointAsync();
+        var cpu = await _fixture.CreateCheckAsync(site, CheckType.CpuUsage, 80, 90);
+        var evaluation = _fixture.CheckEvaluation();
+        await _fixture.InsertResultAsync(endpoint, cpu, 10);
+        await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var name = CheckEvaluationService.WatermarkName(endpoint.Id);
+            await db.WorkerWatermarks.Where(w => w.Name == name).ExecuteUpdateAsync(s => s.SetProperty(w => w.UpdatedAt, _fixture.Now.AddDays(200)));
+        }
+
+        await _fixture.InsertResultAsync(endpoint, cpu, 95);
+        await evaluation.EvaluateEndpointAsync(endpoint.Id, CancellationToken.None);
+        Assert.Single(await AlertsAsync(endpoint.Id));
+    }
+
+    [Fact]
     public async Task An_alert_opens_escalates_and_resolves_with_its_check()
     {
         var (site, endpoint) = await ManagedEndpointAsync();

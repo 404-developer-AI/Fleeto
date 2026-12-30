@@ -170,4 +170,75 @@ public sealed class IpFeedServiceTests
         Assert.Equal([IpFeeds.CrowdSec], await service.RefreshDueAsync(CancellationToken.None));
         Assert.Equal(3, handler.Requests.Count);
     }
+
+    [Fact]
+    public async Task A_list_that_cannot_be_handled_never_holds_up_the_others_and_waits_for_its_next_attempt()
+    {
+        await ResetAsync(IpFeeds.FeodoTracker, IpFeeds.FireHolLevel1);
+        var handler = new FakeHandler();
+        handler.Responses[IpFeeds.Find(IpFeeds.FireHolLevel1)!.Urls[0]] = (HttpStatusCode.OK, Lines(60));
+        var service = new IpFeedService(_fixture.Db.DbFactory, _fixture.Db.DataSource, _fixture.Settings(), _fixture.Db.Bus, _fixture.Heartbeat(),
+            _fixture.Db.Time, NullLogger<IpFeedService>.Instance, new FailingFor(IpFeeds.Find(IpFeeds.FeodoTracker)!.Urls[0], handler));
+
+        await service.RefreshDueAsync(CancellationToken.None);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var failed = await db.IpFeeds.AsNoTracking().SingleAsync(f => f.Key == IpFeeds.FeodoTracker);
+            Assert.Contains("could not handle the list", failed.Problem);
+            Assert.NotNull(failed.LastAttemptAt);
+            Assert.Equal(60, (await db.IpFeeds.AsNoTracking().SingleAsync(f => f.Key == IpFeeds.FireHolLevel1)).EntryCount);
+        }
+
+        Assert.Empty(await service.RefreshDueAsync(CancellationToken.None));
+        await ResetAsync();
+    }
+
+    [Fact]
+    public async Task A_last_attempt_in_the_future_does_not_stop_a_list_and_one_that_covers_too_much_is_refused()
+    {
+        await ResetAsync(IpFeeds.FeodoTracker);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.IpFeeds.ExecuteUpdateAsync(s => s.SetProperty(f => f.LastAttemptAt, _fixture.Now.AddDays(400)));
+        }
+
+        var handler = new FakeHandler();
+        handler.Responses[IpFeeds.Find(IpFeeds.FeodoTracker)!.Urls[0]] =
+            (HttpStatusCode.OK, string.Join('\n', Enumerable.Range(40, 60).Select(i => $"{i}.0.0.0/8")));
+
+        Assert.Equal([IpFeeds.FeodoTracker], await Service(handler).RefreshDueAsync(CancellationToken.None));
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Contains("of all IPv4 addresses", (await db.IpFeeds.AsNoTracking().SingleAsync(f => f.Key == IpFeeds.FeodoTracker)).Problem);
+            Assert.False(await db.IpFeedEntries.AnyAsync());
+        }
+
+        await ResetAsync();
+    }
+
+    [Fact]
+    public async Task A_list_that_is_too_large_is_refused_and_says_so()
+    {
+        await ResetAsync(IpFeeds.FeodoTracker);
+        var handler = new FakeHandler();
+        handler.Responses[IpFeeds.Find(IpFeeds.FeodoTracker)!.Urls[0]] = (HttpStatusCode.OK, "81.2.69.1\n#" + new string('x', IpFeeds.MaxDownloadBytes));
+
+        await Service(handler).RefreshDueAsync(CancellationToken.None);
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.Contains("larger than 16 MB", (await db.IpFeeds.AsNoTracking().SingleAsync(f => f.Key == IpFeeds.FeodoTracker)).Problem);
+            Assert.False(await db.IpFeedEntries.AnyAsync());
+        }
+
+        await ResetAsync();
+    }
+
+    private sealed class FailingFor(string url, HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            request.RequestUri!.ToString() == url ? throw new InvalidOperationException("not foreseen") : base.SendAsync(request, cancellationToken);
+    }
 }

@@ -72,7 +72,7 @@ public sealed record EndpointPatchView(bool Managed, bool Configured, EndpointPa
     PatchEngineResult? Engine = null, string? ScanNote = null, PatchScanView? Scan = null, string? PolicyNote = null,
     string? InstallNote = null, PatchRoundView? Rounds = null, PatchManager Manager = PatchManager.Action1,
     PatchRounds.RestartNotice? DeployRestart = null, string? SupportNote = null, string? FeatureUpdateNote = null,
-    IReadOnlyDictionary<string, string>? FeatureUpdatePlans = null)
+    IReadOnlyDictionary<string, string>? FeatureUpdatePlans = null, string? NotCurrentReason = null)
 {
     /// <summary>The missing updates without the feature updates, which are shown apart and never count as missing (0.9.0, PATCHING.md §18.4).</summary>
     public IReadOnlyList<MissingUpdateView> MissingUpdates => [.. Missing.Where(u => !u.IsFeatureUpdate)];
@@ -127,7 +127,10 @@ public sealed record PatchRequestView(Guid Id, PatchRequestKind Kind, string Req
 /// <param name="Compliant">Of those, the ones missing nothing.</param>
 /// <param name="MissingCritical">Endpoints missing at least one update the vendor calls critical.</param>
 /// <param name="NotPatched">Endpoints the product no longer patches (over the quota of the subscription).</param>
-public sealed record PatchCompliance(int Covered, int Compliant, int MissingCritical, int NotPatched)
+/// <param name="NotCurrent">
+/// Endpoints whose state says nothing about now (<see cref="PatchStateRules"/>), the ones of <paramref name="NotPatched"/> left out: covered, never compliant.
+/// </param>
+public sealed record PatchCompliance(int Covered, int Compliant, int MissingCritical, int NotPatched, int NotCurrent = 0)
 {
     public static readonly PatchCompliance None = new(0, 0, 0, 0);
 
@@ -293,12 +296,9 @@ public sealed class PatchService
             // The product does not know this endpoint. When it is Windows without an Action1 agent and the client has an
             // installer link, Fleeto can put the product's agent there itself instead of leaving the technician to do it by
             // hand. When an agent does run there, Action1 holds it elsewhere or not at all, and only a job can remove it.
-            var installerUrl = await db.IntegrationMappings.AsNoTracking()
-                .Where(m => m.ClientId == endpoint.ClientId)
-                .Select(m => m.AgentInstallerUrl)
-                .FirstOrDefaultAsync(cancellationToken);
+            var mapping = await db.IntegrationMappings.AsNoTracking().FirstOrDefaultAsync(m => m.ClientId == endpoint.ClientId, cancellationToken);
             return new EndpointPatchView(true, true, null, [], null,
-                windows && agentOnEndpoint.Length == 0 && Action1AgentInstall.IsValidInstallerUrl(installerUrl), agentOnEndpoint, null, lastRequest,
+                windows && agentOnEndpoint.Length == 0 && mapping is not null && Action1AgentInstall.IsConfirmed(mapping), agentOnEndpoint, null, lastRequest,
                 windows && agentOnEndpoint.Length > 0, await AgentInstallAsync(db, endpointId, cancellationToken), action1View);
         }
 
@@ -315,7 +315,8 @@ public sealed class PatchService
 
         return new EndpointPatchView(true, true, state, missing, detailAt, false, agentOnEndpoint,
             await ScheduleAsync(db, endpointId, endpoint.ClientId, state, cancellationToken), lastRequest, false,
-            await AgentInstallAsync(db, endpointId, cancellationToken), action1View);
+            await AgentInstallAsync(db, endpointId, cancellationToken), action1View,
+            NotCurrentReason: PatchStateRules.NotCurrentReason(state, await Action1EnabledAsync(db, cancellationToken), _time.GetUtcNow().UtcDateTime));
     }
 
     /// <summary>
@@ -351,9 +352,8 @@ public sealed class PatchService
             .FirstOrDefaultAsync(cancellationToken);
         // Windows: the client may still use Action1, which then patches the endpoint once its agent runs there (decided 2026-11-04).
         var windows = endpoint.OsPlatform == "windows";
-        var installerUrl = windows && configured
-            ? await db.IntegrationMappings.AsNoTracking().Where(m => m.ClientId == endpoint.ClientId).Select(m => m.AgentInstallerUrl)
-                .FirstOrDefaultAsync(cancellationToken)
+        var mapping = windows && configured
+            ? await db.IntegrationMappings.AsNoTracking().FirstOrDefaultAsync(m => m.ClientId == endpoint.ClientId, cancellationToken)
             : null;
         var policyId = await EffectivePolicies.Query(db).Where(p => p.EndpointId == endpoint.Id).Select(p => p.PatchPolicyId)
             .SingleOrDefaultAsync(cancellationToken);
@@ -372,7 +372,7 @@ public sealed class PatchService
                 .FirstOrDefaultAsync(cancellationToken)
             : null;
         return new EndpointPatchView(true, configured, state, missing, state?.ProductLastSeenAt, LastRequest: lastRequest,
-            CanInstallAgent: windows && Action1AgentInstall.IsValidInstallerUrl(installerUrl),
+            CanInstallAgent: windows && mapping is not null && Action1AgentInstall.IsConfirmed(mapping),
             AgentInstall: windows ? await AgentInstallAsync(db, endpoint.Id, cancellationToken) : null,
             Engine: engine, ScanNote: PatchScanRules.Problem(endpoint.OsPlatform, endpoint.AgentVersion), Scan: new PatchScanView(lastScanRequest, scanStatus, endpoint.IsOnline,
                 lastDurationMs is { } ms ? TimeSpan.FromMilliseconds(ms) : null),
@@ -380,7 +380,9 @@ public sealed class PatchService
             Rounds: policy is { Engine: PatchEngine.Fleeto } ? await RoundsAsync(db, endpoint, policy, now, cancellationToken) : null,
             DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true, endpoint.EffectiveClass, warnServerUsers: true),
             FeatureUpdateNote: PatchRules.FeatureUpdateProblem(endpoint.EffectiveClass, endpoint.OsName, 1, missing.Count(u => u.IsFeatureUpdate)),
-            FeatureUpdatePlans: await FeatureUpdatePlansAsync(db, endpoint, policy, rows, now, cancellationToken));
+            FeatureUpdatePlans: await FeatureUpdatePlansAsync(db, endpoint, policy, rows, now, cancellationToken),
+            // Whether Action1 is switched on says nothing about an endpoint the Fleeto agent patches.
+            NotCurrentReason: state is null ? null : PatchStateRules.NotCurrentReason(state, action1Enabled: true, now));
     }
 
     /// <summary>What the rounds do with each feature update of a workstation (0.9.0, <c>PATCHING.md</c> §18.6), as fleeto-signer judges it.</summary>
@@ -546,10 +548,28 @@ public sealed class PatchService
 
         var automation = await db.IntegrationAutomations.AsNoTracking()
             .SingleOrDefaultAsync(a => a.ClientId == clientId && a.PatchPolicyId == policy.Id, cancellationToken);
-        var problem = !policy.Enabled
-            ? "The patch policy is switched off, so Action1 does not run it."
+        var integration = await db.Integrations.AsNoTracking().Where(i => i.Type == IntegrationType.Action1)
+            .Select(i => new { i.Enabled, Removing = i.RemovalRequestedAt != null }).SingleOrDefaultAsync(cancellationToken);
+        // Action1 runs what it holds, whatever Fleeto says: a patch policy is off or changed only once Action1 has it (0.9.1).
+        var held = automation?.ExternalAutomationId is not null;
+        var behind = held && automation!.SyncedAt < policy.UpdatedAt;
+        var stopped = integration is { Enabled: false } && held;
+        var needsAction = !policy.Enabled || automation?.LastError is not null || stopped;
+        var problem = stopped
+            ? integration!.Removing
+                ? "The Action1 integration is being removed. Action1 goes on with the last schedule until Fleeto has deleted the automation."
+                : "The Action1 integration is switched off. Action1 goes on with the last schedule it got, and changes of the patch policy do not reach it. " +
+                  "Switch the integration on in Settings, Integrations, or delete the automation in the Action1 console."
+            : !policy.Enabled
+                ? !held || !behind && automation!.LastError is null
+                    ? "The patch policy is switched off, so Action1 does not run it."
+                    : automation!.LastError is { } refused
+                        ? $"The patch policy is switched off, but the change has not reached Action1, which goes on with the last schedule: {refused}"
+                        : "The patch policy is switched off, and Fleeto is telling Action1. Until then Action1 goes on with the last schedule."
             : automation?.LastError is { } error
-                ? $"Action1 refused the automation of this patch policy: {error}"
+                ? $"Action1 does not have this patch policy as it is now: {error}"
+                : behind
+                    ? "Fleeto is writing the change of this patch policy to Action1. Until then Action1 goes on with the last schedule."
                 : automation?.ExternalAutomationId is null
                     ? "Fleeto is writing the automation of this patch policy to Action1. This takes a few minutes."
                     : state.AutomationId != automation.Id
@@ -558,8 +578,7 @@ public sealed class PatchService
                             ? "Action1 has not planned the next deployment yet."
                             : null;
         return new PatchScheduleView(policy.Id, policy.Name, PatchPolicyRules.DescribeSchedule(policy), policy.Enabled, policy.AutoReboot,
-            policy.EndpointLocalTime, problem is null ? automation!.NextRunAt : null, problem, !policy.Enabled || automation?.LastError is not null,
-            windowsUpdate);
+            policy.EndpointLocalTime, problem is null ? automation!.NextRunAt : null, problem, needsAction, windowsUpdate);
     }
 
     /// <summary>
@@ -601,6 +620,13 @@ public sealed class PatchService
         if (last is { CompletedAt: null })
         {
             return ServiceResult.Ok();
+        }
+
+        var userId = caller.UserId;
+        if (await db.PatchRequests.IgnoreQueryFilters().AsNoTracking()
+                .CountAsync(r => r.Kind == PatchRequestKind.Sync && r.CompletedAt == null && r.RequestedByUserId == userId, cancellationToken) >= MaxOpenSyncsPerUser)
+        {
+            return ServiceResult.Fail($"You already asked {MaxOpenSyncsPerUser} endpoints to sync and Action1 has not answered yet. Wait until they are done, then try again.");
         }
 
         if (last is not null && now - last.RequestedAt < SyncInterval)
@@ -710,6 +736,15 @@ public sealed class PatchService
     /// <summary>One request to sync an endpoint a minute (0.6.0): each costs a handful of calls against the budget of the instance.</summary>
     public static readonly TimeSpan SyncInterval = TimeSpan.FromMinutes(1);
 
+    /// <summary>Endpoints one user has syncing at a time: every sync takes calls from the budget all clients share.</summary>
+    public const int MaxOpenSyncsPerUser = 5;
+
+    /// <summary>
+    /// Deployments through Action1 that users started and that still run on one endpoint. Following each takes a call a minute from the
+    /// budget all clients share.
+    /// </summary>
+    public const int MaxOpenDeploymentsPerEndpoint = 5;
+
     /// <summary>
     /// Compliance over the endpoints the caller may see, optionally of one client or one site. Counts rows of patch state,
     /// so an endpoint without it (no Action1 agent, or not managed) is not counted as compliant.
@@ -731,21 +766,32 @@ public sealed class PatchService
             states = states.Where(p => db.Endpoints.Any(e => e.Id == p.EndpointId && e.SiteId == site));
         }
 
+        // A state that is not current proves nothing, so it never counts as compliant (0.9.1).
+        var action1Enabled = await Action1EnabledAsync(db, cancellationToken);
+        var current = states.Where(PatchStateRules.Current(action1Enabled, _time.GetUtcNow().UtcDateTime));
         var counts = await states
             .GroupBy(_ => 1)
             .Select(g => new
             {
                 Covered = g.Count(),
-                Compliant = g.Count(p => p.MissingCritical == 0 && p.MissingOther == 0),
                 MissingCritical = g.Count(p => p.MissingCritical > 0),
                 NotPatched = g.Count(p => p.Coverage == PatchCoverage.Inactive)
             })
             .FirstOrDefaultAsync(cancellationToken);
+        var now = await current
+            .GroupBy(_ => 1)
+            .Select(g => new { Count = g.Count(), Compliant = g.Count(p => p.MissingCritical == 0 && p.MissingOther == 0) })
+            .FirstOrDefaultAsync(cancellationToken);
 
         return counts is null
             ? PatchCompliance.None
-            : new PatchCompliance(counts.Covered, counts.Compliant, counts.MissingCritical, counts.NotPatched);
+            : new PatchCompliance(counts.Covered, now?.Compliant ?? 0, counts.MissingCritical, counts.NotPatched,
+                Math.Max(0, counts.Covered - counts.NotPatched - (now?.Count ?? 0)));
     }
+
+    /// <summary>True when the Action1 integration exists and is switched on: only then does a state of Action1 say something about now.</summary>
+    internal static Task<bool> Action1EnabledAsync(FleetoDbContext db, CancellationToken cancellationToken) =>
+        db.Integrations.AsNoTracking().AnyAsync(i => i.Type == IntegrationType.Action1 && i.Enabled, cancellationToken);
 
     /// <summary>
     /// Starts a deployment of updates on the given endpoints (0.4.0 step 3). With <paramref name="updateIds"/> only those
@@ -814,6 +860,14 @@ public sealed class PatchService
             .Select(j => j.EndpointId)
             .ToListAsync(cancellationToken);
 
+        var openDeployments = await db.PatchDeploymentTargets.AsNoTracking()
+            .Where(t => ids.Contains(t.EndpointId) &&
+                        db.PatchDeployments.Any(d => d.Id == t.DeploymentId && d.Engine == PatchEngine.Action1 && d.Scope != PatchDeploymentScope.PatchPolicy &&
+                                                     (d.State == PatchDeploymentState.Requested || d.State == PatchDeploymentState.Running)))
+            .GroupBy(t => t.EndpointId)
+            .Select(g => new { EndpointId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.EndpointId, g => g.Count, cancellationToken);
+
         var scope = chosen.Count > 0 ? PatchDeploymentScope.Specified : PatchDeploymentScope.AllMissing;
         var updates = new List<PatchDeploymentUpdate>();
         if (scope == PatchDeploymentScope.Specified)
@@ -850,6 +904,7 @@ public sealed class PatchService
         }
 
         var now = _time.GetUtcNow().UtcDateTime;
+        var action1Enabled = await Action1EnabledAsync(db, cancellationToken);
         var batchId = Guid.NewGuid();
         var skipped = new List<JobRunTarget>();
         var deployments = new List<PatchDeployment>();
@@ -866,8 +921,8 @@ public sealed class PatchService
                     var fleetoProblem = PatchRules.InstallProblem(endpoint.OsPlatform, endpoint.AgentVersion)
                                         ?? (installing.Contains(endpoint.Id)
                                             ? "An installation is already on its way to this endpoint. Its result is on the Jobs tab."
-                                            : scope == PatchDeploymentScope.AllMissing && state is { Engine: PatchEngine.Fleeto, ProductLastSeenAt: not null } &&
-                                              state.IsCompliant
+                                            : scope == PatchDeploymentScope.AllMissing && state is { Engine: PatchEngine.Fleeto } &&
+                                              PatchStateRules.IsUpToDate(state, action1Enabled, now)
                                                 ? "The last scan found no missing updates on this endpoint."
                                                 : null);
                     if (fleetoProblem is not null)
@@ -896,8 +951,10 @@ public sealed class PatchService
                         ? "Action1 does not report this endpoint. Install the Action1 agent on it first."
                     : state.Coverage == PatchCoverage.Inactive
                         ? "Action1 does not patch this endpoint. Check the Action1 subscription: endpoints above the licensed number become inactive."
-                    : scope == PatchDeploymentScope.AllMissing && state.IsCompliant
+                    : scope == PatchDeploymentScope.AllMissing && PatchStateRules.IsUpToDate(state, action1Enabled, now)
                         ? "Action1 reports no missing updates for this endpoint."
+                    : openDeployments.GetValueOrDefault(endpoint.Id) >= MaxOpenDeploymentsPerEndpoint
+                        ? $"{MaxOpenDeploymentsPerEndpoint} deployments still run on this endpoint. Wait until one of them ended."
                         : null;
                 if (problem is not null)
                 {
@@ -938,7 +995,7 @@ public sealed class PatchService
                 AutoReboot = autoReboot,
                 State = PatchDeploymentState.Requested,
                 RequestedByUserId = caller.UserId,
-                RequestedByName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name,
+                RequestedByName = SafeText.Cut(caller.Name, 200),
                 RequestedAt = now
             };
             deployment.Targets.AddRange(targets);
@@ -984,6 +1041,11 @@ public sealed class PatchService
         // the same transaction.
         await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
         {
+            if (fleetoJobs.Count > 0 && await SigningBacklog.ProblemAsync(db, caller, fleetoJobs.Count, cancellationToken) is { } backlogProblem)
+            {
+                return ServiceResult<DeploymentStartResult>.Fail(backlogProblem);
+            }
+
             await db.SaveChangesAsync(cancellationToken);
             if (fleetoJobs.Count > 0)
             {
@@ -1149,14 +1211,17 @@ public sealed class PatchService
             return ServiceResult.Fail("Fleeto installs the Action1 agent on Windows endpoints only. Install it on a Linux endpoint from the Action1 console.");
         }
 
-        var installerUrl = await db.IntegrationMappings.AsNoTracking()
-            .Where(m => m.ClientId == endpoint.ClientId)
-            .Select(m => m.AgentInstallerUrl)
-            .FirstOrDefaultAsync(cancellationToken);
-        if (!Action1AgentInstall.IsValidInstallerUrl(installerUrl))
+        var mapping = await db.IntegrationMappings.AsNoTracking().FirstOrDefaultAsync(m => m.ClientId == endpoint.ClientId, cancellationToken);
+        var installerUrl = mapping?.AgentInstallerUrl;
+        if (mapping is null || !Action1AgentInstall.IsValidInstallerUrl(installerUrl))
         {
             return ServiceResult.Fail(
-                "There is no Action1 agent installer link for this client. Add it in Settings, Integrations, next to the Action1 organization of this client.");
+                "There is no Action1 agent installer link for this client. Fleeto reads it from Action1 every hour; the credentials in Settings, Integrations need the permission manage_endpoints.");
+        }
+
+        if (!Action1AgentInstall.IsConfirmed(mapping))
+        {
+            return ServiceResult.Fail(Action1AgentInstall.NotConfirmedReason);
         }
 
         var reported = await db.InventorySnapshots.AsNoTracking()
@@ -1332,5 +1397,5 @@ public sealed class PatchService
             .OrderBy(t => t.Hostname, StringComparer.OrdinalIgnoreCase)],
         deployment.PatchPolicyId, deployment.Engine, deployment.SecurityOnly, deployment.FeatureUpdate);
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

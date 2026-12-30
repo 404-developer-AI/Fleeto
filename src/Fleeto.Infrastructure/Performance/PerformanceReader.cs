@@ -118,7 +118,7 @@ public static class PerformanceReader
         """;
 
     private const string FingerprintsSql = """
-        SELECT "Hash", "Sql", "Callers" FROM "PerfFingerprints" WHERE "Hash" = ANY(@hashes)
+        SELECT "Hash", "Sql", "Callers", "Component" = 'web' AS "FromWeb" FROM "PerfFingerprints" WHERE "Hash" = ANY(@hashes)
         """;
 
     // Catalog estimates for sizes, never a size function per file (spec §5: seconds on a large schema). Readable by every role.
@@ -389,8 +389,8 @@ public static class PerformanceReader
 
         var rows = await db.Database.SqlQueryRaw<FingerprintRow>(FingerprintsSql, new NpgsqlParameter("hashes", hashes)).ToListAsync(cancellationToken);
         return rows.GroupBy(r => r.Hash, StringComparer.Ordinal).ToDictionary(g => g.Key,
-            g => new PerfFingerprintView(g.Key, g.First().Sql, g.SelectMany(r => r.Callers).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
-                .Take(PerfFingerprint.MaxCallers).ToList()), StringComparer.Ordinal);
+            g => new PerfFingerprintView(g.Key, g.OrderByDescending(r => r.FromWeb).First().Sql, g.SelectMany(r => r.Callers).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                .Take(PerfFingerprint.MaxCallers).ToList()) { WebMayPlan = g.Any(r => r.FromWeb) }, StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -598,7 +598,7 @@ public static class PerformanceReader
 
             deltas.Add(new PerfStatementDelta(now.QueryId, now.Query, calls, reset ? now.TotalMs : now.TotalMs - before.TotalMs,
                 reset ? now.Rows : now.Rows - before.Rows, reset ? now.SharedBlocksRead : now.SharedBlocksRead - before.SharedBlocksRead,
-                reset ? now.TempBlocksWritten : now.TempBlocksWritten - before.TempBlocksWritten));
+                reset ? now.TempBlocksWritten : now.TempBlocksWritten - before.TempBlocksWritten) { WebMayPlan = now.WebMayPlan });
         }
 
         return deltas.OrderByDescending(d => d.TotalMs).ToList();
@@ -892,6 +892,7 @@ public static class PerformanceReader
         public string Hash { get; set; } = string.Empty;
         public string Sql { get; set; } = string.Empty;
         public string[] Callers { get; set; } = [];
+        public bool FromWeb { get; set; }
     }
 
     private sealed class IndexRow

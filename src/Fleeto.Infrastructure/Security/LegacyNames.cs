@@ -1,16 +1,13 @@
 namespace Fleeto.Infrastructure.Security;
 
 /// <summary>
-/// Names from before the internal rename from Fleetify to Fleeto (0.2.1). Data written earlier still carries them: agent
-/// certificates, wrapped data keys, license documents, backup files and key files. They are only ever read, never written, and
+/// Names from before the internal rename from Fleetify to Fleeto (0.2.1). Data written earlier still carries them:
+/// wrapped data keys, license documents, backup files and key files. They are only ever read, never written, and
 /// every use is a documented migration step (MD-Files/ARCHITECTURE.md §7, Rename to Fleeto). The branding check allows the old
 /// name in this file only, in the C# code.
 /// </summary>
 public static class LegacyNames
 {
-    /// <summary>Endpoint URI in agent certificates issued before the rename; valid until those certificates are renewed.</summary>
-    public const string EndpointUriPrefix = "urn:fleetify:endpoint:";
-
     /// <summary>Label of the associated data that wrapped data keys before the rename; rewrapped by <c>fleeto-tool migrate</c>.</summary>
     public const string DataKeyWrapLabel = "fleetify-dek";
 

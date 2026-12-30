@@ -54,7 +54,11 @@ public static class ApiProblems
 /// </summary>
 internal static class ApiCursor
 {
-    private const int MaxLength = 800;
+    /// <summary>
+    /// The longest cursor <see cref="Encode(string, Guid)"/> makes: a sort value of 255 characters (a host name, the longest column a list
+    /// sorts by) of at most 3 bytes each, with the version, the separators and the id, in base64url.
+    /// </summary>
+    private const int MaxLength = ((3 + 255 * 3 + 1 + 32) * 4 + 2) / 3;
 
     public static string Encode(string sortValue, Guid id) =>
         Base64Url.EncodeToString(Encoding.UTF8.GetBytes($"v1|{sortValue}|{id:N}"));

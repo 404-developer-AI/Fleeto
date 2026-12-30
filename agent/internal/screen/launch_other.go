@@ -50,6 +50,9 @@ func RunHelper(context.Context, io.Reader, io.Writer, uint32, *slog.Logger) erro
 	return ErrNotSupported
 }
 
+// consoleCheck is how often the screen is checked for another session and, where consent is required, for another user on it.
+const consoleCheck = 2 * time.Second
+
 // ConsoleSession is not available off Windows.
 func ConsoleSession() uint32 { return 0 }
 

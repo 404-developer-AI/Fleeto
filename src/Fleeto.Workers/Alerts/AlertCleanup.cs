@@ -13,23 +13,29 @@ public static class AlertCleanup
     private const string ResolveNotManagedSql = """
         UPDATE "Alerts" a
         SET "State" = 'Resolved', "ResolvedAt" = @now, "UpdatedAt" = @now, "ResolvedReason" = @reason
-        FROM "Endpoints" e
-        WHERE e."Id" = a."EndpointId" AND a."Kind" = @kind AND a."State" <> 'Resolved'
-          AND (@allEndpoints OR e."Tier" <> 'Managed')
+        WHERE a."Id" IN (
+          SELECT o."Id"
+          FROM "Alerts" o
+          JOIN "Endpoints" e ON e."Id" = o."EndpointId"
+          WHERE o."Kind" = @kind AND o."State" <> 'Resolved' AND (@allEndpoints OR e."Tier" <> 'Managed')
+          LIMIT @limit)
+          AND a."State" <> 'Resolved'
         RETURNING a."Id" AS "Value"
         """;
 
     /// <summary>
     /// Resolves unresolved alerts of <paramref name="kind"/> on endpoints that are no longer managed: agent-only endpoints,
     /// or every endpoint when the license no longer allows managed behaviour. Runs in the caller's transaction.
+    /// At most <paramref name="limit"/> at a time for a kind an endpoint can have many of.
     /// </summary>
     public static Task<List<Guid>> ResolveNotManagedAsync(FleetoDbContext db, AlertKind kind, LicenseStatus license, DateTime now,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken, int limit = int.MaxValue) =>
         db.Database.SqlQueryRaw<Guid>(ResolveNotManagedSql,
                 new NpgsqlParameter("now", now),
                 new NpgsqlParameter("reason", Checks.CheckEvaluationService.ResolvedReasonNotManaged),
                 new NpgsqlParameter("kind", kind.ToString()),
-                new NpgsqlParameter("allEndpoints", !license.AllowsManaged))
+                new NpgsqlParameter("allEndpoints", !license.AllowsManaged),
+                new NpgsqlParameter("limit", limit))
             .ToListAsync(cancellationToken);
 
     /// <summary>Publishes changed alert ids after commit.</summary>

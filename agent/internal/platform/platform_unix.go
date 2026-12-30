@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -89,6 +90,14 @@ func CheckSystemOwned(path string) error {
 		return fmt.Errorf("%s is not owned by root", path)
 	}
 	return nil
+}
+
+// WriteSystemFile writes a small file that CheckSystemOwned accepts when root writes it: always a new file, never through a link.
+func WriteSystemFile(path string, data []byte) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
 }
 
 func protect(path string, access Access, dir bool) error {

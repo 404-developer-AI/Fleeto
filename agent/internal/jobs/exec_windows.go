@@ -19,6 +19,8 @@ import (
 // processTree puts the script's process in a job object, so a timeout or stop ends every process the script started.
 type processTree struct {
 	job windows.Handle
+	// contained: the process was put in the job before it ran.
+	contained bool
 }
 
 // interpreter is the program that runs one script and the command line it is started with.
@@ -88,7 +90,7 @@ func command(ctx context.Context, opts commandOptions) (scriptProcess, *processT
 
 // attach adds the started process to the job object; processes it starts from then on belong to the job too.
 func (t *processTree) attach(pid int) {
-	if pid == 0 {
+	if pid == 0 || t.contained {
 		return
 	}
 	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))

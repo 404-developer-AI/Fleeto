@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # status-host: shows the public status pages and measures web sites and lines from outside (MD-Files/STATUS-PAGES.md). Released as a
 # file of its own signed release, not as a package. Build context: repository root.
 #

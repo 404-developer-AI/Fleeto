@@ -213,8 +213,9 @@ The agent:
   selection (SPECIFIED, and ALL_MISSING with a filter), or `dist-upgrade` for ALL_MISSING without a filter (what Proxmox VE asks of
   its administrators; it also installs the new dependencies a kernel or pve-manager needs). Held packages are left alone and listed.
   No `autoremove` unless the policy asks (§6). The output of apt is the output of the job, so a technician reads what dpkg said.
-- **AlmaLinux**: `dnf -y -q upgrade name-version ...` for the selection, `dnf -y -q upgrade` or `upgrade --security` for ALL_MISSING;
-  excluded names as `--exclude=`; versionlock respected by dnf itself.
+- **AlmaLinux**: `dnf -y -q upgrade name-version ...` for the exact selection (SPECIFIED, and ALL_MISSING with a filter that left
+  something out or a list of the signer, `restrict_to_ids`), `dnf -y -q upgrade` or `upgrade --security` for ALL_MISSING otherwise;
+  excluded names as `--exclude=`; versionlock respected by dnf itself. A dependency of a selected update can still bring in another package.
 - **Restart**: when the result says a restart is required and the job says `IF_REQUIRED`, the agent restarts the endpoint the way the
   restart step of a task does (`internal/jobs/restart.go`): it records the boot time and the deadline next to the job, shows the
   notice to a signed-in user (the message of the policy, or `PatchRules.RebootMessage`), runs the fixed restart command after the
@@ -226,7 +227,7 @@ The agent:
   the message off (`RebootMessage` off only silences servers and workstations nobody is signed in to). There is no consent prompt: the
   owner of the patch policy decides, as with a deployment through Action1, and `CLAUDE.md` records it. The user can postpone
   the restart within a limit of the policy (§17, decided 2026-11-30).
-- **A Proxmox VE host is never restarted by a round** (decided 2026-11-04, §14 decision 11): a round sends `NEVER` to a Proxmox VE host
+- **A Proxmox VE host is never restarted by a round** (decided 2026-11-04, §14 decision 11): the agent refuses it by itself for a round (`PatchInstallJob.round`), and a round sends `NEVER` to a Proxmox VE host
   whatever the policy says, because two nodes of one cluster restarting in the same round lose the quorum of the cluster. The host
   installs and its tab says "Restart required"; a technician restarts it, or starts a deployment by hand with the restart on, which is
   a choice for that one host.
@@ -262,7 +263,7 @@ client-owned row with its own `ClientId` and composite foreign keys.
   | Schedule (`ScheduleKind`, `WeekDays`, `MonthDay`, `MonthWeek`, `MonthWeekday`, `StartMinute`, `EndpointLocalTime`) | The rounds (§7), computed by Fleeto with the daylight saving rules of maintenance windows; endpoint time from `Inventory.time_zone`, UTC when the agent does not report one, which the tab says |
   | `Scope`, `UpdateTypes`, `Severities`, `ExcludedNames` | The filter of the installation job. `UpdateTypes` are mapped to the categories of the Windows Update Agent (`PatchPolicyRules.WindowsCategories`); `Severities` to `MsrcSeverity` on Windows and to the severity of the fixed findings on Linux; `ExcludedNames` match the title (Windows) or the package name (Linux) |
   | `UpdateSources`, `ExcludedVendors`, `RequireApproval`, `AutoInstallAgent` | Not offered for engine `Fleeto` (no third-party source, no vendors, no approval console, no Action1 agent); the dialog hides them, the validation refuses them (no placeholder UI) |
-  | `InstallDelayDays` | Deferral: an update is installed only `InstallDelayDays` after its release date (Windows), the published date of its advisory (Linux) or, without either, after Fleeto first saw it missing (`EndpointMissingUpdates.FirstSeenAt`). Pilot policies with 0 days and production policies with 7 are the rings |
+  | `InstallDelayDays` | Deferral: an update is installed only `InstallDelayDays` after its release date or, without one, after Fleeto first saw it missing (`EndpointMissingUpdates.FirstSeenAt`) on Windows. On Linux every version of a package waits by itself (`VersionSince`): from the published date of the advisory that names exactly this version, otherwise from when Fleeto first saw the version; at most twice the days after the package was first seen missing, so a package that is renewed all the time is still updated (`PatchRounds.WaitsUntil`). Pilot policies with 0 days and production policies with 7 are the rings |
   | `AutoReboot`, `RebootMessage`, `RebootMessageText`, `RebootTimeoutMinutes` | The restart of §5; the timeout is the notice |
   | `RetryHours` | The validity of the round's jobs (`ValidUntil`, at most 7 days, which is already the maximum): an endpoint that is off at the start gets its job when it connects within the window |
   | `TurnOffWindowsUpdate` | As today, for engine *Fleeto* of the endpoint (§2) |
@@ -276,11 +277,13 @@ client-owned row with its own `ClientId` and composite foreign keys.
   `ScanRequestedAt?`, `AgentVersion`. For engine `Fleeto` the `External*` columns stay empty (they are strings), `ProductLastSeenAt`
   is the last scan, `RebootRequired` is what the scan said. `ScheduledPolicyId` and `ScheduledSince` keep their meaning for the
   "Scheduled patching" check; `AutomationId` stays null. The row exists from the first scan and is removed when the engine changes
-  to *none* or Action1 takes over, as it is removed today when Action1 stops reporting.
+  to *none* or Action1 takes over, as it is removed today when Action1 stops reporting. A row of Action1 also goes when nobody reads its
+  organization for the client any more (0.9.1, `ARCHITECTURE.md` §9); an endpoint where the Action1 agent still runs keeps engine Action1.
 - **`EndpointMissingUpdates`**: `FirstSeenAt` (also set for Action1 updates from now on, harmless), `Advisory?`, `Classification`
   (`Security`, `Other`, or the Windows category), `Origin?`, `SizeBytes?`, `Downloaded`, `Held`, `IsDriver`, `IsFeatureUpdate`. The
   id of a Fleeto update is its `PatchUpdate.id`; `ApprovalStatus` stays empty. Replaced per endpoint per scan with COPY; rows that
-  stay keep their `FirstSeenAt` and `Id` (matched on the update id), so the deferral and a chosen update survive a scan.
+  stay keep their `FirstSeenAt` and `Id` (matched on the update id), so a chosen update survives a scan. `VersionSince` (Linux) starts again
+  when the version changes and counts for the deferral.
 - **`PatchScans`**: one row per report (`Id` = `scan_id`, `ClientId`, `EndpointId`, `StartedAt`, `ReceivedAt`, `DurationMs`,
   `Engine`, `Source`, `Problem?`, `RestartRequired`, `UpdateCount`, `RequestId?`, `UpdatesJson` capped at 2,000, `ProcessedAt?`).
   The gateway writes it idempotently and acks (`PatchScanAck`), then raises a new notification `fleeto_patch_scans`; the workers turn
@@ -304,7 +307,8 @@ client-owned row with its own `ClientId` and composite foreign keys.
 
 ## 7. Workers
 
-- **`PatchScanWriter`** (woken on `fleeto_patch_scans`, every minute as a sweep): per unprocessed scan, on Linux joins the findings
+- **`PatchScanWriter`** (woken on `fleeto_patch_scans`, every minute as a sweep): per endpoint with unprocessed scans, in a transaction of
+  its own and for the newest scan only (the older ones are marked as processed unread), on Linux joins the findings
   of the endpoint for severity, CVEs and advisory (§4), writes `EndpointPatchStates` and replaces `EndpointMissingUpdates`, keeps
   `FirstSeenAt`, evaluates the "Missing updates" checks with the existing `MissingUpdateAge` (the check loses its "Windows only"
   platform in `CheckCatalog`; its minimum severity and release date rules apply as they are), rebuilds the compliance counts the
@@ -427,8 +431,9 @@ In the same commit as each step (`CLAUDE.md`, Public API):
   the restart step.
 - **What a compromised component can do**: web can get installations of vendor updates signed within the signer's rules (the same class
   as an Action1 deployment today); the gateway can trigger extra scans (unsigned, rate-limited, read-only) and never an installation;
-  the workers can write rounds only for an enabled Fleeto policy that applies, which the signer checks again. An agent-only endpoint
-  gets nothing at any layer.
+  the workers can write rounds only for an enabled Fleeto policy that applies, which the signer checks again. They also write the scans
+  and release dates the signer reads, so the agent judges a round by the limits of the policy itself, as far as it can (§15, rounds as built;
+  §18.6). An agent-only endpoint gets nothing at any layer.
 - **Untrusted input**: titles, advisories and problems from a scan are shown as text, cut to length, never as HTML or Markdown; at most
   2,000 updates per scan; `UpdatesJson` is capped on the gateway as job output is.
 - **Personal data**: a scan carries none; job output can (apt prints user names of mail notifications, for instance) and follows the
@@ -592,10 +597,17 @@ Taken with the developer on 2026-11-04: every recommendation of the proposal, wi
   has `DueAt` and gets its job only when its turn came, in its own transaction with the signing request. The origin triggers were
   replaced (`fleeto_job_origin`, `fleeto_signing_request_origin`, `fleeto_job_patch_origin` in migration `PatchRounds`): a job without
   a user may name only an endpoint of a round of an enabled policy of engine Fleeto, and web may never write one.
-- What a round installs beyond what the agent can judge (filters, names with `*`, severities on Linux, the wait after release) is
-  decided by the signer from the last scan: the job then carries `PatchInstallFilter.restrict_to_ids` with `allowed_ids`, and the agent
-  installs nothing else (an update the scan before the installation finds that is not listed is `excluded`). Without filters and without a
-  wait the agent installs everything missing (a `dist-upgrade` on Linux). `released_before` is not used.
+- What a round with filters or a wait after release installs is decided by the signer from the last scan: the job then carries `PatchInstallFilter.restrict_to_ids` with `allowed_ids`, and the agent
+  installs nothing else (an update the scan before the installation finds that is not listed is `excluded`). With a wait after release on
+  Linux it also carries `allowed_versions`: the agent installs that version by name, and a package that got another version since is
+  `excluded` until a next round. Filters alone name no versions: a newer security update is not held back. Without filters and without a
+  wait the agent installs everything missing (a `dist-upgrade` on Linux).
+- **The agent judges its own search by the same policy** (0.9.1, `PatchInstallJob.limits`), because the last scan and its list are data
+  the workers can write: an update on the list that the policy leaves out is `excluded`, never installed. The limits only narrow the list. On
+  Windows: update types, severities, names and the wait after release. On Linux: names only.
+  What stays the word of the server: on Linux the type, the severity (from the security advisories) and the wait, and on Windows the wait
+  of an update without a release date, which counts from when Fleeto first saw it. An agent older than this ignores the limits and goes by
+  the list alone; the agent does not refuse a job of an older server that carries none.
 - An endpoint whose last scan read everything and found nothing the policy installs is answered at once as succeeded ("Nothing to
   install"), without a job; one whose agent is too old or whose earlier installation is still open is answered as unknown with the
   reason. Endpoints Fleeto does not patch (Action1, agent-only) are not part of a round at all.
@@ -650,7 +662,8 @@ that lists every endpoint it reaches. Decided with the developer the same day, e
   retry window and Windows Update stay; update sources, vendors, approval in the Action1 console, installing the Action1 agent and the
   update type Feature Updates go. A filtered policy left without a filter installs every update; when it lost the update types it was
   limited to (only Feature Updates), it is also switched off, so a conversion never widens what an enabled policy installs. The
-  automations go through `PatchAutomationService` as for a policy that changes engine, Action1 stops following clients and sites
+  automations go through `PatchAutomationService` as for a policy that changes engine (while the integration is switched off they stay in
+  Action1 and go on there, which the confirmation says, 0.9.1), Action1 stops following clients and sites
   (`FollowClients` off, and it cannot be switched on), and the configurations are signed again.
 - **Nothing installs the Action1 agent**: the patch policy dialog does not ask who installs the updates and offers no "Install the Action1
   agent automatically", the Patches tab offers no installation, `PatchService.InstallAgentAsync` and `PatchPolicyService` refuse, the
@@ -665,7 +678,8 @@ that lists every endpoint it reaches. Decided with the developer the same day, e
   endpoint leaves Fleeto) when the integration exists and Fleeto knows the organization and the Action1 id, by the signed removal job on a
   managed Windows endpoint otherwise, and by hand on the rest (a Linux endpoint Action1 does not report, an agent-only endpoint Action1 does
   not report), which the confirmation and Settings, Instance say. The workers carry the operations out within the Action1 budget of 20
-  requests a minute and retry them with backoff while Action1 is unreachable or the integration is switched off. Each removal has the audit
+  requests a minute and retry them with backoff while Action1 is unreachable or the integration is switched off. A removal is not carried out
+  while another endpoint of any client has the same Action1 agent (0.9.1); the list below then says why, and it can be started again. Each removal has the audit
   entry of a removal, the choice one entry `patch_manager.changed` with the converted policies and the counts.
 - **Confirmed**: the dialog warns, lists every policy with what it loses, the automations and every endpoint with its client, class and
   way of removal, and asks a fresh code of the Fleeto authenticator (`FreshTotp`, the rule of script approval). Admins only: it reaches
@@ -820,7 +834,8 @@ the same day (§17.7); it is built in a new alpha of 0.9.0, before the release.
 
 - The card runs as the user and can only ask for what the signed job allows: postpones from the fixed list, never past the latest restart
   that the signer and the agent both bound. A program running as that user can press Postpone just as the user can; it cannot put the
-  restart off past the limit, which is the same position as `shutdown /a` today.
+  restart off past the limit, which is the same position as `shutdown /a` today. The agent never waits for the card (0.9.1), so
+  suspending the program does not stop the countdown either.
 - No new input reaches a command: the restart command and its message in the final minute are fixed, the policy texts are drawn as plain
   text and cut, and the card answers with one of two words and a number from the list.
 - Servers keep their rule (the notice when the policy asks for it, and the policy decides whether it can be postponed); workstations keep
@@ -953,7 +968,7 @@ As built (`PatchInstallJob.max_passes`, `repeat_filter`; `install_wua.go`, `jobs
 As built: the tab warns for every managed endpoint, whoever patches it, within the period of the report ("ending soon"). The check is
 **End of life** (`end_of_life`, warning 90 and critical 30 days by default, negative after the end), written by `EndOfLifeService` every 4
 hours and after "Refresh now". An extension that is marked, or Ubuntu Pro, already counts before the end. An operating system without a
-known date gets no result and loses an earlier state; while the dates were never fetched nothing is judged. No monitoring template gets
+known date gets no result and loses an earlier state (a date the source gave before and now leaves out stays known); while the dates were never fetched nothing is judged. No monitoring template gets
 the check by itself.
 
 ### 18.3 Scans that keep failing
@@ -1017,6 +1032,10 @@ may install (such as 26H2) and a **wait after its release** (0 to 365 days, defa
   counts too: while the version is still offered, it did not last. The tab then says so, and deploying by hand stays possible.
 - The signer picks the version itself from the last scan and signs one update with `feature_update`, with the restart of the policy and at
   least 4 hours. Agents that install by §5 need no update for it.
+- **The agent judges the update by its own title** (0.9.1, `PatchInstallJob.feature_update_limits`): the same Windows, a version up to the
+  highest one of the policy, and no name the policy leaves out. Anything else is refused with the reason in the output, so a wrong scan on the
+  server never becomes another Windows. An agent older than this goes by the identity alone. The wait after the release of the version stays
+  the word of the server, from the dates of the End of life report. A feature update by hand carries no such limits.
 - The counts of the last round and the "Scheduled patching" check look at the other updates only.
 - The update type "Feature Updates" stays a filter of Action1: `WindowsUpdateType` gives it to the classification Feature Packs, while a new
   Windows version is "Upgrades".

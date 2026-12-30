@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 
 namespace Fleeto.Infrastructure.Email;
@@ -16,8 +17,8 @@ public static class OutboxEmails
         Id = Guid.NewGuid(),
         ToAddress = toAddress,
         Subject = Truncate(content.Subject, 500),
-        HtmlBody = content.HtmlBody,
-        TextBody = content.TextBody,
+        HtmlBody = SafeText.Cut(content.HtmlBody, int.MaxValue),
+        TextBody = SafeText.Cut(content.TextBody, int.MaxValue),
         Category = Truncate(category, 50),
         Attempts = 0,
         NextAttemptAt = now,
@@ -25,5 +26,5 @@ public static class OutboxEmails
     };
 
     /// <summary>Cuts a value to the column length, for subjects, categories and stored error messages.</summary>
-    public static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    public static string Truncate(string value, int max) => SafeText.Cut(value, max);
 }

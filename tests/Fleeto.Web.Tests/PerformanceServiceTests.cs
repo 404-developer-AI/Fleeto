@@ -198,6 +198,33 @@ public sealed class PerformanceServiceTests
     }
 
     [Fact]
+    public async Task Only_a_statement_of_web_is_planned()
+    {
+        // Every component stores the text of its own statements, and a plan is made with the rights of web.
+        var admin = WebFixture.Admin();
+        var now = DateTime.UtcNow;
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            PerfFingerprint Row(string component, string hash, string sql, DateTime seen) =>
+                new() { Component = component, Hash = hash, Sql = sql, FirstSeen = seen, LastSeen = seen };
+            db.PerfFingerprints.AddRange(
+                Row("web", "aaaa000000000001", """SELECT "Id" FROM "Sites" """, now.AddMinutes(-5)),
+                Row("gateway", "aaaa000000000001", """SELECT "Id" FROM "Endpoints" """, now),
+                Row("gateway", "aaaa000000000002", """SELECT "Id" FROM "Endpoints" """, now));
+            db.PerfStatementSnapshots.AddRange(
+                new PerfStatementSnapshot { Time = now, QueryId = 7101, Query = """SELECT "Id" FROM "Sites" """, WebMayPlan = true },
+                new PerfStatementSnapshot { Time = now, QueryId = 7102, Query = """SELECT "Id" FROM "Endpoints" """ });
+            await db.SaveChangesAsync();
+        }
+
+        Assert.True((await Performance.PlanAsync(admin, PerfPlanTarget.Statement, "7101")).Value!.Planned);
+        Assert.False((await Performance.PlanAsync(admin, PerfPlanTarget.Statement, "7102")).Success);
+        var shared = await Performance.PlanAsync(admin, PerfPlanTarget.Fingerprint, "aaaa000000000001");
+        Assert.Equal("Sites", Assert.Single(shared.Value!.Nodes).Relation);
+        Assert.False((await Performance.PlanAsync(admin, PerfPlanTarget.Fingerprint, "aaaa000000000002")).Success);
+    }
+
+    [Fact]
     public async Task The_JSON_and_ZIP_exports_are_audited_with_their_format_and_the_ZIP_holds_both_reports()
     {
         var admin = WebFixture.Admin();

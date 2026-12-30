@@ -133,7 +133,19 @@ public sealed class SignerFixture : IAsyncLifetime
     {
         var request = await InsertRequestAsync(kind, clientId, subjectId, payload, requestedBy, createdAt);
         await CreateProcessor().ProcessRequestAsync(request.Id);
-        return await LoadRequestAsync(request.Id);
+        var processed = await LoadRequestAsync(request.Id);
+        if (kind == SigningRequestKind.Job && processed.State == SigningRequestState.Completed)
+        {
+            // Of every type: an agent that enrolled again refuses a job that does not say when it was signed.
+            await using var db = Database.DbFactory.CreateSystem();
+            var signed = await db.Jobs.AsNoTracking().Where(j => j.Id == subjectId).Select(j => j.Payload).SingleAsync();
+            if (signed is not null)
+            {
+                Assert.Equal(Now, JobPayload.Parser.ParseFrom(signed).IssuedAt.ToDateTime(), TimeSpan.FromSeconds(1));
+            }
+        }
+
+        return processed;
     }
 
     public async Task<SigningRequest> LoadRequestAsync(Guid id)
@@ -151,14 +163,13 @@ public sealed class SignerFixture : IAsyncLifetime
     }
 
     public static byte[] EnrollPayload(string token, byte[] csrDer, string hostname = "WS-ENROLL", bool isServer = false) =>
-        new EnrollRequest
+        TestDatabase.EnrollRequest(token, new EnrollSignedRequest
         {
-            Token = token,
             CsrDer = ByteString.CopyFrom(csrDer),
             Hostname = hostname,
             AgentVersion = "0.1.0",
             Os = new OsInfo { Platform = "windows", Name = isServer ? "Windows Server 2022 Standard" : "Windows 11 Pro", Version = "10.0.26200", IsServer = isServer, Architecture = "amd64" }
-        }.ToByteArray();
+        }).ToByteArray();
 
     /// <summary>Enrolls a new endpoint through the processor and returns everything a renewal test needs.</summary>
     public async Task<EnrolledAgent> EnrollAsync(string hostname = "WS-RENEW")

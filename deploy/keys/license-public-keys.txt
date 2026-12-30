@@ -1,0 +1,2 @@
+# Public halves of the Steaan license keys: base64 of the raw ed25519 key, one per line, the current key first, then standby keys.
+WKZzockIp7yfyBZpDCqYZz8V6AzRc3x8SzkjgCBVRb8=

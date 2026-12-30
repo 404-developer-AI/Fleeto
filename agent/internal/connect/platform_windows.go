@@ -25,7 +25,9 @@ const (
 	mbIconError     = 0x00000010
 	mbIconInfo      = 0x00000040
 	mbSetForeground = 0x00010000
-	idYes           = 6
+	// mbDefaultNo makes No the button that Enter chooses.
+	mbDefaultNo = 0x00000100
+	idYes       = 6
 )
 
 func messageBox(title, message string, flags uint32) int32 {
@@ -36,7 +38,7 @@ func messageBox(title, message string, flags uint32) int32 {
 }
 
 func (SystemUI) Confirm(title, message string) bool {
-	return messageBox(title, message, mbYesNo|mbIconQuestion) == idYes
+	return messageBox(title, message, mbYesNo|mbIconQuestion|mbDefaultNo) == idYes
 }
 
 func (SystemUI) Error(title, message string) { messageBox(title, message, mbIconError) }
@@ -84,6 +86,15 @@ func InstallDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(local, "Programs", "Fleeto Connect"), nil
+}
+
+// forgetCommand is what makes Fleeto Connect forget an instance (App.Forget), to run with Windows key + R.
+func forgetCommand(instance string) string {
+	path := exeName
+	if dir, err := InstallDir(); err == nil {
+		path = filepath.Join(dir, exeName)
+	}
+	return fmt.Sprintf(`"%s" --forget %s`, path, instance)
 }
 
 // Installed reports whether this program runs from its install folder.
@@ -189,6 +200,15 @@ func copyFile(from, to string) error {
 		return err
 	}
 	if err := out.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, to); err == nil {
+		return nil
+	}
+	// A Fleeto Connect that still runs (it stays a few minutes after a session) cannot be replaced, but it can be moved aside.
+	old := to + ".old"
+	_ = os.Remove(old)
+	if err := os.Rename(to, old); err != nil {
 		return err
 	}
 	return os.Rename(temp, to)

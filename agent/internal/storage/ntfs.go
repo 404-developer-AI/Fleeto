@@ -353,6 +353,9 @@ func newMFTCollector(t *tree) *mftCollector {
 	return c
 }
 
+// full reports whether the collector may not take more: folders, or files that wait for their other records.
+func (c *mftCollector) full() bool { return c.t.full() || len(c.dirs)+len(c.pending) > c.t.maxDirs }
+
 // dirIndex returns the tree index of a folder reference, creating a placeholder below the root when it is new.
 func (c *mftCollector) dirIndex(ref uint64) int32 {
 	record, _ := fileRef(ref)
@@ -388,7 +391,9 @@ func (c *mftCollector) add(number uint64, rec []byte) {
 	if baseRecord != 0 {
 		// An extension record: its attributes belong to the base record.
 		p := c.pendingFor(baseRecord)
-		p.names = append(p.names, r.names...)
+		if len(p.names) == 0 {
+			p.names = firstName(r.names)
+		}
 		p.onDisk += r.dataOnDisk + r.indexAllocation
 		return
 	}
@@ -400,12 +405,22 @@ func (c *mftCollector) add(number uint64, rec []byte) {
 		p.isBase = true
 		p.directory = r.directory
 		p.seq = r.seq
-		p.names = append(r.names, p.names...)
+		if len(r.names) > 0 {
+			p.names = firstName(r.names)
+		}
 		p.onDisk += r.dataOnDisk + r.indexAllocation
 		p.modified = r.modified
 		return
 	}
 	c.place(number, r.seq, r.directory, r.names, r.dataOnDisk+r.indexAllocation, r.modified)
+}
+
+// firstName keeps the one name a file is counted under: a file can have a thousand hard links.
+func firstName(names []fileName) []fileName {
+	if len(names) == 0 {
+		return nil
+	}
+	return []fileName{names[0]}
 }
 
 func (c *mftCollector) pendingFor(number uint64) *pendingFile {
@@ -442,7 +457,7 @@ func (c *mftCollector) place(number uint64, seq uint16, directory bool, names []
 		self := c.dirIndex(uint64(seq)<<48 | number)
 		d := &c.t.dirs[self]
 		d.parent = parent
-		d.name = name.name
+		c.t.setName(self, name.name)
 		d.size += onDisk
 		d.hidden = number == extendRecord
 		c.filled[self] = true
@@ -467,7 +482,7 @@ func (c *mftCollector) finish() {
 			d := &c.t.dirs[i]
 			d.parent = 0
 			if d.name == "" {
-				d.name = "(unknown folder)"
+				c.t.setName(i, "(unknown folder)")
 			}
 		}
 	}

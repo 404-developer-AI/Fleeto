@@ -144,4 +144,21 @@ public sealed class NotificationChannelServiceTests
             WebhookFormat.Generic, null, AlertSeverity.Warning, true, true, true, []));
         Assert.False((await Channels.SendTestAsync(admin, mail.Value!.Id)).Success);
     }
+
+    [Fact]
+    public async Task The_retention_of_resolved_alerts_is_bounded_audited_and_needs_the_permission()
+    {
+        var caller = WebFixture.Admin();
+        var settings = _fixture.Services.GetRequiredService<SettingsService>();
+
+        Assert.Equal(Core.Domain.AlertRetention.DefaultMonths, await settings.GetAlertRetentionAsync(caller));
+        Assert.False((await settings.SaveAlertRetentionAsync(caller, 0)).Success);
+        Assert.False((await settings.SaveAlertRetentionAsync(caller, Core.Domain.AlertRetention.MaxMonths + 1)).Success);
+        Assert.False((await settings.SaveAlertRetentionAsync(WebFixture.Technician(), 6)).Success);
+        Assert.True((await settings.SaveAlertRetentionAsync(caller, 6)).Success);
+        Assert.Equal(6, await settings.GetAlertRetentionAsync(caller));
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.True(await db.AuditEntries.AnyAsync(a => a.TargetId == Infrastructure.Settings.SettingKeys.RetentionResolvedAlertsMonths));
+        Assert.True((await settings.SaveAlertRetentionAsync(caller, Core.Domain.AlertRetention.DefaultMonths)).Success);
+    }
 }

@@ -48,6 +48,7 @@ public sealed class AgentConfigHandler : ISigningRequestHandler
             ConfigSignStatus.Issued => SigningOutcome.Completed(null,
                 new PendingNotification(NotificationChannels.EndpointConfig, endpointId.ToString())),
             ConfigSignStatus.TierViolation => SigningOutcome.Refused(AgentConfigSigner.TierViolationReason),
+            ConfigSignStatus.TooLarge => SigningOutcome.Refused(AgentConfigSigner.TooLargeReason),
             _ => SigningOutcome.Completed(null)
         };
     }

@@ -93,8 +93,17 @@ public class Endpoint
     /// </summary>
     public string? EndOfLifeExtensionRelease { get; set; }
 
-    /// <summary>Class derived from the OS (server edition or not).</summary>
+    /// <summary>
+    /// Class derived from the OS (server edition or not) when the agent enrolled the first time. Only fleeto-signer sets it: the class
+    /// decides which policy applies, and with it the approval of scripts and the consent prompt.
+    /// </summary>
     public EndpointClass DetectedClass { get; set; }
+
+    /// <summary>
+    /// The class the agent reports now, written by the gateway; null until it reported one. It changes nothing by itself: when it differs
+    /// from <see cref="DetectedClass"/> Fleeto shows it, and a user sets the class by hand.
+    /// </summary>
+    public EndpointClass? ReportedClass { get; set; }
 
     /// <summary>Manual override by a technician; null means the detected class applies.</summary>
     public EndpointClass? ClassOverride { get; set; }
@@ -197,6 +206,9 @@ public class Endpoint
 
     /// <summary>The class that applies: the override when set, otherwise the detected class.</summary>
     public EndpointClass EffectiveClass => ClassOverride ?? DetectedClass;
+
+    /// <summary>The class the agent reports when it differs from the class that applies and nobody chose one by hand; otherwise null.</summary>
+    public EndpointClass? UnconfirmedClass => ClassOverride is null && ReportedClass is { } reported && reported != DetectedClass ? reported : null;
 }
 
 /// <summary>
@@ -243,6 +255,13 @@ public class EnrollmentToken
 
     public string Name { get; set; } = string.Empty;
     public string TokenHash { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The ed25519 public key that belongs to the secret of the token. The agent signs its request with the private key and never sends the
+    /// token. Null for a token of the first format, which the agent sends as it is; a deployment token without it stops
+    /// <see cref="Domain.EndpointApprovalRules.FirstFormatLifetime"/> after the update.
+    /// </summary>
+    public byte[]? PublicKey { get; set; }
 
     /// <summary>Standard or deployment (0.9.0); every endpoint from a deployment token waits for approval.</summary>
     public EnrollmentTokenKind Kind { get; set; } = EnrollmentTokenKind.Standard;

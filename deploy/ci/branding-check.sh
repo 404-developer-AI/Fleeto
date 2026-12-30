@@ -2,7 +2,7 @@
 # Branding check (MD-Files/branding-fleeto.md sections 6 and 7), run in CI and before every release.
 #
 # 1. The old internal name. Fleeto is the only name, internal and user-visible (decided 2026-09-15). The old name may appear only
-#    in the files that move data from before the rename (MD-Files/ARCHITECTURE.md section 7, Rename to Fleeto), listed in
+#    in the files that move data from before the rename listed in
 #    LEGACY_FILES below, and in the history documents. Checked in every tracked and untracked (not ignored) file.
 # 2. The vocabulary of the web UI: user-visible text never says "device" or "machine" (the vocabulary is "endpoint").
 #    Scanned: Razor components, Razor pages and static HTML under src/Fleeto.Web (or the paths given as arguments).
@@ -23,18 +23,10 @@ LEGACY_FILES=(
     "src/Fleeto.Infrastructure/Security/LegacyNames.cs"
     "src/Fleeto.Infrastructure/Migrations/*_RenameToFleeto.cs"
     "tests/Fleeto.Infrastructure.Tests/LegacyRenameTests.cs"
-    "agent/internal/service/legacy.go"
-    "agent/internal/service/legacy_windows.go"
-    "agent/internal/service/legacy_test.go"
-    "deploy/install.sh"
-    "deploy/ci/test-deploy.sh"
-    "deploy/status-host/status-host.sh"
     "tools/dev/setup-dev.ps1"
     # Documents that describe the rename or record history.
     "CLAUDE.md"
     "README.md"
-    "deploy/README.md"
-    "deploy/RELEASING.md"
     "MD-Files/ARCHITECTURE.md"
     "MD-Files/branding-fleeto.md"
     "MD-Files/ROADMAP.md"

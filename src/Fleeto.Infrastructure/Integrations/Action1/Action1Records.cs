@@ -1,20 +1,33 @@
+using Fleeto.Core.Domain;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Fleeto.Core.Entities;
 
 namespace Fleeto.Infrastructure.Integrations.Action1;
 
 /// <summary>
 /// One endpoint as Action1 reports it (0.4.0 step 2). Only what Fleeto uses is read; a field Action1 leaves out or fills
-/// with something unexpected gives the safe value, never an error, because one odd record must not stop a whole sync.
+/// with something unexpected is never an error, because one odd record must not stop a whole sync. Where a value decides how
+/// an endpoint is judged, it is null then: unknown is not the same as good.
 /// </summary>
+/// <param name="LastSeenAt">Null when Action1 names no time or one Fleeto cannot read.</param>
+/// <param name="Coverage">Null when Action1 uses a word Fleeto does not know.</param>
+/// <param name="MissingCritical">Null when Action1 left the count out.</param>
+/// <param name="MissingOther">Null when Action1 left the count out.</param>
 public sealed record Action1Endpoint(string Id, string OrganizationId, string Name, string DeviceName, string Serial, string Platform,
-    string AgentVersion, DateTime? LastSeenAt, PatchCoverage Coverage, bool RebootRequired, int MissingCritical, int MissingOther)
+    string AgentVersion, DateTime? LastSeenAt, PatchCoverage? Coverage, bool RebootRequired, int? MissingCritical, int? MissingOther)
 {
+    /// <summary>The longest id Fleeto stores.</summary>
+    private const int MaxIdLength = 64;
+
+    /// <summary>Action1 included how many updates the endpoint misses.</summary>
+    public bool CountsKnown => MissingCritical is not null && MissingOther is not null;
+
     public static Action1Endpoint? From(JsonElement item, string organizationId)
     {
-        var id = Action1Client.Text(item, "id");
+        var id = Action1Client.Id(item, maxLength: MaxIdLength);
         if (string.IsNullOrEmpty(id))
         {
             return null;
@@ -31,28 +44,24 @@ public sealed record Action1Endpoint(string Id, string OrganizationId, string Na
             Action1Client.Text(item, "platform"),
             Action1Client.Text(item, "agent_version"),
             Action1Api.ParseTime(Action1Client.Text(item, "last_seen")),
-            Action1Client.Text(item, "subscription_status").Equals("Inactive", StringComparison.OrdinalIgnoreCase)
-                ? PatchCoverage.Inactive
-                : PatchCoverage.Active,
+            ParseCoverage(Action1Client.Text(item, "subscription_status")),
             Flag(item, "reboot_required"),
             critical,
             other);
     }
 
-    private static (int Critical, int Other) MissingCounts(JsonElement item)
+    /// <summary>Active, or Inactive above the licensed number; any other word, or none, is unknown.</summary>
+    private static PatchCoverage? ParseCoverage(string value) => value.Trim().ToLowerInvariant() switch
     {
-        if (!item.TryGetProperty("missing_updates", out var missing) || missing.ValueKind != JsonValueKind.Object)
-        {
-            return (0, 0);
-        }
+        "active" => PatchCoverage.Active,
+        "inactive" => PatchCoverage.Inactive,
+        _ => null
+    };
 
-        return (Count(missing, "critical"), Count(missing, "other"));
-    }
+    private static (int? Critical, int? Other) MissingCounts(JsonElement item) =>
+        item.TryGetProperty("missing_updates", out var missing) ? (Count(missing, "critical"), Count(missing, "other")) : (null, null);
 
-    private static int Count(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) && number > 0
-            ? number
-            : 0;
+    private static int? Count(JsonElement element, string name) => Action1Client.Number(element, name) is { } number and >= 0 ? number : null;
 
     /// <summary>Action1 writes a flag as a boolean or as "Yes"/"No" depending on the field; both are read.</summary>
     private static bool Flag(JsonElement item, string name)
@@ -65,7 +74,7 @@ public sealed record Action1Endpoint(string Id, string OrganizationId, string Na
         return value.ValueKind switch
         {
             JsonValueKind.True => true,
-            JsonValueKind.String => value.GetString() is { } text &&
+            JsonValueKind.String => Action1Client.Text(item, name) is var text &&
                                     (text.Equals("Yes", StringComparison.OrdinalIgnoreCase) || text.Equals("true", StringComparison.OrdinalIgnoreCase)),
             _ => false
         };
@@ -73,7 +82,10 @@ public sealed record Action1Endpoint(string Id, string OrganizationId, string Na
 }
 
 /// <summary>One endpoint read on its own (0.6.0), and whether Action1 included its counts of missing updates.</summary>
-public sealed record Action1EndpointRead(Action1Endpoint Endpoint, bool CountsKnown);
+public sealed record Action1EndpointRead(Action1Endpoint Endpoint)
+{
+    public bool CountsKnown => Endpoint.CountsKnown;
+}
 
 /// <summary>
 /// One update Action1 reports as missing on an endpoint (0.4.0 step 2). Action1 describes the update at the top and the
@@ -85,12 +97,15 @@ public sealed record Action1EndpointRead(Action1Endpoint Endpoint, bool CountsKn
 /// <param name="UpdateType">Action1's word for the kind of update: Security Updates, Feature Updates, Drivers and so on.</param>
 /// <param name="ApprovalStatus">New, Approved or Declined in Action1. Only shown: a deployment from Fleeto installs regardless.</param>
 /// <param name="Cves">The CVEs this version remediates.</param>
-public sealed record Action1MissingUpdate(string Id, string Name, string Vendor, string Version, string KbNumber, PatchSeverity Severity,
+public sealed partial record Action1MissingUpdate(string Id, string Name, string Vendor, string Version, string KbNumber, PatchSeverity Severity,
     string InstalledVersion, DateOnly? ReleaseDate, string UpdateType, string ApprovalStatus, IReadOnlyList<string> Cves)
 {
+    [GeneratedRegex(@"^CVE-[0-9]{4}-[0-9]{4,19}\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CveId();
+
     public static Action1MissingUpdate? From(JsonElement item)
     {
-        var id = Action1Client.Text(item, "id");
+        var id = Action1Client.Id(item);
         var name = Action1Client.Text(item, "name");
         if (string.IsNullOrEmpty(id) && string.IsNullOrEmpty(name))
         {
@@ -140,7 +155,7 @@ public sealed record Action1MissingUpdate(string Id, string Name, string Vendor,
     public static IReadOnlyList<string> ParseCves(string? value) =>
         [.. (value ?? string.Empty)
             .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(c => c.StartsWith("CVE-", StringComparison.OrdinalIgnoreCase) && c.Length <= 30)
+            .Where(c => CveId().IsMatch(c))
             .Select(c => c.ToUpperInvariant())
             .Distinct()];
 
@@ -229,7 +244,7 @@ public sealed record Action1EndpointResult(string EndpointId, PatchDeploymentTar
 {
     public static Action1EndpointResult? From(JsonElement item)
     {
-        var id = Action1Client.Text(item, "endpoint_id") is { Length: > 0 } endpoint ? endpoint : Action1Client.Text(item, "id");
+        var id = Action1Client.Id(item, "endpoint_id") is { Length: > 0 } endpoint ? endpoint : Action1Client.Id(item);
         if (string.IsNullOrEmpty(id))
         {
             return null;
@@ -265,7 +280,7 @@ public sealed record Action1DeploymentStep(DateTime? Time, string Operation, str
     private static string Cut(string value, int max)
     {
         var clean = value.Trim();
-        return clean.Length <= max ? clean : clean[..max];
+        return SafeText.Cut(clean, max);
     }
 }
 

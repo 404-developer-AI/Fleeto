@@ -211,7 +211,7 @@ public static class Permissions
             "Approve a script version written by somebody else, and change whether a policy requires approval.", [ScriptsView]),
         new(TasksView, ScriptsGroup, "View tasks", "The tasks, where they are linked and the output of their runs.", [ScriptsView, JobsView]),
         new(TasksEdit, ScriptsGroup, "Edit tasks",
-            "Create, edit, link and delete tasks. A task runs its script by itself on every endpoint it is linked to.", [TasksView]),
+            "Create, edit, link and delete tasks. A task runs its script by itself on every endpoint it is linked to, so one with a script also needs Run scripts.", [TasksView]),
         new(TasksRun, ScriptsGroup, "Run tasks now", "Start a task by hand on the endpoints it is linked to.", [TasksView, ScriptsRun]),
 
         new(ClientTemplatesView, TemplatesGroup, "View client templates", "The client templates.", []),

@@ -11,6 +11,14 @@
         }
         else
         {
+            @if (_tokens.Any(t => t.NeedsReplacement))
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                    A deployment token marked "Replace" is from before an update of Fleeto and stops working on the date under Expires. Create a new
+                    deployment token with Add endpoint and rebuild the Intune package with it, then revoke the old token. Endpoints that are already
+                    enrolled are not affected.
+                </MudAlert>
+            }
             <MudTable Items="_tokens" Dense="true" Elevation="0">
                 <HeaderContent>
                     <MudTh>Name</MudTh>
@@ -33,6 +41,10 @@
                         @if (context.Kind == EnrollmentTokenKind.Deployment)
                         {
                             <div class="muted" style="font-size:0.75rem">Deployment token: endpoints wait for approval</div>
+                        }
+                        @if (context.NeedsReplacement)
+                        {
+                            <StatusChip Text="Replace" Kind="StatusKind.Warning" />
                         }
                     </MudTd>
                     <MudTd><TimeText Value="context.CreatedAt" /></MudTd>

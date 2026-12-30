@@ -114,18 +114,17 @@ public sealed class FakeSigner : IAsyncDisposable
 
     private async Task<byte[]?> EnrollAsync(SigningRequest request, CancellationToken cancellationToken)
     {
-        var enroll = EnrollRequest.Parser.ParseFrom(request.Payload);
-        if (!OpaqueTokens.TryParse(enroll.Token, OpaqueTokens.EnrollmentPrefix, out var tokenId, out _))
+        if (EnrollmentAttempt.Read(EnrollRequest.Parser.ParseFrom(request.Payload)) is not { } enroll)
         {
             return null;
         }
 
         await using var db = _fixture.Database.DbFactory.CreateSystem();
-        var token = db.EnrollmentTokens.Single(t => t.Id == tokenId);
+        var token = db.EnrollmentTokens.Single(t => t.Id == enroll.TokenId);
         var site = db.Sites.Single(s => s.Id == token.SiteId);
         var endpoint = await _fixture.Database.CreateEndpointAsync(site, hostname: enroll.Hostname);
         var issued = InternalCertificateAuthority.IssueAgentCertificate(_fixture.Ca.CertificateDer, _fixture.Ca.PrivateKeyPkcs8,
-            enroll.CsrDer.ToByteArray(), endpoint.Id, _fixture.Database.InstanceId, DateTime.UtcNow);
+            enroll.CsrDer, endpoint.Id, _fixture.Database.InstanceId, DateTime.UtcNow);
         Record(db, endpoint, issued);
         token.UseCount++;
         await db.SaveChangesAsync(cancellationToken);

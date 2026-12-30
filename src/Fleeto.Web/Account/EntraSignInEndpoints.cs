@@ -1,3 +1,5 @@
+using Fleeto.Core.Domain;
+using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -7,6 +9,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Identity;
 using Fleeto.Infrastructure.Settings;
 using Fleeto.Web.Security;
+using Fleeto.Web.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
@@ -33,7 +36,7 @@ public static class EntraSignInEndpoints
     public const string EntraRoute = "entra";
 
     /// <summary>Purpose of the data protector that seals the cookie; changing it invalidates sign-ins in flight.</summary>
-    private const string ProtectorPurpose = "Fleeto.Web.Account.EntraSignIn.v1";
+    private const string ProtectorPurpose = "Fleeto.Web.Account.EntraSignIn.v2";
 
     /// <summary>How often the row of a waiting sign-in is read while the workers finish it.</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
@@ -47,14 +50,39 @@ public static class EntraSignInEndpoints
         app.MapGet(EntraSignIn.CallbackPath, CallbackAsync)
             .AllowAnonymous().RequireRateLimiting(AccountEndpoints.AuthRateLimitPolicy).WithAnonymousPrincipal();
 
+        app.MapPost("/api/account/entra/confirm", ConfirmAsync)
+            .RequireAuthorization().RequireRateLimiting(AccountEndpoints.AuthRateLimitPolicy)
+            .ValidateAntiforgery("/account/setup-2fa?error=expired");
+
         return app;
     }
 
     private static async Task<IResult> StartAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
-        IDataProtectionProvider protection)
+        IDataProtectionProvider protection, TimeProvider time)
     {
         var form = await context.Request.ReadFormAsync();
-        var returnUrl = EndpointExtensions.SafeReturnUrl(form["ReturnUrl"].ToString());
+        return await SendToMicrosoftAsync(context, settings, dbFactory, protection, time, EndpointExtensions.SafeReturnUrl(form["ReturnUrl"].ToString()), null);
+    }
+
+    /// <summary>
+    /// Signs a linked user in with Microsoft again before it may set up a Fleeto authenticator (<see cref="AuthenticatorSetup"/>). It
+    /// starts no new session: the answer only proves that the person of this session is there.
+    /// </summary>
+    private static async Task<IResult> ConfirmAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
+        IDataProtectionProvider protection, SignInManager<ApplicationUser> signIn, TimeProvider time)
+    {
+        var user = await signIn.ValidateSecurityStampAsync(context.User);
+        if (user is null)
+        {
+            return Results.Redirect("/account/login");
+        }
+
+        return await SendToMicrosoftAsync(context, settings, dbFactory, protection, time, "/account/setup-2fa", user.Id);
+    }
+
+    private static async Task<IResult> SendToMicrosoftAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
+        IDataProtectionProvider protection, TimeProvider time, string returnUrl, Guid? confirms)
+    {
 
         var configured = await settings.GetAsync<EntraSignInSettings>(SettingKeys.EntraSignIn, context.RequestAborted);
         if (configured is null || !configured.IsUsable)
@@ -69,7 +97,8 @@ public static class EntraSignInEndpoints
         var state = EntraSignIn.NewRandomValue();
         var nonce = EntraSignIn.NewRandomValue();
         var verifier = EntraSignIn.NewRandomValue();
-        var started = string.Join('\n', state, nonce, verifier, returnUrl);
+        var started = string.Join('\n', state, nonce, verifier, returnUrl, confirms?.ToString("D") ?? string.Empty,
+            time.GetUtcNow().ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
         var cookieValue = protection.CreateProtector(ProtectorPurpose).ToTimeLimitedDataProtector().Protect(started, EntraSignIn.ExchangeLifetime);
 
         context.Response.Cookies.Append(CookieName, cookieValue, new CookieOptions
@@ -83,12 +112,13 @@ public static class EntraSignInEndpoints
             MaxAge = EntraSignIn.ExchangeLifetime
         });
 
-        return Results.Redirect(EntraSignIn.AuthorizeUrl(configured, redirectUri, state, nonce, EntraSignIn.CodeChallenge(verifier)));
+        return Results.Redirect(EntraSignIn.AuthorizeUrl(configured, redirectUri, state, nonce, EntraSignIn.CodeChallenge(verifier),
+            signInAgain: confirms is not null));
     }
 
     private static async Task<IResult> CallbackAsync(HttpContext context, SettingsStore settings, IFleetoDbContextFactory dbFactory,
         IDataProtectionProvider protection, ISecretProtector protector, INotificationBus bus, SignInManager<ApplicationUser> signIn,
-        UserManager<ApplicationUser> users, IAuditLog audit, TimeProvider time, ILoggerFactory loggerFactory)
+        UserManager<ApplicationUser> users, IAuditLog audit, FailedAttemptAudit failures, TimeProvider time, SignInSecurity security, ILoggerFactory loggerFactory)
     {
         var pending = ReadCookie(context, protection);
         context.Response.Cookies.Delete(CookieName, new CookieOptions { Path = "/", Secure = true, SameSite = SameSiteMode.Lax });
@@ -102,7 +132,8 @@ public static class EntraSignInEndpoints
             // Microsoft refused or the person cancelled; its own words go to the log, never to the page.
             loggerFactory.CreateLogger("Fleeto.Web.Account.EntraSignIn")
                 .LogInformation("Microsoft ended a sign-in with {Error}", LogText.Clean(context.Request.Query["error"].ToString(), 100));
-            await FailAsync(audit, context, "Microsoft ended the sign-in", null);
+            security.CallbackRefused(context);
+            await FailAsync(failures, context, "Microsoft ended the sign-in", null);
             return Results.Redirect("/account/login?error=entra");
         }
 
@@ -110,7 +141,8 @@ public static class EntraSignInEndpoints
         var code = context.Request.Query["code"].ToString();
         if (!FixedTimeEquals(state, pending.State) || code.Length is 0 or > 4000)
         {
-            await FailAsync(audit, context, "The answer did not match the sign-in that was started", null);
+            security.CallbackRefused(context);
+            await FailAsync(failures, context, "The answer did not match the sign-in that was started", null);
             return Results.Redirect("/account/login?error=entrastate");
         }
 
@@ -158,13 +190,19 @@ public static class EntraSignInEndpoints
 
         if (claims is null)
         {
-            await FailAsync(audit, context, finished?.FailureReason ?? "The sign-in did not finish in time", null);
+            if (finished?.State == SignInExchangeState.Failed)
+            {
+                security.CallbackRefused(context);
+            }
+
+            await FailAsync(failures, context, finished?.FailureReason ?? "The sign-in did not finish in time", null);
             return Results.Redirect("/account/login?error=entra");
         }
 
         if (!FixedTimeEquals(claims.Nonce ?? string.Empty, pending.Nonce))
         {
-            await FailAsync(audit, context, "The sign-in did not carry the nonce of this browser", claims.Account);
+            security.CallbackRefused(context);
+            await FailAsync(failures, context, "The sign-in did not carry the nonce of this browser", claims.Account);
             return Results.Redirect("/account/login?error=entrastate");
         }
 
@@ -176,27 +214,58 @@ public static class EntraSignInEndpoints
 
         if (!Guid.TryParse(claims.ObjectId, out var objectId))
         {
-            await FailAsync(audit, context, "The sign-in did not name the account", claims.Account);
+            await FailAsync(failures, context, "The sign-in did not name the account", claims.Account);
             return Results.Redirect("/account/login?error=entra");
         }
 
         var user = await users.Users.SingleOrDefaultAsync(u => u.EntraObjectId == objectId, context.RequestAborted);
         if (user is null)
         {
-            await FailAsync(audit, context, "No user of this instance is linked to that Entra ID account", claims.Account);
+            await FailAsync(failures, context, "No user of this instance is linked to that Entra ID account", claims.Account);
             return Results.Redirect("/account/login?error=entra");
+        }
+
+        // The wait for Microsoft can take a while. Read again after the user: when an admin switched "Microsoft handles the second factor" off
+        // meanwhile, either this says so, or the user above still has the old security stamp and the session ends at its first request.
+        configured = await settings.GetAsync<EntraSignInSettings>(SettingKeys.EntraSignIn, context.RequestAborted);
+        if (configured is null || !configured.IsUsable)
+        {
+            return Results.Redirect("/account/login?error=entraoff");
         }
 
         if (user.EntraTenantId is { Length: > 0 } linkedTenant && !string.Equals(linkedTenant, claims.TenantId, StringComparison.OrdinalIgnoreCase))
         {
-            await FailAsync(audit, context, "The account belongs to another tenant than the link was made for", claims.Account);
+            await FailAsync(failures, context, "The account belongs to another tenant than the link was made for", claims.Account);
             return Results.Redirect("/account/login?error=entra");
         }
 
         if (await users.IsLockedOutAsync(user) || !await signIn.CanSignInAsync(user))
         {
-            await FailAsync(audit, context, "The account is locked out or not allowed to sign in", claims.Account);
+            await FailAsync(failures, context, "The account is locked out or not allowed to sign in", claims.Account);
             return Results.Redirect("/account/login?error=lockedout");
+        }
+
+        if (pending.Confirms is { } confirms)
+        {
+            // Not a sign-in: the person of an open session proves to be there, before that session may set up an authenticator.
+            if (user.Id != confirms)
+            {
+                await FailAsync(failures, context, "Another account signed in than the one of the session", claims.Account);
+                return Results.Redirect("/account/setup-2fa?error=other");
+            }
+
+            if (!EntraSignIn.IsFresh(claims, pending.StartedAt))
+            {
+                await FailAsync(failures, context, claims.AuthenticatedAt is null
+                    ? "Microsoft did not say when the person signed in (the optional claim auth_time of the app registration)"
+                    : "The person did not sign in to Microsoft again", claims.Account);
+                return Results.Redirect("/account/setup-2fa?error=" + (claims.AuthenticatedAt is null ? "noauthtime" : "notfresh"));
+            }
+
+            // A key an earlier session saw is never the one that gets enrolled.
+            await AccountService.RemovePendingAuthenticatorKeyAsync(users, user);
+            AuthenticatorSetup.Allow(context, protection, user);
+            return Results.Redirect("/account/setup-2fa");
         }
 
         // The tenant the sign-in proved, and the account name for Settings; the link itself stays the object id.
@@ -223,11 +292,18 @@ public static class EntraSignInEndpoints
 
         if (secondFactor is not null)
         {
-            // Either the token says Microsoft asked for a second factor (amr), or the customer leaves the second factor of
-            // linked users to its tenant (Settings, Sign-in). Fleeto does not ask for one on top. The session carries which
-            // of the two it was; TwoFactorGate checks the link again on every request, so unlinking the user ends the
+            // A key left by a setup nobody finished may have been seen by somebody with only the first factor.
+            if (await AccountService.RemovePendingAuthenticatorKeyAsync(users, user))
+            {
+                await users.UpdateSecurityStampAsync(user);
+            }
+
+            // The customer leaves the second factor of linked users to its tenant (Settings, Sign-in), so Fleeto does not ask for one on
+            // top. The session carries whether the token proved it (amr); TwoFactorGate checks the link again on every request, so
+            // unlinking the user ends the
             // exemption, and switching the setting off ends the sessions of linked users.
             await signIn.SignInWithClaimsAsync(user, isPersistent: false, [new Claim(TwoFactorGate.SecondFactorClaim, secondFactor)]);
+            await security.SucceededAsync(user.Id, context);
             await audit.WriteAsync(SuccessRecord(user, context, claims,
                 secondFactor == EntraSignIn.ProvenSecondFactor ? "Microsoft Entra ID" : "left to Microsoft"));
             return Results.Redirect(pending.ReturnUrl);
@@ -235,19 +311,24 @@ public static class EntraSignInEndpoints
 
         if (!twoFactorEnabled)
         {
-            // The token proves one factor and the user has no authenticator yet: the session is restricted to the setup
-            // page, exactly as after a first password sign-in.
+            // Fleeto asks its own code and the user has no authenticator yet: the session is restricted to the setup page, exactly as
+            // after a first password sign-in, with an authenticator key of its own. Setting it up needs a code of an admin
+            // (AuthenticatorSetupCode).
+            if (!await AccountService.StartTwoFactorSetupAsync(users, user))
+            {
+                await FailAsync(failures, context, "The account changed during the sign-in", claims.Account);
+                return Results.Redirect("/account/login?error=entra");
+            }
+
             await signIn.SignInAsync(user, isPersistent: false);
+            await security.SucceededAsync(user.Id, context);
             await audit.WriteAsync(SuccessRecord(user, context, claims, "not set up"));
             return Results.Redirect("/account/setup-2fa");
         }
 
-        // The token does not prove multi-factor authentication, so the local authenticator code is asked on top of it; the
-        // entry in the audit log is written when that code is accepted.
-        var identity = new ClaimsIdentity(IdentityConstants.TwoFactorUserIdScheme);
-        identity.AddClaim(new Claim(ClaimTypes.Name, user.Id.ToString()));
-        identity.AddClaim(new Claim(ClaimTypes.AuthenticationMethod, EntraRoute));
-        await context.SignInAsync(IdentityConstants.TwoFactorUserIdScheme, new ClaimsPrincipal(identity));
+        // The local authenticator code is asked on top, whatever the token says about multi-factor authentication; the entry in the
+        // audit log is written when that code is accepted.
+        await TwoFactorTicket.IssueAsync(context, user, EntraRoute);
         return Results.Redirect(pending.ReturnUrl == "/"
             ? "/account/two-factor"
             : "/account/two-factor?returnUrl=" + Uri.EscapeDataString(pending.ReturnUrl));
@@ -286,7 +367,10 @@ public static class EntraSignInEndpoints
         try
         {
             var parts = protection.CreateProtector(ProtectorPurpose).ToTimeLimitedDataProtector().Unprotect(sealedValue).Split('\n');
-            return parts.Length == 4 ? new PendingSignIn(parts[0], parts[1], parts[2], EndpointExtensions.SafeReturnUrl(parts[3])) : null;
+            return parts.Length == 6 && long.TryParse(parts[5], NumberStyles.None, CultureInfo.InvariantCulture, out var started)
+                ? new PendingSignIn(parts[0], parts[1], parts[2], EndpointExtensions.SafeReturnUrl(parts[3]),
+                    Guid.TryParse(parts[4], out var confirms) ? confirms : null, DateTimeOffset.FromUnixTimeSeconds(started))
+                : null;
         }
         catch (CryptographicException)
         {
@@ -311,16 +395,17 @@ public static class EntraSignInEndpoints
 
     private static string Describe(IReadOnlyList<string> values) => values.Count == 0 ? "none" : string.Join(",", values);
 
-    private static Task FailAsync(IAuditLog audit, HttpContext context, string reason, string? account) =>
-        audit.WriteAsync(new AuditRecord(AuditActions.LoginFailed, "User", "unknown", null, AuditActorType.User, "unknown",
+    private static Task FailAsync(FailedAttemptAudit failures, HttpContext context, string reason, string? account) =>
+        failures.WriteForUnknownAsync(EntraRoute, new AuditRecord(AuditActions.LoginFailed, "User", "unknown", null, AuditActorType.User, "unknown",
             Trim(account, 200) ?? "unknown", new { Route = "entra", Reason = reason }, context.RemoteIp()));
 
     private static bool FixedTimeEquals(string left, string right) =>
         CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(left), Encoding.UTF8.GetBytes(right));
 
     private static string? Trim(string? value, int max) =>
-        string.IsNullOrEmpty(value) ? null : value.Length <= max ? value : value[..max];
+        string.IsNullOrEmpty(value) ? null : SafeText.Cut(value, max);
 
     /// <summary>What the cookie of a started sign-in carries.</summary>
-    private sealed record PendingSignIn(string State, string Nonce, string Verifier, string ReturnUrl);
+    /// <param name="Confirms">The user whose open session asked for it, when the person only has to prove to be there.</param>
+    private sealed record PendingSignIn(string State, string Nonce, string Verifier, string ReturnUrl, Guid? Confirms, DateTimeOffset StartedAt);
 }

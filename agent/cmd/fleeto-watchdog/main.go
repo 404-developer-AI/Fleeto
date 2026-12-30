@@ -90,7 +90,7 @@ func status(stdout, stderr io.Writer) int {
 		return 1
 	}
 	if st.Revoked {
-		row(stdout, "Identity", "revoked: the agent provisions a new one")
+		row(stdout, "Identity", "revoked: the agent provisions a new one, and the watchdog asks again every hour")
 	} else {
 		row(stdout, "Identity", "provisioned")
 	}

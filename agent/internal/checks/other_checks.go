@@ -4,7 +4,6 @@ package checks
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,8 +12,8 @@ import (
 	"time"
 )
 
-func certificatesFromStore(string) ([]*x509.Certificate, error) {
-	return nil, errors.New("a certificate store exists on Windows only; check a certificate file or folder instead")
+func certificatesFromStore(string, *certificateSet) error {
+	return errors.New("a certificate store exists on Windows only; check a certificate file or folder instead")
 }
 
 func eventLogCheck(context.Context, map[string]string) Measurement {

@@ -350,16 +350,26 @@ public static class ScriptRules
     public const int MaxCheckTimeoutSeconds = 5 * 60;
 
     /// <summary>
-    /// Script bytes one agent configuration carries at most (the configuration travels in one protocol message of 4 MiB). Script
-    /// checks beyond it are sent without their script and report why.
+    /// Script bytes one agent configuration carries at most, below what the agent accepts for the whole configuration
+    /// (<see cref="MaxConfigBytes"/>). Script checks beyond it are sent without their script and report why.
     /// </summary>
-    public const int MaxCheckScriptBytesPerConfig = 1024 * 1024;
+    public const int MaxCheckScriptBytesPerConfig = 768 * 1024;
+
+    /// <summary>
+    /// A configuration is never larger, version and issue time included: the agent refuses one above 1 MiB (<c>MaxPayloadBytes</c> in
+    /// <c>signedconfig.go</c>) and would keep running the one before it.
+    /// </summary>
+    public const int MaxConfigBytes = 1024 * 1024 - 1024;
 
     /// <summary>Endpoints one run may target.</summary>
     public const int MaxEndpointsPerRun = 500;
 
     /// <summary>Jobs one run may create (0.2.2): a run for all signed-in users creates one job per user on each endpoint.</summary>
     public const int MaxJobsPerRun = 500;
+
+    /// <summary>The script got another version after the user chose it: what runs is what was chosen, or nothing.</summary>
+    public static string VersionChangedProblem(string name, int current) =>
+        $"{name} changed after you opened this window: its current version is {current}. Open Run script again and choose it there.";
 
     /// <summary>
     /// Endpoint count above which a run emails every admin, until an admin changes it in Settings, Scripts (0.2.1). A run on a handful

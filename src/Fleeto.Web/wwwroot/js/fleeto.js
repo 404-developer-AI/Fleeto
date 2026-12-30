@@ -831,3 +831,32 @@ document.addEventListener("click", function (event) {
     document.addEventListener("DOMContentLoaded", start);
   }
 })();
+
+// A page that lost its connection keeps trying to get it back. The server refuses that once the session has ended, so ask while the
+// reconnect dialog of Blazor is open and load the page again then: that leads to the sign-in page. A server that is away changes nothing.
+(function () {
+  var asking = false;
+  var ended = false;
+
+  async function ask() {
+    var dialog = document.getElementById("components-reconnect-modal");
+    if (asking || ended || !dialog || dialog.style.display === "none") {
+      return;
+    }
+
+    asking = true;
+    try {
+      var answer = await fetch("_blazor/initializers", { cache: "no-store" });
+      if (answer.status === 401 || answer.status === 403) {
+        ended = true;
+        window.location.reload();
+      }
+    } catch (e) {
+      // Not reachable: the page goes on trying.
+    } finally {
+      asking = false;
+    }
+  }
+
+  window.setInterval(ask, 3000);
+})();

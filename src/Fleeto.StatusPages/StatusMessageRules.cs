@@ -24,8 +24,13 @@ public static partial class StatusMessageRules
     [GeneratedRegex(@"\A[0-9a-f]{64}\z")]
     private static partial Regex HashPattern();
 
-    /// <summary>Null when the message may take effect. The signature has been verified before this.</summary>
-    public static string? Refuse(StatusMessage message, Guid instanceId, IReadOnlySet<string> domains, DateTime? lastAccepted, DateTime now)
+    [GeneratedRegex(@"\A[A-Za-z0-9_+-]{1,40}(?:/[A-Za-z0-9_+-]{1,40}){0,2}\z")]
+    private static partial Regex TimeZonePattern();
+
+    /// <summary>
+    /// Null when the message may take effect on the status host with the name <paramref name="fqdn"/>. The signature has been verified before this.
+    /// </summary>
+    public static string? Refuse(StatusMessage message, Guid instanceId, string fqdn, IReadOnlySet<string> domains, DateTime? lastAccepted, DateTime now)
     {
         if (message.Format != StatusProtocol.Format)
         {
@@ -35,6 +40,12 @@ public static partial class StatusMessageRules
         if (message.InstanceId != instanceId)
         {
             return "The message is of another instance.";
+        }
+
+        // Every status host of an instance knows the same key, so without this one could pass a message on to the next.
+        if (message.Recipient is { } recipient && !string.Equals(recipient, fqdn, StringComparison.OrdinalIgnoreCase))
+        {
+            return "The message is for another status host.";
         }
 
         if (message.SentAt.Kind != DateTimeKind.Utc)
@@ -55,6 +66,8 @@ public static partial class StatusMessageRules
         return message.Kind switch
         {
             StatusMessageKind.Snapshot => RefuseSnapshot(message, domains),
+            StatusMessageKind.Withdrawn => RefuseSnapshot(message, domains)
+                ?? (message.Pages.Any(p => p.Content is not null) ? "A withdrawal holds the content of a page." : null),
             StatusMessageKind.KeyChanged => IsPublicKey(message.NextPublicKey) ? null : "The next public key is not valid.",
             _ => null,
         };
@@ -149,7 +162,7 @@ public static partial class StatusMessageRules
             return "The title or the name on a page is not valid.";
         }
 
-        if (!TimeZoneInfo.TryFindSystemTimeZoneById(content.TimeZone, out _))
+        if (!IsTimeZoneName(content.TimeZone))
         {
             return "The time zone of a page is not known.";
         }
@@ -216,6 +229,12 @@ public static partial class StatusMessageRules
             _ => false,
         };
     }
+
+    /// <summary>
+    /// The name of a time zone this computer knows, as Europe/Brussels. The shape is judged first: on Linux the name is the path of a file, so a
+    /// name that leads elsewhere would read that file.
+    /// </summary>
+    public static bool IsTimeZoneName(string name) => TimeZonePattern().IsMatch(name) && TimeZoneInfo.TryFindSystemTimeZoneById(name, out _);
 
     /// <summary>One line of plain text: no control characters and not only spaces.</summary>
     public static bool IsLine(string text, int max) =>

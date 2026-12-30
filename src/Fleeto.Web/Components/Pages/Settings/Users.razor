@@ -93,6 +93,10 @@
                 {
                     <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => ResetTwoFactorAsync(context))">Reset 2FA</MudButton>
                 }
+                else if (context.EntraObjectId is not null && !_microsoftSecondFactor && context.Id != Caller?.UserId)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => CreateSetupCodeAsync(context))">Setup code</MudButton>
+                }
                 @if (_entraConfigured)
                 {
                     @if (context.EntraObjectId is null)
@@ -122,6 +126,11 @@
     private IReadOnlyList<UserGroupOption> _groups = [];
     private IReadOnlyList<RoleListItem> _roles = [];
     private bool _entraConfigured;
+    private bool _microsoftSecondFactor;
+
+    /// <summary>What a linked user without an authenticator still needs, after a message.</summary>
+    private string SetupCodeHint => _microsoftSecondFactor ? string.Empty
+        : " Without an authenticator they need a code from Setup code at their first sign-in.";
 
     protected override Task OnInitializedAsync() => ReloadAsync();
 
@@ -136,7 +145,9 @@
         _users = await UserSvc.ListAsync(caller);
         _groups = await GroupSvc.ListOptionsAsync(caller);
         _roles = await RoleSvc.ListAsync(caller);
-        _entraConfigured = (await SignInSvc.GetAsync(caller)).IsComplete;
+        var signIn = await SignInSvc.GetAsync(caller);
+        _entraConfigured = signIn.IsComplete;
+        _microsoftSecondFactor = signIn.MicrosoftHandlesSecondFactor;
     });
 
     private async Task LinkAsync(UserListItem user)
@@ -146,7 +157,7 @@
             { d => d.Email, user.Email },
             { d => d.Account, user.EntraAccount },
             { d => d.OnSubmit, (objectId, account) => RunAsync(caller => UserSvc.LinkEntraAsync(caller, user.Id, objectId, account),
-                "The user was linked to Microsoft Entra ID.") }
+                "The user was linked to Microsoft Entra ID." + (user.TwoFactorEnabled ? string.Empty : SetupCodeHint)) }
         };
         var dialog = await DialogService.ShowAsync<EntraLinkDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
         if (!(await dialog.Result)!.Canceled)
@@ -161,7 +172,7 @@
         {
             { d => d.Roles, _roles },
             { d => d.OnSubmit, (user, roles) => RunAsync(caller => UserSvc.CreateFromEntraAsync(caller, user.ObjectId, user.Email, user.DisplayName,
-                user.Account, roles), $"{user.DisplayName} was added and signs in with Microsoft.") }
+                user.Account, roles), $"{user.DisplayName} was added and signs in with Microsoft." + SetupCodeHint) }
         };
         var dialog = await DialogService.ShowAsync<EntraUserDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
         if (!(await dialog.Result)!.Canceled)
@@ -250,7 +261,8 @@
         var parameters = new DialogParameters<ConfirmDialog>
         {
             { d => d.Title, $"Reset two-factor authentication of {user.Email}" },
-            { d => d.Message, "The authenticator key and recovery codes of this user are removed and their sessions end. At the next sign-in they set up two-factor authentication again." },
+            { d => d.Message, "The authenticator key and recovery codes of this user are removed and their sessions end. At the next sign-in they set up two-factor authentication again." +
+                              (user.EntraObjectId is not null && !_microsoftSecondFactor ? " For that they need a new code from Setup code." : string.Empty) },
             { d => d.ConfirmText, "Reset" }
         };
         var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters);
@@ -258,6 +270,32 @@
         {
             await ReloadAsync();
         }
+    }
+
+    private async Task CreateSetupCodeAsync(UserListItem user)
+    {
+        var parameters = new DialogParameters<ConfirmDialog>
+        {
+            { d => d.Title, $"Setup code for {user.Email}" },
+            { d => d.Message, "The user enters this code once to set up their authenticator, because Fleeto cannot check a sign-in at Microsoft by itself. " +
+                              "It works for 7 days and replaces an earlier code. Give it to the person in a way you trust, for example in a call." },
+            { d => d.ConfirmText, "Create code" },
+            { d => d.ConfirmColor, Color.Primary }
+        };
+        var dialog = await DialogService.ShowAsync<ConfirmDialog>(null, parameters);
+        if ((await dialog.Result)!.Canceled ||
+            await RunForValueAsync(caller => UserSvc.CreateAuthenticatorSetupCodeAsync(caller, user.Id), null) is not { Value: { } code })
+        {
+            return;
+        }
+
+        var secret = new DialogParameters<SecretShownOnceDialog>
+        {
+            { d => d.Title, "Setup code" },
+            { d => d.Message, $"For {user.Email}, to enter on the page that sets up the authenticator." },
+            { d => d.Secret, code }
+        };
+        await DialogService.ShowAsync<SecretShownOnceDialog>(null, secret, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
     }
 
     private async Task DeleteAsync(UserListItem user)

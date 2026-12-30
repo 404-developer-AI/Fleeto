@@ -33,6 +33,9 @@ namespace Fleeto.Workers.Webhooks;
 public sealed class OutboxWebhookService : WorkerLoop
 {
     public const int MaxAttempts = WebhookTargets.MaxDeliveryAttempts;
+    /// <summary>Channels delivered to at the same time; within a channel deliveries go one by one.</summary>
+    internal const int MaxChannelsAtOnce = 8;
+
     private static readonly TimeSpan ClaimDuration = TimeSpan.FromMinutes(10);
 
     private readonly IFleetoDbContextFactory _dbFactory;
@@ -70,7 +73,7 @@ public sealed class OutboxWebhookService : WorkerLoop
     protected override void OnStopping() => _subscription?.Dispose();
 
     protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken) =>
-        await DeliverPendingAsync(cancellationToken) >= Math.Max(1, _options.BatchSize);
+        (await DeliverPassAsync(cancellationToken)).More;
 
     private CircuitBreaker BreakerFor(Guid channelId)
     {
@@ -83,8 +86,10 @@ public sealed class OutboxWebhookService : WorkerLoop
         return breaker;
     }
 
-    /// <summary>Attempts one batch of due deliveries. Returns the number attempted.</summary>
-    public async Task<int> DeliverPendingAsync(CancellationToken cancellationToken)
+    /// <summary>Gives every channel with due deliveries one turn. Returns the number attempted.</summary>
+    public async Task<int> DeliverPendingAsync(CancellationToken cancellationToken) => (await DeliverPassAsync(cancellationToken)).Attempted;
+
+    private async Task<(int Attempted, bool More)> DeliverPassAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -95,21 +100,49 @@ public sealed class OutboxWebhookService : WorkerLoop
             Logger.LogWarning(ex, "Combining chat notifications failed; they go out one by one");
         }
 
-        var batchSize = Math.Max(1, _options.BatchSize);
         var now = Time.GetUtcNow().UtcDateTime;
         var paused = _breakers.Where(b => b.Value.IsOpen).Select(b => b.Key).ToArray();
+        List<Guid> due;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            due = await db.OutboxWebhooks.AsNoTracking()
+                .Where(w => w.SentAt == null && w.Attempts < MaxAttempts && w.NextAttemptAt <= now && !paused.Contains(w.NotificationChannelId))
+                .GroupBy(w => w.NotificationChannelId)
+                .OrderBy(g => g.Min(w => w.NextAttemptAt))
+                .Select(g => g.Key)
+                .ToListAsync(cancellationToken);
+        }
 
+        // Every channel gets its own turn: many deliveries of one channel, or a receiver that answers slowly, never hold up the others.
+        var turns = due.Select(id => (Id: id, Breaker: BreakerFor(id))).ToList();
+        var (attempted, more) = (0, 0);
+        await Parallel.ForEachAsync(turns, new ParallelOptions { MaxDegreeOfParallelism = MaxChannelsAtOnce, CancellationToken = cancellationToken },
+            async (turn, _) =>
+            {
+                var result = await DeliverChannelAsync(turn.Id, turn.Breaker, now, cancellationToken);
+                Interlocked.Add(ref attempted, result.Attempted);
+                if (result.More)
+                {
+                    Interlocked.Increment(ref more);
+                }
+            });
+        return (attempted, more > 0);
+    }
+
+    /// <summary>
+    /// The turn of one channel: its oldest due deliveries, one after the other, at most <see cref="WebhookOptions.BatchSize"/> and no new one
+    /// after <see cref="WebhookOptions.ChannelTurnSeconds"/>. More is true when deliveries wait for its next turn.
+    /// </summary>
+    private async Task<(int Attempted, bool More)> DeliverChannelAsync(Guid channelId, CircuitBreaker breaker, DateTime now, CancellationToken cancellationToken)
+    {
+        var batchSize = Math.Max(1, _options.BatchSize);
         await using var db = _dbFactory.CreateSystem();
         var dueIds = await db.OutboxWebhooks.AsNoTracking()
-            .Where(w => w.SentAt == null && w.Attempts < MaxAttempts && w.NextAttemptAt <= now && !paused.Contains(w.NotificationChannelId))
-            .OrderBy(w => w.NextAttemptAt)
+            .Where(w => w.NotificationChannelId == channelId && w.SentAt == null && w.Attempts < MaxAttempts && w.NextAttemptAt <= now)
+            .OrderBy(w => w.NextAttemptAt).ThenBy(w => w.CreatedAt)
             .Select(w => w.Id)
             .Take(batchSize)
             .ToListAsync(cancellationToken);
-        if (dueIds.Count == 0)
-        {
-            return 0;
-        }
 
         // Truncated to PostgreSQL's microsecond precision so the equality below matches the stored value.
         var claimUntil = new DateTime((now + ClaimDuration).Ticks - (now + ClaimDuration).Ticks % 10, DateTimeKind.Utc);
@@ -121,17 +154,24 @@ public sealed class OutboxWebhookService : WorkerLoop
             .OrderBy(w => w.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        var channelIds = deliveries.Select(d => d.NotificationChannelId).Distinct().ToList();
-        var channels = await db.NotificationChannels.AsNoTracking()
-            .Where(c => channelIds.Contains(c.Id))
+        var channel = await db.NotificationChannels.AsNoTracking()
+            .Where(c => c.Id == channelId)
             .Select(c => new { c.Id, c.Name, c.Enabled, c.Type, c.WebhookFormat, c.EncryptedWebhook })
-            .ToDictionaryAsync(c => c.Id, cancellationToken);
-        var targets = new Dictionary<Guid, WebhookTarget>();
-
+            .SingleOrDefaultAsync(cancellationToken);
+        WebhookTarget? target = null;
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
         var attempted = 0;
         foreach (var delivery in deliveries)
         {
-            var breaker = BreakerFor(delivery.NotificationChannelId);
+            if (attempted > 0 && elapsed.Elapsed >= TimeSpan.FromSeconds(_options.ChannelTurnSeconds))
+            {
+                // The turn is over: the rest is due again, with its own number of attempts.
+                var left = deliveries.SkipWhile(d => d.Id != delivery.Id).Select(d => d.Id).ToList();
+                await db.OutboxWebhooks.Where(w => left.Contains(w.Id) && w.SentAt == null && w.NextAttemptAt == claimUntil)
+                    .ExecuteUpdateAsync(s => s.SetProperty(w => w.NextAttemptAt, now), CancellationToken.None);
+                return (attempted, true);
+            }
+
             if (breaker.IsOpen)
             {
                 // Release the claim so the delivery goes out as soon as the channel's pause ends.
@@ -141,7 +181,7 @@ public sealed class OutboxWebhookService : WorkerLoop
                 continue;
             }
 
-            if (!channels.TryGetValue(delivery.NotificationChannelId, out var channel) || !channel.Enabled ||
+            if (channel is not { Enabled: true } ||
                 channel is not { Type: NotificationChannelType.Webhook, WebhookFormat: not null, EncryptedWebhook: not null })
             {
                 await RecordFailureAsync(db, delivery, new WebhookDeliveryException("The channel was disabled or changed before delivery.", permanent: true),
@@ -152,7 +192,7 @@ public sealed class OutboxWebhookService : WorkerLoop
             attempted++;
             try
             {
-                if (!targets.TryGetValue(channel.Id, out var target))
+                if (target is null)
                 {
                     try
                     {
@@ -163,8 +203,6 @@ public sealed class OutboxWebhookService : WorkerLoop
                         throw new WebhookDeliveryException("The stored webhook URL could not be decrypted. Enter the URL again in Settings, Notification channels.",
                             permanent: true, ex);
                     }
-
-                    targets[channel.Id] = target;
                 }
 
                 var headers = new List<KeyValuePair<string, string>>
@@ -197,7 +235,7 @@ public sealed class OutboxWebhookService : WorkerLoop
             }
         }
 
-        return attempted;
+        return (attempted, !breaker.IsOpen && dueIds.Count >= batchSize);
     }
 
     private async Task RecordFailureAsync(FleetoDbContext db, OutboxWebhook delivery, WebhookDeliveryException failure, CircuitBreaker? breaker,

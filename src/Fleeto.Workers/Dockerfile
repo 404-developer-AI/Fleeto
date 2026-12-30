@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # fleeto-workers: background jobs (checks, alerting, outbound email, retention, backups). Includes the PostgreSQL
 # 17 client (pg_dump) for the nightly backup. Build context: repository root.
 #
@@ -47,7 +45,11 @@ RUN apt-get update \
         https://www.postgresql.org/media/keys/ACCC4CF8.asc --output /tmp/pgdg.asc \
     && GNUPGHOME="$(mktemp -d)" \
     && export GNUPGHOME \
-    && actual="$(gpg --batch --show-keys --with-colons /tmp/pgdg.asc | awk -F: '$1 == "fpr" { print $10; exit }')" \
+    && gpg --batch --show-keys --with-colons /tmp/pgdg.asc > /tmp/pgdg.list \
+    && if [ "$(grep -c '^pub:' /tmp/pgdg.list)" != 1 ]; then \
+         echo "The PGDG key file does not hold exactly one key; apt would trust every one of them" >&2; exit 1; \
+       fi \
+    && actual="$(awk -F: '$1 == "fpr" { print $10; exit }' /tmp/pgdg.list)" \
     && if [ "$actual" != "$PGDG_KEY_FINGERPRINT" ]; then \
          echo "PGDG key fingerprint mismatch: expected $PGDG_KEY_FINGERPRINT, got $actual" >&2; exit 1; \
        fi \

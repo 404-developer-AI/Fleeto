@@ -7,7 +7,13 @@ public sealed record OtherAutomation(string Name, string Schedule)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public static string Serialize(IEnumerable<OtherAutomation> automations) => JsonSerializer.Serialize(automations, Json);
+    /// <summary>
+    /// The most automations kept per organization: they are a warning to look in the console, and an account with thousands of them would
+    /// make every page that reads a mapping heavy.
+    /// </summary>
+    public const int MaxKept = 200;
+
+    public static string Serialize(IEnumerable<OtherAutomation> automations) => JsonSerializer.Serialize(automations.Take(MaxKept), Json);
 
     public static IReadOnlyList<OtherAutomation> Parse(string? json)
     {

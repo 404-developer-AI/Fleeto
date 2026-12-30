@@ -1,3 +1,4 @@
+using Fleeto.Infrastructure.Email;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -200,6 +201,31 @@ public class NotificationRuleTests
     }
 
     [Fact]
+    public void Text_of_an_endpoint_never_becomes_a_link_in_a_Teams_card()
+    {
+        const string link = "[Open the endpoint](https://phishing.example/)";
+        const string reference = "[Open]\n\n[Open]: https://phishing.example/";
+        var opened = Alert(NotificationEvent.Opened) with { Title = link, Detail = reference, Hostname = link, SiteName = link, ClientName = link };
+        var acknowledged = Alert(NotificationEvent.Acknowledged) with { AcknowledgedBy = link, AcknowledgedAt = opened.OpenedAt };
+        string[] cards =
+        [
+            WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt),
+            WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", acknowledged, opened.OpenedAt),
+            WebhookPayloads.Digest(WebhookFormat.Teams, [NotificationDigest.Line(opened)], "https://rmm.example.com/alerts")
+        ];
+        foreach (var card in cards)
+        {
+            using var json = JsonDocument.Parse(card);
+            var body = json.RootElement.GetProperty("attachments")[0].GetProperty("content").GetProperty("body");
+            var texts = body.EnumerateArray().SelectMany(b => b.TryGetProperty("facts", out var facts)
+                ? facts.EnumerateArray().Select(f => f.GetProperty("value").GetString()!) : [b.GetProperty("text").GetString()!]).ToList();
+            Assert.Contains(texts, t => t.Contains("phishing.example", StringComparison.Ordinal));
+            // Markdown makes a link of ](address) and of a definition ]: address, and of nothing in between.
+            Assert.DoesNotContain(texts, t => t.Contains("](", StringComparison.Ordinal) || t.Contains("]:", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public void Slack_and_Teams_payloads_are_escaped_and_shaped_for_their_receivers()
     {
         var alert = Alert(NotificationEvent.Resolved);
@@ -213,6 +239,7 @@ public class NotificationRuleTests
 
         var opened = Alert(NotificationEvent.Opened) with { Title = "A <b>&</b> title" };
         using var escaped = JsonDocument.Parse(WebhookPayloads.Alert(WebhookFormat.Slack, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt));
+        Assert.Contains("A &lt;b&gt;&amp;&lt;/b&gt; title", escaped.RootElement.GetProperty("text").GetString());
         Assert.StartsWith("*A &lt;b&gt;&amp;&lt;/b&gt; title*", escaped.RootElement.GetProperty("blocks")[0].GetProperty("text").GetProperty("text").GetString());
 
         using var teams = JsonDocument.Parse(WebhookPayloads.Alert(WebhookFormat.Teams, Guid.NewGuid(), "rmm.example.com", opened, opened.OpenedAt));
@@ -229,6 +256,82 @@ public class NotificationRuleTests
             using var test = JsonDocument.Parse(WebhookPayloads.Test(format, Guid.NewGuid(), "rmm.example.com", "https://rmm.example.com/settings", alert.OpenedAt));
             Assert.Contains("rmm.example.com", test.RootElement.GetRawText());
         }
+    }
+
+    private static DigestLine Line(int i, string title = "CPU is high", string hostname = "SRV", AlertSeverity severity = AlertSeverity.Warning) =>
+        new(NotificationEvent.Opened, severity, title, hostname + i, "ACME", "Acme Corp", "Main office",
+            new DateTime(2026, 9, 15, 8, 0, 0, DateTimeKind.Utc).AddMinutes(i), "https://rmm.example.com/endpoints/" + i);
+
+    private static string SlackDetail(string payload)
+    {
+        using var document = JsonDocument.Parse(payload);
+        return document.RootElement.GetProperty("blocks").EnumerateArray().Skip(1).Select(b => b.GetProperty("text").GetProperty("text").GetString()!).First();
+    }
+
+    [Fact]
+    public void A_name_with_line_breaks_stays_one_line_in_every_message()
+    {
+        const string fake = "WS-01\nOpened: [OTHER] HQ\u2028SRV-DC is down\u202e";
+        const string clean = "WS-01 Opened: [OTHER] HQ SRV-DC is down";
+        var alert = Alert(NotificationEvent.Opened) with { Title = fake, Hostname = fake };
+
+        foreach (var format in new[] { WebhookFormat.Slack, WebhookFormat.Teams })
+        {
+            var payload = WebhookPayloads.Alert(format, Guid.NewGuid(), "rmm.example.com", alert, alert.OpenedAt);
+            using var document = JsonDocument.Parse(payload);
+            Assert.DoesNotContain("WS-01\\n", payload);
+            Assert.DoesNotContain("\\u2028", payload, StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Equal(2, SlackDetail(WebhookPayloads.Digest(WebhookFormat.Slack, [Line(1, fake, fake), Line(2)], "https://rmm.example.com/alerts")).Split('\n').Length);
+
+        var model = new AlertEmailModel(fake, "Critical", fake, "Acme", "Main", alert.OpenedAt, "one\nEndpoint: SRV-DC", "https://rmm.example.com/endpoints/1", null, null);
+        var text = EmailTemplates.AlertOpened(model).TextBody;
+        Assert.Contains(clean, text);
+        Assert.DoesNotContain("\nOpened: [OTHER]", text);
+        Assert.DoesNotContain("\nEndpoint: SRV-DC", text);
+        var digest = EmailTemplates.AlertDigest("rmm.example.com", [Line(1, fake, fake)], "https://rmm.example.com/alerts").TextBody;
+        Assert.DoesNotContain("\nOpened: [OTHER]", digest);
+    }
+
+    [Fact]
+    public void A_chat_digest_counts_every_line_it_leaves_out_and_shows_the_severest_first()
+    {
+        var lines = Enumerable.Range(1, 40).Select(i => Line(i, new string('x', 400), new string('h', 200)))
+            .Append(Line(-500, "Database is down", "SRV-DB", AlertSeverity.Critical)).ToList();
+
+        var detail = SlackDetail(WebhookPayloads.Digest(WebhookFormat.Slack, lines, "https://rmm.example.com/alerts"));
+
+        var shown = detail.Split('\n');
+        Assert.True(detail.Length <= MessageLines.MaxText);
+        Assert.Contains("Database is down", shown[0]);
+        Assert.Equal($"And {lines.Count - (shown.Length - 1)} more. The alerts page lists them all.", shown[^1]);
+        Assert.All(shown[..^1], l => Assert.True(l.Length <= MessageLines.MaxLine));
+    }
+
+    [Fact]
+    public void An_approval_notice_with_long_names_counts_every_endpoint_it_leaves_out()
+    {
+        var endpoints = Enumerable.Range(0, 45).Select(i => new PendingApprovalItem(Guid.NewGuid(), $"WS-{i}-" + new string('h', 240), "ACME",
+            new string('c', 200), new string('s', 200), DateTime.UtcNow)).ToList();
+
+        var payload = WebhookPayloads.PendingApprovals(WebhookFormat.Slack, Guid.NewGuid(), "rmm.example.com", new PendingApprovalNotice(endpoints),
+            "https://rmm.example.com/approvals", DateTime.UtcNow);
+
+        var shown = SlackDetail(payload).Split('\n');
+        Assert.Equal($"And {45 - (shown.Length - 1)} more. The approvals page lists them all.", shown[^1]);
+    }
+
+    [Fact]
+    public void Lines_are_joined_whole_and_the_rest_is_counted()
+    {
+        Assert.Equal("a|b", MessageLines.Join(["a", "b"], 2, "|", n => $"{n} more"));
+        Assert.Equal("a|b|3 more", MessageLines.Join(["a", "b"], 5, "|", n => $"{n} more"));
+        var lines = Enumerable.Repeat(new string('x', 150), 30).ToList();
+        var text = MessageLines.Join(lines, 30, "\n", n => $"{n} more").Split('\n');
+        Assert.Equal($"{30 - (text.Length - 1)} more", text[^1]);
+        Assert.All(text[..^1], l => Assert.Equal(150, l.Length));
+        Assert.Equal("one two…", MessageLines.OneLine("one\r\ntwo three", 8));
     }
 }
 

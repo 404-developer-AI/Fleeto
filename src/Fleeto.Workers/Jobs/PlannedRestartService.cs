@@ -128,8 +128,8 @@ public sealed class PlannedRestartService : WorkerLoop
                         restart.State = EndpointRestartState.Completed;
                         restart.ClosedAt = now;
                         break;
-                    case JobState.Cancelled:
-                        // Somebody cancelled its job on the Jobs tab, which is audited there.
+                    case JobState.Cancelled when string.IsNullOrEmpty(job.Error):
+                        // Somebody cancelled its job on the Jobs tab, which is audited there. With an error it was the endpoint enrolling again.
                         restart.State = EndpointRestartState.Cancelled;
                         restart.ClosedAt = now;
                         break;
@@ -181,7 +181,7 @@ public sealed class PlannedRestartService : WorkerLoop
     private static void Fail(FleetoDbContext db, EndpointRestart restart, string reason, DateTime now)
     {
         restart.State = EndpointRestartState.Failed;
-        restart.Reason = reason.Length <= 1000 ? reason : reason[..1000];
+        restart.Reason = SafeText.Cut(reason, 1000);
         db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.EndpointRestartFailed, "Endpoint", restart.EndpointId.ToString(), restart.ClientId,
             AuditActorType.System, "fleeto-workers", "fleeto-workers", new { restart.DueAt, RequestedBy = restart.RequestedByName, restart.Reason }), now));
     }

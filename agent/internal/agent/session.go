@@ -20,6 +20,7 @@ import (
 	"github.com/404-developer-AI/Fleeto/agent/internal/gatewaynet"
 	"github.com/404-developer-AI/Fleeto/agent/internal/inventory"
 	"github.com/404-developer-AI/Fleeto/agent/internal/keystore"
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/safego"
 	"github.com/404-developer-AI/Fleeto/agent/internal/signedconfig"
@@ -46,7 +47,7 @@ const (
 	outcomeFailed sessionOutcome = iota
 	// outcomeHealthy: the session reached HelloAck.
 	outcomeHealthy
-	// outcomeRevoked: the gateway revoked the agent; stop reconnecting.
+	// outcomeRevoked: the gateway says the agent is revoked; stop working (revoked.go asks again later).
 	outcomeRevoked
 	// outcomeRenewed: the certificate was renewed; reconnect at once with the new one.
 	outcomeRenewed
@@ -122,18 +123,39 @@ func (a *Agent) tlsConfig(st *state.State) (*tls.Config, *x509.Certificate, erro
 }
 
 func (a *Agent) runSession(ctx context.Context) (sessionOutcome, error) {
+	conn, outcome, err := a.dial(ctx)
+	if conn == nil {
+		return outcome, err
+	}
+	defer conn.CloseNow()
+	defer func() {
+		a.connected.Store(false)
+		a.writeHealth(false)
+	}()
+
+	sessCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s := a.newSession(sessCtx, conn)
+	safego.Go(a.logger, "session reader", s.readLoop)
+	a.logger.Info("connected to the gateway", "server", a.State().Server)
+	return s.loop()
+}
+
+// dial opens the WebSocket to the gateway, and recovers an expired certificate first. Without a connection it returns how the attempt
+// ended.
+func (a *Agent) dial(ctx context.Context) (*websocket.Conn, sessionOutcome, error) {
 	st := a.State()
 	tlsConf, cert, err := a.tlsConfig(&st)
 	if err != nil {
-		return outcomeFailed, err
+		return nil, outcomeFailed, err
 	}
 	now := a.opts.Now()
 	if now.After(cert.NotAfter) {
 		a.logger.Warn("the agent certificate has expired; recovering it", "expired", cert.NotAfter.UTC().Format(time.RFC3339))
 		if err := a.recoverCertificate(ctx, &st, tlsConf); err != nil {
-			return outcomeFailed, err
+			return nil, outcomeFailed, err
 		}
-		return outcomeRenewed, nil
+		return nil, outcomeRenewed, nil
 	}
 
 	transport := gatewaynet.Transport(tlsConf, a.opts.HandshakeTimeout)
@@ -148,27 +170,24 @@ func (a *Agent) runSession(ctx context.Context) (sessionOutcome, error) {
 			// The gateway sees the certificate as expired although this clock does not: recover it all the same.
 			a.logger.Warn("the gateway reports the agent certificate as expired; recovering it")
 			if recErr := a.recoverCertificate(ctx, &st, tlsConf); recErr != nil {
-				return outcomeFailed, recErr
+				return nil, outcomeFailed, recErr
 			}
-			return outcomeRenewed, nil
+			return nil, outcomeRenewed, nil
 		}
 		if resp != nil {
-			return outcomeFailed, fmt.Errorf("the gateway at %s refused the connection (HTTP %d): %w", st.Server, resp.StatusCode, err)
+			return nil, outcomeFailed, fmt.Errorf("the gateway at %s refused the connection (HTTP %d): %w", st.Server, resp.StatusCode, err)
 		}
-		return outcomeFailed, fmt.Errorf("cannot connect to the gateway at %s: %w", st.Server, err)
+		return nil, outcomeFailed, fmt.Errorf("cannot connect to the gateway at %s: %w", st.Server, err)
 	}
-	defer conn.CloseNow()
 	conn.SetReadLimit(MaxMessageBytes)
-	defer func() {
-		a.connected.Store(false)
-		a.writeHealth(false)
-	}()
+	return conn, outcomeFailed, nil
+}
 
-	sessCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	s := &session{
+func (a *Agent) newSession(ctx context.Context, conn *websocket.Conn) *session {
+	now := a.opts.Now()
+	return &session{
 		a:              a,
-		ctx:            sessCtx,
+		ctx:            ctx,
 		conn:           conn,
 		incoming:       make(chan *agentv1.ServerMessage, 16),
 		readErr:        make(chan error, 1),
@@ -179,9 +198,6 @@ func (a *Agent) runSession(ctx context.Context) (sessionOutcome, error) {
 		startedAt:      now,
 		lastFlush:      now,
 	}
-	safego.Go(a.logger, "session reader", s.readLoop)
-	a.logger.Info("connected to the gateway", "server", st.Server)
-	return s.loop()
 }
 
 func (s *session) readLoop() {
@@ -299,13 +315,16 @@ func (s *session) loop() (sessionOutcome, error) {
 
 var errWrite = errors.New("write to the gateway failed")
 
+// errTooLarge means a message can never be sent. It is dropped, so what waits behind it still goes.
+var errTooLarge = errors.New("the message exceeds the protocol limit")
+
 func (s *session) send(msg *agentv1.AgentMessage) error {
 	data, err := proto.Marshal(msg)
 	if err != nil {
 		return fmt.Errorf("encode message: %w", err)
 	}
 	if len(data) > MaxMessageBytes {
-		return fmt.Errorf("message of %d bytes exceeds the protocol limit and was not sent", len(data))
+		return fmt.Errorf("%w: %d bytes", errTooLarge, len(data))
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, s.a.opts.WriteTimeout)
 	defer cancel()
@@ -321,7 +340,9 @@ func (s *session) sendJobMessages() error {
 		return nil
 	}
 	for _, message := range s.a.jobs.Pending(func(key string) bool { return s.jobsSent[key] }) {
-		if err := s.send(message.Msg); err != nil {
+		if err := s.send(message.Msg); errors.Is(err, errTooLarge) {
+			s.a.logger.Error("a job message cannot be sent; it is left out", "message", message.Key, "error", err)
+		} else if err != nil {
 			return err
 		}
 		s.jobsSent[message.Key] = true
@@ -355,7 +376,11 @@ func (s *session) sendStorageReports() error {
 			a.logger.Warn("dropped a storage scan report that could not be read", "error", err)
 			continue
 		}
-		if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_StorageScan{StorageScan: report}}); err != nil {
+		if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_StorageScan{StorageScan: report}}); errors.Is(err, errTooLarge) {
+			a.logger.Error("dropped a storage scan report that cannot be sent", "error", err)
+			a.storage.Ack(id)
+			continue
+		} else if err != nil {
 			return err
 		}
 		s.storageSent[id] = now
@@ -390,7 +415,11 @@ func (s *session) sendPatchReports() error {
 			a.logger.Warn("dropped a patch scan report that could not be read", "error", err)
 			continue
 		}
-		if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_PatchScan{PatchScan: report}}); err != nil {
+		if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_PatchScan{PatchScan: report}}); errors.Is(err, errTooLarge) {
+			a.logger.Error("dropped a patch scan report that cannot be sent", "error", err)
+			a.patch.Ack(id)
+			continue
+		} else if err != nil {
 			return err
 		}
 		s.patchSent[id] = now
@@ -566,15 +595,15 @@ func (s *session) handleUninstall(signed *agentv1.SignedUninstall) error {
 		return nil
 	}
 	a.logger.Warn("the endpoint was deleted from the instance; removing the agent and the watchdog", "requestedBy", command.GetRequestedBy())
-	if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UninstallAccepted{
-		UninstallAccepted: &agentv1.UninstallAccepted{UninstallId: command.GetUninstallId()},
-	}}); err != nil {
-		return err
-	}
+	// Accepted only once it runs: the instance shows an accepted uninstall as removed and does not send the command again. The uninstall
+	// waits a moment before it stops the services, so this answer still leaves.
 	if err := a.opts.Uninstall(); err != nil {
 		a.logger.Error("could not start removing the agent; remove it with 'fleeto-agent uninstall'", "error", err)
+		return nil
 	}
-	return nil
+	return s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_UninstallAccepted{
+		UninstallAccepted: &agentv1.UninstallAccepted{UninstallId: command.GetUninstallId()},
+	}})
 }
 
 func (s *session) handleHelloAck(ack *agentv1.HelloAck) error {
@@ -734,7 +763,14 @@ func (s *session) maybeSendBatch() error {
 	if batch == nil {
 		return nil
 	}
-	if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_CheckResults{CheckResults: batch}}); err != nil {
+	if err := s.send(&agentv1.AgentMessage{Body: &agentv1.AgentMessage_CheckResults{CheckResults: batch}}); errors.Is(err, errTooLarge) {
+		// Only a batch an older agent stored; kept, it would hold back every later result.
+		a.logger.Error("dropped a check result batch that cannot be sent", "sequence", batch.GetSequence(), "results", len(batch.GetResults()), "error", err)
+		if _, err := a.buffer.Ack(batch.GetSequence()); err != nil {
+			a.logger.Error("could not remove a check result batch that cannot be sent", "sequence", batch.GetSequence(), "error", err)
+		}
+		return nil
+	} else if err != nil {
 		return err
 	}
 	s.inflight = batch.GetSequence()
@@ -763,10 +799,10 @@ func (s *session) handleBatchAck(sequence uint64) error {
 
 func (s *session) handleDisconnect(d *agentv1.Disconnect) (sessionOutcome, bool, error) {
 	a := s.a
-	reason := d.GetReason()
+	reason := limits.Text(d.GetReason(), state.MaxRevokedReasonBytes)
 	switch d.GetCode() {
 	case agentv1.DisconnectCode_DISCONNECT_CODE_REVOKED:
-		a.logger.Error("the gateway revoked this agent; it stops connecting until it is enrolled again", "reason", reason)
+		a.logger.Error("the gateway says this agent is revoked; it stops its work and asks again every hour", "reason", reason)
 		st, err := a.store.Update(func(st *state.State) error {
 			st.Revoked = true
 			st.RevokedReason = reason

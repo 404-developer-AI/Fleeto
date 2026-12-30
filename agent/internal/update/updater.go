@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"math/rand/v2"
@@ -79,6 +80,9 @@ type UpdaterOptions struct {
 	Ready func(m *release.Manifest) bool
 	// Provision installs a target that is not installed (the agent installs the watchdog). Nil: a missing target is left alone.
 	Provision func(ctx context.Context, staged string, m *release.Manifest, binary release.Binary) error
+	// OwnVersion is the version of the installing service. A missing target is never installed from an older release: there is no installed
+	// version to compare with, and an older signed release can hold a flaw that was fixed since.
+	OwnVersion string
 	// Pause stops the supervision of the target while its binary is replaced.
 	Pause func(paused bool)
 
@@ -97,6 +101,8 @@ type offer struct {
 	allowed   bool
 	// retryID is set when a user rolled the release out again to this endpoint (0.9.0).
 	retryID string
+	// paused is set while the release is paused: a retry, also one accepted earlier, then waits.
+	paused bool
 }
 
 // Updater acts on the release offers of the gateway for one target, one installation at a time.
@@ -111,7 +117,9 @@ type Updater struct {
 	lastWait string
 	// transientFailures counts transient failures in a row, for the backoff.
 	transientFailures int
-	wake              chan struct{}
+	// unreadable counts the evaluations in a row that could not read the installed version.
+	unreadable int
+	wake       chan struct{}
 }
 
 // NewUpdater creates an updater; call Run in a goroutine and Offer for every UpdateOffer.
@@ -147,10 +155,11 @@ func NewUpdater(opts UpdaterOptions) *Updater {
 	}
 }
 
-// Offer records the latest offer of the gateway and wakes the updater. retryID is the id of a roll-out again by a user, "" when none.
-func (u *Updater) Offer(manifest, signature []byte, allowed bool, retryID string) {
+// Offer records the latest offer of the gateway and wakes the updater. retryID is the id of a roll-out again by a user, "" when none;
+// paused says that the release is paused.
+func (u *Updater) Offer(manifest, signature []byte, allowed bool, retryID string, paused bool) {
 	u.mu.Lock()
-	u.latest = &offer{manifest: manifest, signature: signature, allowed: allowed, retryID: retryID}
+	u.latest = &offer{manifest: manifest, signature: signature, allowed: allowed, retryID: retryID, paused: paused}
 	u.mu.Unlock()
 	u.Wake()
 }
@@ -202,24 +211,34 @@ func (u *Updater) Evaluate(ctx context.Context) {
 	now := u.opts.Now()
 	installed, err := u.opts.InstalledVersion(ctx)
 	if err != nil {
-		logger.Warn("the installed version could not be read; no update now", "error", err)
+		u.reportUnreadable(logger, m.Version, err)
 		return
 	}
+	if u.unreadable >= unreadableReportAfter && installed == m.Version {
+		// Ends the reported failure: nothing was wrong with the installed version itself.
+		u.opts.Report(Status{Component: u.opts.Target.Component, Version: m.Version, State: agentv1.UpdateState_UPDATE_STATE_INSTALLED})
+	}
+	u.unreadable = 0
 	provision := installed == ""
 	if provision && u.opts.Provision == nil || !provision && !release.Newer(m.Version, installed) {
 		return
 	}
+	if provision && !u.mayProvision(logger, m.Version) {
+		return
+	}
 	// A user rolled the release out again (0.9.0): forget that it was rolled back and the wait for the next attempt, once per id. Only
 	// for a release that verified and is newer, so an old id never brings back an older version.
-	if validRetryID(o.retryID) && u.memory.StartRetry(o.retryID, u.opts.Target.Component, m.Version) {
+	if !o.paused && validRetryID(o.retryID) && u.memory.StartRetry(o.retryID, u.opts.Target.Component, m.Version) {
 		u.lastWait = ""
 		u.transientFailures = 0
 		delete(u.notBefore, m.Version)
 		logger.Info("the release was rolled out again by a user; installing it now", "version", m.Version, "installed", installed)
 	}
-	retrying := u.memory.Retrying(u.opts.Target.Component, m.Version)
-	if reason, until := u.waitReason(m, o.allowed || retrying, provision, now); reason != agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_UNSPECIFIED {
-		u.reportWait(logger, m.Version, installed, reason, until, now)
+	// A pause holds back a retry that was accepted before it as well; the mark stays, so the retry goes on when the release is resumed.
+	retrying := !o.paused && u.memory.Retrying(u.opts.Target.Component, m.Version)
+	allowed := !o.paused && (o.allowed || retrying)
+	if reason, until := u.waitReason(m, allowed, provision, now); reason != agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_UNSPECIFIED {
+		u.reportWait(logger, m.Version, installed, reason, o.paused, until, now)
 		return
 	}
 	u.lastWait = ""
@@ -244,6 +263,41 @@ func (u *Updater) Evaluate(ctx context.Context) {
 	}
 
 	u.install(ctx, logger, m, binary, installed, provision)
+}
+
+// unreadableReportAfter is how many evaluations in a row must fail to read the installed version before the instance is told: a virus
+// scanner can hold the file for a moment.
+const unreadableReportAfter = 2
+
+// reportUnreadable logs that the installed version cannot be read, so nothing can be updated, and tells the instance when that stays so.
+func (u *Updater) reportUnreadable(logger *slog.Logger, version string, err error) {
+	if holders := fileHolders(u.opts.Target.Exe); holders != "" {
+		err = fmt.Errorf("%w (%s)", err, holders)
+	}
+	logger.Warn("the installed version could not be read; no update now", "error", err)
+	u.unreadable++
+	if u.unreadable == unreadableReportAfter {
+		u.opts.Report(Status{Component: u.opts.Target.Component, Version: version, State: agentv1.UpdateState_UPDATE_STATE_FAILED,
+			Detail: truncate("The installed version could not be read, so this release is not installed: "+err.Error(), 500)})
+	}
+}
+
+// mayProvision reports whether a missing target may be installed from this release: never from one older than the installing service, and
+// not when that cannot be compared. The refusal is logged and reported once per release.
+func (u *Updater) mayProvision(logger *slog.Logger, version string) bool {
+	own, ownOK := release.ParseVersion(u.opts.OwnVersion)
+	offered, offeredOK := release.ParseVersion(version)
+	if ownOK && offeredOK && release.Compare(offered, own) >= 0 {
+		return true
+	}
+	if key := version + "|older"; key != u.lastWait {
+		u.lastWait = key
+		detail := fmt.Sprintf("The offered release is older than the installing service (%s), so the missing %s is not installed from it. It is installed once the instance offers %s or newer.",
+			u.opts.OwnVersion, u.opts.Target.Component, u.opts.OwnVersion)
+		logger.Warn("a missing service is not installed from an older release", "version", version, "own", u.opts.OwnVersion)
+		u.opts.Report(Status{Component: u.opts.Target.Component, Version: version, State: agentv1.UpdateState_UPDATE_STATE_FAILED, Detail: detail})
+	}
+	return false
 }
 
 // waitReason says why an offered release that this updater would install is not installed now; unspecified when nothing holds it
@@ -272,8 +326,12 @@ var waitTexts = map[agentv1.UpdateWaitReason]string{
 }
 
 // reportWait logs a wait and reports it to the gateway, once per release, reason and end time.
-func (u *Updater) reportWait(logger *slog.Logger, version, installed string, reason agentv1.UpdateWaitReason, until, now time.Time) {
-	key := version + "|" + reason.String() + "|" + until.UTC().Format(time.RFC3339)
+func (u *Updater) reportWait(logger *slog.Logger, version, installed string, reason agentv1.UpdateWaitReason, paused bool, until, now time.Time) {
+	text := waitTexts[reason]
+	if paused && reason == agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_UPDATE_RING {
+		text = "the release is paused"
+	}
+	key := version + "|" + text + "|" + until.UTC().Format(time.RFC3339)
 	if key == u.lastWait {
 		return
 	}
@@ -281,7 +339,7 @@ func (u *Updater) reportWait(logger *slog.Logger, version, installed string, rea
 	if installed == "" {
 		installed = "not installed"
 	}
-	attrs := []any{"version", version, "installed", installed, "reason", waitTexts[reason]}
+	attrs := []any{"version", version, "installed", installed, "reason", text}
 	status := Status{Component: u.opts.Target.Component, Version: version, State: agentv1.UpdateState_UPDATE_STATE_WAITING, WaitReason: reason}
 	if !until.IsZero() {
 		attrs = append(attrs, "nextAttempt", until.UTC().Format(time.RFC3339))
@@ -319,7 +377,7 @@ func (u *Updater) peerBusy() bool {
 			started = j.StartedAt
 		}
 	}
-	return u.opts.Now().Sub(started) < PeerJournalMaxAge
+	return startedRecently(started, u.opts.Now(), PeerJournalMaxAge)
 }
 
 // waitForPeer postpones an installation while the target replaces a binary itself, logging it once per release.

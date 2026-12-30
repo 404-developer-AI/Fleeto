@@ -61,6 +61,21 @@ public static class SecurityRules
     /// <summary>The most automatic blocks active at once; beyond this the monitor reports and no longer blocks.</summary>
     public const int MaxAutomaticBlocks = 10_000;
 
+    /// <summary>
+    /// So many blocked /64 networks of one IPv6 /48 make one block of the whole /48: one site or customer normally holds a /48, and
+    /// with its 65,536 networks one caller could otherwise use up every automatic block.
+    /// </summary>
+    public const int BlocksPerPrefix = 16;
+
+    /// <summary>The most automatic blocks inside one /48 that may not be blocked whole, because it holds a network to keep free.</summary>
+    public const int MaxBlocksPerPrefix = 256;
+
+    /// <summary>The most incidents of one kind about an address that are announced one by one in an hour.</summary>
+    public const int NotificationsPerKind = 10;
+
+    /// <summary>The most open incidents of one kind about an address; beyond it one incident counts the others.</summary>
+    public const int MaxOpenPerKind = 500;
+
     public const int BruteForceAttempts = 10;
     public const int SprayingAccounts = 5;
     public const int AccountAttackAttempts = 20;
@@ -82,6 +97,7 @@ public static class SecurityRules
         [Interfaces.AuditActions.RoleUpdated] = "changed the permissions of a role",
         [Interfaces.AuditActions.UserCreated] = "created a user",
         [Interfaces.AuditActions.TwoFactorReset] = "reset the two-factor authentication of a user",
+        [Interfaces.AuditActions.AuthenticatorSetupCodeCreated] = "created a code to set up the authenticator of a user",
         [Interfaces.AuditActions.ApiKeyCreated] = "created an API key",
         [Interfaces.AuditActions.SignInConfigured] = "changed the sign-in with Microsoft Entra ID",
         [Interfaces.AuditActions.UserLinked] = "linked a user to Microsoft Entra ID",
@@ -110,37 +126,54 @@ public static class SecurityRules
         return findings;
     }
 
-    private static int Sum(IEnumerable<SignalCount> signals, string network, Func<SignalCount, int> window, params SecuritySignalKind[] kinds) =>
-        signals.Where(s => s.Network == network && kinds.Contains(s.Kind)).Sum(window);
+    private static int Sum(IEnumerable<SignalCount> signals, Func<SignalCount, int> window, params SecuritySignalKind[] kinds) =>
+        signals.Where(s => kinds.Contains(s.Kind)).Sum(window);
 
     /// <summary>The signals that may lead to a block: without those a browser sent on behalf of another web site.</summary>
-    private static int SumDirect(IEnumerable<SignalCount> signals, string network, Func<SignalCount, int> window, params SecuritySignalKind[] kinds) =>
-        Sum(signals.Where(s => !s.CrossSite), network, window, kinds);
-
+    private static int SumDirect(IEnumerable<SignalCount> signals, Func<SignalCount, int> window, params SecuritySignalKind[] kinds) =>
+        Sum(signals.Where(s => !s.CrossSite), window, kinds);
     private const string CrossSiteNote =
         "The requests were sent by a browser on behalf of another web site (an image or a link on a page can make any visitor send " +
         "them), so Fleeto does not block the address on them.";
 
     private static void AddSignalFindings(SecurityEvidence evidence, List<SecurityFinding> findings)
     {
-        foreach (var network in evidence.Signals.Select(s => s.Network).Distinct(StringComparer.Ordinal))
+        // Grouped once: one caller with an IPv6 prefix can appear as tens of thousands of networks, and a pass has to stay short.
+        var lost = Sum(evidence.Signals, c => c.Last10Minutes, SecuritySignalKind.Lost);
+        if (lost > 0)
         {
-            var s = evidence.Signals;
-            var signIns = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.SignInFailed, SecuritySignalKind.TwoFactorSetupFailed,
-                SecuritySignalKind.SetupTokenInvalid);
+            // Of the kind of a flood: the release before this one could not read a kind it does not know after a rollback.
+            findings.Add(new SecurityFinding("signals-lost", SecurityIncidentKind.RateLimitFlood, AlertSeverity.Critical,
+                "The security monitor cannot count every signal",
+                $"{Count(lost, "signal")} of the last 10 minutes came from more addresses than Fleeto counts in a minute, so an attack can go on " +
+                "unseen behind them. Check Settings, Security for the networks they come from and block those by hand, and ask the provider of " +
+                "the server to filter the traffic if it goes on. Failed sign-ins stay in the audit log.",
+                null, lost));
+        }
+
+        foreach (var group in evidence.Signals.Where(s => s.Kind != SecuritySignalKind.Lost).GroupBy(s => s.Network, StringComparer.Ordinal))
+        {
+            var network = group.Key;
+            var s = group.ToList();
+            SecuritySignalKind[] signInKinds =
+                [SecuritySignalKind.SignInFailed, SecuritySignalKind.TwoFactorSetupFailed, SecuritySignalKind.SetupTokenInvalid];
+            var signIns = Sum(s, c => c.Last10Minutes, signInKinds);
             if (signIns >= BruteForceAttempts)
             {
+                var block = SumDirect(s, c => c.Last10Minutes, signInKinds) >= BruteForceAttempts;
                 findings.Add(new SecurityFinding($"brute-force:{network}", SecurityIncidentKind.BruteForce, AlertSeverity.Warning,
                     $"{Count(signIns, "failed sign-in")} from {network} in 10 minutes",
-                    "Somebody is guessing passwords or codes. Lockout protects each account; Fleeto blocks the address. If it is your own " +
-                    "office, allow the address in Settings, Security and check who mistyped.",
-                    network, signIns, Block: true));
+                    block
+                        ? "Somebody is guessing passwords or codes. Lockout protects each account; Fleeto blocks the address. If it is your own " +
+                          "office, allow the address in Settings, Security and check who mistyped."
+                        : $"Sign-ins with Microsoft that did not finish, or visits to the setup page with a link that is not valid. {CrossSiteNote} No action is needed unless it goes on.",
+                    network, signIns, Block: block));
             }
 
-            var apiKeys = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.ApiKeyInvalid);
+            var apiKeys = Sum(s, c => c.Last10Minutes, SecuritySignalKind.ApiKeyInvalid);
             if (apiKeys >= ApiKeyFailures)
             {
-                var block = SumDirect(s, network, c => c.Last10Minutes, SecuritySignalKind.ApiKeyInvalid) >= ApiKeyFailures;
+                var block = SumDirect(s, c => c.Last10Minutes, SecuritySignalKind.ApiKeyInvalid) >= ApiKeyFailures;
                 findings.Add(new SecurityFinding($"api-keys:{network}", SecurityIncidentKind.ApiKeyMisuse, AlertSeverity.Warning,
                     $"{Count(apiKeys, "public API call")} with an invalid API key from {network} in 10 minutes",
                     block
@@ -150,17 +183,23 @@ public static class SecurityRules
                     network, apiKeys, Block: block));
             }
 
-            var agentPort = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.AgentCertificateUnknown, SecuritySignalKind.TlsHandshakeFailed);
+            var agentPort = Sum(s, c => c.Last10Minutes, SecuritySignalKind.AgentCertificateUnknown, SecuritySignalKind.TlsHandshakeFailed);
             if (agentPort >= AgentPortFailures)
             {
+                // A page on any web site can make a browser connect to the agent port and break off at the certificate, which it does not
+                // trust: only requests that got past TLS without a valid certificate, which no browser sends by itself, block.
+                var block = SumDirect(s, c => c.Last10Minutes, SecuritySignalKind.AgentCertificateUnknown) >= AgentPortFailures;
                 findings.Add(new SecurityFinding($"agent-port:{network}", SecurityIncidentKind.AgentPortAttack, AlertSeverity.Warning,
                     $"{Count(agentPort, "refused connection")} to the agent gateway from {network} in 10 minutes",
-                    "Connections without a certificate of this instance, or that never finish TLS: a scan of the agent port. Fleeto " +
-                    "refuses the address for enrollment; endpoints with a valid certificate behind it keep working.",
-                    network, agentPort, Block: true));
+                    block
+                        ? "Connections without a certificate of this instance, or that never finish TLS: a scan of the agent port. Fleeto " +
+                          "blocks the address; endpoints with a valid certificate behind it keep working."
+                        : "Connections that never finish TLS: a scan of the agent port, or a browser that opened its address. A page of another " +
+                          "web site can cause that, so Fleeto does not block the address on it. No action is needed unless it goes on.",
+                    network, agentPort, Block: block));
             }
 
-            var revoked = Sum(s, network, c => c.LastHour, SecuritySignalKind.AgentCertificateRevoked);
+            var revoked = Sum(s, c => c.LastHour, SecuritySignalKind.AgentCertificateRevoked);
             if (revoked > 0)
             {
                 findings.Add(new SecurityFinding($"revoked-certificate:{network}", SecurityIncidentKind.RevokedCertificate, AlertSeverity.Critical,
@@ -171,13 +210,13 @@ public static class SecurityRules
             }
 
             SecuritySignalKind[] scannerKinds = [SecuritySignalKind.SensitivePath, SecuritySignalKind.AttackPattern, SecuritySignalKind.ScannerAgent];
-            var sensitive = Sum(s, network, c => c.Last10Minutes, scannerKinds);
-            var probes = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.ScannerPath);
+            var sensitive = Sum(s, c => c.Last10Minutes, scannerKinds);
+            var probes = Sum(s, c => c.Last10Minutes, SecuritySignalKind.ScannerPath);
             if (sensitive > 0 || probes >= ScannerPaths)
             {
                 // A block needs the same evidence from requests the caller sent itself, not from cross-site requests alone.
-                var block = SumDirect(s, network, c => c.Last10Minutes, scannerKinds) > 0 ||
-                            SumDirect(s, network, c => c.Last10Minutes, SecuritySignalKind.ScannerPath) >= ScannerPaths;
+                var block = SumDirect(s, c => c.Last10Minutes, scannerKinds) > 0 ||
+                            SumDirect(s, c => c.Last10Minutes, SecuritySignalKind.ScannerPath) >= ScannerPaths;
                 findings.Add(new SecurityFinding($"scanner:{network}", SecurityIncidentKind.Scanner, AlertSeverity.Warning,
                     $"A vulnerability scanner from {network}",
                     $"{Count(sensitive + probes, "request")} for paths Fleeto never serves, exploit attempts or a scanning tool in 10 " +
@@ -187,10 +226,10 @@ public static class SecurityRules
                     network, sensitive + probes, Block: block, MinimumBlock: block ? TimeSpan.FromHours(24) : null));
             }
 
-            var notFound = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.NotFound);
+            var notFound = Sum(s, c => c.Last10Minutes, SecuritySignalKind.NotFound);
             if (notFound >= NotFoundRequests)
             {
-                var block = SumDirect(s, network, c => c.Last10Minutes, SecuritySignalKind.NotFound) >= NotFoundRequests;
+                var block = SumDirect(s, c => c.Last10Minutes, SecuritySignalKind.NotFound) >= NotFoundRequests;
                 findings.Add(new SecurityFinding($"enumeration:{network}", SecurityIncidentKind.Enumeration, AlertSeverity.Warning,
                     $"{Count(notFound, "request")} for pages that do not exist from {network} in 10 minutes",
                     block
@@ -199,10 +238,10 @@ public static class SecurityRules
                     network, notFound, Block: block));
             }
 
-            var limited = Sum(s, network, c => c.Last10Minutes, SecuritySignalKind.RateLimited);
+            var limited = Sum(s, c => c.Last10Minutes, SecuritySignalKind.RateLimited);
             if (limited >= RateLimitRefusals)
             {
-                var block = SumDirect(s, network, c => c.Last10Minutes, SecuritySignalKind.RateLimited) >= RateLimitRefusals;
+                var block = SumDirect(s, c => c.Last10Minutes, SecuritySignalKind.RateLimited) >= RateLimitRefusals;
                 findings.Add(new SecurityFinding($"rate-limit:{network}", SecurityIncidentKind.RateLimitFlood, AlertSeverity.Warning,
                     $"{Count(limited, "request")} over the rate limit from {network} in 10 minutes",
                     block

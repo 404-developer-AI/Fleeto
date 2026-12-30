@@ -30,6 +30,10 @@ import (
 
 // The test binary doubles as a release binary: run with FLEETO_PROBE_VERSION set and "version --short", it prints that version.
 func TestMain(m *testing.M) {
+	if path := os.Getenv("FLEETO_HOLD_FILE"); path != "" {
+		holdFile(path)
+		os.Exit(0)
+	}
 	if v := os.Getenv("FLEETO_PROBE_VERSION"); v != "" && len(os.Args) >= 3 && os.Args[1] == "version" && os.Args[2] == "--short" {
 		// FLEETO_PROBE_FAIL makes the binary end with exit status 1 without output, FLEETO_PROBE_HANG makes it never answer.
 		if os.Getenv("FLEETO_PROBE_HANG") != "" {
@@ -208,12 +212,67 @@ func TestRecoverRestoresThePreviousBinaryAfterACrash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	Recover(dir, discard())
+	Recover(dir, exe, discard())
 	if readFile(t, exe) != "old binary" {
 		t.Fatal("the previous binary was not restored")
 	}
 	if _, err := os.Stat(filepath.Join(dir, JournalFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the journal was not removed")
+	}
+}
+
+// The journal names what a recovery renames and deletes, so only the binary the service replaces is accepted.
+func TestRecoverLeavesOtherProgramsAlone(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	present, missing := filepath.Join(other, "present"), filepath.Join(other, "missing")
+	writeFile(t, present, "program")
+	writeFile(t, present+".new", "kept")
+	writeFile(t, missing+".previous", "kept")
+	for _, exe := range []string{present, missing} {
+		data, _ := json.Marshal(Journal{Service: "fleeto-agent", Exe: exe, Previous: exe + ".previous"})
+		if err := os.WriteFile(filepath.Join(dir, JournalFileName), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		Recover(dir, filepath.Join(dir, "fleeto-agent.exe"), discard())
+		if _, err := os.Stat(filepath.Join(dir, JournalFileName)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("the journal was not removed")
+		}
+	}
+	if readFile(t, present+".new") != "kept" || readFile(t, missing+".previous") != "kept" {
+		t.Fatal("a file of another program was changed")
+	}
+}
+
+// A start in the future would hold back the other service until that time.
+func TestAStartInTheFutureHoldsNothingBack(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	u := NewUpdater(UpdaterOptions{Target: Target{HealthDir: dir}, StateDir: t.TempDir(), Access: platform.AccessCurrentUser, Logger: discard(),
+		Now: func() time.Time { return now }})
+	journal := filepath.Join(dir, JournalFileName)
+	marker := filepath.Join(dir, UninstallMarkerName)
+	writeFile(t, marker, "")
+	for _, test := range []struct {
+		start time.Time
+		want  bool
+	}{{now, true}, {now.Add(time.Minute), true}, {now.Add(24 * time.Hour), false}, {now.Add(-24 * time.Hour), false}} {
+		if err := writeJournal(dir, platform.AccessCurrentUser, Journal{StartedAt: test.start}); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{journal, marker} {
+			if err := os.Chtimes(path, test.start, test.start); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := u.peerBusy(); got != test.want {
+			t.Errorf("peerBusy with a start at %s = %v", test.start.Sub(now), got)
+		}
+		if got := journalRecent(dir, now); got != test.want {
+			t.Errorf("journalRecent with a start at %s = %v", test.start.Sub(now), got)
+		}
+		if got := markerRecent(marker, now); got != test.want {
+			t.Errorf("markerRecent with a start at %s = %v", test.start.Sub(now), got)
+		}
 	}
 }
 
@@ -393,13 +452,13 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	})
 
 	// Not allowed by the ring: only the wait is reported.
-	u.Offer(manifest, signature, false, "")
+	u.Offer(manifest, signature, false, "", false)
 	u.Evaluate(context.Background())
 	if len(reports) != 1 || reports[0].State != agentv1.UpdateState_UPDATE_STATE_WAITING {
 		t.Fatalf("an update that the ring does not allow was started: %+v", reports)
 	}
 
-	u.Offer(manifest, signature, true, "")
+	u.Offer(manifest, signature, true, "", false)
 	u.Evaluate(context.Background())
 	if len(reports) == 0 || reports[len(reports)-1].State != agentv1.UpdateState_UPDATE_STATE_INSTALLED {
 		t.Fatalf("expected an installed report, got %+v", reports)
@@ -411,7 +470,7 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	// A signature from another key is ignored.
 	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
 	reports = nil
-	u.Offer(manifest, ed25519.Sign(otherPriv, manifest), true, "")
+	u.Offer(manifest, ed25519.Sign(otherPriv, manifest), true, "", false)
 	u.Evaluate(context.Background())
 	if len(reports) != 0 {
 		t.Fatal("an offer with an untrusted signature was acted on")
@@ -422,7 +481,7 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	_ = os.Remove(filepath.Join(healthDir, HealthFileName))
 	healthy = false
 	reports = nil
-	u.Offer(manifest, signature, true, "")
+	u.Offer(manifest, signature, true, "", false)
 	u.Evaluate(context.Background())
 	if len(reports) == 0 || reports[len(reports)-1].State != agentv1.UpdateState_UPDATE_STATE_ROLLED_BACK || readFile(t, exe) != "old binary" {
 		t.Fatalf("expected a rollback, got %+v", reports)
@@ -437,7 +496,7 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	const retryID = "4b1f0f5e-8c7a-4d0e-9a51-2a3f6f0d7c11"
 	healthy = true
 	reports = nil
-	u.Offer(manifest, signature, false, retryID)
+	u.Offer(manifest, signature, false, retryID, false)
 	u.Evaluate(context.Background())
 	if len(reports) == 0 || reports[len(reports)-1].State != agentv1.UpdateState_UPDATE_STATE_INSTALLED || readFile(t, exe) != string(binary) {
 		t.Fatalf("a release rolled out again was not installed: %+v", reports)
@@ -446,10 +505,10 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 	writeFile(t, exe, "old binary")
 	_ = os.Remove(filepath.Join(healthDir, HealthFileName))
 	healthy = false
-	u.Offer(manifest, signature, true, "")
+	u.Offer(manifest, signature, true, "", false)
 	u.Evaluate(context.Background())
 	reports = nil
-	u.Offer(manifest, signature, false, retryID)
+	u.Offer(manifest, signature, false, retryID, false)
 	u.Evaluate(context.Background())
 	if len(reports) != 1 || reports[0].WaitReason != agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_ROLLED_BACK {
 		t.Fatalf("a retry id was handled twice: %+v", reports)
@@ -466,7 +525,7 @@ func TestUpdaterInstallsAVerifiedNewerReleaseAndSkipsARolledBackOne(t *testing.T
 		Report:           func(s Status) { reports = append(reports, s) },
 		InstalledVersion: func(context.Context) (string, error) { return "0.2.2", nil },
 	})
-	u2.Offer(manifest, signature, true, "")
+	u2.Offer(manifest, signature, true, "", false)
 	u2.Evaluate(context.Background())
 	if len(reports) != 0 {
 		t.Fatal("the installed version was reinstalled")
@@ -510,7 +569,7 @@ func TestUpdaterLogsOnceWhyAnOfferedReleaseWaits(t *testing.T) {
 		}
 	}
 
-	u.Offer(manifest, signature, false, "")
+	u.Offer(manifest, signature, false, "", false)
 	u.Evaluate(context.Background())
 	u.Evaluate(context.Background())
 	if count("waiting for the update ring") != 1 {
@@ -519,7 +578,7 @@ func TestUpdaterLogsOnceWhyAnOfferedReleaseWaits(t *testing.T) {
 	expect(agentv1.UpdateWaitReason_UPDATE_WAIT_REASON_UPDATE_RING, 0)
 
 	u.memory.RetryAt("agent", now.Add(time.Hour))
-	u.Offer(manifest, signature, true, "")
+	u.Offer(manifest, signature, true, "", false)
 	u.Evaluate(context.Background())
 	u.Evaluate(context.Background())
 	if count("waiting for the next attempt") != 1 || count("nextAttempt=2026-09-16T13:00:00Z") != 1 {
@@ -665,7 +724,7 @@ func TestUpdaterRetriesATransientFailureSoonWithBackoff(t *testing.T) {
 		// Long enough that the wake-ups of the failures never fire during the test.
 		TransientRetry: 10 * time.Minute, RetryAfter: time.Hour,
 	})
-	u.Offer(manifest, ed25519.Sign(priv, manifest), true, "")
+	u.Offer(manifest, ed25519.Sign(priv, manifest), true, "", false)
 
 	// Each transient failure in a row waits between half and all of 10, 20, 40 minutes, then at most the hour.
 	for i, ceiling := range []time.Duration{10 * time.Minute, 20 * time.Minute, 40 * time.Minute, time.Hour, time.Hour} {
@@ -896,7 +955,7 @@ func TestUpdaterRetriesABinaryThatCouldNotBeProbed(t *testing.T) {
 		Report:           func(s Status) { reports = append(reports, s) },
 		InstalledVersion: func(context.Context) (string, error) { return "0.2.1", nil },
 	})
-	u.Offer(manifest, ed25519.Sign(priv, manifest), true, "")
+	u.Offer(manifest, ed25519.Sign(priv, manifest), true, "", false)
 	u.Evaluate(context.Background())
 	last := reports[len(reports)-1]
 	if last.State != agentv1.UpdateState_UPDATE_STATE_FAILED || !strings.Contains(last.Detail, "version") || readFile(t, exe) != "old binary" {

@@ -319,6 +319,77 @@ public sealed class PublicApiTests
     }
 
     [Fact]
+    public async Task A_patch_state_that_is_not_current_is_not_compliant_and_says_why()
+    {
+        await _fixture.Database.LoadTestLicenseAsync(1000);
+        var client = await _fixture.Database.CreateClientAsync();
+        var endpoint = await _fixture.Database.CreateEndpointAsync(await _fixture.Database.CreateSiteAsync(client.Id), EndpointTier.Managed);
+        var now = _fixture.Database.Time.GetUtcNow().UtcDateTime;
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        var integration = await db.Integrations.FirstOrDefaultAsync(i => i.Type == IntegrationType.Action1);
+        if (integration is null)
+        {
+            integration = new Integration
+            {
+                Id = Guid.NewGuid(), Type = IntegrationType.Action1, Region = Action1Region.Europe, EncryptedCredentials = "x",
+                CredentialName = "api-key@action1.com", CreatedAt = now, UpdatedAt = now
+            };
+            db.Integrations.Add(integration);
+        }
+
+        integration.Enabled = true;
+        db.IntegrationMappings.Add(new IntegrationMapping
+        {
+            Id = Guid.NewGuid(), IntegrationId = integration.Id, ClientId = client.Id, ExternalTenantId = "org-api", ExternalTenantName = "API", CreatedAt = now
+        });
+        db.EndpointPatchStates.Add(new EndpointPatchState
+        {
+            EndpointId = endpoint.Id, ClientId = client.Id, ExternalEndpointId = Guid.NewGuid().ToString(), ExternalTenantId = "org-api",
+            Coverage = PatchCoverage.Active, ProductLastSeenAt = now, UpdatedAt = now
+        });
+        await db.SaveChangesAsync();
+        var (_, token) = await CreateKeyAsync(client.Id);
+
+        var state = await JsonAsync(await GetAsync(token, $"/api/v1/endpoints/{endpoint.Id}/patches"));
+        Assert.True(state.GetProperty("compliant").GetBoolean());
+        Assert.True(state.GetProperty("current").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, state.GetProperty("notCurrentReason").ValueKind);
+
+        await db.EndpointPatchStates.Where(s => s.EndpointId == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ProductLastSeenAt, now.AddDays(-8)));
+        state = await JsonAsync(await GetAsync(token, $"/api/v1/endpoints/{endpoint.Id}/patches"));
+        Assert.False(state.GetProperty("compliant").GetBoolean());
+        Assert.False(state.GetProperty("current").GetBoolean());
+        Assert.Contains("has not seen this endpoint", state.GetProperty("notCurrentReason").GetString());
+    }
+
+    [Fact]
+    public async Task A_host_name_of_the_longest_length_never_stops_the_paging_of_the_endpoints()
+    {
+        var client = await _fixture.Database.CreateClientAsync();
+        var site = await _fixture.Database.CreateSiteAsync(client.Id);
+        // 255 characters of three bytes each, in the database as the gateway stores them.
+        var longest = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.AgentOnly, new string('\u20AC', 255));
+        var other = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.AgentOnly, "PAGE-AFTER");
+        var (_, token) = await CreateKeyAsync(client.Id);
+
+        var seen = new List<string>();
+        string? cursor = null;
+        do
+        {
+            var page = await JsonAsync(await GetAsync(token, "/api/v1/endpoints?limit=1" + (cursor is null ? string.Empty : $"&cursor={cursor}")));
+            seen.AddRange(Ids(page));
+            cursor = page.GetProperty("nextCursor").GetString();
+            // Whatever the collation puts first, the cursor after the long name is accepted.
+            Assert.True(ApiCursor.TryDecode(ApiCursor.Encode(longest.Hostname, longest.Id), out string name, out var id));
+            Assert.Equal((longest.Hostname, longest.Id), (name, id));
+        }
+        while (cursor is not null && seen.Count < 5);
+
+        Assert.Equal(new[] { longest.Id.ToString(), other.Id.ToString() }.Order(), seen.Order());
+        Assert.False(ApiCursor.TryDecode(ApiCursor.Encode(new string('\u20AC', 256), longest.Id), out string _, out _));
+    }
+
+    [Fact]
     public async Task Unknown_paths_and_other_methods_answer_with_problem_details()
     {
         var (_, token) = await CreateKeyAsync();

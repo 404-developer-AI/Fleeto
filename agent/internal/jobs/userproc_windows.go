@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/404-developer-AI/Fleeto/agent/internal/winproc"
 )
 
 // interactiveDesktop is the window station and desktop of a signed-in user. A service creating a process in a user's
@@ -21,13 +23,16 @@ import (
 const interactiveDesktop = `winsta0\default`
 
 // userProcess runs a script in the session of the signed-in user. os/exec cannot do this: it cannot name a desktop, so
-// the process is created with CreateProcessAsUser here, with pipes for the two output streams.
+// the process is created with winproc.CreateAsUser here, with pipes for the two output streams.
 type userProcess struct {
 	ctx  context.Context
 	run  interpreter
 	opts commandOptions
 	tree *processTree
 
+	// mu guards handle, which the end of the job uses while Wait closes it.
+	mu      sync.Mutex
+	ended   chan struct{}
 	handle  windows.Handle
 	pid     int
 	exit    int
@@ -36,7 +41,7 @@ type userProcess struct {
 }
 
 func newUserProcess(ctx context.Context, run interpreter, opts commandOptions, tree *processTree) (*userProcess, error) {
-	return &userProcess{ctx: ctx, run: run, opts: opts, tree: tree, exit: -1}, nil
+	return &userProcess{ctx: ctx, run: run, opts: opts, tree: tree, exit: -1, ended: make(chan struct{})}, nil
 }
 
 func (p *userProcess) Pid() int { return p.pid }
@@ -73,36 +78,46 @@ func (p *userProcess) Start() error {
 
 	startup := windows.StartupInfo{
 		Desktop:    windows.StringToUTF16Ptr(interactiveDesktop),
-		Flags:      windows.STARTF_USESTDHANDLES | windows.STARTF_USESHOWWINDOW,
+		Flags:      windows.STARTF_USESHOWWINDOW,
 		ShowWindow: windows.SW_HIDE,
 		StdInput:   stdin,
 		StdOutput:  stdout,
 		StdErr:     stderr,
 	}
-	startup.Cb = uint32(unsafe.Sizeof(startup))
-
-	var directory *uint16
-	if p.opts.dir != "" {
-		directory = windows.StringToUTF16Ptr(p.opts.dir)
-	}
-	var information windows.ProcessInformation
-	err = windows.CreateProcessAsUser(token, nil, windows.StringToUTF16Ptr(p.run.cmdLine), nil, nil, true,
-		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW, environment, directory, &startup, &information)
+	information, err := winproc.CreateAsUser(winproc.Process{Token: token, CommandLine: p.run.cmdLine, Environment: environment,
+		Dir: p.opts.dir, Flags: windows.CREATE_SUSPENDED, Startup: startup})
 	// The child owns its ends of the pipes now; keeping ours open would hide the end of the output.
 	p.closeHandles()
+	if err == nil {
+		// In the job before it runs: the timeout ends the job, so a script outside it would run on for good.
+		err = winproc.StartContained(p.tree.job, information)
+	}
 	if err != nil {
 		p.copying.Wait()
 		return err
 	}
-	_ = windows.CloseHandle(information.Thread)
+	p.tree.contained = true
 	p.handle = information.Process
 	p.pid = int(information.ProcessId)
 
 	go func() {
-		<-p.ctx.Done()
-		_ = p.tree.kill()
+		select {
+		case <-p.ctx.Done():
+			p.kill()
+		case <-p.ended:
+		}
 	}()
 	return nil
+}
+
+// kill ends everything in the job, and the script itself whatever the job did.
+func (p *userProcess) kill() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.handle != 0 {
+		_ = p.tree.kill()
+		_ = windows.TerminateProcess(p.handle, 1)
+	}
 }
 
 // pipe makes one output pipe: the child writes into it, a goroutine copies what comes out to the job's stream.
@@ -139,6 +154,9 @@ func (p *userProcess) closeHandles() {
 
 func (p *userProcess) Wait() error {
 	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		close(p.ended)
 		if p.handle != 0 {
 			_ = windows.CloseHandle(p.handle)
 			p.handle = 0

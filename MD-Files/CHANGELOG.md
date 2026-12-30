@@ -9,6 +9,381 @@ When a third released version is added, the oldest entry moves to the top of
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-30
+
+The fixes of a security review of all of Fleeto 0.9.0, with stricter limits, clearer patch states and safer updates and restores. The status
+host moves to 0.1.4; update it together with Fleeto.
+
+**What to do with this update** (the details are below):
+
+- Everybody signs in once again.
+- Copy the new key file `web.key` of every instance to the offline copies of `root.key` and `signer.key`.
+- Install Fleeto Connect 0.9.1 on the PCs of the technicians.
+- Within 30 days: create new deployment tokens, rebuild the Intune packages with them and revoke the old tokens.
+- When Action1 is used: confirm the installer links of the clients in Settings, Integrations.
+- Turn on versioning with Object Lock on the bucket of the backups, with a default retention period and a lifecycle rule.
+
+### Added
+
+- Resolved alerts are kept 13 months, or what you choose in Settings, Notification channels (1 to 60 months). Open alerts are never deleted.
+  The first hours after the update remove what is older.
+- Instance health reports emails and webhook messages that were given up in the last 24 hours, with the last error.
+- Settings, Users: **Setup code** for a user that signs in with Microsoft and has no authenticator yet. While Fleeto asks its own code, that
+  user enters it once to set up the authenticator. It works for 7 days.
+
+### Changed
+
+- The Windows install command and the Intune script download the agent to a new folder below Program Files and remove it afterwards. The
+  command says so when it does not run as administrator. An existing Intune package gets this when it is rebuilt.
+- Installing the agent on Windows always starts with a new data folder, so the logs of an earlier installation in it are gone. When a
+  program uses the folder, the install stops and says so.
+- Fleeto stores at most 512 MB of check results of one endpoint in a day. More is not stored; the audit log says so once a day. Normal use and
+  the results an agent kept during an outage stay well below it.
+- An endpoint moves to the Action1 organization of another client only after an admin confirms it in Settings, Integrations, where Fleeto
+  shows what it knows about the move. An admin who moves the endpoint in Fleeto confirms it with that, unless another endpoint reports the
+  same Action1 agent.
+- A check keeps at most 100 targets (drives, disks, arrays, certificates) per endpoint, and a check of one thing keeps one. At 100, a
+  target that was not reported for two days makes room for a new one; otherwise the results of new targets are left out and the audit log
+  says so once a day. When a check of one thing is changed to another host, service or file, the alert of the old one is resolved.
+- Plan on the Database tab of Settings, Performance and the plans in the ZIP export are there for statements of the web component only.
+  After the update, Plan returns under Statement statistics with the next snapshot, within 15 minutes.
+- An agent that was revoked while it was connected still stops all work, but asks the instance every hour whether it may connect. The
+  instance keeps refusing a revoked agent, and Settings, Security shows a revoked certificate that is still in use until the agent is uninstalled.
+- The agent and the watchdog each log at most 20 MB a day; the log says so when it is full.
+- **Rebuild your Intune packages within 30 days after this update.** New enrollment tokens have another format. A deployment token made before
+  the update stops working 30 days after it; Settings, Instance health and the token list say which day. Create a new deployment token, rebuild
+  the package with it and revoke the old token. Endpoints that are already in Fleeto are not affected.
+- An Enroll again command made before the update no longer works; choose Enroll again once more.
+- Whether an endpoint is a server or a workstation is decided when its agent enrolls. When the agent later reports something else, the endpoint
+  says so and a technician changes the class by hand.
+- A certificate check of a folder with more than 2,000 certificate files, or more than 64 MB of them, reports an error; check a smaller folder.
+- A storage scan of a drive with more than 2 million folders stops there and says it is incomplete.
+- Where the policy asks for consent, remote control asks again when somebody else comes on the screen of the workstation, also after a sign-in
+  on the sign-in screen. The technician sees and controls nothing until that person answers or the time is over; a refusal ends the session.
+- The Proxmox and Synology web interfaces open only when the port belongs to the service itself. Otherwise the session ends and says which user
+  id uses the port.
+- An endpoint is matched against the security advisories at most once in 10 minutes, and keeps at most 10,000 ended vulnerability findings, the
+  newest. The audit log says so once a day when older ones are removed.
+- An endpoint can ask for at most 10 renewals and 10 watchdog certificates an hour. Normal use stays far below it.
+- A digest during a flood shows the severest alerts first, spread over the endpoints, and counts every notification it stands for.
+- When two endpoints of a client report the same Action1 agent, the one that has the patch state keeps it while it is online, and the other
+  gets a warning. When it is offline, the other takes over, as after enrolling a machine again.
+- On Linux every new version of a package starts the wait after release of a patch policy again, at most until twice the wait after the
+  package was first seen missing. After the update the versions that wait now are counted from the first scan.
+- Remote control does not show a screen of more than 134 million pixels in all; choose one monitor.
+- Enrolling an endpoint again cancels its jobs that did not start yet. A planned restart that was cancelled that way stays marked with its reason.
+- **Every instance gets a new key file, `web.key`, with this update. Copy it to the offline copies of `root.key` and `signer.key`.** It protects
+  the authenticator keys and recovery codes of the users; existing ones keep working and move to it a day after the update.
+- The update gives the database roles of an instance new passwords, once. The instance restarts one more time for it.
+- **Turn on versioning with Object Lock on the bucket of the backups**, set the retention period as its default and add a lifecycle rule that
+  deletes after it. The form and the documentation now ask for it.
+- The installer link of the Action1 agent is always read from Action1 and can no longer be entered in Settings, Integrations. Links that were
+  entered by hand are replaced by the one of Action1.
+- Changing the backup settings needs an admin and a fresh authenticator code. During the first setup of an instance it does too.
+- A new version of a script that a check or an enabled task uses, and a change of which endpoints a monitoring template with a script check or
+  script task is for, needs View scripts and Run scripts. A task with a restart step needs Restart endpoints.
+- An authenticator code works once in the whole of Fleeto, also when it was used to sign in. Wait for the next code when an action asks for one.
+- A linked user who sets up an authenticator signs in with Microsoft again first.
+- Entering another mail server, port or security mode asks for the password of the mail server again.
+- The scripts of all script checks of one endpoint together are at most 768 KB. Checks above it report an error.
+- **Everybody signs in once again after this update.**
+- Sign out ends the whole session of the browser: every open tab and every copy of its cookie. Other browsers stay signed in.
+- **Checks open no network paths any more.** A file or certificate check with a path such as `\\server\share` reports an error; choose a path
+  on the endpoint itself, or watch the file on the machine that holds it. A service name cannot start with a dash or hold `*` or `?`.
+- Saving, switching on or linking a task with a script needs View scripts and Run scripts, next to Edit tasks. So does everything else that
+  makes script checks or tasks start on an endpoint: creating a client from a template that holds them, moving an endpoint and changing its class.
+- Another Action1 account or organization, and leaving the second factor of linked users to Microsoft, needs an admin and a fresh code.
+- Creating an API key needs every permission of the read-only role, because the key reads all of that.
+- Without View alerts, clients, sites and endpoints show no number of open alerts. Recent activity on the dashboard shows entries about users,
+  roles and settings only with the permission Audit log.
+- A policy, patch policy, monitoring template or task that a client template uses is changed only by somebody who sees every client. The
+  confirmation of a deletion names the client templates that use it.
+- A client, site or endpoint that is the last exclusion of a group is deleted by an admin when a member would get administration permissions by it.
+- A script cannot hold characters that a reader does not see. In versions from before the update they are shown by their code, and so is the
+  one that colors an emoji.
+- Run script runs the version the dialog shows, and following a client template applies what the preview showed; both ask again when it changed.
+- One user has at most 1,000 jobs waiting for a signature and 5 endpoints syncing with Action1, and an endpoint at most 5 deployments through
+  Action1 that still run.
+- A deployment through Action1 that waited is checked again before it starts, and does not start more than a day after it was asked for.
+- The dates of a task lie between 2000 and 2100.
+- install.sh no longer moves a VPS from the layout of before 0.2.1, and the first installation names the version: see `deploy/README.md`.
+- Web and the gateway of an instance publish no port on the VPS any more; the host proxy reaches them on a fixed address in the network of
+  the instance. The first update changes this by itself.
+- Every service has a memory limit and a limit on processes, adjustable in `instance.conf` and `caddy.conf` (`deploy/README.md`, Footprint).
+- The public keys compiled into a release are files in `deploy/keys/` instead of variables on GitHub.
+- The Windows install command is pasted into a PowerShell window opened as administrator and runs in that window. On Linux it needs
+  `openssl` when the release has an install key.
+- An agent from before 0.2.1 is no longer taken over: it is uninstalled and enrolled again.
+- Pausing an agent release also holds back endpoints it was rolled out to again; they continue when the release is resumed.
+- An agent update on Windows no longer stops the service when another program holds its files open; the endpoint shows which program it is.
+- An endpoint whose installed agent version cannot be read reports that.
+- **Install Fleeto Connect again**: this version needs Fleeto Connect 0.9.1, an older one is refused with the download. The first time it opens a
+  session of an instance it shows the user, the endpoint and the signing key id of the instance, and remembers them.
+- Every session of the Proxmox or Synology web interface has its own address, so you sign in to Proxmox VE or DSM in each session.
+- The download page of Fleeto Connect says where to compare its SHA-256 outside the instance: the release page on GitHub.
+- Ending the window while Fleeto Connect was starting the session is no longer lost, and a paused download no longer holds up the rest of the
+  web interface.
+- A patch round or a task that was missed while its policy or task was switched off no longer starts when it is switched on: it counts from then.
+- After a restore, run `fleeto-tool after-restore` before the instance starts (deploy/README.md): jobs, tasks, installations and planned
+  restarts the backup still had open do not start any more.
+- A restore is rehearsed with `install.sh --fqdn <name> --rehearsal` on a scratch VPS: that copy cannot connect to anything outside the VPS.
+- When the clock of the server is suddenly days ahead, Fleeto removes no old data and rejects no waiting endpoint for a day, and Instance
+  health says so.
+- An endpoint whose checks open more than 250 alerts in a day keeps a repeating alert open instead of opening it again and again. New
+  problems are still reported at once.
+- A blocklist that covers an unlikely share of the internet is refused, and the previous list stays in use.
+- While "Microsoft handles the second factor" is off, Fleeto always asks its own code, whatever Microsoft says about the sign-in.
+- A sign-in at Microsoft counts as two factors in the audit log only when Microsoft says so or names a password with another method.
+- Vulnerabilities: an endpoint that could not be checked says so (no security data for its release yet, an unreadable package list, a running
+  kernel Fleeto does not recognise), keeps the findings last known and is counted apart. It no longer looks clean.
+- Settings, Vulnerabilities shows the date a source gives its data and when the end-of-life dates last changed.
+- Security data for a release or kernel that is new on the instance is fetched within about an hour.
+- An endpoint counts as up to date only while its patch state is current. When Action1 leaves something out, has not seen the endpoint for a
+  week, or the integration is switched off, Fleeto shows "Unknown" or "not current" with the reason, so the compliance percentage can drop
+  after the update.
+- The API tells with `current` and `notCurrentReason` whether a patch state can be relied on, and `compliant` is false when it cannot.
+- Settings, Integrations shows per organization when its patch state was last read and why that failed. After two days this is also an
+  instance health problem.
+- Fleeto removes an Action1 agent only when no other endpoint has the same one, and not when the endpoint is managed again meanwhile. A
+  removal it does not carry out stays in the list with the reason.
+- Removing the Action1 integration asks for a confirmation and first deletes the automations of Fleeto in Action1. When Action1 cannot be
+  reached, an admin can remove it anyway; the automations then go on in Action1.
+- Settings, Integrations and the Patches tab say when Action1 goes on with the last schedule: with the integration switched off, or while a
+  change has not reached it.
+- Automations and deployments in Action1 carry an id of Fleeto in their name; existing automations get it the next time they are written.
+- A web site on a status page that does not send its intermediate certificate counts as down, and a webhook receiver like that fails. Browsers
+  often hide this; let the site send its whole certificate chain.
+- An endpoint patched by Fleeto no longer counts as up to date while its scans fail or stay away.
+- Security data that suddenly has less than half or more than twice its size is refused, and accepted once the source keeps giving that size
+  for 3 days.
+- A policy that asks for consent also asks for it on a Linux desktop where root is signed in. The prompt never runs as root, so that session ends.
+- After a restore, a task that was under way starts no further step, open changes in Action1 wait for an admin, and Fleeto writes its
+  automations in Action1 once more.
+- An endpoint that waited for its security data is matched as soon as the data is there.
+- The confirmation of a removal of the Action1 integration names only problems since the removal started.
+- A status page that a user takes offline, deletes or gives a new address also leaves the status host while the license is not valid. The
+  pages that stay keep saying that the monitoring is interrupted. Needs status host 0.1.4.
+- The counts of attacks that the security monitor works with are kept 30 days instead of 90. Security incidents, blocked addresses and the
+  audit log are kept as before.
+
+### Fixed
+
+- Ending a Proxmox or Synology web interface session in Fleeto no longer reloads the other open pages of that user, which lost a form that was
+  not saved yet.
+- Fleeto Connect works with an instance in local development again: the relay refused it (HTTP 403).
+- An agent that was off for more than 30 days after its certificate expired can get a new one again, up to a year, as was meant.
+- A background task of the workers that gets stuck is stopped and tried again, and the workers restart when that does not help.
+- A clock that ran ahead for a while no longer holds back backups, patch rounds or tasks afterwards, and no longer ends the license.
+- A task whose steps change place during a run no longer runs a step twice, and no longer holds up the other tasks.
+- An upload of a large backup to S3 that gets no answer at its start or end fails after the time limit instead of waiting for ever.
+- A mail server that refuses the sender, or whose account is full, no longer makes Fleeto drop the emails: they are tried again, and the
+  message names the sender address.
+- A webhook whose name resolves to a private address for a while is tried again instead of dropped.
+- A digest or approval message in Slack or Teams never loses lines without counting them, and shows the severest alerts first.
+- The network of an endpoint that stays online for more than 30 days is no longer blocked automatically, and neither is the rest of its /24.
+- One blocklist or advisory source that cannot be read no longer holds up the others, also after the clock of the server was wrong.
+- An announced update that fails to reach the status host no longer stops the status pages for two hours.
+- A sign-in with Microsoft right after Microsoft changed its signing keys no longer fails.
+- One sign-in with unexpected data from Microsoft no longer holds up the sign-ins of others.
+- Packages on hold on Ubuntu and Debian are part of the inventory and checked for vulnerabilities (needs the new agent).
+- A package list the agent could not read no longer ends the findings of an endpoint.
+- A finding counts as fixed only when the installed version has the fix; one the distribution withdrew is shown as withdrawn.
+- The running kernel of Debian with a signed kernel image, and of AlmaLinux with a real-time or 64k kernel, is matched.
+- End-of-life dates or releases that disappear at their source are kept, so an end-of-life alert no longer resolves because of it, and one
+  unreadable answer no longer stops the checks and the report.
+- Security data and end-of-life dates fetched while the clock of the server was ahead are fetched again at once.
+- Alerts about the patch state now reach email, Slack, Teams and webhooks.
+- An incomplete or broken answer of Action1 is no longer taken for an empty organization or a good patch state.
+- The patch state of an organization that is no longer mapped to the client, or of a removed integration, is removed with its alert.
+- A problem with one organization, endpoint or request no longer holds up the others.
+- The missing updates of small clients are read also when another client has many endpoints that miss updates.
+- A missing updates check only gets a result from updates that were just read.
+- An endpoint patched by Fleeto is no longer shown as having the Action1 agent, and an agent removed through Fleeto is not installed again by itself.
+- A deployment or automation is no longer made twice in Action1 when its answer is lost.
+- An automation that Action1 refused to change is tried again after 30 minutes.
+- An automation Action1 does not delete, a client, site or group it fails on, or an unusual name in one organization no longer holds up the
+  other clients.
+- Failing reads of the deployment history no longer use up the requests to Action1.
+- Backups to an S3 bucket with a default Object Lock retention work: every upload carries its checksum.
+- An agent whose new certificate got lost on the way after a long time offline gets the same one again instead of being refused.
+- A change of a patch policy that Action1 refused is still tried again after an attempt to remove the automation failed.
+- After an update of an instance that was interrupted, updating another instance on the same VPS keeps its address in the host proxy.
+- Removals that wait while the Action1 integration is off no longer keep the workers busy.
+- After a clock that ran ahead is put right, offline alerts, checks, signing, connections of agents, and the patch state and deployments of
+  Action1 go on at once.
+- No check results are removed while the clock of the server cannot be trusted.
+- A size or age check of a folder with very many files no longer uses the memory of the endpoint.
+
+### Security
+
+Found by a security review of 0.9.0 and each reproduced with a test before it was fixed.
+
+- An installation on Windows uses nothing that another account put in the data folder of Fleeto before it, and that account keeps no access
+  to it.
+- The recovery of an interrupted agent update changes only the program of the agent or the watchdog.
+- A file from before the installation, or with a time in the future, no longer holds back the watchdog, agent updates or an uninstall.
+- The agent and the watchdog report an uninstall as accepted only once it was started, so Settings, Agent uninstalls no longer shows
+  "Removed" for an agent that could not start it.
+- Text an endpoint sends (host names, folder paths, package versions, names of updates, the output of jobs) can no longer stop the work of
+  the workers for other endpoints and clients: it is always cut to a form the database accepts, and a result that still cannot be stored is
+  left out for that endpoint alone and written to the log. An installation or task run it belongs to ends and says so.
+- One endpoint can no longer use up what all endpoints share: its connections, its downloads of agent updates and what is stored of it in a
+  day have a limit of their own.
+- A revoked or expired agent certificate counts as no certificate for the limits on connections, and revoking one also ends a download that
+  is still running.
+- One endpoint can no longer hold up the evaluation of the checks of other endpoints: many results of one endpoint are evaluated in turns
+  with the others, and cleaning up old alerts happens in small steps that never stop the evaluation.
+- A Windows version Fleeto cannot read shows as not recognised in the End of life list and no longer stops the list for other endpoints.
+- A script that runs as the signed-in user on Windows gets only its own input and output from the agent and the watchdog, and nothing of
+  other scripts, checks or terminals that run at the same moment.
+- On AlmaLinux an installation with a filter or a wait after the release installs exactly the updates that were selected, as on Ubuntu and
+  Debian. It could install the updates that were held back too.
+- Certificate requests of agents that are too large are refused before they are stored, and old ones that wait for their turn no longer hold
+  up the signing of other requests.
+- The agent gateway can write only the audit entries of what it does itself, with the time of the database, and only for a technician who
+  takes part in the remote session. An audit entry the security monitor cannot read no longer stops it.
+- The name of the technician in a job or a remote session cannot change after it was requested.
+- The agent gateway can change nothing of a request to run a check but its delivery.
+- A message of the agent gateway can no longer stop an agent or the watchdog for good, and an agent whose certificate expires while it is
+  connected renews it instead of stopping.
+- The agent no longer sends its enrollment token: it signs its own request with it, so the agent gateway cannot use a token for anything else.
+- The agent gateway can no longer change whether an endpoint counts as a server or a workstation.
+- An agent accepts only jobs and configurations signed after it enrolled, and never restarts a Proxmox VE host for a scheduled round.
+- Consent for remote control holds only for the person who gave it.
+- Files pasted in a remote control session are readable only by the user they were pasted for, also when the screen moves to another user.
+- A program of the user on an endpoint can no longer hold up a remote control session or the restart after updates.
+- A script as the signed-in user on Windows always ends at its timeout.
+- Every action in a remote session reaches the audit log, whatever the name of the file or process.
+- The limits on what the workers may change in settings and endpoints cannot be avoided any more.
+- Two deletions at the same moment can no longer take away the last exclusions of a group.
+- A sign-in with Microsoft that was under way when "Microsoft handles the second factor" was switched off ends as well.
+- Fleeto Connect refuses a link that names an instance with a port.
+- One endpoint with a very long package list can no longer hold up the vulnerabilities of the others.
+- The status host keeps room for the instances that already send to it when others send unsigned messages.
+- Remote control refuses an image tile whose size it cannot read for certain.
+- The list of exploited CVEs of the EUVD has a limit over all its pages.
+- A folder copied in remote background on Linux is never readable by more users than the original.
+- The name of a file, certificate or process on an endpoint can no longer keep the results of its checks from arriving. A result that cannot
+  be sent shows as an error of that check.
+- A certificate check reads only ordinary files, with a limit on their number, size and time, and never delays the stop of the agent.
+- A storage scan uses a limited amount of memory, whatever the users of the endpoint put on its drives.
+- An unreadable or very long message of the agent gateway no longer holds up the results of other jobs, and cannot fill the disk of an
+  endpoint with refusals or log lines.
+- What one endpoint or client sends can no longer hold up the patch state, folder growth checks, vulnerabilities, tasks, status pages,
+  notifications or certificates of others, however much it is.
+- A task that starts for an alert or when an endpoint becomes managed starts for all of them, also when there are many at one moment.
+- A webhook receiver that answers slowly holds up only its own channel.
+- The current status on the status pages is stored first, whatever happens to the calculation of the history.
+- An endpoint can no longer take over the patch state of another endpoint of its client that is online.
+- A round with a wait after release installs on Linux only the version of a package that waited, never a newer one.
+- The names in a Slack notification are plain text everywhere in the message.
+- Open pages reload once at a time, however many changes arrive.
+- Paging through the endpoints in the public API works with a host name of any length.
+- Remote control decodes an image of the screen only when its size is what the endpoint announced.
+- A session that ended can no longer open a remote session, and the clipboard is shared only with the consent of the person on the screen.
+- An Enroll again command stops working when the user who made it may no longer enroll endpoints.
+- Script approval stays in force when several changes to policies happen at the same moment.
+- Each part of the server can change only its own data: a revoked certificate stays revoked, what a user chose to install cannot change
+  before it is signed, and an entry of the audit log in the name of a user is written only by the part the user works with.
+- Fleeto remembers what it signed for tasks, rounds and planned restarts where only the signer can write, so one is never signed twice.
+- One request that cannot be read, or many of one user, no longer hold up the signing of jobs and remote sessions.
+- Script checks that a new configuration brings to an endpoint are recorded in the audit log.
+- An earlier request for a certificate cannot bring back a key that was replaced or removed.
+- An endpoint always gets its newest configuration, also after a restore of the database or a change that was missed.
+- No database password appears in the statement statistics of the performance monitor.
+- An open page reads with the permissions and groups the user has at that moment, not with those it had when the page opened.
+- What a user sees and changes keeps to its groups in more places: the history of an endpoint that moved to another client, who has access,
+  service suggestions, waiting endpoints, and shared tasks that ran at other clients.
+- Moving an endpoint to another client leaves a maintenance period that ran out behind, and each client sees only its own part of the audit entry.
+- One task, patch policy, deployment, Action1 name or alert text no longer holds up the work or the email of the other clients. The alerts of a
+  digest the mail server refuses are sent one by one.
+- A note that is nested too deeply is shown as plain text.
+- A role is judged by the name the user gets it under, also when two names look the same.
+- install.sh and the status host never go back to an older release because the list on GitHub names one, and refuse a release older than the
+  host proxy.
+- An update that was interrupted rolls back to the backup from before it. An instance that skipped releases is rolled back with its backup
+  when its version cannot run on the new database.
+- A host proxy that does not start after an update gives way to the one before it, and its routes follow an update or rollback at once.
+- An FQDN that clashes with the agent address of another instance is refused.
+- A release is signed only when it is exactly what the build of a tested commit on main made, and trusts exactly the expected keys. The
+  signing key is used by openssl alone, also on a hardware token.
+- A repository key file of Docker or PostgreSQL with more than one key is refused, and the build tools of a release are pinned.
+- The install command and the Intune package check the agent before they start it: only the agent of a release signed by Fleeto runs. In a
+  build without an install key, Add endpoints says that the first program is not checked. An existing Intune package gets the check when it
+  is rebuilt.
+- Install commands no longer put the enrollment token on a command line that other users of the endpoint can read.
+- A missing watchdog is never installed from a release older than the agent.
+- Uninstalling an agent only removes the key that belongs to it.
+- Fleeto Connect takes the keys of the endpoint from the token fleeto-signer signs and refuses an instance whose signing key changed.
+- Fleeto Connect asks before it opens a link of another user of the instance.
+- After a session Fleeto Connect removes the sign-in from the browser. Its local address is stricter about which user, page and port it serves.
+- Decrypting a backup leaves no incomplete file behind and writes one that only its owner can read.
+- The unencrypted dump of a backup that was interrupted is removed when the workers start again.
+- Names from endpoints always take one line in emails and chat messages.
+- One caller can no longer use up the room of the security monitor, and Fleeto reports it when it could not count every signal.
+- The advisory feed and the blocklists have stricter limits on size and structure.
+- The workers can write only their own settings; how people sign in and who patches is written by web alone.
+- The agent checks the updates of a patch round against the patch policy itself, and a new version of Windows by its title. Agents get this
+  with their update.
+- The second-factor secrets are sealed with the key of web on time, also when the stored start time is wrong.
+- Vulnerability feeds that are incomplete, older than what is stored, in an unknown format or far too large are refused, per release, and the
+  records before stay.
+- A feed whose data no longer changes is an instance health problem.
+- What one endpoint reports as its kernel no longer makes the workers fetch and match for every client again and again.
+- The Action1 agent is installed only with an installer link an admin confirmed in Settings, Integrations. **After this update confirm the
+  links of your clients once**; until then Fleeto installs no Action1 agent, and Instance health says so.
+- A new client no longer takes over an Action1 organization that only has its name: an admin maps it or lets Fleeto create a new one.
+- An installer link read while a client is mapped to another organization is not stored for the new one.
+- The live connection of the web interface opens only from the web address of the instance itself and only for a signed-in user. A page whose session ended
+  while it was disconnected goes to the sign-in page.
+- Every sign-in that leads to the two-factor setup gets an authenticator key of its own, and a new password set by an admin removes a key
+  that was not enrolled yet.
+- A sign-in that waits for its second factor ends when the account changes in between, and always after five minutes.
+- Web accepts at most 64 KB per request; the live connection of a page keeps its own limit per message.
+- One address on a status page that cannot be measured no longer stops the measurements of the others.
+- The status host limits how many messages it holds at the same time and for how long, before their signature is verified.
+- The status host no longer writes the requested address of a page to its log, and the logs of its containers have a maximum size.
+- One slow or abandoned sign-in with Microsoft no longer delays or fails the sign-in of somebody else.
+- A new password, a reset of two-factor authentication, deleting a user and linking or unlinking it also end a link to a Proxmox or Synology
+  web interface that was not opened yet.
+- A sign-in with Microsoft that finishes without an authenticator code protects the network of the user against automatic blocks, as every
+  other sign-in does.
+- Only managed endpoints keep their network free of automatic blocks. An agent-only endpoint did so too.
+- Sign-in attempts that arrive together are handled one at a time for every address, also one without an account.
+- An incident of a component that is no longer on a status page leaves the page too, and ends.
+- Every status host an instance left takes its pages off, not only the last one, also after the status key was renewed.
+- A message to a status host names that status host, and another one refuses it. Needs status host 0.1.4.
+- The status host accepts only the name of a time zone as the time zone of a page.
+- Text from an endpoint can no longer appear as a link in a Teams notification.
+- The menu is not built for a visitor who is not signed in.
+- A page on another web site can no longer get the address of its visitor blocked with a WebSocket, with connections to the agent gateway or
+  with a wrong setup link, nor use up the sign-in attempts of that address.
+- When many IPv6 networks of one /48 attack, Fleeto blocks the whole /48, so one attacker cannot use up all automatic blocks. A /48 with an
+  allowed address, a recent sign-in or a managed endpoint is never blocked as a whole.
+- The security monitor keeps up when attacks come from very many addresses. It announces at most 10 security incidents of one kind an hour one
+  by one; one incident, "Many addresses at once", stands for the others.
+- Fleeto limits how many changes it takes from the measurements of a status host, so one that is not honest cannot fill the database.
+- Instances that share a status host each have their own share of its memory and storage, and stored data of one that cannot be used no
+  longer keeps the pages of the others away. Needs status host 0.1.4, whose container may now use 1 GB of memory instead of 512 MB.
+- Addresses of one instance that do not answer no longer delay the measurements of the other instances on the same status host.
+- The access log of the status host has a maximum size per day, and old files are removed also when the disk is full.
+- The number of password checks that run at the same time is limited, whatever the number of addresses they come from, so sign-in attempts
+  cannot take all memory and processors of the server.
+- Many failed sign-ins in a short time are counted together in one entry of the audit log, with a limit per account of its own.
+- A sign-in with Microsoft whose answer does not match counts as a failed sign-in for the security monitor.
+- The counts of the security monitor have a maximum number.
+- One enrollment token enrolls at most 120 endpoints a minute, and a deployment token with too many waiting endpoints is refused before
+  anything is stored. Enrollments that wait no longer delay other signed requests.
+- Limits per address on enrollment and remote sessions count an IPv6 address with its /64, and the number of remote session connections that
+  have not shown their token yet is limited.
+- The host proxy and the status host no longer offer HTTP/3.
+- Connections have limits everywhere: the number and duration of connections to the agent port without a certificate, and at the host proxy
+  and the status host how long a visitor may take to send a request or read an answer. Agents with a certificate, the UI and remote sessions
+  are not affected.
+- The host proxy keeps accepting connections after a moment without free resources, may hold more of them, and its health check covers
+  port 443.
+- The host proxy and the status host run Caddy 2.11.9 (was 2.11.4), and the host proxy version 0.1.3 of its layer4 module.
+
 ## [0.9.0] — 2026-12-22
 
 Patch management by the Fleeto agent itself, next to Action1: scanning and installing updates on Windows, Windows Server, Ubuntu, Debian,
@@ -473,204 +848,3 @@ Found by a security review of 0.9.0 and each reproduced with a test before it wa
 - The file explorer of remote background followed links a local user planted, so a copy as SYSTEM or root could write behind a
   junction into a protected folder. Copying, deleting, renaming, creating folders and uploading now refuse any link on the way,
   and the listing shows links with where they point.
-
-## [0.8.0] — 2026-11-04
-
-Vulnerability reporting: security advisories of the CCB on the dashboard, the CVEs of the packages of managed Linux endpoints matched
-inside the instance with actively exploited CVEs and EPSS, the Vulnerabilities overview, tab and tile, and the end-of-life report of
-the operating systems Fleeto supports, with a PDF per client. The web interfaces of Proxmox VE and Synology DSM in the technician's own
-browser through Fleeto Connect, and Synology DSM as a Linux endpoint with checks for a NAS. The dashboard designer, column layouts of
-the endpoint list, an endpoint description, the consent prompt of remote control in the words of a policy, and the start and end of
-every remote session in the audit log. Patch management on Linux, planned here, moved to 0.9.0. The pre-releases `0.8.0-alpha.1` to
-`0.8.0-alpha.16` were test builds on the first test VPS; what they found is in Fixed. Like 0.7.0, no load test of the whole and no
-separate security review.
-
-### Added
-
-- Security advisories on the dashboard (0.8.0 step 0): the warnings of the Centre for Cybersecurity Belgium (CCB) of the last 30
-  days, newest first, with their date and a link to the warning. A warning published since you last opened the dashboard is
-  marked new. Mark a warning as handled with a comment, for example which clients you informed; everybody sees who handled it,
-  when and with what comment. The workers read the RSS feed of the CCB every hour; it gives a title, a date and a link, no
-  summary and no CVE identifiers. A feed that cannot be fetched for 48 hours is an instance health problem.
-- Permissions View security advisories (every default role) and Handle security advisories (admin and technician).
-- Vulnerability matching on managed Linux endpoints (0.8.0 step 1, not visible yet: the Vulnerabilities tab, the overview and the
-  dashboard tile follow in step 2). The agent reports the source package, epoch, architecture and origin of every package, and the
-  distribution, Ubuntu Pro services, Livepatch, whether a restart is required, the age of the apt lists and the enabled module
-  streams of AlmaLinux. A package of a module stream is matched only with the errata of its stream, and is not covered when its
-  stream is unknown, rather than shown clean. The workers fetch the
-  Ubuntu OVAL files of the releases in use, the Debian security tracker and the AlmaLinux errata, and match every managed Ubuntu,
-  Debian, Proxmox VE and AlmaLinux endpoint inside the instance; nothing of an endpoint leaves it. A feed that cannot be fetched for
-  48 hours is an instance health problem. Load-tested at 10,000 endpoints: 5 minutes for the first match, 80 seconds after a feed
-  change.
-- Vulnerabilities tab on managed Linux endpoints (0.8.0 step 2): the open vulnerabilities per source package with the installed
-  version, the most severe one, how many have a fix and the version to update to, opening the CVEs with their severity (and the
-  distribution's own word), state, fixed version, advisory and when Fleeto first saw them. The running kernel is a group of its own;
-  vulnerabilities the distribution does not count as open and packages the security data does not cover are listed apart. The tab
-  says when the endpoint needs a newer agent, runs a release that gets no fixes any more, misses its package lists or needs a
-  restart. Links go to the pages of Ubuntu, Debian and AlmaLinux only.
-- Vulnerabilities in the sidebar: per CVE the managed Linux endpoints it affects, for every client, one client or one site, filtered on
-  severity, on having a fix to install and on CVE or package, opening the list of those endpoints. Windows endpoints are not in it.
-- Dashboard tile Vulnerabilities: Linux endpoints missing a critical fix, and those on a release no longer supported.
-- Settings, Vulnerabilities: the state of every feed in use, "Refresh now", and how many months ended findings are kept (default 13).
-- Permissions View vulnerabilities (every default role) and Vulnerabilities (administration).
-- Actively exploited vulnerabilities and exploit prediction (0.8.0 step 3): a CVE that CISA's catalog of known exploited
-  vulnerabilities lists is marked "Actively exploited" (with ransomware use when CISA knows it), and every CVE shows its EPSS score, the
-  probability of exploitation in the next 30 days. While CISA's catalog cannot be fetched, the exploited vulnerabilities of ENISA's EUVD
-  stand in, and Settings, Vulnerabilities says so. The workers fetch both once a day; a feed that cannot be fetched for 48 hours is an
-  instance health problem.
-- The Vulnerabilities tab lists actively exploited vulnerabilities first after the ones with a fix, then by severity and EPSS, and shows
-  the CVSS score where the distribution gives one. The overview lists actively exploited CVEs first, filters on them and counts the
-  endpoints that have one; the dashboard tile counts Linux endpoints missing a critical fix or with an actively exploited vulnerability.
-- History tab of Linux endpoints: the vulnerabilities as they were found, fixed, removed with their package or withdrawn, searchable on
-  CVE or package.
-
-- Proxmox web interface (0.8.0): on a managed Proxmox VE host, "Proxmox web interface" in the right-click menu of the endpoint list opens
-  the real web interface of Proxmox in your own browser, with every console, upload and setting, without a VPN or an open port. Fleeto
-  Connect on your PC carries it through an end-to-end encrypted remote session; the agent connects to the web interface on the host itself
-  (`127.0.0.1:8006`) and nothing else, and the TLS of Proxmox runs from Fleeto Connect to the host, pinned to the certificate the agent read,
-  so Fleeto never sees the pages or your Proxmox password. You sign in with your Proxmox account. The window proposes to install Fleeto
-  Connect when it does not start: for Windows 10 and 11 a program that installs itself for your account (not signed with Authenticode yet,
-  so SmartScreen warns on its first run), for Ubuntu desktop a `.deb`, both with their SHA-256 and listed in the signed release manifest.
-  Fleeto Connect asks once per instance whether it may connect to it. Audited as a remote session, with the claim of Fleeto Connect.
-- Permission Proxmox web interface (admin and technician).
-- Dashboard designer (0.8.0, `DASHBOARDS.md`): design dashboards in Settings, Dashboards and link them to roles. A user sees the first
-  published dashboard in the list that is linked to one of its roles, otherwise the built-in default dashboard, which looks as the
-  dashboard did before. The designer has the tile types on the left, the grid in the middle and the settings of the selected tile
-  on the right: drag a tile onto the grid or click it, move and resize it with the mouse or with the arrow keys (Shift to resize),
-  remove it with Delete, undo and redo with Ctrl+Z and Ctrl+Y. The grid has 12 columns; tiles never overlap, the tiles below move
-  down and, with "Pull tiles up", back up. On a narrower screen the tiles flow over 6 columns, on a phone they stand under each
-  other. Changes are kept as a draft until you publish; the last 20 published versions can be made the draft again. "Preview as"
-  shows the dashboard as a user of a role sees it. Copy a dashboard (also the default one), export it as a file and import it on
-  another instance; clients, sites and tags the other instance does not have are left out.
-- Tile settings: a title of its own, a scope (chosen clients, chosen sites, clients with a tag, servers or workstations, or the
-  scope of the dashboard), an accent color, thresholds from which a counter turns warning or critical, filters per tile type
-  (severity and kind of alert, alerts on hold, tier, failed only, period, grouping), hiding on small screens and hiding while there
-  is nothing to show. A scope only narrows: a tile never shows more than the groups of the user give.
-- New tiles: Endpoints (all, managed or agent-only), Endpoints in maintenance, Alerts on hold, Licenses free, Endpoints offline
-  list, Agents out of date list, Task runs (running and failed), Client status (a cell per client, or per site when the scope holds
-  one client, colored by its worst state), the charts Alerts opened per day, Endpoints by group and Top clients by open alerts, and
-  the content tiles Heading, Text (markdown) and Link. The workers count the alerts opened per client and day every 10 minutes for
-  the chart, kept 400 days.
-- The dashboard reads only the tiles it shows, each on its own: a tile that fails says so and can be tried again, and a tile
-  reloads only on its own live events. Each read is measured by the performance monitor.
-- Permission Dashboards (administration, admin only), and the button "Design dashboards" on the dashboard for who holds it.
-- A Synology NAS, which has no `/etc/os-release`, shows its operating system as DSM names itself, such as "Synology DSM
-  7.1.1-42962 Update 8", read from `/etc.defaults/VERSION`, instead of "Linux".
-- The Synology web interface (`PROXMOX-WEB.md` §8): the web interface of DSM on a managed Synology NAS, opened from the right-click menu
-  of the endpoint list and shown in the technician's own browser through Fleeto Connect, like the Proxmox web interface. A remote
-  session kind of its own (`SynologyWeb`) with its own permission "Synology web interface" (admin and technician); the agent connects it
-  to the default HTTPS port of DSM, `127.0.0.1:5001`, and nothing else, and says so when nothing answers there. The claim of Fleeto
-  Connect records which web interface it opens (migration `SynologyWebInterface`, expand only). Needs agent and Fleeto Connect
-  0.8.0-alpha.9 or later; the download of Fleeto Connect needs either permission.
-- The Linux install command creates `/opt` when it is missing (Synology DSM has none), and the install dialog explains how to run it as
-  root in the Task Scheduler of DSM, so SSH can stay off on a NAS.
-- Three checks for what a NAS is watched for, on Linux endpoints, read by the agent on the endpoint itself: **RAID state** (every software
-  RAID array of `/proc/mdstat`: healthy, rebuilding as a warning, degraded or inactive as critical; data scrubbing is healthy; with `*`
-  on Synology DSM not `md0` and `md1`, which have a slot for every bay), **Disk health** (SMART read by smartctl: failing as critical,
-  reallocated, pending or uncorrectable sectors and NVMe media errors as a warning) and **Disk temperature** (°C from SMART, 50 and 60 by
-  default). smartctl runs with `-n standby`, so a sleeping disk is never woken and keeps its last result; the serial number of a disk is
-  never sent. In the public API as `raid_state`, `disk_health` and `disk_temperature`. An older agent reports that it does not know them.
-- Endpoint description (decided 2026-11-04): give an endpoint a description of at most 200 characters in Edit in the right-click menu
-  of the endpoint list, for example what it is for or where it stands. The list shows it in its own column after the host name, the
-  search of the list finds it, and the Summary tab shows it. Changing it needs the permission Edit endpoints (formerly "Change the
-  endpoint class"; admin and technician); the agent never changes it. Audited with its length, never its text. In the public API as
-  `description` of an endpoint (migration `EndpointColumnLayouts`, expand only).
-- Column layouts of the endpoint list (decided 2026-11-04): in Settings, Column layouts an admin chooses which columns the endpoint
-  list shows and in which order, and links the layout to roles. A user sees the first layout in the list that is linked to one of its
-  roles, otherwise the default columns (the list as before, with Description after Hostname). Users cannot change their own columns.
-  Besides the columns of before and Description: IP address, Public IP address, Agent version, Open alerts, Patches, CPU, Memory,
-  Disk free (the fullest drive) and Uptime. A column never shows more than the permissions of the viewer give (Open alerts needs View
-  alerts, Patches needs View patches), and the inventory and patch data are read only for a layout that shows them. Creating,
-  changing, reordering and deleting a layout are audited.
-- Permission Column layouts (administration, admin only).
-- The consent prompt of remote control in your own words (decided 2026-11-04): a policy sets the title, the message and the labels of the
-  Allow and Deny buttons, for example in the language of the people at the endpoints; an empty field keeps the default. The prompt
-  always names the technician and shows the seconds left itself, so a policy cannot hide who is asking, and Deny stays the default
-  button. The signer puts the texts in the session token only when the workstation asks for consent (migration `PolicyConsentTexts`,
-  expand only).
-- A new consent prompt in the style of Fleeto, drawn by the agent on Windows and on Linux with X11: the title, the technician, the
-  message, a teal bar that counts down and the buttons Deny and Allow. Needs agent 0.8.0; older agents keep the plain prompt.
-- While the person at the endpoint is asked, the remote control window shows a card over the screen with who is asked and a bar with
-  the seconds left, instead of only a line of text above the screen.
-- End of life (0.8.0 step 4, decided 2026-11-04): Vulnerabilities has the tabs Linux packages, End of life and Supported products. End of
-  life lists per client the managed endpoints whose operating system no longer gets security updates, or will not within a period you set
-  (default 6 months), for Windows, Windows Server, Ubuntu, Debian, AlmaLinux, Proxmox VE and Synology DSM. The release is recognised from
-  what the agent already reports, so no agent update is needed. The workers fetch the dates from endoflife.date once a day; those of
-  Synology DSM come from Synology's Software Life Cycle Policy, kept in Fleeto. A paid extension (Windows ESU, Ubuntu Pro, Extended LTS) is
-  shown with its end; mark per endpoint that the client bought it (permission Edit endpoints) and the endpoint counts as covered until the
-  extension ends. Ubuntu Pro counts by itself where the agent reports it. Download the report of a client as a PDF.
-- The end-of-life report runs on a schedule set in Settings, Vulnerabilities (daily, weekly or monthly at an hour, default monthly on the
-  1st at 07:00) and with "Refresh now" on the tab. After every scheduled run it goes to the notification channels that chose "Also send
-  end-of-life reports", with the clients each channel receives. Dates that cannot be fetched for 7 days are an instance health problem.
-  Migration `EndOfLifeReport`, expand only.
-- Supported products: per operating system whether Fleeto offers monitoring, patching, remote control, remote background, vulnerabilities
-  and a web interface, with their limits.
-- The audit log records the start and the end of every remote session (remote control, remote background and the web interfaces):
-  `remote_session.started` when the first technician connects and `remote_session.ended` when the session ends, with its kind, the
-  endpoint, the reason and how long it lasted. The end is by the technician who left last, or by the system when the gateway restarted
-  or nobody was connected any more. Both also show on the History tab of the endpoint. The joins and leaves of each technician are
-  recorded as before; the details of every remote session entry are now camelCase, like the other entries.
-
-### Fixed
-
-- The console of a VM, container or host in the Proxmox web interface did not connect in any browser ("Connection closed",
-  code 1006): the noVNC page of Proxmox always opens a `wss://` connection, which cannot reach the plain HTTP address on loopback that
-  Fleeto Connect serves. Fleeto Connect now opens that page with `encrypt=0`, so noVNC connects with `ws://` to Fleeto Connect, which
-  carries it over its own TLS to the host as before. A Fleeto Connect older than 0.8.0-alpha.16 is now refused for the Proxmox web
-  interface, and the window of the session offers the current one to install (the Synology web interface still accepts 0.8.0-alpha.9).
-- On a screen wider than 1920 pixels the pages stood centred, far from the sidebar. They now start beside the sidebar, and the Clients
-  and Settings workspaces use the whole width.
-- Editing a task showed the id of the script of a step in its dropdown instead of the name of the script.
-- An agent installed again on Windows after an uninstall, without a restart in between, lost its binary at the next restart: the uninstall
-  had left the deletion of its own running binary to Windows for that restart, by path. Installing the agent and every start of the agent
-  and the watchdog now cancel such deletions in the program folder, and a watchdog or agent that finds the binary of the other service
-  missing puts its previous version back, after which the update ring installs the current one again.
-- Vulnerability feeds were never fetched: the workers could not create the temporary tables their import uses, and the failure
-  stopped every feed without showing a reason. The workers now get `TEMPORARY` on the instance database (also on existing
-  instances, at the update), and a feed that cannot be stored shows as failing with its reason while the other feeds are still
-  fetched.
-- The diagnostics report of Instance health named statements by everything since pg_stat_statements was last reset, which can be
-  weeks: a loop fixed long ago stayed on top with millions of calls. It now ranks them by what they did in the last 24 hours,
-  counted from the statement snapshot the performance monitor took a day ago, states the period, when the statistics were last
-  reset and the calls an hour of every statement. Without a snapshot of a day ago it says the totals reach back to the reset.
-- One refused fetch of a blocklist (a 429 of the CrowdSec Console, fetched every 6 hours) opened an instance health problem: its
-  one call of the hour failed 100%. A host is now critical, and an instance health problem, only when enough of its calls fail;
-  a single 429 is a warning on Settings, Performance. The advice names what calls the host instead of always the Action1 budget.
-- The diagnostics report said "last success never" for backups made outside Fleeto; it now says Fleeto makes none itself.
-- Every update pulled a new set of images and install.sh never removed the old ones, so the disk of a VPS filled with a set per
-  release. After a successful update install.sh removes the Fleeto images that no container uses and that no instance, no previous
-  configuration of an instance (what a rollback returns to) and not the host proxy refers to.
-- On Linux with a systemd older than 232 (219 on Synology DSM 7 and CentOS 7) the agent installed and enrolled, then exited at
-  every start with "'run' is started by the service manager", so the watchdog was never installed: it recognised a start by
-  systemd only by `INVOCATION_ID`, which those versions do not set. The agent and the watchdog now also recognise their unit in the
-  control group of the process. An uninstall started from Fleeto on such a version, which refused `systemd-run --collect`, now
-  tries again without the options an older systemd-run does not know.
-- A right-click on an endpoint in a long list sometimes did nothing, for example on the next endpoint after one was moved to another
-  site with Edit: MudBlazor places a menu only while its anchor is in view, also a menu that opens at the cursor, and the anchor of
-  the endpoint menu sat below the list, scrolled out of view. The menu then opened invisibly and stayed open, so every later
-  right-click changed nothing. Its anchor is now pinned to the window, and a right-click closes a menu left open before it opens it
-  at the cursor. (The change of 0.8.0-alpha.10, closing the menu before its action, did not help and is undone.)
-- The CrowdSec blocklist was hardly ever refreshed: its community plan allows one pull of an integration a day and answered 429 to
-  50 of the 62 pulls in a week, because Fleeto fetched it every 6 hours and an hour after every failure. It is now fetched once a
-  day, also after a failure; saving the integration in Settings, Security still fetches it at once.
-- The counts per site and CVE of the vulnerability overview were rebuilt every 10 minutes whether or not anything had changed, with
-  an ANALYZE of the findings each time: about 40% of all database time of the test instance. Without a match they are now rebuilt
-  only when a managed Linux endpoint was deleted, moved to another site or client, or left managed, or a feed changed.
-- A vulnerability feed whose file changed only outside the releases in use (most changes) was still replaced in full and raised its
-  version, so every endpoint was matched again: 183 full replacements in a week, 23% of the database time. The workers now keep a
-  hash of the records they made of a download and replace nothing when it is the same. Migration: `VulnerabilityFeeds.ContentHash`.
-- The performance report counted about 39,000 exceptions a week in every component that were not failures: the database
-  notification listener ends a quiet wait with a timeout Npgsql throws and catches itself. Those are no longer counted; a timeout
-  anywhere else still is.
-- The tasks loop of the workers ran without rest, about 45 passes a second, once a task had a schedule that ended (a task that runs
-  once, after its run, or one past its end date) or for two minutes after an alert of one of its checks: every pass wrote the time
-  into the state of the task, and the notification of that change woke the loop again at once. On the test instance that was 16 million
-  database commands in six hours and 16% CPU of the workers on average. A pass now writes the state only when something in it
-  changed.
-- After a restart of the workers every loop ran its first pass in the same second: some 40 passes queued 150 work items on a thread
-  pool that starts with one thread per core, so each first pass took 2 to 9 seconds. Each loop now waits a fixed share of the first
-  20 seconds (never more than its own interval) before its first pass; a notification still runs it at once.
-- The counts per site and CVE of the vulnerability overview were rebuilt after every match, also when the match changed no finding
-  (most matches follow an inventory change that leaves the findings as they were), each time with an ANALYZE of the findings: a
-  third of all database time of the test instance. They are now rebuilt only after a match that opened, changed or ended a finding,
-  and the findings are analysed only when a tenth of them (at least 1,000) changed since their last analysis.

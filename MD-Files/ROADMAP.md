@@ -7,12 +7,13 @@
 
 ## Current
 
-Released versions, from 0.0.0 to 0.9.0, are described in `CHANGELOG.md` and `CHANGELOG-ARCHIVE.md`; this file keeps only
-what is not released yet. The latest release is **0.9.0** (2026-12-22, `v0.9.0`): patch management by the Fleeto agent itself next to
+Released versions, from 0.0.0 to 0.9.1, are described in `CHANGELOG.md` and `CHANGELOG-ARCHIVE.md`; this file keeps only
+what is not released yet. The latest release is **0.9.1** (2026-12-30, `v0.9.1`), the fixes of a security
+review of all of 0.9.0. Before it came **0.9.0** (2026-12-22, `v0.9.0`): patch management by the Fleeto agent itself next to
 Action1, the public status pages with their status host, deployment tokens for Intune and Autopilot, moving an endpoint to another client
 and recovering an agent, tested through `v0.9.0-alpha.1` to `alpha.34`.
 
-The version after 0.9.0 is not decided yet: it is chosen from "Not yet scheduled" below.
+The version after 0.9.1 is not decided yet: it is chosen from "Not yet scheduled" below.
 
 **Platforms**: Windows and Linux. macOS is not supported for now; it may come later when there is demand (decided
 2026-09-15, see Later).
@@ -59,6 +60,18 @@ What is explicitly out of scope for v1 is in `CLAUDE.md` (Product scope).
 Wanted, but not in a version yet: the version is chosen once the open questions are answered. These subjects stay part of
 the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0.
 
+- **The release date of Ubuntu updates is wrong** (found 2026-12-26, to pick up after the running security review): a new update can get a
+  date years in the past. Seen on three Ubuntu 24.04 servers: `libheif` 1.17.6-1ubuntu4.12, published on 2026-12-23, counted as released on
+  2024-03-05, so the "Missing updates" check went critical with "released 1025 days ago" days after a complete installation.
+  - **Cause**: `UbuntuOvalParser` stores the day the CVE became public, not the day of the advisory, and keeps only the first USN of a CVE,
+    also when a later one brought the fix (here USN-7952-1 instead of USN-9916-1). `PatchScanWriter.FindingsAsync` then takes the oldest
+    date of every CVE under that USN, also of CVEs the update does not fix on the endpoint.
+  - **Effect**: false alerts, the wrong advisory on the Patches tab, and a patch policy with a wait after the release (`InstallDelayDays`,
+    `PatchRounds.Allows`) can install a new update without that wait.
+  - **Direction**: count an Ubuntu update from the day Fleeto first saw it missing, until the real publication date of its advisory is
+    available; show the USN that brought the fixed version. Check whether Debian and AlmaLinux have the same problem, add tests with a CVE
+    that has two USNs, and correct `PATCHING.md` §4.
+
 - **Microsoft Defender next to another antivirus** (asked 2026-12-18, not in a version yet): on Windows Server, Defender does
   not step back by itself when another antivirus (such as Sophos) is installed, so both scan in real time. Found on a server
   where the download of a cumulative update stopped halfway and every retry failed with a sharing violation (0x80070020).
@@ -72,12 +85,21 @@ the v1 scope above (decided 2026-09-23), so each one gets a version before 1.0.0
   - Open questions: passive mode or off (passive needs Defender for Endpoint onboarding to mean anything), whether a
     restart is needed, and whether Fleeto should touch Defender at all when a group policy manages it.
 
+- **Stronger proof between the containers** (from the security review of 0.9.0; accepted risks in `ARCHITECTURE.md` §5 until then):
+  - an approval of a script that the approver proves to fleeto-signer directly, for example with a passkey, so full control of web
+    cannot make one;
+  - web checks the signature of a Microsoft token itself, so full control of the workers gives no session, also while Microsoft handles the
+    second factor. Open question: how web gets the signing keys of the tenant without outbound access and without trusting the workers for
+    them;
+  - rotation of the keys of an instance (root key, signer key, web key, instance signing key and CA), with agents that accept a new
+    signing key only with a proof that a leaked old key cannot give.
+
 - **An alert in Fleeto for a web site or internet line of a status page that is down** (left out of 0.9.0): the page and its incident show it,
   but `Alert.EndpointId` is required, so an alert without an endpoint needs a decision of the developer first (`STATUS-PAGES.md` §2).
 
-- A code signing certificate for Fleeto Connect on Windows. Until Steaan has one, SmartScreen warns on its first run; its
-  integrity comes from the signed release manifest (decided 2026-10-27; moved out of
-  0.8.0 on 2026-11-04, because it waits on Steaan and blocks no release).
+- A code signing certificate for Fleeto Connect on Windows. Until Steaan has one, SmartScreen warns on its first run, and only
+  a technician who compares its SHA-256 with the release page on GitHub knows that it is the released program (`PROXMOX-WEB.md` §1; decided
+  2026-10-27, confirmed 2026-12-28; moved out of 0.8.0 on 2026-11-04, because it waits on Steaan and blocks no release).
 
 - The integrations other than Action1 (planned as 0.5.0, moved here on 2026-09-23): Sophos Central (endpoint health,
   detections), Veeam (backup job status), Proxmox VE and VMware vCenter (host and VM inventory and health), and

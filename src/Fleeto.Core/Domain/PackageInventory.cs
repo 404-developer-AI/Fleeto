@@ -6,6 +6,8 @@ namespace Fleeto.Core.Domain;
 /// <summary>
 /// The distribution and the state of its package manager as the agent reported them (0.8.0, VULNERABILITIES.md §6), stored as
 /// <c>InventorySnapshots.PackageInfoJson</c>. Null in the snapshot when an older agent or another platform did not report it.
+/// <c>PackagesUnreadable</c> is true when the agent could not read the installed packages (0.9.1), so an empty list is not taken for an
+/// endpoint without packages.
 /// </summary>
 public sealed record PackageState(
     string DistributionId,
@@ -19,7 +21,8 @@ public sealed record PackageState(
     bool RestartRequired,
     string? PackageLists,
     DateTime? PackageListsUpdatedAt,
-    IReadOnlyList<string>? ModuleStreams = null);
+    IReadOnlyList<string>? ModuleStreams = null,
+    bool? PackagesUnreadable = null);
 
 /// <summary>One installed package as matching reads it from <c>InventorySnapshots.SoftwareJson</c>.</summary>
 public sealed record InstalledPackage(
@@ -42,6 +45,10 @@ public static class PackageInventory
     public const string LocalOrigin = "local";
 
     public const int MaxText = 200;
+
+    /// <summary>The software items kept per endpoint; the agent sends no more either.</summary>
+    public const int MaxSoftware = 5000;
+
     public const int MaxServices = 20;
     public const int MaxFixes = 2000;
     public const int MaxModuleStreams = 100;

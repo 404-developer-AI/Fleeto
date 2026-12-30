@@ -206,6 +206,12 @@ public sealed class PendingEndpointService
             }
         }
 
+        await using var exclusions = await GroupExcludeGuard.EndpointsAsync(_dbFactory, caller, ids, cancellationToken);
+        if (exclusions.Problem is { } groupProblem)
+        {
+            return ServiceResult<int>.Fail(groupProblem);
+        }
+
         var rejected = await _approvals.RejectAsync(ids, caller.ToActor(), "Rejected by a user.", cancellationToken);
         return ServiceResult<int>.Ok(rejected);
     }
@@ -238,6 +244,12 @@ public sealed class PendingEndpointService
         if (waiting.Count == 0)
         {
             return ServiceResult<int>.Ok(0);
+        }
+
+        await using var exclusions = await GroupExcludeGuard.EndpointsAsync(_dbFactory, caller, waiting, cancellationToken);
+        if (exclusions.Problem is { } groupProblem)
+        {
+            return ServiceResult<int>.Fail("The token was revoked, but its waiting endpoints were not rejected. " + groupProblem);
         }
 
         var rejected = await _approvals.RejectAsync(waiting, caller.ToActor(), "The deployment token was revoked and its waiting endpoints rejected.",

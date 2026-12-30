@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Gateway.Tls;
 using Fleeto.Protocol.Agent.V1;
@@ -331,6 +332,23 @@ public sealed class AgentSessionTests
         Assert.Equal(DisconnectCode.Revoked, disconnect.Disconnect.Code);
     }
 
+    /// <summary>An expired certificate can be recovered, so the agent is told to connect again and never that it is revoked.</summary>
+    [Fact]
+    public async Task A_certificate_that_expires_during_the_session_asks_the_agent_to_connect_again()
+    {
+        using var harness = _fixture.CreateHarness();
+        var endpoint = await _fixture.CreateEndpointAsync();
+        var credential = await _fixture.IssueAsync(endpoint);
+        var identity = credential.Identity(endpoint.Id) with { ExpiresAt = _fixture.Database.Time.GetUtcNow().UtcDateTime.AddSeconds(-1) };
+        using var session = harness.NewSession(identity);
+        Assert.True(await harness.Manager.OpenAsync(session, GatewayHarness.Hello(), CancellationToken.None));
+
+        harness.Manager.Sweep();
+
+        var disconnect = await GatewayHarness.ReadUntilAsync(session, ServerMessage.BodyOneofCase.Disconnect);
+        Assert.Equal(DisconnectCode.Reconnect, disconnect.Disconnect.Code);
+    }
+
     [Fact]
     public async Task Moving_the_endpoint_to_another_client_lets_the_agent_reconnect_and_loses_no_batch()
     {
@@ -384,7 +402,7 @@ public sealed class AgentSessionTests
 
         var inventory = new Inventory
         {
-            Hostname = "SRV-NEW\0",
+            Hostname = "SRV-NEW\0\n\u202e",
             Os = new OsInfo { Platform = "windows", Name = "Windows Server 2022 Standard", Version = "10.0.20348", IsServer = true, Architecture = "amd64" },
             Manufacturer = new string('M', 500),
             CpuCores = 8,
@@ -398,6 +416,8 @@ public sealed class AgentSessionTests
             Desktop = "none",
             WindowsUpdate = "policy"
         };
+        // An agent of its own making can send more software than the agent of Fleeto ever does.
+        inventory.Software.AddRange(Enumerable.Range(0, PackageInventory.MaxSoftware).Select(i => new SoftwareItem { Name = $"extra-{i}", Version = "1" }));
         await harness.Manager.HandleAsync(session, new AgentMessage { Inventory = new InventoryReport { Hash = "abc", Inventory = inventory } },
             CancellationToken.None);
 
@@ -408,6 +428,11 @@ public sealed class AgentSessionTests
         Assert.Contains("\"freeBytes\"", snapshot.DisksJson);
         Assert.Contains("\"macAddress\"", snapshot.NetworkInterfacesJson);
         Assert.Contains("\"installDate\"", snapshot.SoftwareJson);
+        using (var software = System.Text.Json.JsonDocument.Parse(snapshot.SoftwareJson))
+        {
+            Assert.Equal(PackageInventory.MaxSoftware, software.RootElement.GetArrayLength());
+        }
+
         Assert.Contains("Print Spooler", snapshot.ServicesJson);
         Assert.Contains("\"startType\"", snapshot.ServicesJson);
         // The Action1 agent of the endpoint (0.4.0): how patch state is matched to this endpoint.
@@ -419,7 +444,9 @@ public sealed class AgentSessionTests
         Assert.Equal(string.Empty, Core.Domain.WindowsUpdateRules.NormalizeState("off; DROP TABLE"));
         var stored = await ReadEndpointAsync(endpoint.Id);
         Assert.Equal("SRV-NEW", stored.Hostname);
-        Assert.Equal(EndpointClass.Server, stored.DetectedClass);
+        // What the agent reports never changes the class that applies.
+        Assert.Equal(EndpointClass.Server, stored.ReportedClass);
+        Assert.Equal(EndpointClass.Workstation, stored.DetectedClass);
 
         // A reconnect with the same inventory hash is not asked for the inventory again.
         await harness.Manager.CloseAsync(session);

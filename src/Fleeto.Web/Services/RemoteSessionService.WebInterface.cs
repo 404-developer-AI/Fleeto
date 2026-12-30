@@ -24,9 +24,12 @@ public sealed record WebInterfaceTarget(Guid EndpointId, string Hostname, string
 /// <summary>A session of a web interface that waits for Fleeto Connect: the link the window opens.</summary>
 public sealed record WebInterfaceStart(Guid ClaimId, string Link, DateTime ExpiresAt);
 
-/// <summary>What Fleeto Connect gets for its claim: the ticket of the session, as the browser gets it for a remote session, and the relay.</summary>
-public sealed record ConnectTicket(Guid ParticipantId, Guid SessionId, string Token, string Signature, string KeyId, IReadOnlyList<string> Fingerprints,
-    string RelayUrl, string Endpoint, Guid EndpointId);
+/// <summary>
+/// What Fleeto Connect gets for its claim: the signed token of the session, the relay, and the public instance signing key it pins the first
+/// time. Who opened it, on which endpoint and with which certificate keys Fleeto Connect reads from the token itself, never from here (0.9.1).
+/// </summary>
+/// <param name="SigningKey">Base64 of the raw ed25519 public key with the id <paramref name="KeyId"/>.</param>
+public sealed record ConnectTicket(Guid ParticipantId, Guid SessionId, string Token, string Signature, string KeyId, string SigningKey, string RelayUrl);
 
 public enum WebInterfaceProgressState
 {
@@ -137,15 +140,26 @@ public sealed partial class RemoteSessionService
         var claim = new RemoteSessionClaim
         {
             Id = Guid.NewGuid(), ClientId = clientId, EndpointId = endpointId, UserId = caller.UserId, Kind = kind,
-            UserName = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name, Reason = reason,
-            SecretHash = SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(secretText)), CreatedAt = now, ExpiresAt = now + RemoteSessionRules.ClaimValidity
+            UserName = SafeText.Cut(caller.Name, 200), Reason = reason,
+            SecretHash = SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(secretText)), CreatedAt = now, ExpiresAt = now + RemoteSessionRules.ClaimValidity,
+            SignInSessionId = caller.SignInSessionId
         };
         db.RemoteSessionClaims.Add(claim);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.RemoteSessionRequested, "RemoteSessionClaim", claim.Id.ToString(), clientId, new
         {
             target.Hostname, EndpointId = endpointId, ParticipantId = claim.Id, Kind = kind.ToString(), Reason = reason
         }), now));
-        await db.SaveChangesAsync(cancellationToken);
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
+        {
+            if (!await SignInSession.HoldAsync(db, caller, cancellationToken))
+            {
+                return ServiceResult<WebInterfaceStart>.Fail(SignInSession.EndedProblem);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         return ServiceResult<WebInterfaceStart>.Ok(new WebInterfaceStart(claim.Id, ConnectLink(instance, claim.Id, secretText), claim.ExpiresAt));
     }
 
@@ -189,8 +203,8 @@ public sealed partial class RemoteSessionService
     }
 
     /// <summary>
-    /// Ends a session of a web interface from its window: an unclaimed link stops working, and a connection is marked revoked,
-    /// which the gateway ends at once (notification) or within a minute.
+    /// Ends a session of a web interface from its window: a link that is not a connection yet stops working, also while Fleeto Connect takes
+    /// it, and a connection is marked revoked, which the gateway ends at once (notification) or within a minute.
     /// </summary>
     public async Task EndWebInterfaceAsync(Caller caller, Guid claimId, CancellationToken cancellationToken = default)
     {
@@ -202,16 +216,25 @@ public sealed partial class RemoteSessionService
             return;
         }
 
-        await db.RemoteSessionClaims.Where(c => c.Id == claimId && c.ClaimedAt == null && c.ExpiresAt > now)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ExpiresAt, now), cancellationToken);
-        var revoked = await db.RemoteSessionParticipants
-            .Where(p => p.Id == claimId && p.UserId == caller.UserId && p.EndedAt == null && p.RevokedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(p => p.RevokedAt, now), cancellationToken);
+        int revoked;
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
+        {
+            // The claim first, also one Fleeto Connect is using at this moment: opening its connection locks the claim, so either that finds the
+            // claim ended, or it is committed and the statement below sees the connection.
+            await db.RemoteSessionClaims.Where(c => c.Id == claimId && !db.RemoteSessionParticipants.Any(p => p.Id == c.Id))
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.ExpiresAt, now), cancellationToken);
+            revoked = await db.RemoteSessionParticipants
+                .Where(p => p.Id == claimId && p.UserId == caller.UserId && p.EndedAt == null && p.RevokedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.RevokedAt, now), cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
         if (revoked > 0)
         {
             try
             {
-                await _bus.PublishAsync(NotificationChannels.UserAccess, caller.UserId.ToString(), cancellationToken);
+                // Not UserAccess: that reloads every open page of the user, and its rights did not change.
+                await _bus.PublishAsync(NotificationChannels.RemoteParticipantEnded, claimId.ToString(), cancellationToken);
             }
             catch (Exception ex)
             {
@@ -245,7 +268,7 @@ public sealed partial class RemoteSessionService
                 return ServiceResult<ConnectTicket>.Fail(ClaimProblem);
             }
 
-            if (!RemoteSessionRules.ConnectVersionAccepted(connectVersion, FleetoVersion.Current, claim.Kind))
+            if (!RemoteSessionRules.ConnectVersionAccepted(connectVersion, FleetoVersion.Current))
             {
                 return ServiceResult<ConnectTicket>.Fail(
                     $"This Fleeto Connect ({DbText(connectVersion, 40) ?? "no version"}) is too old for the {RemoteSessionRules.WebInterfaceName(claim.Kind)}. Download the current one from the window of the web interface in Fleeto, install it and open the web interface again.");
@@ -260,7 +283,7 @@ public sealed partial class RemoteSessionService
             var by = $"Fleeto Connect {DbText(connectVersion, 40)} ({DbText(platform, 30) ?? "unknown"})";
             var taken = await db.RemoteSessionClaims.Where(c => c.Id == claimId && c.ClaimedAt == null && c.ExpiresAt > now)
                 .ExecuteUpdateAsync(s => s.SetProperty(c => c.ClaimedAt, now).SetProperty(c => c.ClaimedFrom, DbText(address, 64))
-                    .SetProperty(c => c.ClaimedBy, by.Length > 100 ? by[..100] : by), cancellationToken);
+                    .SetProperty(c => c.ClaimedBy, SafeText.Cut(by, 100)), cancellationToken);
             if (taken == 0)
             {
                 return ServiceResult<ConnectTicket>.Fail(ClaimProblem);
@@ -275,7 +298,7 @@ public sealed partial class RemoteSessionService
             await using var db = _dbFactory.CreateSystem();
             var problem = result.Problem ?? ServiceSupport.GenericProblem;
             await db.RemoteSessionClaims.Where(c => c.Id == claimId)
-                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Problem, problem.Length > 500 ? problem[..500] : problem), cancellationToken);
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Problem, SafeText.Cut(problem, 500)), cancellationToken);
         }
 
         return result;
@@ -301,7 +324,7 @@ public sealed partial class RemoteSessionService
         }
 
         var opened = await OpenAsync(caller, claim.EndpointId, target.Hostname, claim.Kind, AgentComponent.Agent, null, publicKey, claim.Reason,
-            cancellationToken, participantId: claim.Id, claimedAudit: new
+            cancellationToken, claim: claim, claimedAudit: new
             {
                 target.Hostname, EndpointId = claim.EndpointId, ParticipantId = claim.Id, Kind = claim.Kind.ToString(), claim.ClaimedBy, Address = address
             });
@@ -312,9 +335,18 @@ public sealed partial class RemoteSessionService
 
         await using var db = _dbFactory.CreateSystem();
         var webBaseUrl = await db.InstanceSettings.AsNoTracking().Select(i => i.WebBaseUrl).SingleAsync(cancellationToken);
+        var signingKey = await db.InstanceSigningKeys.AsNoTracking().Where(k => k.Id == ticket.KeyId).Select(k => k.PublicKey)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (signingKey is null)
+        {
+            return ServiceResult<ConnectTicket>.Fail("The signing key of this instance could not be read. Open the web interface from Fleeto again.");
+        }
+
         return ServiceResult<ConnectTicket>.Ok(new ConnectTicket(ticket.ParticipantId, ticket.SessionId, ticket.Token, ticket.Signature, ticket.KeyId,
-            ticket.CertificateFingerprints, RelayUrl(webBaseUrl, ticket.ParticipantId), target.Hostname, claim.EndpointId));
+            Convert.ToBase64String(signingKey), RelayUrl(webBaseUrl, ticket.ParticipantId)));
     }
+
+    internal const string EndedBeforeStartProblem = "The session was ended before it started. Open the web interface from Fleeto again.";
 
     private const string RemoteSessionTokenProblem =
         "You no longer have access to this endpoint or to its web interface. Ask an admin for access.";
@@ -352,7 +384,7 @@ public sealed partial class RemoteSessionService
         IClientScope scope = roles.Contains(FleetoRoles.Admin)
             ? SystemClientScope.Instance
             : await UserAccessResolver.ResolveAsync(db, user.Id, cancellationToken);
-        return new Caller(user.Id, claim.UserName, user.Email ?? string.Empty, roles, scope, address, Granted: granted);
+        return new Caller(user.Id, claim.UserName, user.Email ?? string.Empty, roles, scope, address, Granted: granted, SignInSessionId: claim.SignInSessionId);
     }
 
     private static string? DbText(string? value, int max)
@@ -363,7 +395,7 @@ public sealed partial class RemoteSessionService
         }
 
         var clean = new string(value.Where(c => !char.IsControl(c)).ToArray()).Trim();
-        return clean.Length > max ? clean[..max] : clean;
+        return SafeText.Cut(clean, max);
     }
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');

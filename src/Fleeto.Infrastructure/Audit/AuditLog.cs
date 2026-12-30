@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Text.Json;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
@@ -41,5 +42,5 @@ public sealed class AuditLog : IAuditLog
         IpAddress = record.IpAddress is null ? null : Truncate(record.IpAddress, 64)
     };
 
-    private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Truncate(string value, int max) => SafeText.Cut(value, max);
 }

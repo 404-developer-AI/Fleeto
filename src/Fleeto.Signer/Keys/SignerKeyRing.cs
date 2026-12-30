@@ -87,6 +87,17 @@ public sealed class SignerKeyRing : IDisposable
         return signature;
     }
 
+    /// <summary>
+    /// The instance CA's signature over the moment of an enrollment and the first configuration version that counts for it, so the agent
+    /// refuses work that was signed for an earlier enrollment of the endpoint.
+    /// </summary>
+    public byte[] SignEnrollmentWithCa(Guid endpointId, byte[] certificateDer, Google.Protobuf.WellKnownTypes.Timestamp enrolledAt, ulong minimumConfigVersion)
+    {
+        var material = Current;
+        return InternalCertificateAuthority.SignEnrollment(material.CaPrivateKeyPkcs8,
+            InternalCertificateAuthority.EnrollmentMessage(material.InstanceId, endpointId, certificateDer, enrolledAt, minimumConfigVersion));
+    }
+
     public InternalCertificateAuthority.IssuedCertificate IssueAgentCertificate(byte[] csrDer, Guid endpointId, DateTime now)
     {
         var material = Current;

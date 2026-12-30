@@ -191,7 +191,7 @@
             <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">Wait after release</MudText>
             <MudNumericField T="int" @bind-Value="_m.InstallDelayDays" Label="Wait after release (days)" Variant="Variant.Outlined" Margin="Margin.Dense"
                              Min="0" Max="@PatchPolicyRules.MaxInstallDelayDays" Style="max-width:220px"
-                             HelperText="0 installs an update in the first round. Without a release date Fleeto counts from the day it first saw the update missing." />
+                             HelperText="0 installs an update in the first round. Without a release date Fleeto counts from the day it first saw the update missing. On Linux every new version waits again, at most twice these days in all." />
         }
         else
         {

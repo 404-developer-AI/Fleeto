@@ -19,6 +19,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/patch"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/signedconfig"
@@ -78,26 +79,35 @@ func Verify(sj *agentv1.SignedJob, trust signedconfig.Trust, managed bool, now t
 	return VerifyApplied(sj, trust, Applied{Managed: managed}, now)
 }
 
-// VerifyApplied checks a signed job against the pinned trust and what the applied configuration allows, and returns the payload.
-func VerifyApplied(sj *agentv1.SignedJob, trust signedconfig.Trust, applied Applied, now time.Time) (*agentv1.JobPayload, error) {
+// verifySignature checks that the pinned instance signing key signed exactly this payload. Until it does, nothing in the message is known
+// to come from the instance.
+func verifySignature(sj *agentv1.SignedJob, trust signedconfig.Trust) error {
 	if sj == nil || len(sj.GetPayload()) == 0 || len(sj.GetPayload()) > MaxPayloadBytes {
-		return nil, ErrNotSigned
+		return ErrNotSigned
 	}
 	if len(trust.SigningKey) != ed25519.PublicKeySize || trust.KeyID == "" {
-		return nil, errors.New("the agent has no pinned instance signing key: enroll the agent again")
+		return errors.New("the agent has no pinned instance signing key: enroll the agent again")
 	}
 	if sj.GetKeyId() != trust.KeyID {
-		return nil, fmt.Errorf("the job is signed with key %q, but the pinned instance signing key is %q", sj.GetKeyId(), trust.KeyID)
+		return limits.KeyMismatch("the job", sj.GetKeyId(), trust.KeyID)
 	}
 	if len(sj.GetSignature()) != ed25519.SignatureSize {
-		return nil, errors.New("the job signature is invalid")
+		return errors.New("the job signature is invalid")
 	}
 	message := make([]byte, 0, len(Context)+1+len(sj.GetPayload()))
 	message = append(message, Context...)
 	message = append(message, 0)
 	message = append(message, sj.GetPayload()...)
 	if !ed25519.Verify(trust.SigningKey, message, sj.GetSignature()) {
-		return nil, errors.New("the job signature does not verify against the pinned instance signing key")
+		return errors.New("the job signature does not verify against the pinned instance signing key")
+	}
+	return nil
+}
+
+// VerifyApplied checks a signed job against the pinned trust and what the applied configuration allows, and returns the payload.
+func VerifyApplied(sj *agentv1.SignedJob, trust signedconfig.Trust, applied Applied, now time.Time) (*agentv1.JobPayload, error) {
+	if err := verifySignature(sj, trust); err != nil {
+		return nil, err
 	}
 
 	var payload agentv1.JobPayload
@@ -112,6 +122,9 @@ func VerifyApplied(sj *agentv1.SignedJob, trust signedconfig.Trust, applied Appl
 	}
 	if !strings.EqualFold(payload.GetEndpointId(), trust.EndpointID) {
 		return nil, fmt.Errorf("the job is for endpoint %q, not this endpoint", payload.GetEndpointId())
+	}
+	if !trust.Since.IsZero() && (payload.GetIssuedAt() == nil || payload.GetIssuedAt().AsTime().Before(trust.Since)) {
+		return nil, errors.New("the job was signed before this agent enrolled")
 	}
 	if payload.GetValidUntil() == nil || now.After(payload.GetValidUntil().AsTime().Add(ClockTolerance)) {
 		return nil, errors.New("the job expired before it could start")

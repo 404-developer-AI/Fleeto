@@ -70,6 +70,19 @@ public sealed class DeploymentEnrollmentTests
     }
 
     [Fact]
+    public async Task A_deployment_token_of_the_first_format_works_until_it_expires()
+    {
+        var client = await _fixture.Database.CreateClientAsync();
+        var site = await _fixture.Database.CreateSiteAsync(client.Id);
+        var (token, row) = await _fixture.Database.CreateDeploymentTokenAsync(site, lifetime: TimeSpan.FromDays(30), firstFormat: true);
+        Assert.Equal(SigningRequestState.Completed, (await EnrollAsync(site, token, "WS-PACKAGE")).State);
+
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        await db.EnrollmentTokens.Where(t => t.Id == row.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.ExpiresAt, _fixture.Now.AddMinutes(-1)));
+        Assert.Equal(AgentEnrollmentHandler.ExpiredTokenReason, (await EnrollAsync(site, token, "WS-LATE")).RefusalReason);
+    }
+
+    [Fact]
     public async Task Only_so_many_endpoints_of_a_token_wait_at_once()
     {
         var client = await _fixture.Database.CreateClientAsync();

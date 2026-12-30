@@ -36,12 +36,12 @@ if (httpPort > 0)
     builder.WebHost.ConfigureKestrel(options =>
     {
         options.ListenAnyIP(httpPort);
-        options.AddServerHeader = false;
+        WebRequestLimits.Configure(options);
     });
 }
 else
 {
-    builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
+    builder.WebHost.ConfigureKestrel(WebRequestLimits.Configure);
 }
 
 // Antiforgery tokens and authentication cookies are protected with these keys, so they must survive restarts. The directory is
@@ -66,6 +66,7 @@ builder.Services.Configure<SecurityStampValidatorOptions>(options =>
     options.OnRefreshingPrincipal = context =>
     {
         TwoFactorGate.CarryOverSecondFactor(context.CurrentPrincipal, context.NewPrincipal);
+        SignInSession.CarryOver(context.CurrentPrincipal, context.NewPrincipal);
         return Task.CompletedTask;
     };
 });
@@ -84,16 +85,11 @@ builder.Services.ConfigureApplicationCookie(options =>
     // Lax rather than Strict: links in alert emails must open the page for a signed-in user. Lax still withholds the
     // cookie from cross-site posts, frames and WebSocket handshakes; every form post also carries an antiforgery token.
     options.Cookie.SameSite = SameSiteMode.Lax;
+    SignInSession.Configure(options);
 });
 
-builder.Services.Configure<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(IdentityConstants.TwoFactorUserIdScheme, options =>
-{
-    options.Cookie.Name = "__Host-fleeto-2fa";
-    options.Cookie.HttpOnly = true;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-    options.Cookie.SameSite = SameSiteMode.Strict;
-    options.ExpireTimeSpan = TimeSpan.FromMinutes(5);
-});
+builder.Services.Configure<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(IdentityConstants.TwoFactorUserIdScheme,
+    WebServiceRegistration.ConfigureTwoFactorTicketCookie);
 
 builder.Services.AddAntiforgery(options =>
 {
@@ -114,14 +110,17 @@ builder.Services.AddRateLimiter(options =>
     };
 
     // Credential stuffing and password spraying: lockout protects one account, this protects the endpoint.
-    options.AddPolicy(AccountEndpoints.AuthRateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
-        EndpointExtensions.ClientPartitionKey(context),
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(5), QueueLimit = 0 }));
+    options.AddPolicy(AccountEndpoints.AuthRateLimitPolicy, AuthRateLimit.Partition);
 
     // The agent download is anonymous and large; a generous limit that still stops someone from draining bandwidth.
     options.AddPolicy(AccountEndpoints.DownloadRateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
         EndpointExtensions.ClientPartitionKey(context),
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
+
+    // Two small files per agent download, so they never use up the limit of the downloads themselves.
+    options.AddPolicy(AccountEndpoints.ManifestRateLimitPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
+        EndpointExtensions.ClientPartitionKey(context),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(10), QueueLimit = 0 }));
 
     // Claims of Fleeto Connect (0.8.0): one per opened web interface; enough for a team behind one address, too few to guess a secret.
     options.AddPolicy(ConnectEndpoints.ClaimRateLimitPolicy, ConnectEndpoints.ClaimLimit);
@@ -146,6 +145,7 @@ var app = builder.Build();
 try
 {
     app.Services.GetRequiredService<ISecretProtector>();
+    app.Services.GetRequiredService<Fleeto.Infrastructure.Security.WebKey>();
     app.Services.GetRequiredService<Npgsql.NpgsqlDataSource>();
     KeyRingProtection.RetireUnencryptedKeys(app.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.KeyManagement.IKeyManager>(),
         new DirectoryInfo(keysDirectory), app.Logger);
@@ -187,9 +187,14 @@ app.UseRouting();
 app.UseMiddleware<ScannerDetectionMiddleware>();
 // Right after routing, so the route template is known and refused requests are measured too (0.7.0).
 app.UseMiddleware<PerfHttpMiddleware>();
+// Before the limiter: a sign-in form another web site posts must not use up the attempts of the visitor's address.
+app.UseMiddleware<CrossSiteSignInMiddleware>();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+// Before the hub: only the instance's own web address may open a Blazor circuit (a SameSite=Lax cookie does not separate
+// hosts of one registrable domain), like the remote relay's Origin check.
+app.UseMiddleware<BlazorHubOriginMiddleware>();
 app.UseMiddleware<TwoFactorEnforcementMiddleware>();
 app.UseAntiforgery();
 
@@ -201,6 +206,7 @@ app.MapConnectEndpoints();
 app.MapStatusPreviewEndpoints();
 app.MapFleetoPublicApi();
 app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+    .AddInteractiveServerRenderMode()
+    .WithCircuitMessageLimit();
 
 app.Run();

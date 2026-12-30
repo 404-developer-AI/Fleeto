@@ -15,8 +15,9 @@ public sealed record FollowTemplateLink(string Where, string What, string Own, s
 /// creates, the sites it leaves alone, how many links of the client's own become links of the template because they are the same,
 /// and the links of its own that differ, which stay and win unless they are replaced.
 /// </summary>
+/// <param name="Fingerprint">Of the template and the links of the client this was made from: following is refused when either changed.</param>
 public sealed record FollowTemplatePreview(Guid TemplateId, string TemplateName, IReadOnlyList<string> AdoptedSites, IReadOnlyList<string> NewSites,
-    IReadOnlyList<string> UntouchedSites, int SameLinks, IReadOnlyList<FollowTemplateLink> DifferentLinks);
+    IReadOnlyList<string> UntouchedSites, int SameLinks, IReadOnlyList<FollowTemplateLink> DifferentLinks, string Fingerprint = "");
 
 /// <summary>
 /// The plan of a client that starts to follow a client template (0.9.0). Built from tracked entities, so <see cref="Prepare"/> can turn the
@@ -156,9 +157,37 @@ internal sealed class ClientTemplateFollow
 
         plan.Preview = new FollowTemplatePreview(template.Id, template.Name, adopted, created,
             sites.Where(s => !matched.Contains(s.Id)).Select(s => s.Name).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
-            sameCount, different);
+            sameCount, different, Fingerprint(template, sites, clientPolicies, clientPatchPolicies, clientTemplates));
         plan.AddedMonitoringTemplates = added;
         return plan;
+    }
+
+    /// <summary>Everything the plan is made of, in a fixed order, as one hash: which links and sites the template names, and those of the client.</summary>
+    private static string Fingerprint(ClientTemplate template, IEnumerable<Site> sites, IEnumerable<ClientPolicy> policies,
+        IEnumerable<ClientPatchPolicy> patchPolicies, IEnumerable<ClientMonitoringTemplate> monitoringTemplates)
+    {
+        var parts = new
+        {
+            template.Id, template.Name, template.PolicyId, template.ServerPolicyId, template.WorkstationPolicyId, template.PatchPolicyId,
+            template.ServerPatchPolicyId, template.WorkstationPatchPolicyId,
+            Monitoring = template.MonitoringTemplates.Select(m => m.MonitoringTemplateId).Order(),
+            Sites = template.Sites.OrderBy(s => s.Id).Select(s => new
+            {
+                s.Id, s.Name, s.PolicyId, s.ServerPolicyId, s.WorkstationPolicyId, s.PatchPolicyId, s.ServerPatchPolicyId, s.WorkstationPatchPolicyId,
+                Monitoring = s.MonitoringTemplates.Select(m => m.MonitoringTemplateId).Order()
+            }),
+            OwnPolicies = policies.Select(l => $"{l.AppliesTo}:{l.PolicyId}:{l.Source}").Order(StringComparer.Ordinal),
+            OwnPatchPolicies = patchPolicies.Select(l => $"{l.AppliesTo}:{l.PatchPolicyId}:{l.Source}").Order(StringComparer.Ordinal),
+            OwnMonitoring = monitoringTemplates.Select(l => $"{l.MonitoringTemplateId}:{l.Source}").Order(StringComparer.Ordinal),
+            OwnSites = sites.OrderBy(s => s.Id).Select(s => new
+            {
+                s.Id, s.Name,
+                Policies = s.Policies.Select(l => $"{l.AppliesTo}:{l.PolicyId}:{l.Source}").Order(StringComparer.Ordinal),
+                PatchPolicies = s.PatchPolicies.Select(l => $"{l.AppliesTo}:{l.PatchPolicyId}:{l.Source}").Order(StringComparer.Ordinal),
+                Monitoring = s.MonitoringTemplates.Select(l => $"{l.MonitoringTemplateId}:{l.Source}").Order(StringComparer.Ordinal)
+            })
+        };
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(parts)));
     }
 
     private static string What(string kind, CheckAppliesTo slot) => slot switch

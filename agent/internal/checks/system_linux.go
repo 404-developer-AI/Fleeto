@@ -82,11 +82,28 @@ func keepPartition(fstype, mount string) bool {
 	return true
 }
 
+// validUnitName accepts what systemd allows in the name of a unit: letters, digits and :-_.\@. A leading dash is an option to systemctl
+// and a wildcard names more than one unit.
+func validUnitName(name string) bool {
+	if name == "" || len(name) > 255 || name[0] == '-' {
+		return false
+	}
+	for _, r := range name {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune(`:-_.\@`, r) {
+			return false
+		}
+	}
+	return true
+}
+
 // serviceRunning reports whether a systemd service runs. The unit may be given with or without its .service suffix.
 func serviceRunning(name string) Measurement {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Measurement{Error: "the service check has no service parameter; set service to the unit name, for example nginx"}
+	}
+	if !validUnitName(name) {
+		return Measurement{Target: name, Error: "the service check has an invalid service name; set service to the unit name, for example nginx"}
 	}
 	unit := strings.TrimSuffix(name, ".service")
 	state, err := svcctl.New().Query(unit)

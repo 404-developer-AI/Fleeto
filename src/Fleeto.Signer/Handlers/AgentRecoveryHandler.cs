@@ -1,5 +1,6 @@
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
+using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Security;
 using Fleeto.Protocol;
 using Fleeto.Protocol.Agent.V1;
@@ -18,6 +19,10 @@ namespace Fleeto.Signer.Handlers;
 /// on its own: the key of the request belongs to the endpoint's most recently issued certificate, that certificate was never
 /// revoked, it has expired, and no longer than <see cref="ProtocolLimits.RecoveryGrace"/> ago. Revoking an endpoint therefore
 /// still stops a lost or stolen device, and an older copy of the identity can never come back after a newer certificate.
+/// <para>
+/// The answer to a recovery can get lost on the way. The endpoint then asks again with its expired certificate while a valid one exists: it
+/// gets that same certificate, never another one, and only while nothing connected since that certificate was issued.
+/// </para>
 /// </summary>
 public sealed class AgentRecoveryHandler : ISigningRequestHandler
 {
@@ -106,6 +111,13 @@ public sealed class AgentRecoveryHandler : ISigningRequestHandler
 
         if (latest.ExpiresAt > now)
         {
+            if (await UndeliveredAsync(db, endpoint, latest, cancellationToken) is { } undelivered)
+            {
+                _logger.LogInformation("Endpoint {EndpointId} asked again for its recovered certificate, which it never connected with; it gets the same one",
+                    endpointId);
+                return SigningOutcome.Completed(undelivered);
+            }
+
             return SigningOutcome.Refused(NotExpiredReason);
         }
 
@@ -138,5 +150,21 @@ public sealed class AgentRecoveryHandler : ISigningRequestHandler
         _logger.LogInformation("Recovered the certificate of endpoint {EndpointId}, expired since {ExpiredAt:yyyy-MM-dd}, until {ExpiresAt:yyyy-MM-dd}",
             endpointId, latest.ExpiresAt, issued.NotAfter);
         return SigningOutcome.Completed(issued.CertificateDer);
+    }
+
+    /// <summary>The certificate a recovery issued and the endpoint never used, from the stored answer to that recovery; null when it is not that.</summary>
+    private static async Task<byte[]?> UndeliveredAsync(FleetoDbContext db, Endpoint endpoint, AgentCertificate latest, CancellationToken cancellationToken)
+    {
+        if (endpoint.IsOnline || endpoint.LastSeenAt > latest.IssuedAt)
+        {
+            return null;
+        }
+
+        var result = await db.SigningRequests.IgnoreQueryFilters().AsNoTracking()
+            .Where(r => r.Kind == SigningRequestKind.AgentRecovery && r.SubjectId == endpoint.Id && r.State == SigningRequestState.Completed && r.Result != null)
+            .OrderByDescending(r => r.CompletedAt)
+            .Select(r => r.Result)
+            .FirstOrDefaultAsync(cancellationToken);
+        return result is not null && SecureCompare.HexEquals(KeyIds.Sha256Hex(result), latest.Fingerprint) ? result : null;
     }
 }

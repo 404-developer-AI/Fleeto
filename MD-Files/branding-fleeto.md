@@ -157,8 +157,8 @@ name Fleetify, following the Migravo/Migrify convention; it was renamed everywhe
   `C:\ProgramData\Fleeto`)
 - CSS bundle and token prefix `--fl-` (unchanged: it fits both names)
 
-The old name survives only where data from before the rename is read: agent certificates, wrapped data keys, license
-documents, backup files and key files, an existing database, VPS layout and endpoint installation. Those places are listed in
+The old name survives only where data from before the rename is read: wrapped data keys, license
+documents, backup files and key files, and a development database. Those places are listed in
 `deploy/ci/branding-check.sh` (`LEGACY_FILES`) and described in `MD-Files/ARCHITECTURE.md` §7, Rename to Fleeto. They are
 removed once no installation from before 0.2.1 exists.
 

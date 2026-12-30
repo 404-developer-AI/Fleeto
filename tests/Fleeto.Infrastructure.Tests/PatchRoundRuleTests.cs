@@ -25,6 +25,28 @@ public sealed class PatchRoundRuleTests
         return policy;
     }
 
+    [Theory]
+    [InlineData("*driver*", "Intel driver 1.2", true)]
+    [InlineData("KB50*", "KB5034441", true)]
+    [InlineData("KB50*", "Update KB5034441", false)]
+    [InlineData("*41", "KB5034441", true)]
+    [InlineData("a*b*c", "aXbYc", true)]
+    [InlineData("a*b*c", "acb", false)]
+    [InlineData("*", "", true)]
+    [InlineData("linux-image-*", "LINUX-IMAGE-6.8", true)]
+    [InlineData("a.c", "abc", false)]
+    public void An_exclusion_with_wildcards_matches_the_whole_name(string pattern, string name, bool expected) =>
+        Assert.Equal(expected, PatchRounds.Matches(pattern, name));
+
+    [Fact]
+    public void A_pattern_with_many_wildcards_is_answered_at_once()
+    {
+        var pattern = string.Concat(Enumerable.Repeat("*a", 100)) + "*b";
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.False(PatchRounds.Matches(pattern, new string('a', 1000)));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"It took {watch.Elapsed}.");
+    }
+
     [Fact]
     public void A_weekly_round_runs_on_the_chosen_days_at_the_start_time()
     {
@@ -188,8 +210,49 @@ public sealed class PatchRoundRuleTests
         Assert.True(PatchRounds.Restricts(week));
         Assert.True(PatchRounds.Allows(week, Update("old", released: new DateOnly(2026, 11, 4)), "windows", now));
         Assert.False(PatchRounds.Allows(week, Update("new", released: new DateOnly(2026, 11, 10)), "windows", now));
-        Assert.True(PatchRounds.Allows(week, Update("seen-long-ago", firstSeen: Utc("2026-11-01T00:00:00")), "linux", now));
-        Assert.False(PatchRounds.Allows(week, Update("seen-yesterday", firstSeen: Utc("2026-11-10T08:00:00")), "linux", now));
+        Assert.True(PatchRounds.Allows(week, Update("seen-long-ago", firstSeen: Utc("2026-11-01T00:00:00")), "windows", now));
+        Assert.False(PatchRounds.Allows(week, Update("seen-yesterday", firstSeen: Utc("2026-11-10T08:00:00")), "windows", now));
+    }
+
+    [Fact]
+    public void Every_version_of_a_Linux_package_waits_by_itself_and_a_package_at_most_twice_the_wait()
+    {
+        var now = Utc("2026-11-20T20:00:00");
+        var week = Policy(p => p.InstallDelayDays = 7);
+        bool Allowed(string firstSeen, string? version, DateOnly? released = null) => PatchRounds.Allows(week,
+            Update("curl", released: released, firstSeen: Utc(firstSeen), configure: u =>
+                (u.VersionSince, u.UpdatedAt) = (version is null ? null : Utc(version), Utc("2026-11-20T08:00:00"))), "linux", now);
+
+        Assert.True(Allowed("2026-11-10T00:00:00", "2026-11-10T00:00:00"));
+        // A version of yesterday never uses the wait of the one before it, nor the date of an advisory about an older version.
+        Assert.False(Allowed("2026-11-10T00:00:00", "2026-11-19T00:00:00"));
+        Assert.False(Allowed("2026-11-10T00:00:00", "2026-11-19T00:00:00", released: new DateOnly(2026, 10, 1)));
+        // Twice the wait after the package was first seen is the longest, however often its version changes.
+        Assert.False(Allowed("2026-11-06T21:00:00", "2026-11-19T00:00:00"));
+        Assert.True(Allowed("2026-11-06T19:00:00", "2026-11-19T00:00:00"));
+        // A row no scan has written since the column exists does not count as old.
+        Assert.False(Allowed("2026-11-10T00:00:00", null));
+    }
+
+    [Fact]
+    public void The_version_of_a_Linux_package_counts_from_when_it_was_first_seen_or_from_its_own_advisory()
+    {
+        var now = Utc("2026-11-20T20:00:00");
+        var row = Update("curl", configure: u => (u.Version, u.VersionSince) = ("8.5.0-2", Utc("2026-11-12T00:00:00")));
+        Assert.Equal(Utc("2026-11-12T00:00:00"), PatchScanRules.VersionSince(row, "8.5.0-2", null, now));
+        Assert.Equal(now, PatchScanRules.VersionSince(row, "8.5.0-3", null, now));
+        Assert.Equal(Utc("2026-11-18T00:00:00"), PatchScanRules.VersionSince(row, "8.5.0-3", new DateOnly(2026, 11, 18), now));
+        // A date in the future never makes a version wait longer than from when it was seen.
+        Assert.Equal(now, PatchScanRules.VersionSince(row, "8.5.0-3", new DateOnly(2027, 1, 1), now));
+
+        PatchFinding Fixed(string version, string published) =>
+            new("curl", ["curl"], version, "CVE-" + version, VulnerabilitySeverity.High, "USN-" + version, Utc(published));
+        var fix = PatchScanRules.FixOf(new PatchScanUpdate("curl:amd64", "curl", "8.5.0-3", "8.5.0-1", true, "noble-security", string.Empty, string.Empty, false, false),
+            "apt", [Fixed("8.5.0-2", "2026-10-01T00:00:00"), Fixed("8.5.0-3", "2026-11-18T00:00:00")]);
+        Assert.Equal((new DateOnly(2026, 10, 1), new DateOnly(2026, 11, 18)), (fix!.ReleaseDate!.Value, fix.VersionReleaseDate!.Value));
+        fix = PatchScanRules.FixOf(new PatchScanUpdate("curl:amd64", "curl", "8.5.0-4", "8.5.0-1", true, "noble-security", string.Empty, string.Empty, false, false),
+            "apt", [Fixed("8.5.0-2", "2026-10-01T00:00:00")]);
+        Assert.Null(fix!.VersionReleaseDate);
     }
 
     [Fact]

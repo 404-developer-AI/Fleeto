@@ -93,6 +93,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<RemoteSessionParticipant> RemoteSessionParticipants => Set<RemoteSessionParticipant>();
     public DbSet<RemoteSessionAction> RemoteSessionActions => Set<RemoteSessionAction>();
     public DbSet<RemoteSessionClaim> RemoteSessionClaims => Set<RemoteSessionClaim>();
+    public DbSet<EndedSignInSession> EndedSignInSessions => Set<EndedSignInSession>();
     public DbSet<ClientTemplate> ClientTemplates => Set<ClientTemplate>();
     public DbSet<ClientTemplateSite> ClientTemplateSites => Set<ClientTemplateSite>();
     public DbSet<ClientTemplateSiteMonitoringTemplate> ClientTemplateSiteMonitoringTemplates => Set<ClientTemplateSiteMonitoringTemplate>();
@@ -108,6 +109,9 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
     public DbSet<EndpointEvent> EndpointEvents => Set<EndpointEvent>();
     public DbSet<SigningRequest> SigningRequests => Set<SigningRequest>();
     public DbSet<EndpointConfig> EndpointConfigs => Set<EndpointConfig>();
+    public DbSet<SignedTaskStep> SignedTaskSteps => Set<SignedTaskStep>();
+    public DbSet<SignedPatchRound> SignedPatchRounds => Set<SignedPatchRound>();
+    public DbSet<EnrolledKey> EnrolledKeys => Set<EnrolledKey>();
     public DbSet<InstanceSigningKey> InstanceSigningKeys => Set<InstanceSigningKey>();
     public DbSet<CertificateAuthority> CertificateAuthorities => Set<CertificateAuthority>();
     public DbSet<ConfigChangeEvent> ConfigChangeEvents => Set<ConfigChangeEvent>();
@@ -400,6 +404,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(e => e.Architecture).HasMaxLength(20);
             entity.Property(e => e.AgentVersion).HasMaxLength(50);
             entity.Property(e => e.DetectedClass).HasConversion<string>().HasMaxLength(20);
+            entity.Property(e => e.ReportedClass).HasConversion<string>().HasMaxLength(20);
             entity.Property(e => e.ClassOverride).HasConversion<string>().HasMaxLength(20);
             entity.Property(e => e.Tier).HasConversion<string>().HasMaxLength(20);
             entity.Property(e => e.Source).HasConversion<string>().HasMaxLength(20);
@@ -415,6 +420,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             // A pending endpoint is never managed: whatever web, the API or a bug asks, it receives nothing that runs code.
             entity.ToTable(t => t.HasCheckConstraint("CK_Endpoints_PendingAgentOnly", "\"ApprovalState\" <> 'Pending' OR \"Tier\" = 'AgentOnly'"));
             entity.Ignore(e => e.EffectiveClass);
+            entity.Ignore(e => e.UnconfirmedClass);
             MaintenanceColumns(entity);
             entity.HasAlternateKey(e => new { e.Id, e.ClientId });
             entity.HasOne(e => e.Site).WithMany(s => s.Endpoints)
@@ -450,6 +456,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(t => t.Name).HasMaxLength(100);
             entity.Property(t => t.TokenHash).HasMaxLength(64);
             entity.HasIndex(t => t.TokenHash).IsUnique();
+            entity.Property(t => t.PublicKey).HasMaxLength(32);
             entity.Property(t => t.Kind).HasConversion<string>().HasMaxLength(20)
                 .HasDefaultValue(EnrollmentTokenKind.Standard).HasSentinel((EnrollmentTokenKind)(-1));
             // Deployment tokens (0.9.0): a standard token always expires and has no limit of waiting endpoints; a deployment token has
@@ -1438,6 +1445,14 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             EndpointOwned(entity);
         });
 
+        // Signed-out sessions of web (0.9.1): of a user, not of a client.
+        builder.Entity<EndedSignInSession>(entity =>
+        {
+            entity.HasKey(s => s.SessionId);
+            entity.Property(s => s.SessionId).ValueGeneratedNever();
+            entity.HasIndex(s => s.EndedAt);
+        });
+
         builder.Entity<RemoteSessionAction>(entity =>
         {
             entity.Property(a => a.Id).UseIdentityAlwaysColumn();
@@ -1539,7 +1554,43 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(r => r.RefusalReason).HasMaxLength(1000);
             entity.HasIndex(r => r.CreatedAt).HasFilter("\"State\" = 'Pending'").HasDatabaseName("IX_SigningRequests_Pending");
             entity.HasIndex(r => r.CreatedAt);
+            // Configurations wait for everything somebody waits for, so the signer looks for the others first (0.9.1).
+            entity.HasIndex(r => new { r.CreatedAt, r.Id }).HasFilter("\"State\" = 'Pending' AND \"Kind\" <> 'AgentConfig'")
+                .HasDatabaseName("IX_SigningRequests_Waited");
+            // The workers look up when an endpoint last got a configuration request (0.9.1).
+            entity.HasIndex(r => new { r.SubjectId, r.CreatedAt }).HasFilter("\"Kind\" = 'AgentConfig'")
+                .HasDatabaseName("IX_SigningRequests_Configs");
             GlobalOrClientOwned(entity);
+        });
+
+        builder.Entity<SignedTaskStep>(entity =>
+        {
+            entity.HasKey(s => s.JobId);
+            entity.Property(s => s.JobId).ValueGeneratedNever();
+            entity.HasIndex(s => new { s.RunId, s.EndpointId });
+            entity.HasIndex(s => new { s.EndpointId, s.TaskId, s.SignedAt });
+            entity.HasIndex(s => s.RetryId).IsUnique().HasFilter("\"RetryId\" IS NOT NULL");
+            EndpointChild(entity, s => new { s.EndpointId, s.ClientId });
+            EndpointOwned(entity);
+        });
+
+        builder.Entity<SignedPatchRound>(entity =>
+        {
+            entity.HasKey(s => s.JobId);
+            entity.Property(s => s.JobId).ValueGeneratedNever();
+            entity.HasIndex(s => new { s.EndpointId, s.PatchPolicyId, s.RoundAt, s.FeatureUpdate, s.Attempt }).IsUnique();
+            EndpointChild(entity, s => new { s.EndpointId, s.ClientId });
+            EndpointOwned(entity);
+        });
+
+        builder.Entity<EnrolledKey>(entity =>
+        {
+            entity.HasKey(k => k.KeyFingerprint);
+            entity.Property(k => k.KeyFingerprint).HasMaxLength(64);
+            entity.HasIndex(k => k.TokenId);
+            entity.HasOne<Client>().WithMany().HasForeignKey(k => k.ClientId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<EnrollmentToken>().WithMany().HasForeignKey(k => k.TokenId).OnDelete(DeleteBehavior.Cascade);
+            ClientOwned(entity);
         });
 
         builder.Entity<EndpointConfig>(entity =>
@@ -1681,10 +1732,12 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             // The security monitor (0.7.0) reads the last hour of a few actions every minute.
             entity.HasIndex(a => new { a.Action, a.Time });
             // A limited scope sees no instance-wide entries (who changed settings, users or a deleted client), and in a client it
-            // sees part of only the entries about its endpoints (0.6.0).
+            // sees part of only the entries about its endpoints (0.6.0), and only those written under a client it sees: an endpoint that moved
+            // leaves its entries with the old client.
             entity.HasQueryFilter(a => ScopeAllClients ||
                                        (a.ClientId != null && (ScopeFullClientIds.Contains(a.ClientId.Value) ||
-                                                               (a.TargetType == "Endpoint" && ScopeEndpointIdTexts.Contains(a.TargetId)))));
+                                                               (a.TargetType == "Endpoint" && ScopeClientIds.Contains(a.ClientId.Value) &&
+                                                                ScopeEndpointIdTexts.Contains(a.TargetId)))));
         });
 
         builder.Entity<NotificationChannel>(entity =>
@@ -1908,6 +1961,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(i => i.CredentialName).HasMaxLength(200);
             entity.Property(i => i.StatusMessage).HasMaxLength(1000);
             entity.Property(i => i.FollowMessage).HasMaxLength(1000);
+            entity.Property(i => i.RemovalRequestedByName).HasMaxLength(200);
             entity.Property(i => i.TenantsJson).HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb");
             // One enterprise per product per instance (0.4.0): its organizations map to clients.
             entity.HasIndex(i => i.Type).IsUnique();
@@ -1921,11 +1975,14 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(m => m.ExternalTenantId).HasMaxLength(200);
             entity.Property(m => m.ExternalTenantName).HasMaxLength(200);
             entity.Property(m => m.AgentInstallerUrl).HasMaxLength(500);
+            entity.Property(m => m.AgentInstallerConfirmedSha256).HasMaxLength(64);
+            entity.Property(m => m.AgentInstallerConfirmedByName).HasMaxLength(200);
             // A tenant belongs to one client, and a client to one tenant of that integration: patch state can never land
             // under another client, and a client's compliance is never composed from two organizations.
             entity.HasIndex(m => new { m.IntegrationId, m.ExternalTenantId }).IsUnique();
             entity.HasIndex(m => new { m.IntegrationId, m.ClientId }).IsUnique();
             entity.Property(m => m.SyncedName).HasMaxLength(200);
+            entity.Property(m => m.PatchReadError).HasMaxLength(1000);
             entity.Property(m => m.OtherAutomationsJson).HasColumnType("jsonb").HasDefaultValue("[]");
             entity.HasOne<Client>().WithMany().HasForeignKey(m => m.ClientId).OnDelete(DeleteBehavior.Cascade);
             ClientOwned(entity);
@@ -1972,6 +2029,8 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
             entity.Property(o => o.ExternalEndpointId).HasMaxLength(200);
             entity.Property(o => o.Name).HasMaxLength(200);
             entity.Property(o => o.LastError).HasMaxLength(1000);
+            entity.Property(o => o.ConfirmedByName).HasMaxLength(200);
+            entity.Ignore(o => o.IsStopped);
             entity.HasIndex(o => new { o.IntegrationId, o.NextAttemptAt });
             entity.HasIndex(o => o.TargetClientId);
             entity.HasOne<Integration>().WithMany().HasForeignKey(o => o.IntegrationId).OnDelete(DeleteBehavior.Cascade);
@@ -2188,6 +2247,7 @@ public class FleetoDbContext : IdentityDbContext<ApplicationUser, ApplicationRol
         {
             entity.HasKey(s => s.EndpointId);
             entity.Property(s => s.Coverage).HasConversion<string>().HasMaxLength(30);
+            entity.Property(s => s.NotChecked).HasConversion<string>().HasMaxLength(20);
             entity.Property(s => s.Distribution).HasMaxLength(50);
             entity.Property(s => s.Release).HasMaxLength(50);
             entity.Property(s => s.PackageLists).HasMaxLength(20);

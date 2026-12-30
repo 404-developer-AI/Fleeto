@@ -1,5 +1,6 @@
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Data;
+using Fleeto.Web.Security;
 using Fleeto.Web.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -66,7 +67,10 @@ public sealed class CheckCatalogServiceTests
         var all = await Templates.GetServicesAsync(technician, created.Value);
         Assert.Equal(["Other client service", "Print Spooler", "SQL Server (MSSQLSERVER)", "Windows Time"], all.Select(s => s.DisplayName).ToArray());
 
-        var restricted = WebFixture.CallerWith(new RestrictedClientScope([client.Id]), FleetoRoles.ReadOnly);
+        // Suggestions are for whoever edits the checks of the template.
+        await Assert.ThrowsAsync<AccessDeniedException>(() =>
+            Templates.GetServicesAsync(WebFixture.CallerWith(new RestrictedClientScope([client.Id]), FleetoRoles.ReadOnly), created.Value));
+        var restricted = WebFixture.CallerWith(new RestrictedClientScope([client.Id]), FleetoRoles.Technician);
         var scoped = await Templates.GetServicesAsync(restricted, created.Value);
         Assert.DoesNotContain(scoped, s => s.Name == "SecretService");
         Assert.Contains(scoped, s => s.Name == "MSSQLSERVER");

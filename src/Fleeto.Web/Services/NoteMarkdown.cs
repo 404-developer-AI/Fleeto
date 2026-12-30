@@ -34,6 +34,19 @@ public static class NoteMarkdown
             return new MarkupString(string.Empty);
         }
 
+        try
+        {
+            return new MarkupString(Render(markdown));
+        }
+        catch (ArgumentException)
+        {
+            // Markdig refuses markdown that is nested too deeply. One note never takes the list down: it is shown as its text.
+            return new MarkupString("<pre>" + System.Net.WebUtility.HtmlEncode(markdown) + "</pre>");
+        }
+    }
+
+    private static string Render(string markdown)
+    {
         var document = Markdown.Parse(markdown, Pipeline);
         foreach (var link in document.Descendants<LinkInline>().ToList())
         {
@@ -56,7 +69,7 @@ public static class NoteMarkdown
         Pipeline.Setup(renderer);
         renderer.Render(document);
         writer.Flush();
-        return new MarkupString(writer.ToString());
+        return writer.ToString();
     }
 
     internal static bool IsSafeUrl(string? url)

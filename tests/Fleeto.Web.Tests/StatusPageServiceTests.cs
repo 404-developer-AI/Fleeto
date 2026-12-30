@@ -37,8 +37,8 @@ public class StatusPageServiceTests
         var line = StatusHostService.InstallLine("status.example.net", [new byte[32]])!;
         Assert.DoesNotContain('\n', line);
         Assert.Contains("'-----BEGIN PUBLIC KEY-----' ", line);
-        Assert.True(line.IndexOf("&& openssl pkeyutl -verify", StringComparison.Ordinal) < line.IndexOf("&& sudo bash status-host.sh install --fqdn status.example.net", StringComparison.Ordinal));
-        Assert.EndsWith(" install", StatusHostService.InstallLine(string.Empty, [new byte[32]])!);
+        Assert.True(line.IndexOf("&& openssl pkeyutl -verify", StringComparison.Ordinal) < line.IndexOf($"&& sudo bash status-host.sh install --version {StatusProtocol.HostVersion} --fqdn status.example.net", StringComparison.Ordinal));
+        Assert.EndsWith($" install --version {StatusProtocol.HostVersion}", StatusHostService.InstallLine(string.Empty, [new byte[32]])!);
     }
 
     private StatusHostService Host => _fixture.Services.GetRequiredService<StatusHostService>();
@@ -349,11 +349,43 @@ public class StatusPageServiceTests
             Assert.True((await Host.SaveHostAsync(WebFixtureBase.Admin(), "", "")).Success);
             Assert.False((await Host.RenewKeyAsync(WebFixtureBase.Technician())).Success);
             var settings = _fixture.Services.GetRequiredService<SettingsStore>();
-            Assert.Equal("status.example.net", await settings.GetStringAsync(SettingKeys.StatusHostLeft));
-            await settings.SetStringAsync(SettingKeys.StatusHostLeft, "", false, null);
+            Assert.Equal("status.example.net", (await settings.GetAsync<LeftStatusHost>(SettingKeys.StatusHostLeftFor("status.example.net")))!.Fqdn);
+            await settings.SetStringAsync(SettingKeys.StatusHostLeftFor("status.example.net"), "", false, null);
         }
 
         Assert.False((await Pages.PublishAsync(WebFixtureBase.Technician(), pageId)).Success);
+    }
+
+    [Fact]
+    public async Task Every_status_host_that_is_left_is_remembered_until_it_is_chosen_again()
+    {
+        var settings = _fixture.Services.GetRequiredService<SettingsStore>();
+        async Task<List<string>> LeftAsync()
+        {
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            return [.. (await db.Settings.AsNoTracking().Where(s => s.Key.StartsWith(SettingKeys.StatusHostLeft) && s.Value != "").Select(s => s.Value).ToListAsync())
+                .Select(v => v.Contains("one.example.net") ? "one" : v.Contains("two.example.net") ? "two" : v).Order()];
+        }
+
+        Task<ServiceResult> SaveAsync(string fqdn) => Host.SaveHostAsync(WebFixtureBase.Admin(), fqdn, fqdn.Length == 0 ? "" : "uptime.example.be");
+        try
+        {
+            Assert.True((await SaveAsync("one.example.net")).Success);
+            Assert.True((await SaveAsync("two.example.net")).Success);
+            Assert.True((await SaveAsync("")).Success);
+            Assert.Equal(["one", "two"], await LeftAsync());
+
+            // Back on the first: its pages stay. One that 0.9.0 remembered is forgotten in the same way.
+            await settings.SetStringAsync(SettingKeys.StatusHostLeft, "one.example.net", false, null);
+            Assert.True((await SaveAsync("one.example.net")).Success);
+            Assert.Equal(["two"], await LeftAsync());
+        }
+        finally
+        {
+            await SaveAsync("");
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            await db.Settings.Where(s => s.Key.StartsWith(SettingKeys.StatusHostLeft)).ExecuteDeleteAsync();
+        }
     }
 
     [Fact]

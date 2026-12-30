@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Audit;
@@ -46,7 +47,7 @@ public sealed class EndpointRevocationService
         {
             certificate.RevokedAt = now;
             certificate.RevokedByUserId = actor.UserId;
-            certificate.RevokedReason = reason.Length > 500 ? reason[..500] : reason;
+            certificate.RevokedReason = SafeText.Cut(reason, 500);
         }
 
         db.AuditEntries.Add(AuditLog.ToEntry(new AuditRecord(AuditActions.CertificateRevoked, "Endpoint", endpointId.ToString(),

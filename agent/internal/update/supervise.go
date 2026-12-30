@@ -18,10 +18,38 @@ import (
 // and installing each other.
 const UninstallMarkerName = "uninstalling"
 
-// UninstallInProgress reports whether an uninstall started less than 15 minutes ago.
+// uninstallMarkerMaxAge is how long the marker of an uninstall counts; one that a power loss left behind says nothing any more.
+const uninstallMarkerMaxAge = 15 * time.Minute
+
+// clockTolerance is how far in the future a recorded start may lie, after a correction of the clock.
+const clockTolerance = 5 * time.Minute
+
+// startedRecently reports whether something that started at started can still run at now. A start in the future does not count: it would
+// hold back the other service until that time.
+func startedRecently(started, now time.Time, maxAge time.Duration) bool {
+	age := now.Sub(started)
+	return age >= -clockTolerance && age < maxAge
+}
+
+// WriteUninstallMarker tells the agent and the watchdog that an uninstall runs, and returns the path of the marker.
+func WriteUninstallMarker() (string, error) {
+	marker := filepath.Join(platform.DataDir(), UninstallMarkerName)
+	if err := os.MkdirAll(platform.DataDir(), 0o755); err != nil {
+		return marker, err
+	}
+	return marker, platform.WriteSystemFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)))
+}
+
+// UninstallInProgress reports whether an uninstall started less than 15 minutes ago. Only a marker of the system counts: a file another
+// account put there says nothing.
 func UninstallInProgress() bool {
-	info, err := os.Stat(filepath.Join(platform.DataDir(), UninstallMarkerName))
-	return err == nil && time.Since(info.ModTime()) < 15*time.Minute
+	marker := filepath.Join(platform.DataDir(), UninstallMarkerName)
+	return platform.CheckSystemOwned(marker) == nil && markerRecent(marker, time.Now())
+}
+
+func markerRecent(marker string, now time.Time) bool {
+	info, err := os.Stat(marker)
+	return err == nil && startedRecently(info.ModTime(), now, uninstallMarkerMaxAge)
 }
 
 // Supervisor keeps the other service running (the watchdog supervises the agent and the agent the watchdog) and describes its state

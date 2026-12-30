@@ -29,6 +29,9 @@ public static class SettingKeys
     /// <summary><see cref="Identity.EntraSignInSettings"/>, encrypted (client secret). Sign-in with Entra ID (0.5.0).</summary>
     public const string EntraSignIn = "auth.entra";
 
+    /// <summary>When web first started with its own key (0.9.1); it seals the second-factor secrets a day later.</summary>
+    public const string WebKeySince = "auth.web-key-since";
+
     /// <summary><see cref="BackupSettings"/>, encrypted (contains storage credentials).</summary>
     public const string Backup = "backup.settings";
 
@@ -52,6 +55,9 @@ public static class SettingKeys
 
     /// <summary>Months ended vulnerability findings are kept (0.8.0). A plain integer; missing means 13.</summary>
     public const string RetentionEndedVulnerabilitiesMonths = "retention.ended-vulnerabilities-months";
+
+    /// <summary>Months resolved alerts are kept (0.9.1). A plain integer; missing means <see cref="Core.Domain.AlertRetention.DefaultMonths"/>.</summary>
+    public const string RetentionResolvedAlertsMonths = "retention.resolved-alerts-months";
 
     /// <summary>The schedule of the end-of-life report (0.8.0), an <see cref="Core.Domain.EndOfLifeSchedule"/> as JSON; missing means the default.</summary>
     public const string EndOfLifeSchedule = "end-of-life.schedule";
@@ -86,8 +92,27 @@ public static class SettingKeys
     /// <summary>When an admin asked for a new status key (0.9.0), plain. The workers make it and empty this.</summary>
     public const string StatusKeyRenewalAskedAt = "status-pages.key-renewal-asked-at";
 
-    /// <summary>The name of a status host this instance no longer uses (0.9.0), plain. The workers take the pages off it and empty this.</summary>
+    /// <summary>
+    /// The name of a status host this instance no longer uses, plain, as 0.9.0 wrote it: one name, so a second one replaced it. Still read, so
+    /// a host that was left before the update is not forgotten; new ones get <see cref="StatusHostLeftFor"/>.
+    /// </summary>
     public const string StatusHostLeft = "status-pages.host-left";
+
+    /// <summary>The start of the keys of <see cref="StatusHostLeftFor"/>.</summary>
+    public const string StatusHostLeftPrefix = StatusHostLeft + ":";
+
+    /// <summary>
+    /// One row per status host this instance no longer uses (0.9.1), <see cref="LeftStatusHost"/>, plain. The workers take the pages off it and
+    /// empty the row. The key holds a hash, because a host name can be longer than a key.
+    /// </summary>
+    public static string StatusHostLeftFor(string fqdn) => StatusHostLeftPrefix + Fleeto.StatusPages.StatusProtocol.HashOf(fqdn);
+}
+
+/// <summary>A status host this instance no longer uses, and since when (0.9.1).</summary>
+public sealed record LeftStatusHost
+{
+    public string Fqdn { get; init; } = string.Empty;
+    public DateTime LeftAt { get; init; }
 }
 
 /// <summary>The status host and the domain of the pages (0.9.0, STATUS-PAGES.md).</summary>
@@ -129,6 +154,12 @@ public sealed record StatusHostState
 
     /// <summary>The last measurement of the status host that is stored here; it drops everything up to it.</summary>
     public long StoredMeasurement { get; init; }
+
+    /// <summary>
+    /// A hash of the pages and addresses the status host has, to see without a license that a user withdrew one. Only a hash: the address of
+    /// a client page is a secret.
+    /// </summary>
+    public string? PagesHash { get; init; }
 }
 
 public enum SmtpSecurity
@@ -318,6 +349,25 @@ public sealed class SettingsStore
         }
 
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes an encrypted setting in a context of the caller, who saves it together with what belongs to it. The caller holds a transaction
+    /// when more than one save belongs together.
+    /// </summary>
+    public async Task WriteEncryptedAsync<T>(FleetoDbContext db, string key, T value, Guid? userId, CancellationToken cancellationToken) where T : class
+    {
+        var setting = await db.Settings.SingleOrDefaultAsync(s => s.Key == key, cancellationToken);
+        if (setting is null)
+        {
+            setting = new Setting { Key = key };
+            db.Settings.Add(setting);
+        }
+
+        setting.Value = _protector.Protect(SecretPurposes.Settings, JsonSerializer.Serialize(value, JsonOptions), "Settings|" + key);
+        setting.IsEncrypted = true;
+        setting.UpdatedAt = _time.GetUtcNow().UtcDateTime;
+        setting.UpdatedByUserId = userId;
     }
 
     /// <summary>Writes a plain setting in a context of the caller, who saves it together with what belongs to it.</summary>

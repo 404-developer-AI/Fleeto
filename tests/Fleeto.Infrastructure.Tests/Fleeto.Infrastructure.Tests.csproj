@@ -6,6 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Fleeto.Testing\Fleeto.Testing.csproj" />
     <ProjectReference Include="..\..\src\Fleeto.Infrastructure\Fleeto.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Fleeto.Tools\Fleeto.Tools.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />

@@ -74,11 +74,20 @@ public sealed class ApiKeyService
             .ToList();
     }
 
+    public const string ReadProblem =
+        "An API key reads everything the read-only role can read, and you may not view all of that yourself. Ask an admin to create the key.";
+
     public async Task<ServiceResult<ApiKeyCreated>> CreateAsync(Caller caller, ApiKeyInput input, CancellationToken cancellationToken = default)
     {
         if (!caller.Has(Permissions.ApiKeysManage))
         {
             return ServiceResult<ApiKeyCreated>.Forbidden();
+        }
+
+        // A key reads what the read-only role reads, so its maker must be able to read that itself.
+        if (RoleAuthority.MissingProblem(caller, BuiltInRoles.ReadOnlyPermissions) is not null)
+        {
+            return ServiceResult<ApiKeyCreated>.Fail(ReadProblem);
         }
 
         var name = ServiceSupport.Clean(input.Name);
@@ -125,7 +134,7 @@ public sealed class ApiKeyService
             AllClients = input.AllClients,
             Clients = clientIds.Select(c => new ApiKeyClient { ApiKeyId = id, ClientId = c }).ToList(),
             CreatedByUserId = caller.UserId,
-            CreatedByName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200],
+            CreatedByName = SafeText.Cut(caller.Name, 200),
             CreatedAt = now,
             ExpiresAt = input.Validity is { } validity ? now + validity : null
         };
@@ -164,7 +173,7 @@ public sealed class ApiKeyService
         var now = _time.GetUtcNow().UtcDateTime;
         key.RevokedAt = now;
         key.RevokedByUserId = caller.UserId;
-        key.RevokedByName = caller.Name.Length <= 200 ? caller.Name : caller.Name[..200];
+        key.RevokedByName = SafeText.Cut(caller.Name, 200);
         db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.ApiKeyRevoked, "ApiKey", key.Id.ToString(), null, new { key.Name }), now));
         await db.SaveChangesAsync(cancellationToken);
         return ServiceResult.Ok();

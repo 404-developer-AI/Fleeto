@@ -353,6 +353,43 @@ public sealed class TaskServiceTests
         Assert.Contains("A restart alone is not a task", restartOnly.Problem);
     }
 
+    /// <summary>Switching a task on or linking it makes it run, like Run now.</summary>
+    [Fact]
+    public async Task Switching_on_or_linking_a_task_with_a_restart_step_needs_the_permission_to_restart_endpoints()
+    {
+        await _fixture.Database.LoadTestLicenseAsync(1000);
+        var client = await _fixture.Database.CreateClientAsync();
+        var site = await _fixture.Database.CreateSiteAsync(client.Id);
+        var endpoint = await _fixture.Database.CreateEndpointAsync(site, EndpointTier.Managed, "WS-RESTARTLINK");
+        var template = await _fixture.Database.CreateMonitoringTemplateAsync();
+        var (_, script, _) = await _fixture.Database.CreateTaskAsync();
+        var technician = WebFixture.Technician();
+        var withoutRestart = new Caller(Guid.NewGuid(), "Test user", "test@example.com", [FleetoRoles.Technician], SystemClientScope.Instance, "127.0.0.1",
+            Granted: BuiltInRoles.TechnicianPermissions.Where(p => p != Permissions.EndpointsRestart).ToHashSet());
+        var restart = (await Tasks.SaveAsync(technician, null,
+            Input(script.Id) with { Steps = [TaskStepInput.Script(script.Id), TaskStepInput.Restart()] })).Value;
+        var plain = (await Tasks.SaveAsync(technician, null, Input(script.Id))).Value;
+
+        Assert.True((await Tasks.SetEnabledAsync(withoutRestart, restart, false)).Success);
+        foreach (var attempt in new[]
+                 {
+                     await Tasks.SetEnabledAsync(withoutRestart, restart, true),
+                     await Tasks.LinkTemplateAsync(withoutRestart, restart, template.Id),
+                     await Tasks.LinkAsync(withoutRestart, restart, LinkLevel.Client, client.Id),
+                     await Tasks.LinkAsync(withoutRestart, restart, LinkLevel.Site, site.Id),
+                     await Tasks.LinkAsync(withoutRestart, restart, LinkLevel.Endpoint, endpoint.Id)
+                 })
+        {
+            Assert.Contains("Restart endpoints", attempt.Problem);
+        }
+
+        Assert.True((await Tasks.LinkAsync(withoutRestart, plain, LinkLevel.Site, site.Id)).Success);
+        Assert.True((await Tasks.LinkAsync(technician, restart, LinkLevel.Site, site.Id)).Success);
+        Assert.True((await Tasks.SetEnabledAsync(technician, restart, true)).Success);
+        // Taking it away runs nothing.
+        Assert.True((await Tasks.UnlinkAsync(withoutRestart, restart, LinkLevel.Site, site.Id)).Success);
+    }
+
     [Fact]
     public async Task The_export_of_a_run_has_a_row_per_endpoint_and_step()
     {

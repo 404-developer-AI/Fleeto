@@ -188,26 +188,26 @@ func TestCertificateCheckReadsFilesAndSkipsReplacedCertificates(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "mail.der"), mail, 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("not a certificate"), 0o600)
 
-	m := certificateCheck(map[string]string{"location": "path", "path": dir}, now)
+	m := certificateCheck(context.Background(), map[string]string{"location": "path", "path": dir}, now)
 	if len(m) != 2 || !strings.HasPrefix(m[0].Target, "mail.example (") || m[0].Value < 9.9 || m[0].Value > 10.1 ||
 		!strings.HasPrefix(m[1].Target, "web.example (") || m[1].Value < 59 {
 		t.Fatalf("certificates: %+v", m)
 	}
-	filtered := certificateCheck(map[string]string{"location": "path", "path": dir, "subject": "MAIL"}, now)
+	filtered := certificateCheck(context.Background(), map[string]string{"location": "path", "path": dir, "subject": "MAIL"}, now)
 	if len(filtered) != 1 || !strings.HasPrefix(filtered[0].Target, "mail.example") {
 		t.Fatalf("subject filter: %+v", filtered)
 	}
-	none := certificateCheck(map[string]string{"location": "path", "path": dir, "subject": "vpn"}, now)
+	none := certificateCheck(context.Background(), map[string]string{"location": "path", "path": dir, "subject": "vpn"}, now)
 	if len(none) != 1 || none[0].Error == "" {
 		t.Fatalf("no match must be an error: %+v", none)
 	}
 	if runtime.GOOS == "windows" {
-		store := certificateCheck(map[string]string{"location": "store", "store": `LocalMachine\Root`}, now)
+		store := certificateCheck(context.Background(), map[string]string{"location": "store", "store": `LocalMachine\Root`}, now)
 		if len(store) == 0 || store[0].Error != "" {
 			t.Fatalf("the Root store must list certificates: %+v", store)
 		}
 	}
-	if bad := certificateCheck(map[string]string{"location": "store", "store": `CurrentUser\My`}, now); bad[0].Error == "" {
+	if bad := certificateCheck(context.Background(), map[string]string{"location": "store", "store": `CurrentUser\My`}, now); bad[0].Error == "" {
 		t.Fatal("a store outside LocalMachine must be refused")
 	}
 }

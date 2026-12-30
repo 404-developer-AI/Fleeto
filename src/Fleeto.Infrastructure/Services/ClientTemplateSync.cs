@@ -45,6 +45,7 @@ public static class ClientTemplateSync
 {
     public static async Task ApplyAsync(FleetoDbContext db, Client client, DateTime now, CancellationToken cancellationToken = default)
     {
+        await EffectivePolicies.LockAsync(db, cancellationToken);
         var sites = await db.Sites
             .Include(s => s.MonitoringTemplates)
             .Include(s => s.Policies)

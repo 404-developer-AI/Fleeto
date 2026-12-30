@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Identity;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server;
@@ -29,6 +30,12 @@ public sealed class IdentityRevalidatingAuthenticationStateProvider : Revalidati
     protected override async Task<bool> ValidateAuthenticationStateAsync(AuthenticationState authenticationState, CancellationToken cancellationToken)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
+        // A signed-out session stays out for good, also in a tab whose browser does not carry out the reload.
+        if (await SignInSession.HasEndedAsync(scope.ServiceProvider.GetRequiredService<IFleetoDbContextFactory>(), authenticationState.User, cancellationToken))
+        {
+            return false;
+        }
+
         var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
         var user = await users.GetUserAsync(authenticationState.User);
         if (user is null)

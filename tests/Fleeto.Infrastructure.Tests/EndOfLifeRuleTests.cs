@@ -9,6 +9,17 @@ namespace Fleeto.Infrastructure.Tests;
 /// </summary>
 public class EndOfLifeRuleTests
 {
+    [Theory]
+    [InlineData("10.0.26200.1234", "10.0.26200")]
+    [InlineData(" 10.0.026200 ", "10.0.26200")]
+    [InlineData("10.0.99999999999", null)]
+    [InlineData("10.0.-1", null)]
+    [InlineData("10.0", null)]
+    [InlineData("10..26200", null)]
+    [InlineData(null, null)]
+    public void A_Windows_build_is_read_or_not_recognised_but_never_an_error(string? version, string? build) =>
+        Assert.Equal(build, EndOfLife.WindowsBuild(version));
+
     // Releases as endoflife.date listed them on 2026-11-04 (a selection).
     private static readonly IReadOnlyList<EndOfLifeRelease> Releases =
     [

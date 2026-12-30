@@ -375,9 +375,9 @@
         _linkClient = clientId;
         _linkSite = null;
         _linkEndpoint = null;
-        if (Caller is { } caller && _task is { } task)
+        if (Caller is not null && _task is { } task)
         {
-            _choices = await TaskSvc.GetLinkChoicesAsync(caller, task.Input.ClientId, clientId);
+            _choices = await TaskSvc.GetLinkChoicesAsync(await CurrentCallerAsync(), task.Input.ClientId, clientId);
         }
     }
 
@@ -441,8 +441,8 @@
             { d => d.Existing, task.Input },
             { d => d.Clients, _clients },
             { d => d.CanRestart, Can(Permissions.EndpointsRestart) },
-            { d => d.LoadScripts, clientId => TaskSvc.GetScriptChoicesAsync(Caller!, clientId) },
-            { d => d.LoadChecks, clientId => TaskSvc.GetCheckChoicesAsync(Caller!, clientId) },
+            { d => d.LoadScripts, async clientId => await TaskSvc.GetScriptChoicesAsync(await CurrentCallerAsync(), clientId) },
+            { d => d.LoadChecks, async clientId => await TaskSvc.GetCheckChoicesAsync(await CurrentCallerAsync(), clientId) },
             { d => d.OnSubmit, input => RunAsync(caller => TaskSvc.SaveAsync(caller, TaskId, input), "The task was saved.") }
         };
         var dialog = await DialogService.ShowAsync<TaskDialog>(null, parameters, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
@@ -491,9 +491,9 @@
     private async Task OpenRunAsync(TaskRunItem run)
     {
         _openRun = run;
-        if (Caller is { } caller)
+        if (Caller is not null)
         {
-            _targets = await TaskSvc.GetRunAsync(caller, run.Id);
+            _targets = await TaskSvc.GetRunAsync(await CurrentCallerAsync(), run.Id);
         }
     }
 
@@ -505,7 +505,7 @@
 
     private async Task ExportAsync(TaskRunItem run)
     {
-        if (Caller is not { } caller || await TaskSvc.ExportRunAsync(caller, run.Id) is not { } export)
+        if (Caller is null || await TaskSvc.ExportRunAsync(await CurrentCallerAsync(), run.Id) is not { } export)
         {
             Snackbar.Add("The run no longer exists. Refresh the page.", Severity.Warning);
             return;

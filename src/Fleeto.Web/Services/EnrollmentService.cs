@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Audit;
@@ -14,16 +13,22 @@ namespace Fleeto.Web.Services;
 /// <param name="Pending">Deployment tokens: how many endpoints from it wait for approval now, of <paramref name="MaxPending"/>.</param>
 public sealed record EnrollmentTokenListItem(Guid Id, string Name, DateTime CreatedAt, DateTime? ExpiresAt, int? MaxUses, int UseCount,
     DateTime? RevokedAt, string Status, string? EndpointHostname = null, EnrollmentTokenKind Kind = EnrollmentTokenKind.Standard,
-    int? MaxPending = null, int Pending = 0);
+    int? MaxPending = null, int Pending = 0, bool FirstFormat = false)
+{
+    /// <summary>A deployment token whose package has to be rebuilt with a new token: the agent still sends it as it is.</summary>
+    public bool NeedsReplacement => FirstFormat && Kind == EnrollmentTokenKind.Deployment && RevokedAt is null;
+}
 
 /// <summary>The one-line install command per platform, shown once with a new token.</summary>
-public sealed record InstallCommands(string Windows, string Linux);
+/// <param name="ProgramChecked">False in a build without an install key: the command then runs what the web address serves.</param>
+public sealed record InstallCommands(string Windows, string Linux, bool ProgramChecked);
 
 /// <summary>
 /// What a package for Intune needs with a deployment token (0.9.0): the install script, which reads the token from token.txt next
 /// to it so the token never appears on a command line, the command Intune runs, and the file that tells Intune the agent is installed.
 /// </summary>
-public sealed record DeploymentPackage(string InstallScript, string InstallCommand, string DetectionPath);
+/// <param name="ProgramChecked">As for <see cref="InstallCommands"/>, every time the package runs.</param>
+public sealed record DeploymentPackage(string InstallScript, string InstallCommand, string DetectionPath, bool ProgramChecked);
 
 /// <summary>A token that was just created. The plaintext exists only in this object and on the screen, once.</summary>
 public sealed record CreatedEnrollmentToken(Guid Id, string Token, InstallCommands? InstallCommands, string? Problem,
@@ -78,7 +83,7 @@ public sealed class EnrollmentService
             x.Token.RevokedAt is not null ? "Revoked"
             : x.Token.IsExpired(now) ? "Expired"
             : x.Token.MaxUses is not null && x.Token.UseCount >= x.Token.MaxUses ? "Used"
-            : "Active", x.Hostname, x.Token.Kind, x.Token.MaxPending, x.Pending)).ToList();
+            : "Active", x.Hostname, x.Token.Kind, x.Token.MaxPending, x.Pending, x.Token.PublicKey is null)).ToList();
     }
 
     /// <summary>
@@ -123,7 +128,7 @@ public sealed class EnrollmentService
     }
 
     /// <summary>
-    /// Creates a token and returns its plaintext with the install command. Only the SHA-256 of the secret is stored; the
+    /// Creates a token and returns its plaintext with the install command. Only the SHA-256 of the secret and the public key that belongs to it are stored; the
     /// token is never logged or written to the audit trail.
     /// </summary>
     /// <param name="maxUses">1 for single use, null for unlimited until expiry, or a number.</param>
@@ -202,15 +207,16 @@ public sealed class EnrollmentService
         EnrollmentTokenKind kind = EnrollmentTokenKind.Standard, int? maxPending = null)
     {
         var now = _time.GetUtcNow().UtcDateTime;
-        var (token, id, hash) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
+        var (token, id, hash, publicKey) = EnrollmentTokens.Create();
         var row = new EnrollmentToken
         {
             Id = id,
             ClientId = clientId,
             SiteId = siteId,
             EndpointId = endpointId,
-            Name = name.Length > 100 ? name[..100] : name,
+            Name = SafeText.Cut(name, 100),
             TokenHash = hash,
+            PublicKey = publicKey,
             Kind = kind,
             ExpiresAt = lifetime is { } span ? now + span : null,
             MaxUses = maxUses,
@@ -247,10 +253,23 @@ public sealed class EnrollmentService
                 "The instance certificate authority does not exist yet because the signer has not started. Start fleeto-signer, then create a new token."));
         }
 
+        InstallKey? installKey;
+        try
+        {
+            installKey = InstallKey.OfThisBuild();
+        }
+        catch (FormatException ex)
+        {
+            // Never a command without the check from a build that was meant to have it.
+            _logger.LogError(ex, "The install key of this build cannot be read, so no install command is built");
+            return ServiceResult<CreatedEnrollmentToken>.Ok(new CreatedEnrollmentToken(id, token, null,
+                "The install key in this build of Fleeto cannot be read, so no install command can be built. Report this to Steaan support."));
+        }
+
         return ServiceResult<CreatedEnrollmentToken>.Ok(new CreatedEnrollmentToken(id, token,
-            InstallCommand.Build(instance.WebBaseUrl, instance.AgentHostName, instance.AgentPort, token, fingerprint), null,
+            InstallCommand.Build(instance.WebBaseUrl, instance.AgentHostName, instance.AgentPort, token, fingerprint, installKey), null,
             kind == EnrollmentTokenKind.Deployment
-                ? InstallCommand.BuildDeploymentPackage(instance.WebBaseUrl, instance.AgentHostName, instance.AgentPort, fingerprint)
+                ? InstallCommand.BuildDeploymentPackage(instance.WebBaseUrl, instance.AgentHostName, instance.AgentPort, fingerprint, installKey)
                 : null));
     }
 
@@ -285,153 +304,4 @@ public sealed class EnrollmentService
         await db.SaveChangesAsync(cancellationToken);
         return ServiceResult.Ok();
     }
-}
-
-/// <summary>
-/// Builds the one-line install command shown once after a token is created, for every platform an agent runs on. It downloads the
-/// agent from this instance and installs it with the gateway address, the token and the SHA-256 fingerprint of the instance CA.
-/// <para>
-/// The Windows command is a PowerShell -Command argument; it is single-quoted (inner quotes doubled) so the elevated PowerShell the
-/// command is pasted into does not expand <c>$ErrorActionPreference</c> or <c>$p</c> before the child process sees them; a
-/// double-quoted argument would be broken in both Windows PowerShell 5.1 and PowerShell 7. The Linux command is a POSIX shell
-/// argument in single quotes, so it contains no single quote of its own.
-/// </para>
-/// </summary>
-public static partial class InstallCommand
-{
-    /// <summary>The platform directories the instance serves agent binaries for; the same names as in the release manifest.</summary>
-    public static readonly IReadOnlyList<string> Platforms = ["windows-amd64", "windows-arm64", "linux-amd64", "linux-arm64"];
-
-    public static InstallCommands Build(string webBaseUrl, string agentHostName, int agentPort, string token, string caFingerprint)
-    {
-        if (!Uri.TryCreate(webBaseUrl, UriKind.Absolute, out var baseUri) || baseUri.Scheme is not ("https" or "http"))
-        {
-            throw new ArgumentException("The web base URL is not an absolute http(s) URL.", nameof(webBaseUrl));
-        }
-
-        var downloadBase = webBaseUrl.TrimEnd('/') + "/agent/download/";
-        if (!DownloadUrlPattern().IsMatch(downloadBase))
-        {
-            throw new ArgumentException("The web base URL contains characters that are not allowed.", nameof(webBaseUrl));
-        }
-
-        if (!HostNamePattern().IsMatch(agentHostName))
-        {
-            throw new ArgumentException("The agent host name contains characters that are not allowed.", nameof(agentHostName));
-        }
-
-        if (agentPort is < 1 or > 65535)
-        {
-            throw new ArgumentOutOfRangeException(nameof(agentPort));
-        }
-
-        if (!TokenPattern().IsMatch(token))
-        {
-            throw new ArgumentException("The token has an unexpected format.", nameof(token));
-        }
-
-        if (!FingerprintPattern().IsMatch(caFingerprint))
-        {
-            throw new ArgumentException("The CA fingerprint must be 64 hexadecimal characters.", nameof(caFingerprint));
-        }
-
-        var server = $"{agentHostName}:{agentPort}";
-        var fingerprint = caFingerprint.ToLowerInvariant();
-        return new InstallCommands(
-            BuildWindows(downloadBase, server, token, fingerprint),
-            BuildLinux(downloadBase, server, token, fingerprint));
-    }
-
-    private static string BuildWindows(string downloadBase, string server, string token, string fingerprint)
-    {
-        var inner =
-            "$ErrorActionPreference=" + Quote("Stop") + "; " +
-            "$a=if ($env:PROCESSOR_ARCHITECTURE -eq " + Quote("ARM64") + ") {" + Quote("arm64") + "} else {" + Quote("amd64") + "}; " +
-            "$p=Join-Path $env:TEMP " + Quote("fleeto-agent.exe") + "; " +
-            // One argument: a quoted string followed by $a would be two positional arguments.
-            "Invoke-WebRequest -UseBasicParsing -Uri (" + Quote(downloadBase + "windows-") + " + $a) -OutFile $p; " +
-            "& $p install --server " + Quote(server) +
-            " --token " + Quote(token) +
-            " --ca-fingerprint " + Quote(fingerprint);
-
-        return "powershell -NoProfile -ExecutionPolicy Bypass -Command '" + inner.Replace("'", "''", StringComparison.Ordinal) + "'";
-    }
-
-    /// <summary>
-    /// The Linux command: it picks the architecture, downloads with curl or wget, and runs the installer from a directory under /opt,
-    /// because /tmp is mounted without exec permission on hardened systems. The downloaded file is removed afterwards, whether the
-    /// install succeeds or not. It runs through sudo where sudo exists and as is where it does not, such as on Proxmox VE, where
-    /// the shell is root and has no sudo; a user who is not root there gets a message instead of a failed install.
-    /// </summary>
-    private static string BuildLinux(string downloadBase, string server, string token, string fingerprint)
-    {
-        var inner =
-            "set -e; " +
-            "if [ \"$(id -u)\" != 0 ]; then echo \"Run this as root or with sudo.\" >&2; exit 1; fi; " +
-            "case \"$(uname -m)\" in x86_64) a=amd64;; aarch64|arm64) a=arm64;; *) " +
-            "echo \"Fleeto has no Linux agent for $(uname -m).\" >&2; exit 1;; esac; " +
-            // Synology DSM has no /opt (0.8.0); everywhere else it exists already.
-            "mkdir -p /opt; " +
-            "d=$(mktemp -d /opt/.fleeto-install.XXXXXX); " +
-            "trap \"rm -rf $d\" EXIT; " +
-            "u=\"" + downloadBase + "linux-$a\"; " +
-            "if command -v curl >/dev/null; then curl -fsS \"$u\" -o \"$d/fleeto-agent\"; " +
-            "else wget -q \"$u\" -O \"$d/fleeto-agent\"; fi; " +
-            "chmod 700 \"$d/fleeto-agent\"; " +
-            "\"$d/fleeto-agent\" install --server " + server +
-            " --token " + token +
-            " --ca-fingerprint " + fingerprint;
-
-        return "$(command -v sudo) sh -c '" + inner + "'";
-    }
-
-    /// <summary>The file name the install script of a deployment package reads the token from (0.9.0).</summary>
-    public const string DeploymentTokenFile = "token.txt";
-
-    /// <summary>The agent executable on Windows, which an Intune detection rule checks for.</summary>
-    public const string WindowsAgentPath = @"C:\Program Files\Fleeto\Agent\fleeto-agent.exe";
-
-    /// <summary>
-    /// The install script of a package for Intune with a deployment token (0.9.0). It holds no token: it reads token.txt next to it, so
-    /// the token never appears on a command line, which Intune writes to its log on the device. It picks the architecture of Windows
-    /// itself (Intune runs a Win32 app in 32-bit PowerShell, which reports x86 on a 64-bit or ARM64 Windows), downloads the agent from
-    /// this instance and installs it; the exit code of the agent is the exit code of the script, which Intune reports.
-    /// </summary>
-    public static DeploymentPackage BuildDeploymentPackage(string webBaseUrl, string agentHostName, int agentPort, string caFingerprint)
-    {
-        // Validates every part as for a one-line command; the token is a placeholder that is never used.
-        Build(webBaseUrl, agentHostName, agentPort, "fet_placeholder_placeholder", caFingerprint);
-        var downloadBase = webBaseUrl.TrimEnd('/') + "/agent/download/windows-";
-        var script = string.Join("\r\n",
-            "# Fleeto agent installation for Intune (Win32 app). Keep token.txt with the deployment token next to this script.",
-            "$ErrorActionPreference = 'Stop'",
-            "$arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }",
-            "$a = if ($arch -eq 'ARM64') { 'arm64' } else { 'amd64' }",
-            "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12",
-            "$p = Join-Path $env:TEMP 'fleeto-agent.exe'",
-            "Invoke-WebRequest -UseBasicParsing -Uri (" + Quote(downloadBase) + " + $a) -OutFile $p",
-            "& $p install --server " + Quote($"{agentHostName}:{agentPort}") + " --token-file (Join-Path $PSScriptRoot " + Quote(DeploymentTokenFile) +
-            ") --ca-fingerprint " + Quote(caFingerprint.ToLowerInvariant()),
-            "$code = $LASTEXITCODE",
-            "Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue",
-            "exit $code",
-            string.Empty);
-        return new DeploymentPackage(script, "powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1", WindowsAgentPath);
-    }
-
-    /// <summary>A PowerShell single-quoted string literal.</summary>
-    private static string Quote(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
-
-    [GeneratedRegex("^[A-Za-z0-9.-]{1,255}$")]
-    private static partial Regex HostNamePattern();
-
-    [GeneratedRegex("^[A-Za-z0-9_-]{10,200}$")]
-    private static partial Regex TokenPattern();
-
-    [GeneratedRegex("^[0-9A-Fa-f]{64}$")]
-    private static partial Regex FingerprintPattern();
-
-    /// <summary>The download URL ends up in a shell and a PowerShell command, so only plain URL characters are allowed.</summary>
-    [GeneratedRegex("^https?://[A-Za-z0-9._~:/?#@!$&*+,;=%()-]{1,2000}$")]
-    private static partial Regex DownloadUrlPattern();
 }

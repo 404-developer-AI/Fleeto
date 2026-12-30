@@ -67,6 +67,7 @@ public sealed class ClientService
         await using var db = _dbFactory.Create(caller.Scope);
         var now = _time.GetUtcNow().UtcDateTime; // alerts on hold are not counted as open
         var query = db.Clients.AsNoTracking();
+        var mayViewAlerts = caller.Has(Permissions.AlertsView);
         if (ServiceSupport.Clean(search) is { } term)
         {
             var pattern = ServiceSupport.LikePattern(term);
@@ -85,7 +86,7 @@ public sealed class ClientService
                 db.Sites.Count(s => s.ClientId == c.Id),
                 db.Endpoints.Count(e => e.ClientId == c.Id),
                 db.Endpoints.Count(e => e.ClientId == c.Id && e.IsOnline),
-                db.Alerts.Count(a => a.ClientId == c.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now))))
+                mayViewAlerts ? db.Alerts.Count(a => a.ClientId == c.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now)) : 0))
             .ToListAsync(cancellationToken);
     }
 
@@ -155,9 +156,11 @@ public sealed class ClientService
             .Select(g => new { g.Key.ClientId, g.Key.SiteId, Count = g.Count() })
             .ToListAsync(cancellationToken);
 
-        // Endpoints outside maintenance whose unresolved alerts are all on hold count with them: on hold shows as maintenance.
+        // Endpoints outside maintenance whose unresolved alerts are all on hold count with them: on hold shows as maintenance. Without
+        // View alerts nothing of the alerts is counted.
+        var mayViewAlerts = caller.Has(Permissions.AlertsView);
         var onHold = await db.Endpoints.AsNoTracking()
-            .Where(e => clientIds.Contains(e.ClientId))
+            .Where(e => mayViewAlerts && clientIds.Contains(e.ClientId))
             .Where(e => db.Alerts.Any(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && a.HeldUntil != null && a.HeldUntil > now) &&
                         !db.Alerts.Any(a => a.EndpointId == e.Id && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now)))
             .Where(MaintenanceRules.EndpointNotInMaintenance(now, db.MaintenanceWindowOccurrences, EffectivePolicies.Query(db)))
@@ -171,7 +174,7 @@ public sealed class ClientService
         // The open alerts per site and severity, of endpoints that are not in maintenance: an endpoint in maintenance never counts
         // for or colors its site or client, whatever its alerts.
         var openAlerts = await db.Alerts.AsNoTracking()
-            .Where(a => clientIds.Contains(a.ClientId) && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now))
+            .Where(a => mayViewAlerts && clientIds.Contains(a.ClientId) && a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now))
             .Join(db.Endpoints.Where(MaintenanceRules.EndpointNotInMaintenance(now, db.MaintenanceWindowOccurrences, EffectivePolicies.Query(db))),
                 a => a.EndpointId, e => e.Id, (a, e) => new { e.ClientId, e.SiteId, a.Severity })
             .GroupBy(a => new { a.ClientId, a.SiteId, a.Severity })
@@ -236,6 +239,7 @@ public sealed class ClientService
             return null;
         }
 
+        var mayViewAlerts = caller.Has(Permissions.AlertsView);
         var sites = await db.Sites.AsNoTracking()
             .Where(s => s.ClientId == clientId)
             .OrderBy(s => s.Name)
@@ -246,7 +250,7 @@ public sealed class ClientService
                 s.ClientTemplateSiteId != null,
                 db.Endpoints.Count(e => e.SiteId == s.Id),
                 db.Endpoints.Count(e => e.SiteId == s.Id && e.IsOnline),
-                db.Alerts.Count(a => a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now) && db.Endpoints.Any(e => e.Id == a.EndpointId && e.SiteId == s.Id)),
+                mayViewAlerts ? db.Alerts.Count(a => a.State != AlertState.Resolved && (a.HeldUntil == null || a.HeldUntil <= now) && db.Endpoints.Any(e => e.Id == a.EndpointId && e.SiteId == s.Id)) : 0,
                 null))
             .ToListAsync(cancellationToken);
 
@@ -353,6 +357,17 @@ public sealed class ClientService
 
         if (clientTemplateId is not null)
         {
+            // As following the template does: its script checks and tasks run on the endpoints of the new client.
+            var monitoringTemplates = await db.ClientTemplates.Where(t => t.Id == clientTemplateId)
+                .SelectMany(t => t.MonitoringTemplates.Select(m => m.MonitoringTemplateId))
+                .Union(db.ClientTemplates.Where(t => t.Id == clientTemplateId)
+                    .SelectMany(t => t.Sites).SelectMany(s => s.MonitoringTemplates.Select(m => m.MonitoringTemplateId)))
+                .ToListAsync(cancellationToken);
+            if (await ScriptChecks.LinkProblemAsync(db, caller, monitoringTemplates, cancellationToken) is { } scriptProblem)
+            {
+                return ServiceResult<Guid>.Fail(scriptProblem);
+            }
+
             await ClientTemplateSync.ApplyAsync(db, client, now, cancellationToken);
         }
         else
@@ -502,7 +517,8 @@ public sealed class ClientService
     /// templates, to create sites when the template adds one, the whole client, View scripts and Run scripts when it links a monitoring
     /// template with a script check, and to approve scripts when endpoints would leave a policy that requires approval.
     /// </summary>
-    public async Task<ServiceResult> FollowTemplateAsync(Caller caller, Guid clientId, Guid templateId, bool replaceDifferent,
+    /// <param name="fingerprint">Of the preview the user confirmed (<see cref="FollowTemplatePreview.Fingerprint"/>): anything else is refused.</param>
+    public async Task<ServiceResult> FollowTemplateAsync(Caller caller, Guid clientId, Guid templateId, bool replaceDifferent, string? fingerprint,
         CancellationToken cancellationToken = default)
     {
         await using var db = _dbFactory.Create(caller.Scope);
@@ -529,6 +545,11 @@ public sealed class ClientService
         if (await ScriptChecks.LinkProblemAsync(db, caller, plan.AddedMonitoringTemplates, cancellationToken) is { } scriptProblem)
         {
             return ServiceResult.Fail(scriptProblem);
+        }
+
+        if (!string.Equals(plan.Preview.Fingerprint, fingerprint, StringComparison.Ordinal))
+        {
+            return ServiceResult.Fail("The client template or the client changed after this preview was made, so nothing was changed. Choose the template again to see what it changes now.");
         }
 
         plan.Prepare(replaceDifferent);
@@ -632,6 +653,12 @@ public sealed class ClientService
         if (!string.Equals(ClientCode.Normalize(typedCode), client.Code, StringComparison.Ordinal))
         {
             return ServiceResult.Fail($"Type the client code {client.Code} to confirm the deletion.");
+        }
+
+        await using var exclusions = await GroupExcludeGuard.ClientAsync(_dbFactory, caller, clientId, cancellationToken);
+        if (exclusions.Problem is { } groupProblem)
+        {
+            return ServiceResult.Fail(groupProblem);
         }
 
         // Every endpoint of the client locked like fleeto-signer locks one to issue a certificate (EndpointRevocationService.LockAsync):

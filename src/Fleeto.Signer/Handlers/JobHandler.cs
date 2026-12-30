@@ -41,7 +41,7 @@ public sealed class JobHandler : ISigningRequestHandler
     public const string ValidityReason = "The job's validity window is invalid or has passed. Start the job again with a validity of at most 7 days.";
     public const string AgentPlatformReason = "The Action1 agent can only be installed on a Windows endpoint from Fleeto. Install it on a Linux endpoint from the Action1 console.";
     public const string AgentInstallerReason =
-        "There is no Action1 agent installer link for this client. Add it in Settings, Integrations, next to the organization of this client.";
+        "There is no Action1 agent installer link for this client. Fleeto reads it from Action1 every hour; the credentials in Settings, Integrations need the permission manage_endpoints.";
     public const string AgentInstallerChangedReason =
         "The Action1 agent installer link of this client changed after the job was started. Start the installation again.";
     public const string AgentRemovalPlatformReason = "Fleeto removes the Action1 agent from Windows endpoints only. Remove it on a Linux endpoint from the Action1 console.";
@@ -66,7 +66,9 @@ public sealed class JobHandler : ISigningRequestHandler
     public const string TaskTargetReason = "The task no longer applies to this endpoint, so Fleeto did not start it.";
     public const string TaskIntervalReason = "This task already ran on this endpoint less than 15 minutes ago, so Fleeto did not start it again.";
     public const string TaskOrderReason =
-        "The step before this one has not ended, or ended in a way that stops the run, so Fleeto did not start this step.";
+        "This step already started in this run, or the step before it has not ended or ended in a way that stops the run, so Fleeto did not start it.";
+    public const string TaskVersionReason = "The script of this step got a new version after the job was made. Run the step again to use it.";
+    public const string RoundSignedReason = "This round already started on this endpoint, so Fleeto did not start it again.";
     public const string RestartValidityReason = "A restart started by hand is valid for at most 10 minutes. Start it again.";
     public const string PlannedRestartReason = "The planned restart of this job was cancelled, is not due or is too late, so Fleeto did not start it.";
     public const string RecoverValidityReason = "A recovery of the agent is valid for at most 10 minutes. Start it again.";
@@ -279,6 +281,12 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Refused(PlatformReason);
         }
 
+        // A task runs the current version of its scripts, also where no approval is needed: which version it is, is not the word of the workers.
+        if (job.TaskId is not null && script.CurrentVersionId != version.Id)
+        {
+            return SigningOutcome.Refused(TaskVersionReason);
+        }
+
         var policy = await EffectivePolicies.LoadAsync(db, endpoint.Id, cancellationToken);
         if (policy?.ScriptApprovalRequired == true &&
             (script.CurrentVersionId != version.Id || !version.IsApproved ||
@@ -312,6 +320,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpoint.Id.ToString("D"),
             Type = Protocol.Agent.V1.JobType.Script,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = (uint)timeout,
             MaxOutputBytes = (ulong)maxOutput,
@@ -334,6 +343,7 @@ public sealed class JobHandler : ISigningRequestHandler
         job.TimeoutSeconds = timeout;
         job.MaxOutputBytes = maxOutput;
         job.State = JobState.Queued;
+        await RecordTaskStepAsync(db, job, now, cancellationToken);
 
         await SignerAudit.WriteAsync(db, new AuditRecord(AuditActions.JobSigned, "Job", job.Id.ToString(), job.ClientId, AuditActorType.System,
             "fleeto-signer", "fleeto-signer",
@@ -371,11 +381,11 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Refused(AgentPlatformReason);
         }
 
-        var installerUrl = await db.IntegrationMappings.IgnoreQueryFilters().AsNoTracking()
+        var mapping = await db.IntegrationMappings.IgnoreQueryFilters().AsNoTracking()
             .Where(m => m.ClientId == job.ClientId)
-            .Select(m => m.AgentInstallerUrl)
             .FirstOrDefaultAsync(cancellationToken);
-        if (!Action1AgentInstall.IsValidInstallerUrl(installerUrl))
+        var installerUrl = mapping?.AgentInstallerUrl;
+        if (mapping is null || !Action1AgentInstall.IsValidInstallerUrl(installerUrl))
         {
             return SigningOutcome.Refused(AgentInstallerReason);
         }
@@ -387,6 +397,13 @@ public sealed class JobHandler : ISigningRequestHandler
         if (!SecureCompare.HexEquals(sha256, job.ScriptSha256))
         {
             return SigningOutcome.Refused(AgentInstallerChangedReason);
+        }
+
+        // The link comes from the answer of Action1, which does not name the organization it belongs to. Only the link an admin confirmed for
+        // this client and organization is signed (0.9.1), for a job of a user and for one the workers wrote.
+        if (!Action1AgentInstall.IsConfirmed(mapping))
+        {
+            return SigningOutcome.Refused(Action1AgentInstall.NotConfirmedReason);
         }
 
         // The link itself is not a secret, but it names the customer's organization, so only its host is recorded.
@@ -431,7 +448,7 @@ public sealed class JobHandler : ISigningRequestHandler
     /// <item>the task still applies to the endpoint;</item>
     /// <item>the first step is the first job of the run on the endpoint, and no job of the task was signed there for another run in
     /// the last 15 minutes (not for a run by hand); a later step follows a job of the step before it that ended and passed, or may
-    /// fail. That is read from the jobs the gateway completed, never from what the workers wrote about the run.</item>
+    /// fail. That is read from the jobs the gateway completed and from what the signer signed, never from what the workers wrote about the run.</item>
     /// </list>
     /// Script approval follows after this, as for every job. Full control of the workers can so start the linked tasks at other
     /// moments, never another script, and each step at most once per run, in order; a step runs again in a run only for a retry a user
@@ -498,6 +515,12 @@ public sealed class JobHandler : ISigningRequestHandler
         {
             var checkIds = task.TriggerCheckIds;
             var occurrence = run.OccurrenceAt;
+            // Only what started it just now: not a moment still to come, nor one of which no job can be valid any more.
+            if (!AutomationTasks.IsRecent(task, occurrence, now))
+            {
+                return (TaskTriggerReason, null);
+            }
+
             var started = run.Trigger switch
             {
                 TaskTrigger.Schedule => AutomationTasks.IsOccurrence(task, occurrence),
@@ -519,6 +542,20 @@ public sealed class JobHandler : ISigningRequestHandler
             return (TaskTargetReason, null);
         }
 
+        // Read from what this signer signed, which nobody else can delete: a step is signed once per run.
+        var stepId = job.TaskStepId;
+        if (await db.SignedTaskSteps.IgnoreQueryFilters().AnyAsync(s => s.RunId == run.Id && s.EndpointId == job.EndpointId &&
+                                                                       (first || (s.RetryId == null && s.StepId == stepId)), cancellationToken))
+        {
+            return (TaskOrderReason, null);
+        }
+
+        // A run older than the record is over.
+        if (run.Trigger != TaskTrigger.Manual && run.OccurrenceAt < now - SignedTaskStep.Kept + TimeSpan.FromDays(10))
+        {
+            return (TaskTriggerReason, null);
+        }
+
         var others = await db.Jobs.IgnoreQueryFilters().AsNoTracking()
             .Where(j => j.TaskRunId == run.Id && j.EndpointId == job.EndpointId && j.Id != job.Id)
             .Select(j => new { j.TaskStepId, j.State, j.Result, j.ExitCode, j.ExitStatus })
@@ -531,9 +568,8 @@ public sealed class JobHandler : ISigningRequestHandler
             }
 
             var since = now - AutomationTasks.AutomaticSigningInterval;
-            if (run.Trigger != TaskTrigger.Manual && await db.Jobs.IgnoreQueryFilters().AnyAsync(j =>
-                    j.TaskId == task.Id && j.EndpointId == job.EndpointId && j.Id != job.Id && j.TaskRunId != run.Id &&
-                    j.InitiatedByUserId == AutomationTasks.AutomaticInitiator && j.SignedAt != null && j.SignedAt > since, cancellationToken))
+            if (run.Trigger != TaskTrigger.Manual && await db.SignedTaskSteps.IgnoreQueryFilters().AnyAsync(s =>
+                    s.TaskId == task.Id && s.EndpointId == job.EndpointId && s.RunId != run.Id && s.SignedAt > since, cancellationToken))
             {
                 return (TaskIntervalReason, null);
             }
@@ -569,6 +605,11 @@ public sealed class JobHandler : ISigningRequestHandler
             return TaskChangedReason;
         }
 
+        if (await db.SignedTaskSteps.IgnoreQueryFilters().AnyAsync(s => s.RetryId == retryId, cancellationToken))
+        {
+            return TaskOrderReason;
+        }
+
         if (retry.RequestedAt < now - AutomationTasks.EventValidity)
         {
             return TaskTriggerReason;
@@ -596,6 +637,23 @@ public sealed class JobHandler : ISigningRequestHandler
                                                                    (j.State == JobState.PendingSignature || j.State == JobState.Queued ||
                                                                     j.State == JobState.Running), cancellationToken);
         return busy ? TaskOrderReason : null;
+    }
+
+    /// <summary>Remembers that a step of a task was signed (<see cref="SignedTaskStep"/>), and forgets what no rule looks back to.</summary>
+    private static async Task RecordTaskStepAsync(Infrastructure.Data.FleetoDbContext db, Job job, DateTime now, CancellationToken cancellationToken)
+    {
+        if (job.TaskId is not { } taskId || job.TaskRunId is not { } runId)
+        {
+            return;
+        }
+
+        var before = now - SignedTaskStep.Kept;
+        await db.SignedTaskSteps.IgnoreQueryFilters().Where(s => s.EndpointId == job.EndpointId && s.SignedAt < before).ExecuteDeleteAsync(cancellationToken);
+        db.SignedTaskSteps.Add(new SignedTaskStep
+        {
+            JobId = job.Id, ClientId = job.ClientId, EndpointId = job.EndpointId, TaskId = taskId, RunId = runId, StepId = job.TaskStepId,
+            RetryId = job.TaskRetryId, SignedAt = now
+        });
     }
 
     /// <summary>What the user of a run started by hand must still hold for a job of this type.</summary>
@@ -649,6 +707,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpointId.ToString("D"),
             Type = Protocol.Agent.V1.JobType.Restart,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = (uint)timeout,
             MaxOutputBytes = (ulong)RestartRules.MaxOutputBytes,
@@ -664,6 +723,7 @@ public sealed class JobHandler : ISigningRequestHandler
         job.TimeoutSeconds = timeout;
         job.MaxOutputBytes = RestartRules.MaxOutputBytes;
         job.State = JobState.Queued;
+        await RecordTaskStepAsync(db, job, now, cancellationToken);
 
         await SignerAudit.WriteAsync(db, new AuditRecord(AuditActions.JobSigned, "Job", job.Id.ToString(), job.ClientId, AuditActorType.System,
             "fleeto-signer", "fleeto-signer",
@@ -721,6 +781,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpointId.ToString("D"),
             Type = job.Type == JobType.RecoverAgent ? Protocol.Agent.V1.JobType.RecoverAgent : Protocol.Agent.V1.JobType.RecoverWatchdog,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = AgentRecoveryRules.TimeoutSeconds,
             MaxOutputBytes = (ulong)AgentRecoveryRules.MaxOutputBytes,
@@ -758,7 +819,10 @@ public sealed class JobHandler : ISigningRequestHandler
     /// round exists, is enabled, patches by Fleeto and is still the endpoint's patch policy, that the round is an occurrence of its schedule
     /// in the endpoint's time zone and within its retry window, and composes the filter, the updates a deferral or filter allows, the
     /// restart (never on a Proxmox VE host) and the timeout from the policy. Full control of the workers so starts the rounds of linked
-    /// Fleeto policies at their own moments, never another installation.
+    /// Fleeto policies at their own moments. The missing updates the signer judges by are written by the workers too, so the job carries the
+    /// limits of the policy (<see cref="SetLimits"/>, <see cref="PatchInstallJob.FeatureUpdateLimits"/>) and the agent judges its own search by
+    /// them: the workers never bring in an update those limits leave out. What the agent cannot check stays their word: on Linux the update
+    /// type, the severity and since when a version waits; on Windows the wait of an update without a release date and of a feature update.
     /// </remarks>
     private async Task<SigningOutcome> SignPatchInstallAsync(Infrastructure.Data.FleetoDbContext db, Job job, LicenseStatus license, bool automatic,
         DateTime now, CancellationToken cancellationToken)
@@ -900,8 +964,20 @@ public sealed class JobHandler : ISigningRequestHandler
             return SigningOutcome.Refused(RoundAttemptReason);
         }
 
+        // Read from what this signer signed, which nobody else can delete: each part of a round once per attempt.
+        if (await db.SignedPatchRounds.IgnoreQueryFilters().AnyAsync(s => s.EndpointId == endpoint.Id && s.PatchPolicyId == policy.Id &&
+                s.RoundAt == roundAt && s.FeatureUpdate == deployment.FeatureUpdate && s.Attempt == job.PatchAttempt, cancellationToken))
+        {
+            return SigningOutcome.Refused(RoundSignedReason);
+        }
+
         if (deployment.FeatureUpdate)
         {
+            if (await FeatureUpdateAttemptsAsync(db, endpoint.Id, now, cancellationToken) >= FeatureUpdateRules.MaxAttempts)
+            {
+                return SigningOutcome.Refused(FeatureUpdateRules.AttemptsNote);
+            }
+
             return await SignFeatureUpdateAsync(db, job, deployment, endpoint, policy, now, cancellationToken);
         }
 
@@ -909,6 +985,7 @@ public sealed class JobHandler : ISigningRequestHandler
         var install = new PatchInstallJob
         {
             Scope = PatchInstallScope.AllMissing,
+            Round = true,
             Filter = new PatchInstallFilter
             {
                 SecurityOnly = linux && policy.LinuxSecurityOnly,
@@ -920,17 +997,27 @@ public sealed class JobHandler : ISigningRequestHandler
         if (PatchRounds.Restricts(policy))
         {
             // The filters, names with wildcards, severities and the wait after release are judged here from the last scan; the agent installs
-            // nothing that is not listed (PATCHING.md section 6).
+            // nothing that is not listed (PATCHING.md section 6), and nothing its own search describes otherwise.
             var missing = await db.EndpointMissingUpdates.IgnoreQueryFilters().AsNoTracking()
                 .Where(u => u.EndpointId == endpoint.Id)
                 .ToListAsync(cancellationToken);
             install.Filter.RestrictToIds = true;
-            install.Filter.AllowedIds.AddRange(missing.Where(u => PatchRounds.Allows(policy, u, endpoint.OsPlatform, now))
-                .Select(u => u.ExternalUpdateId).Distinct(StringComparer.Ordinal).Take(PatchScanRules.MaxUpdates));
+            // With a wait after release on Linux the version belongs to the judgement: the agent installs that version and no other.
+            var versions = linux && policy.InstallDelayDays > 0;
+            var allowed = missing.Where(u => PatchRounds.Allows(policy, u, endpoint.OsPlatform, now) && (!versions || u.Version.Length > 0))
+                .DistinctBy(u => u.ExternalUpdateId, StringComparer.Ordinal).Take(PatchScanRules.MaxUpdates).ToList();
+            install.Filter.AllowedIds.AddRange(allowed.Select(u => u.ExternalUpdateId));
+            if (versions)
+            {
+                install.Filter.AllowedVersions.AddRange(allowed.Select(u => u.Version));
+            }
+
             if (install.Filter.AllowedIds.Count == 0)
             {
                 return SigningOutcome.Refused(RoundNothingReason);
             }
+
+            SetLimits(install, policy, linux, now);
         }
 
         if (!linux)
@@ -939,6 +1026,37 @@ public sealed class JobHandler : ISigningRequestHandler
         }
 
         return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, PatchRounds.TimeoutSeconds(policy), now, cancellationToken);
+    }
+
+    /// <summary>
+    /// How often a round tried a new version of Windows on the endpoint. An installation that never started there does not count, as long
+    /// as its job still says so: only the gateway writes that a job started.
+    /// </summary>
+    private static async Task<int> FeatureUpdateAttemptsAsync(Infrastructure.Data.FleetoDbContext db, Guid endpointId, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var since = now - FeatureUpdateRules.AttemptWindow;
+        return await db.SignedPatchRounds.IgnoreQueryFilters().CountAsync(s => s.EndpointId == endpointId && s.FeatureUpdate && s.SignedAt > since &&
+            !db.Jobs.IgnoreQueryFilters().Any(j => j.Id == s.JobId && j.StartedAt == null &&
+                (j.State == JobState.Refused || j.State == JobState.Cancelled || j.State == JobState.Expired)), cancellationToken);
+    }
+
+    /// <summary>Remembers that a round was signed (<see cref="SignedPatchRound"/>), and forgets what no rule looks back to.</summary>
+    private static async Task RecordRoundAsync(Infrastructure.Data.FleetoDbContext db, Job job, PatchDeployment deployment, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        if (deployment.RoundAt is not { } roundAt || deployment.PatchPolicyId is not { } policyId)
+        {
+            return;
+        }
+
+        var before = now - SignedTaskStep.Kept;
+        await db.SignedPatchRounds.IgnoreQueryFilters().Where(s => s.EndpointId == job.EndpointId && s.SignedAt < before).ExecuteDeleteAsync(cancellationToken);
+        db.SignedPatchRounds.Add(new SignedPatchRound
+        {
+            JobId = job.Id, ClientId = job.ClientId, EndpointId = job.EndpointId, PatchPolicyId = policyId, RoundAt = roundAt,
+            FeatureUpdate = deployment.FeatureUpdate, Attempt = job.PatchAttempt, SignedAt = now
+        });
     }
 
     /// <summary>
@@ -958,8 +1076,9 @@ public sealed class JobHandler : ISigningRequestHandler
     }
 
     /// <summary>
-    /// The second part of a round (<c>PATCHING.md</c> §18.6): one new version of Windows, judged again from the policy and the last scan, so
-    /// what the workers wrote never decides which version, or that a server gets one. The agent installs exactly this update.
+    /// The second part of a round (<c>PATCHING.md</c> §18.6): one new version of Windows, judged again from the policy and the last scan, and
+    /// never for a server. The workers write that scan and the release dates, so the job names the Windows of the endpoint and the highest version of the
+    /// policy, and the agent installs the update only when its own title agrees. The wait after the release stays the word of the workers.
     /// </summary>
     private async Task<SigningOutcome> SignFeatureUpdateAsync(Infrastructure.Data.FleetoDbContext db, Job job, PatchDeployment deployment,
         Endpoint endpoint, PatchPolicy policy, DateTime now, CancellationToken cancellationToken)
@@ -978,13 +1097,52 @@ public sealed class JobHandler : ISigningRequestHandler
             Scope = PatchInstallScope.Specified,
             Filter = new PatchInstallFilter(),
             FeatureUpdate = true,
+            Round = true,
             Restart = PatchRounds.Restarts(policy, endpoint.OsPlatform, endpoint.OsName) ? PatchRestart.IfRequired : PatchRestart.Never
         };
         install.Updates.Add(new PatchInstallUpdate { Id = update.ExternalUpdateId, Title = update.Name, Version = update.Version });
+        install.FeatureUpdateLimits = new FeatureUpdateLimits
+        {
+            // Of the operating system the gateway keeps, which the workers cannot change; Choose allows no update without it.
+            Product = (uint)FeatureUpdateRules.ProductOf(endpoint.OsName)!.Value,
+            MaxVersion = policy.FeatureUpdateMaxVersion
+        };
+        if (policy.Scope == PatchUpdateScope.Filtered)
+        {
+            install.FeatureUpdateLimits.ExcludedPatterns.AddRange(ExcludedPatterns(policy));
+        }
+
         SetRestartNotice(install, PatchRounds.RoundNotice(policy, endpoint.EffectiveClass), endpoint.EffectiveClass);
         return await SignInstallAsync(db, job, deployment, endpoint.Id, endpoint.Hostname, install, FeatureUpdateRules.TimeoutSeconds(policy), now,
             cancellationToken);
     }
+
+    /// <summary>
+    /// The limits of a policy for the first search of a round (PATCHING.md section 8), as far as the agent can judge them; never narrower than
+    /// <see cref="PatchRounds.Allows"/> on the same facts, so a true list loses nothing.
+    /// </summary>
+    internal static void SetLimits(PatchInstallJob install, PatchPolicy policy, bool linux, DateTime now)
+    {
+        var limits = new PatchInstallLimits();
+        if (policy.Scope == PatchUpdateScope.Filtered)
+        {
+            limits.ExcludedPatterns.AddRange(ExcludedPatterns(policy));
+            if (!linux)
+            {
+                limits.Classifications.AddRange(PatchRounds.LimitClassifications(policy));
+                limits.Severities.AddRange(policy.Severities);
+            }
+        }
+
+        if (!linux && PatchRounds.RepeatReleasedBefore(policy, now) is { } before)
+        {
+            limits.ReleasedBefore = Timestamp.FromDateTime(before);
+        }
+
+        install.Limits = limits;
+    }
+
+    private static IEnumerable<string> ExcludedPatterns(PatchPolicy policy) => policy.ExcludedNames.Where(n => !string.IsNullOrWhiteSpace(n));
 
     /// <summary>
     /// Lets a round on Windows search again after it installed something (PATCHING.md section 18.1). The list of allowed updates only knows
@@ -1010,7 +1168,7 @@ public sealed class JobHandler : ISigningRequestHandler
         if (policy.Scope == PatchUpdateScope.Filtered)
         {
             filter.Severities.AddRange(policy.Severities);
-            filter.ExcludedPatterns.AddRange(policy.ExcludedNames.Where(n => !string.IsNullOrWhiteSpace(n)));
+            filter.ExcludedPatterns.AddRange(ExcludedPatterns(policy));
         }
 
         if (PatchRounds.RepeatReleasedBefore(policy, now) is { } before)
@@ -1045,7 +1203,7 @@ public sealed class JobHandler : ISigningRequestHandler
         }
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 
     private async Task<SigningOutcome> SignInstallAsync(Infrastructure.Data.FleetoDbContext db, Job job, PatchDeployment deployment, Guid endpointId,
         string hostname, PatchInstallJob install, int timeoutSeconds, DateTime now, CancellationToken cancellationToken)
@@ -1058,6 +1216,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpoint.Id.ToString("D"),
             Type = Protocol.Agent.V1.JobType.PatchInstall,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = (uint)timeoutSeconds,
             MaxOutputBytes = (ulong)PatchRules.InstallMaxOutputBytes,
@@ -1073,6 +1232,7 @@ public sealed class JobHandler : ISigningRequestHandler
         job.TimeoutSeconds = timeoutSeconds;
         job.MaxOutputBytes = PatchRules.InstallMaxOutputBytes;
         job.State = JobState.Queued;
+        await RecordRoundAsync(db, job, deployment, now, cancellationToken);
 
         // Never a package list in the audit log: the scope, the number of updates and the restart.
         await SignerAudit.WriteAsync(db, new AuditRecord(AuditActions.JobSigned, "Job", job.Id.ToString(), job.ClientId, AuditActorType.System,
@@ -1134,6 +1294,7 @@ public sealed class JobHandler : ISigningRequestHandler
             EndpointId = endpointId.ToString("D"),
             Type = Protocol.Agent.V1.JobType.Script,
             ValidUntil = Timestamp.FromDateTime(DateTime.SpecifyKind(job.ValidUntil, DateTimeKind.Utc)),
+            IssuedAt = Timestamp.FromDateTime(DateTime.SpecifyKind(now, DateTimeKind.Utc)),
             InitiatedBy = job.InitiatedByName,
             TimeoutSeconds = (uint)timeoutSeconds,
             MaxOutputBytes = (ulong)maxOutputBytes,
@@ -1185,7 +1346,7 @@ public sealed class JobHandler : ISigningRequestHandler
             return [];
         }
 
-        var reasonText = reason.Length > 500 ? reason[..500] : reason;
+        var reasonText = SafeText.Cut(reason, 500);
         var endpointIds = await context.Db.Jobs.IgnoreQueryFilters()
             .Where(j => j.Id == jobId && j.ClientId == context.Request.ClientId && j.State == JobState.PendingSignature)
             .Select(j => j.EndpointId)

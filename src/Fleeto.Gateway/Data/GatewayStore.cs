@@ -204,7 +204,7 @@ public sealed partial class GatewayStore
     /// Returns null when the endpoint no longer exists.
     /// </summary>
     public async Task<SessionStart?> OpenSessionAsync(Guid endpointId, Hello hello, ulong agentConfigVersion, string remoteAddress,
-        DateTime now, CancellationToken cancellationToken, string? publicIpAddress = null)
+        DateTime now, CancellationToken cancellationToken, string? publicIpAddress = null, bool recordEvent = true)
     {
         var os = hello.Os ?? new OsInfo();
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
@@ -217,7 +217,9 @@ public sealed partial class GatewayStore
             UPDATE "Endpoints" e SET
               "IsOnline" = true, "LastSeenAt" = @now, "AgentVersion" = @agentVersion, "Hostname" = @hostname,
               "OsPlatform" = @osPlatform, "OsName" = @osName, "OsVersion" = @osVersion, "Architecture" = @architecture,
-              "DetectedClass" = @detectedClass, "UpdatedAt" = @now,
+              "ReportedClass" = @reportedClass, "UpdatedAt" = @now,
+              -- Above the version the database knows after a restore: the workers then ask for a new configuration (0.9.1).
+              "AppliedConfigVersion" = GREATEST("AppliedConfigVersion", @configVersion),
               "PublicIpAddress" = COALESCE(@publicIp, "PublicIpAddress"),
               "PublicIpSeenAt" = CASE WHEN @publicIp IS NULL THEN "PublicIpSeenAt" ELSE @now END
             WHERE "Id" = @id
@@ -226,7 +228,8 @@ public sealed partial class GatewayStore
         {
             update.Parameters.Add(new NpgsqlParameter<Guid>("id", endpointId));
             update.Parameters.Add(new NpgsqlParameter<DateTime>("now", now));
-            update.Parameters.Add(new NpgsqlParameter<string>("agentVersion", DbText.Clean(hello.AgentVersion, 50)));
+            update.Parameters.Add(new NpgsqlParameter<string>("agentVersion", DbText.Name(hello.AgentVersion, 50)));
+            update.Parameters.Add(new NpgsqlParameter<long>("configVersion", DbText.ClampToLong(agentConfigVersion)));
             update.Parameters.Add(new NpgsqlParameter("publicIp", NpgsqlDbType.Varchar) { Value = (object?)publicIpAddress ?? DBNull.Value });
             AddEndpointFacts(update, hello.Hostname, os);
             await using var reader = await update.ExecuteReaderAsync(cancellationToken);
@@ -273,6 +276,11 @@ public sealed partial class GatewayStore
             }
         };
 
+        if (!recordEvent)
+        {
+            batch.BatchCommands.RemoveAt(0);
+        }
+
         StoredConfig? config = null;
         string? inventoryHash = null;
         await using (var reader = await batch.ExecuteReaderAsync(cancellationToken))
@@ -296,7 +304,8 @@ public sealed partial class GatewayStore
     }
 
     /// <summary>Marks one endpoint offline and records a Disconnected event.</summary>
-    public async Task MarkOfflineAsync(Guid endpointId, DateTime lastSeen, string detail, DateTime now, CancellationToken cancellationToken)
+    public async Task MarkOfflineAsync(Guid endpointId, DateTime lastSeen, string detail, DateTime now, CancellationToken cancellationToken,
+        bool recordEvent = true)
     {
         await using var batch = _dataSource.CreateBatch();
         batch.BatchCommands.Add(new NpgsqlBatchCommand("""
@@ -310,19 +319,39 @@ public sealed partial class GatewayStore
                 new NpgsqlParameter<DateTime> { TypedValue = now }
             }
         });
-        batch.BatchCommands.Add(new NpgsqlBatchCommand("""
-            INSERT INTO "EndpointEvents" ("ClientId", "EndpointId", "Kind", "Detail", "Time")
-            SELECT "ClientId", "Id", 'Disconnected', $2, $3 FROM "Endpoints" WHERE "Id" = $1
-            """)
+        if (recordEvent)
         {
-            Parameters =
+            batch.BatchCommands.Add(new NpgsqlBatchCommand("""
+                INSERT INTO "EndpointEvents" ("ClientId", "EndpointId", "Kind", "Detail", "Time")
+                SELECT "ClientId", "Id", 'Disconnected', $2, $3 FROM "Endpoints" WHERE "Id" = $1
+                """)
             {
-                new NpgsqlParameter<Guid> { TypedValue = endpointId },
-                new NpgsqlParameter<string> { TypedValue = DbText.Clean(detail, 1000) },
-                new NpgsqlParameter<DateTime> { TypedValue = now }
-            }
-        });
+                Parameters =
+                {
+                    new NpgsqlParameter<Guid> { TypedValue = endpointId },
+                    new NpgsqlParameter<string> { TypedValue = DbText.Clean(detail, 1000) },
+                    new NpgsqlParameter<DateTime> { TypedValue = now }
+                }
+            });
+        }
+
         await batch.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    /// <summary>Records that an endpoint reached what is stored for one endpoint in a day, so what is missing has a reason.</summary>
+    public async Task RecordStorageLimitAsync(Guid endpointId, Guid clientId, string kind, long limit, DateTime now, CancellationToken cancellationToken)
+    {
+        await using var command = _dataSource.CreateCommand("""
+            INSERT INTO "AuditEntries" ("Time", "ClientId", "ActorType", "ActorId", "ActorName", "Action", "TargetType", "TargetId", "DetailsJson")
+            VALUES ($1, $2, 'System', 'fleeto-gateway', 'fleeto-gateway', $3, 'Endpoint', $4, jsonb_build_object('kind', $5::text, 'dailyLimit', $6::bigint))
+            """);
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+        command.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = clientId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = Core.Interfaces.AuditActions.EndpointStorageLimit });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = endpointId.ToString() });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = kind });
+        command.Parameters.Add(new NpgsqlParameter<long> { TypedValue = limit });
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     /// <summary>Marks many endpoints offline in one round trip, each with the time of its last message (gateway shutdown).</summary>
@@ -422,7 +451,7 @@ public sealed partial class GatewayStore
                 await importer.WriteAsync(clientId, NpgsqlDbType.Uuid, cancellationToken);
                 await importer.WriteAsync(endpointId, NpgsqlDbType.Uuid, cancellationToken);
                 await importer.WriteAsync(checkId, NpgsqlDbType.Uuid, cancellationToken);
-                await importer.WriteAsync(DbText.Clean(result.Target, 256), NpgsqlDbType.Varchar, cancellationToken);
+                await importer.WriteAsync(DbText.Name(result.Target, 256), NpgsqlDbType.Varchar, cancellationToken);
                 await importer.WriteAsync(agentTime, NpgsqlDbType.TimestampTz, cancellationToken);
                 await importer.WriteAsync(result.Value, NpgsqlDbType.Double, cancellationToken);
                 await importer.WriteAsync(DbText.Clean(result.Detail, 1000), NpgsqlDbType.Varchar, cancellationToken);
@@ -559,17 +588,17 @@ public sealed partial class GatewayStore
         // Batch commands take positional parameters only.
         var update = new NpgsqlBatchCommand("""
             UPDATE "Endpoints" SET "Hostname" = $3, "OsPlatform" = $4, "OsName" = $5, "OsVersion" = $6,
-              "Architecture" = $7, "DetectedClass" = $8, "UpdatedAt" = $2
+              "Architecture" = $7, "ReportedClass" = $8, "UpdatedAt" = $2
             WHERE "Id" = $1
             """);
         update.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = endpointId });
         update.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(inventory.Hostname, 255) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Platform, 20) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Name, 200) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Version, 100) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Clean(os.Architecture, 20) });
-        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DetectedClass(os) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(inventory.Hostname, 255) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(os.Platform, 20) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(os.Name, 200) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(os.Version, 100) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = DbText.Name(os.Architecture, 20) });
+        update.Parameters.Add(new NpgsqlParameter<string> { TypedValue = ReportedClass(os) });
         batch.BatchCommands.Add(update);
 
         await batch.ExecuteNonQueryAsync(cancellationToken);
@@ -701,15 +730,15 @@ public sealed partial class GatewayStore
 
     private static void AddEndpointFacts(NpgsqlCommand command, string hostname, OsInfo os)
     {
-        command.Parameters.Add(new NpgsqlParameter<string>("hostname", DbText.Clean(hostname, 255)));
-        command.Parameters.Add(new NpgsqlParameter<string>("osPlatform", DbText.Clean(os.Platform, 20)));
-        command.Parameters.Add(new NpgsqlParameter<string>("osName", DbText.Clean(os.Name, 200)));
-        command.Parameters.Add(new NpgsqlParameter<string>("osVersion", DbText.Clean(os.Version, 100)));
-        command.Parameters.Add(new NpgsqlParameter<string>("architecture", DbText.Clean(os.Architecture, 20)));
-        command.Parameters.Add(new NpgsqlParameter<string>("detectedClass", DetectedClass(os)));
+        command.Parameters.Add(new NpgsqlParameter<string>("hostname", DbText.Name(hostname, 255)));
+        command.Parameters.Add(new NpgsqlParameter<string>("osPlatform", DbText.Name(os.Platform, 20)));
+        command.Parameters.Add(new NpgsqlParameter<string>("osName", DbText.Name(os.Name, 200)));
+        command.Parameters.Add(new NpgsqlParameter<string>("osVersion", DbText.Name(os.Version, 100)));
+        command.Parameters.Add(new NpgsqlParameter<string>("architecture", DbText.Name(os.Architecture, 20)));
+        command.Parameters.Add(new NpgsqlParameter<string>("reportedClass", ReportedClass(os)));
     }
 
-    private static string DetectedClass(OsInfo os) => (os.IsServer ? EndpointClass.Server : EndpointClass.Workstation).ToString();
+    private static string ReportedClass(OsInfo os) => (os.IsServer ? EndpointClass.Server : EndpointClass.Workstation).ToString();
 
     private static DateTime SafeToDateTime(Google.Protobuf.WellKnownTypes.Timestamp timestamp, DateTime fallback)
     {
@@ -748,7 +777,7 @@ public sealed partial class GatewayStore
         writer.WriteEndArray();
     });
 
-    private static string SoftwareJson(Inventory inventory) => WriteArray(inventory.Software, static (writer, item) =>
+    private static string SoftwareJson(Inventory inventory) => WriteArray(inventory.Software.Take(PackageInventory.MaxSoftware), static (writer, item) =>
     {
         writer.WriteString("name", DbText.Clean(item.Name, MaxJsonString));
         writer.WriteString("version", DbText.Clean(item.Version, MaxJsonString));
@@ -798,7 +827,8 @@ public sealed partial class GatewayStore
             info.RestartRequired,
             DbText.Clean(info.PackageLists, 20) is { Length: > 0 } lists ? lists : null,
             info.PackageListsUpdatedAt is null ? null : SafeToDateTime(info.PackageListsUpdatedAt, now),
-            info.ModuleStreams.Count == 0 ? null : List(info.ModuleStreams, PackageInventory.MaxModuleStreams, 100)));
+            info.ModuleStreams.Count == 0 ? null : List(info.ModuleStreams, PackageInventory.MaxModuleStreams, 100),
+            info.PackagesUnreadable ? true : null));
     }
 
     /// <summary>

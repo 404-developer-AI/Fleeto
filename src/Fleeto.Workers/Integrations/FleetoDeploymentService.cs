@@ -5,6 +5,7 @@ using Fleeto.Core.Interfaces;
 using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Workers.Alerts;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -28,7 +29,8 @@ public sealed class FleetoDeploymentService : WorkerLoop
     /// <summary>A job that ended this long ago without its whole output is read with what arrived.</summary>
     internal static readonly TimeSpan OutputGrace = TimeSpan.FromMinutes(10);
 
-    private const int MaxDeploymentsPerPass = 200;
+    /// <summary>Deployments read and saved together; a pass goes through all of them.</summary>
+    internal const int BatchSize = 200;
 
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly INotificationBus _bus;
@@ -55,24 +57,75 @@ public sealed class FleetoDeploymentService : WorkerLoop
 
     protected override void OnStopping() => _subscription?.Dispose();
 
-    protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken) =>
-        await FollowAsync(cancellationToken) >= MaxDeploymentsPerPass;
+    protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
+    {
+        await FollowAsync(cancellationToken);
+        return false;
+    }
 
-    /// <summary>One pass over the open deployments by Fleeto. Returns the number looked at.</summary>
+    /// <summary>What an endpoint says whose installation ended with a result that cannot be stored.</summary>
+    public const string NotStoredMessage =
+        "The result of this installation could not be stored. The next scan shows what was installed; the output of the job may say more.";
+
+    /// <summary>
+    /// One pass over every open deployment by Fleeto, so deployments that stay open for a day never hide the newer ones. Returns the number
+    /// looked at.
+    /// </summary>
     public async Task<int> FollowAsync(CancellationToken cancellationToken)
     {
-        await using var db = _dbFactory.CreateSystem();
-        var open = await db.PatchDeployments
-            .Include(d => d.Targets)
-            .Where(d => d.Engine == PatchEngine.Fleeto && (d.State == PatchDeploymentState.Requested || d.State == PatchDeploymentState.Running))
-            .OrderBy(d => d.RequestedAt)
-            .Take(MaxDeploymentsPerPass)
-            .ToListAsync(cancellationToken);
-        if (open.Count == 0)
+        List<Guid> ids;
+        await using (var db = _dbFactory.CreateSystem())
         {
-            return 0;
+            ids = await Open(db).OrderBy(d => d.RequestedAt).ThenBy(d => d.Id).Select(d => d.Id).ToListAsync(cancellationToken);
         }
 
+        foreach (var chunk in ids.Chunk(BatchSize))
+        {
+            await IsolatedBatch.RunAsync(chunk, batch => FollowBatchAsync(batch, null, cancellationToken), (id, ex) => EndUnstorableAsync(id, ex, cancellationToken));
+        }
+
+        return ids.Count;
+    }
+
+    private static IQueryable<PatchDeployment> Open(FleetoDbContext db) => db.PatchDeployments
+        .Where(d => d.Engine == PatchEngine.Fleeto && (d.State == PatchDeploymentState.Requested || d.State == PatchDeploymentState.Running));
+
+    /// <summary>
+    /// Follows the endpoints of a deployment one by one after the database refused one of its results, and ends the endpoint it belongs to
+    /// as unknown: left open it would come back every pass and be left out of every later round.
+    /// </summary>
+    private async Task EndUnstorableAsync(Guid id, Exception reason, CancellationToken cancellationToken)
+    {
+        Logger.LogError(reason, "A result of deployment {DeploymentId} cannot be stored; its endpoints are followed one by one", id);
+        List<Guid> targets;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            targets = await db.PatchDeploymentTargets
+                .Where(t => t.DeploymentId == id && (t.State == PatchDeploymentTargetState.Pending || t.State == PatchDeploymentTargetState.Running))
+                .Select(t => t.Id).ToListAsync(cancellationToken);
+        }
+
+        await IsolatedBatch.RunAsync(targets, batch => FollowBatchAsync([id], batch, cancellationToken), async (targetId, ex) =>
+        {
+            Logger.LogError(ex, "The result of target {TargetId} of deployment {DeploymentId} cannot be stored; it ends as unknown", targetId, id);
+            await using var db = _dbFactory.CreateSystem();
+            var now = Time.GetUtcNow().UtcDateTime;
+            await db.PatchDeploymentTargets.Where(t => t.Id == targetId).ExecuteUpdateAsync(s => s
+                .SetProperty(t => t.State, PatchDeploymentTargetState.Unknown)
+                .SetProperty(t => t.Message, NotStoredMessage)
+                .SetProperty(t => t.UpdatedAt, now), cancellationToken);
+        });
+
+        // Ends the deployment when that was its last open endpoint.
+        await FollowBatchAsync([id], [], cancellationToken);
+        await _bus.PublishAsync(NotificationChannels.PatchDeployments, id.ToString(), cancellationToken);
+    }
+
+    /// <summary>Follows these deployments, and of their open endpoints only <paramref name="only"/> when given.</summary>
+    private async Task FollowBatchAsync(IReadOnlyList<Guid> ids, IReadOnlyList<Guid>? only, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        var open = await Open(db).Include(d => d.Targets).Where(d => ids.Contains(d.Id)).OrderBy(d => d.RequestedAt).ToListAsync(cancellationToken);
         var now = Time.GetUtcNow().UtcDateTime;
         var jobIds = open.SelectMany(d => d.Targets).Where(t => t.JobId != null).Select(t => t.JobId!.Value).ToList();
         var jobs = await db.Jobs.AsNoTracking().Where(j => jobIds.Contains(j.Id)).ToDictionaryAsync(j => j.Id, cancellationToken);
@@ -81,7 +134,8 @@ public sealed class FleetoDeploymentService : WorkerLoop
         foreach (var deployment in open)
         {
             var before = deployment.Targets.Select(t => (t.State, t.Restart, t.Message, t.RestartDueAt, t.RestartPostponeLeftMinutes, t.RestartPostponed)).ToList();
-            foreach (var target in deployment.Targets.Where(t => t.State is PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running))
+            foreach (var target in deployment.Targets.Where(t => t.State is PatchDeploymentTargetState.Pending or PatchDeploymentTargetState.Running &&
+                                                                 (only is null || only.Contains(t.Id))))
             {
                 var job = target.JobId is { } jobId ? jobs.GetValueOrDefault(jobId) : null;
                 await FollowTargetAsync(db, deployment, target, job, now, cancellationToken);
@@ -123,8 +177,6 @@ public sealed class FleetoDeploymentService : WorkerLoop
         {
             await _bus.PublishAsync(NotificationChannels.PatchDeployments, id.ToString(), cancellationToken);
         }
-
-        return open.Count;
     }
 
     /// <summary>The "Scheduled patching" checks of endpoints whose round ended, so a round that succeeded clears its alert at once.</summary>
@@ -141,8 +193,7 @@ public sealed class FleetoDeploymentService : WorkerLoop
             return;
         }
 
-        await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
+        await PatchStateWriter.SaveWithNotificationsAsync(db, _notifier, transitions, cancellationToken);
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
         foreach (var endpointId in written)
         {
@@ -372,5 +423,5 @@ public sealed class FleetoDeploymentService : WorkerLoop
             }), now));
     }
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

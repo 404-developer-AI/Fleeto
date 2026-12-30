@@ -36,7 +36,8 @@ public sealed class PatchRoundJobTests
         db.EndpointMissingUpdates.Add(new EndpointMissingUpdate
         {
             Id = Guid.NewGuid(), EndpointId = endpoint.Id, ClientId = endpoint.ClientId, ExternalUpdateId = "libssl3:amd64", Name = "libssl3",
-            Version = "3.0.13-0ubuntu3.5", UpdateType = "Security Updates", FirstSeenAt = _fixture.Now.AddDays(-10), UpdatedAt = _fixture.Now
+            Version = "3.0.13-0ubuntu3.5", UpdateType = "Security Updates", FirstSeenAt = _fixture.Now.AddDays(-10),
+            VersionSince = _fixture.Now.AddDays(-10), UpdatedAt = _fixture.Now
         });
         db.EndpointMissingUpdates.Add(new EndpointMissingUpdate
         {
@@ -135,6 +136,7 @@ public sealed class PatchRoundJobTests
         Assert.Equal(120u * 60, install.RestartPostponeLimitSeconds);
         Assert.Equal(("Updates", "Later", "Now"), (install.RestartTitle, install.RestartPostponeLabel, install.RestartNowLabel));
         Assert.False(install.RestartServer);
+        Assert.True(install.Round);
 
         var (server, silent) = await ScopeAsync(configure: p =>
         {
@@ -176,10 +178,34 @@ public sealed class PatchRoundJobTests
         var install = JobPayload.Parser.ParseFrom((await SignAsync(await RoundAsync(endpoint, policy))).Payload).PatchInstall;
         Assert.True(install.Filter.RestrictToIds);
         Assert.Equal(["libssl3:amd64"], install.Filter.AllowedIds);
+        Assert.Equal(["3.0.13-0ubuntu3.5"], install.Filter.AllowedVersions);
 
         var (young, youngPolicy) = await ScopeAsync(configure: p => p.InstallDelayDays = 30);
         var refused = await SignAsync(await RoundAsync(young, youngPolicy));
         Assert.Equal((JobState.Refused, JobHandler.RoundNothingReason), (refused.State, refused.RefusalReason));
+    }
+
+    [Fact]
+    public async Task A_new_version_of_a_package_waits_again_and_filters_alone_name_no_versions()
+    {
+        var (renewed, policy) = await ScopeAsync(configure: p => p.InstallDelayDays = 7);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.EndpointMissingUpdates.Where(u => u.EndpointId == renewed.Id && u.Name == "libssl3").ExecuteUpdateAsync(s => s
+                .SetProperty(u => u.Version, "3.0.13-0ubuntu3.6").SetProperty(u => u.VersionSince, _fixture.Now.AddDays(-1)));
+        }
+
+        var refused = await SignAsync(await RoundAsync(renewed, policy));
+        Assert.Equal((JobState.Refused, JobHandler.RoundNothingReason), (refused.State, refused.RefusalReason));
+
+        var (filtered, filteredPolicy) = await ScopeAsync(configure: p =>
+        {
+            p.Scope = PatchUpdateScope.Filtered;
+            p.UpdateTypes = ["Security Updates"];
+        });
+        var install = JobPayload.Parser.ParseFrom((await SignAsync(await RoundAsync(filtered, filteredPolicy))).Payload).PatchInstall;
+        Assert.Equal(["libssl3:amd64"], install.Filter.AllowedIds);
+        Assert.Empty(install.Filter.AllowedVersions);
     }
 
     [Fact]
@@ -238,6 +264,7 @@ public sealed class PatchRoundJobTests
         var install = await InstallAsync(plain, plainPolicy);
         Assert.Equal((uint)PatchRules.MaxPasses, install.MaxPasses);
         Assert.Null(install.RepeatFilter);
+        Assert.Null(install.Limits);
 
         var (filtered, filteredPolicy) = await WindowsAsync(p =>
         {
@@ -248,11 +275,16 @@ public sealed class PatchRoundJobTests
         });
         install = await InstallAsync(filtered, filteredPolicy);
         Assert.Equal("libssl3:amd64", Assert.Single(install.Filter.AllowedIds));
+        Assert.Empty(install.Filter.AllowedVersions);
         Assert.Equal((uint)PatchRules.MaxPasses, install.MaxPasses);
         Assert.Equal(["Security Updates", "Updates"], install.RepeatFilter.Classifications);
         Assert.Equal(["*SQL Server*"], install.RepeatFilter.ExcludedPatterns);
         Assert.Empty(install.RepeatFilter.Severities);
         Assert.Equal(_fixture.Now.AddDays(-3).Date.AddDays(1), install.RepeatFilter.ReleasedBefore.ToDateTime());
+        // The agent judges its own first search by the same policy, so the list alone brings nothing in.
+        Assert.Equal(["Security Updates", "Updates"], install.Limits.Classifications);
+        Assert.Equal(["*SQL Server*"], install.Limits.ExcludedPatterns);
+        Assert.Equal(install.RepeatFilter.ReleasedBefore, install.Limits.ReleasedBefore);
         Assert.False(install.RepeatFilter.RestrictToIds);
         Assert.False(install.RepeatFilter.IncludeDrivers);
     }
@@ -264,6 +296,30 @@ public sealed class PatchRoundJobTests
         JobHandler.SetRepeat(install, new PatchPolicy { Scope = PatchUpdateScope.Filtered, UpdateTypes = ["Unknown"] }, _fixture.Now);
         Assert.Equal(0u, install.MaxPasses);
         Assert.Null(install.RepeatFilter);
+    }
+
+    [Fact]
+    public void The_limits_of_a_round_hold_only_what_the_agent_can_judge()
+    {
+        var policy = new PatchPolicy
+        {
+            Scope = PatchUpdateScope.Filtered, UpdateTypes = ["Drivers", "Unknown"], Severities = ["Critical", "Unspecified"], ExcludedNames = ["linux-*", " "],
+            InstallDelayDays = 5
+        };
+        var windows = new PatchInstallJob();
+        JobHandler.SetLimits(windows, policy, linux: false, _fixture.Now);
+        Assert.Equal(["Drivers", "Unknown"], windows.Limits.Classifications);
+        Assert.Equal(["Critical", "Unspecified"], windows.Limits.Severities);
+        Assert.Equal(["linux-*"], windows.Limits.ExcludedPatterns);
+        Assert.NotNull(windows.Limits.ReleasedBefore);
+
+        // On Linux the server decides the type, the severity and the wait with what it knows of the advisories.
+        var linux = new PatchInstallJob();
+        JobHandler.SetLimits(linux, policy, linux: true, _fixture.Now);
+        Assert.Equal(["linux-*"], linux.Limits.ExcludedPatterns);
+        Assert.Empty(linux.Limits.Classifications);
+        Assert.Empty(linux.Limits.Severities);
+        Assert.Null(linux.Limits.ReleasedBefore);
     }
 
     private async Task<(Endpoint Endpoint, Job Job)> FeatureRoundAsync(Action<PatchPolicy>? configure = null, string osName = "Windows 11 Pro",
@@ -296,12 +352,18 @@ public sealed class PatchRoundJobTests
     [Fact]
     public async Task The_second_part_of_a_round_holds_only_the_new_version_of_Windows_its_policy_allows()
     {
-        var (_, job) = await FeatureRoundAsync();
+        var (_, job) = await FeatureRoundAsync(p =>
+        {
+            p.Scope = PatchUpdateScope.Filtered;
+            p.ExcludedNames = ["*Insider*"];
+        });
         var signed = await SignAsync(job);
         Assert.Equal((JobState.Queued, PatchRules.InstallTimeoutSeconds), (signed.State, signed.TimeoutSeconds));
         var install = JobPayload.Parser.ParseFrom(signed.Payload).PatchInstall;
         Assert.Equal((PatchInstallScope.Specified, true, PatchRestart.IfRequired, 0u), (install.Scope, install.FeatureUpdate, install.Restart, install.MaxPasses));
         Assert.Equal("up:1", Assert.Single(install.Updates).Id);
+        Assert.Equal((11u, "26H2"), (install.FeatureUpdateLimits.Product, install.FeatureUpdateLimits.MaxVersion));
+        Assert.Equal(["*Insider*"], install.FeatureUpdateLimits.ExcludedPatterns);
         Assert.Equal(20u * 60, install.RestartNoticeSeconds);
     }
 
@@ -319,6 +381,48 @@ public sealed class PatchRoundJobTests
         await RefusedAsync(p => p.FeatureUpdateDelayDays = 30);
         await RefusedAsync(osName: "Windows Server 2022 Standard");
         await RefusedAsync(classOverride: EndpointClass.Server);
+    }
+
+    [Fact]
+    public async Task A_round_is_signed_once_per_endpoint_also_when_its_job_and_deployment_are_deleted()
+    {
+        var (endpoint, policy) = await ScopeAsync();
+        var first = await SignAsync(await RoundAsync(endpoint, policy));
+        Assert.Equal(JobState.Queued, first.State);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.Jobs.Where(j => j.Id == first.Id).ExecuteDeleteAsync();
+            await db.PatchDeployments.Where(d => d.Id == first.PatchDeploymentId).ExecuteDeleteAsync();
+        }
+
+        var again = await SignAsync(await RoundAsync(endpoint, policy));
+
+        Assert.Equal((JobState.Refused, JobHandler.RoundSignedReason), (again.State, again.RefusalReason));
+    }
+
+    [Fact]
+    public async Task A_new_version_of_Windows_is_tried_three_times_in_ninety_days_whatever_became_of_the_jobs()
+    {
+        async Task<Job> AfterAsync(int attempts, int daysAgo)
+        {
+            var (endpoint, job) = await FeatureRoundAsync();
+            await using var db = _fixture.Database.DbFactory.CreateSystem();
+            for (var i = 0; i < attempts; i++)
+            {
+                db.SignedPatchRounds.Add(new SignedPatchRound
+                {
+                    JobId = Guid.NewGuid(), ClientId = endpoint.ClientId, EndpointId = endpoint.Id, PatchPolicyId = Guid.NewGuid(), RoundAt = _fixture.Now,
+                    FeatureUpdate = true, Attempt = 1, SignedAt = _fixture.Now.AddDays(-daysAgo)
+                });
+            }
+
+            await db.SaveChangesAsync();
+            return await SignAsync(job);
+        }
+
+        Assert.Equal(JobState.Queued, (await AfterAsync(2, 10)).State);
+        Assert.Equal(FeatureUpdateRules.AttemptsNote, (await AfterAsync(3, 10)).RefusalReason);
+        Assert.Equal(JobState.Queued, (await AfterAsync(3, 95)).State);
     }
 
     /// <summary>Ends the first job of a round as interrupted and writes the second one; a scan arrived <paramref name="scanMinutes"/> after that.</summary>

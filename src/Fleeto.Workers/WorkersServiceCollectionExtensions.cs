@@ -45,6 +45,7 @@ public static class WorkersServiceCollectionExtensions
         });
 
         services.AddSingleton<WorkerHeartbeat>();
+        services.AddSingleton<ClockGuard>();
         services.AddSingleton<AlertNotificationService>();
         services.AddSingleton<NotificationBundler>();
         services.AddSingleton<IEmailTransportFactory, EmailTransportFactory>();
@@ -64,6 +65,7 @@ public static class WorkersServiceCollectionExtensions
 
         services.AddHostedService<HeartbeatFileService>();
         services.AddHostedService<ConfigChangeFanoutService>();
+        services.AddHostedService<ConfigReconcileService>();
         services.AddHostedService<CheckEvaluationService>();
         services.AddHostedService<CheckRunRequestService>();
         services.AddHostedService<StorageScanService>();

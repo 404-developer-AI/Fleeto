@@ -257,7 +257,7 @@ public sealed partial class RemoteSessionService
 
     private async Task<ServiceResult<RemoteTicket>> OpenAsync(Caller caller, Guid endpointId, string hostname, RemoteSessionKind kind,
         AgentComponent component, int? windowsSessionId, byte[] browserPublicKey, string? reason, CancellationToken cancellationToken,
-        Guid? joinSessionId = null, Guid? participantId = null, object? claimedAudit = null)
+        Guid? joinSessionId = null, RemoteSessionClaim? claim = null, object? claimedAudit = null)
     {
         // A claim of Fleeto Connect (0.8.0) took its request when the technician opened the web interface.
         if (claimedAudit is null && !TryTakeRequest(caller.UserId))
@@ -268,7 +268,7 @@ public sealed partial class RemoteSessionService
         await using var db = _dbFactory.Create(caller.Scope);
         var clientId = await db.Endpoints.Where(e => e.Id == endpointId).Select(e => e.ClientId).SingleAsync(cancellationToken);
         var now = _time.GetUtcNow().UtcDateTime;
-        var name = caller.Name.Length > 200 ? caller.Name[..200] : caller.Name;
+        var name = SafeText.Cut(caller.Name, 200);
         var joined = joinSessionId is { } joinId
             ? await db.RemoteSessions.AsNoTracking().SingleOrDefaultAsync(s => s.Id == joinId && s.EndpointId == endpointId && s.EndedAt == null, cancellationToken)
             : null;
@@ -279,8 +279,9 @@ public sealed partial class RemoteSessionService
         };
         var participant = new RemoteSessionParticipant
         {
-            Id = participantId ?? Guid.NewGuid(), SessionId = session.Id, ClientId = clientId, EndpointId = endpointId, UserId = caller.UserId, UserName = name,
-            Reason = reason, BrowserPublicKey = browserPublicKey, State = RemoteParticipantState.Requested, CreatedAt = now
+            Id = claim?.Id ?? Guid.NewGuid(), SessionId = session.Id, ClientId = clientId, EndpointId = endpointId, UserId = caller.UserId, UserName = name,
+            Reason = reason, BrowserPublicKey = browserPublicKey, State = RemoteParticipantState.Requested, CreatedAt = now,
+            SignInSessionId = caller.SignInSessionId
         };
         var request = new SigningRequest
         {
@@ -303,7 +304,24 @@ public sealed partial class RemoteSessionService
                 Hostname = hostname, EndpointId = endpointId, ParticipantId = participant.Id, Kind = session.Kind.ToString(), WindowsSessionId = windowsSessionId,
                 Reason = reason, JoinsRunningSession = joined is not null
             }), now));
-        await db.SaveChangesAsync(cancellationToken);
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken))
+        {
+            if (!await SignInSession.HoldAsync(db, caller, cancellationToken))
+            {
+                return ServiceResult<RemoteTicket>.Fail(SignInSession.EndedProblem);
+            }
+
+            // Holds the claim until the connection is there, or finds that it was ended after it was taken: in its window
+            // (EndWebInterfaceAsync) or with every session of the user (AccessChanges.RevokeAllAsync).
+            if (claim is not null && await db.RemoteSessionClaims.Where(c => c.Id == claim.Id && c.ExpiresAt == claim.ExpiresAt)
+                    .ExecuteUpdateAsync(s => s.SetProperty(c => c.ExpiresAt, claim.ExpiresAt), cancellationToken) == 0)
+            {
+                return ServiceResult<RemoteTicket>.Fail(EndedBeforeStartProblem);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
 
         var outcome = await WaitForTokenAsync(caller, participant.Id, request.Id, cancellationToken);
         if (outcome.Problem is not null)
@@ -410,7 +428,7 @@ public sealed partial class RemoteSessionService
             .OrderByDescending(c => c.IssuedAt)
             .Select(c => c.PublicKeyFingerprint)
             .Distinct()
-            .Take(5)
+            .Take(RemoteSessionRules.MaxCertificateKeys)
             .ToListAsync(cancellationToken);
     }
 }

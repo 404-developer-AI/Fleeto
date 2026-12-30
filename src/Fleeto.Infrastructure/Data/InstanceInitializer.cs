@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Infrastructure.Identity;
 using Fleeto.Infrastructure.Security;
@@ -84,6 +85,7 @@ public sealed class InstanceInitializer
         }
 
         await SyncBuiltInRolesAsync(db, cancellationToken);
+        await LimitFirstFormatTokensAsync(db, now, cancellationToken);
 
         if (!await db.Policies.AnyAsync(p => p.IsDefault, cancellationToken))
         {
@@ -118,6 +120,20 @@ public sealed class InstanceInitializer
         }
 
         return new InstanceInitResult(instance.InstanceId, setupLink);
+    }
+
+    /// <summary>
+    /// Gives every deployment token of the first format an end, <see cref="EndpointApprovalRules.FirstFormatLifetime"/> after the first run
+    /// that sees it. A later run moves nothing. Here and not in a migration, so a token that the previous release makes after a rollback gets
+    /// one too.
+    /// </summary>
+    public static async Task LimitFirstFormatTokensAsync(FleetoDbContext db, DateTime now, CancellationToken cancellationToken)
+    {
+        var end = now + EndpointApprovalRules.FirstFormatLifetime;
+        await db.EnrollmentTokens.IgnoreQueryFilters()
+            .Where(t => t.Kind == EnrollmentTokenKind.Deployment && t.PublicKey == null && t.RevokedAt == null &&
+                        (t.ExpiresAt == null || t.ExpiresAt > end))
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.ExpiresAt, end), cancellationToken);
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Threading.RateLimiting;
 using Fleeto.Core.Entities;
 using Fleeto.Core.Interfaces;
@@ -289,5 +290,5 @@ public static class PublicApi
         ApiProblems.Problem(StatusCodes.Status500InternalServerError, ApiProblems.InternalError, "The request could not be completed.",
             "Try again. If it keeps happening, contact the administrator of this instance.");
 
-    private static string? Truncate(string? value, int max) => value is null || value.Length <= max ? value : value[..max];
+    private static string? Truncate(string? value, int max) => value is null ? null : SafeText.Cut(value, max);
 }

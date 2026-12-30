@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/checks"
 	"github.com/404-developer-AI/Fleeto/agent/internal/enroll"
@@ -37,7 +38,7 @@ const (
 	gwEndpoint = "0b6a4e2c-1d3f-4a5b-8c7d-9e0f1a2b3c4d"
 	gwInstance = "6f1d3c1e-5a4b-4f7e-9a31-2b8f0c1d2e3f"
 	gwKeyID    = "a1b2c3d4e5f60718"
-	gwToken    = "fet_testtoken_0123456789"
+	gwToken    = "fet2_0123456789abcdef0123456789abcdef_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8" // gitleaks:allow (test value, never a real token)
 )
 
 // gwConn is one accepted agent session on the fake gateway.
@@ -112,20 +113,25 @@ func (g *fakeGateway) addr() string { return strings.TrimPrefix(g.server.URL, "h
 func (g *fakeGateway) enroll(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	var req agentv1.EnrollRequest
-	if err := proto.Unmarshal(body, &req); err != nil || req.GetToken() != gwToken {
+	var signed agentv1.EnrollSignedRequest
+	if err := proto.Unmarshal(body, &req); err != nil || proto.Unmarshal(req.GetSignedRequest(), &signed) != nil ||
+		!strings.HasPrefix(gwToken, "fet2_"+signed.GetTokenId()+"_") {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"detail":"The enrollment token is not valid."}`))
 		return
 	}
-	certDER, err := g.ca.IssueAgent(req.GetCsrDer(), gwEndpoint, gwInstance, time.Now().Add(-g.certBackdate), g.certLifetime)
+	certDER, err := g.ca.IssueAgent(signed.GetCsrDer(), gwEndpoint, gwInstance, time.Now().Add(-g.certBackdate), g.certLifetime)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	g.issued.Add(1)
+	enrolledAt := timestamppb.Now()
 	data, _ := proto.Marshal(&agentv1.EnrollResponse{
-		EndpointId: gwEndpoint, InstanceId: gwInstance, CertificateDer: certDER, CaCertificateDer: g.ca.Cert.Raw,
+		EnrolledAt: enrolledAt, MinimumConfigVersion: 1,
+		EnrollmentCaSignature: g.ca.SignMessage(enroll.EnrollmentMessage(gwInstance, gwEndpoint, certDER, enrolledAt, 1)),
+		EndpointId:            gwEndpoint, InstanceId: gwInstance, CertificateDer: certDER, CaCertificateDer: g.ca.Cert.Raw,
 		InstanceSigningPublicKey: g.signingPub, InstanceSigningKeyId: gwKeyID,
 		InstanceSigningKeyCaSignature: g.ca.SignMessage(enroll.SigningKeyMessage(gwInstance, gwKeyID, g.signingPub)),
 	})
@@ -338,7 +344,7 @@ func TestFailedEnrollmentLeavesNothingBehind(t *testing.T) {
 	dir := t.TempDir()
 	_, err := Enroll(context.Background(), EnrollParams{
 		StateDir: dir, Access: platform.AccessCurrentUser, Key: state.KeyRef{Kind: keystore.KindFile},
-		Server: g.addr(), Token: "fet_wrongtoken_000000", CAFingerprint: g.ca.Fingerprint(), Logger: logging.Discard(),
+		Server: g.addr(), Token: "fet2_" + strings.Repeat("0", 32) + gwToken[len(gwToken)-44:], CAFingerprint: g.ca.Fingerprint(), Logger: logging.Discard(),
 	})
 	if err == nil || !strings.Contains(err.Error(), "not valid") {
 		t.Fatalf("expected the problem detail, got %v", err)

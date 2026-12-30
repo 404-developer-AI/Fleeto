@@ -9,11 +9,16 @@ clients. This file is the starting point for all development work: the rules, an
 - **Language**: conversation with the developer is always in Dutch. Documentation, code, comments, commit messages, log messages and UI
   text are always in English.
 - **Current phase**: 0.9.0 (patch management by the Fleeto agent itself on Linux and Windows, servers and workstations, next to Action1; and
-  the public status pages with their status host) is the latest release (2026-12-22), tested on the first test VPS through `v0.9.0-alpha.1` to
-  `alpha.34`. What comes next is not decided yet: `MD-Files/ROADMAP.md`. The other integrations moved to "Not yet scheduled" on 2026-09-23.
+  the public status pages with their status host) was released on 2026-12-22, tested on the first test VPS through `v0.9.0-alpha.1` to
+  `alpha.34`; the latest release is 0.9.1 (2026-12-30), the fixes of a security review of all of 0.9.0. What comes next is not decided yet: `MD-Files/ROADMAP.md`. The other integrations moved to "Not yet scheduled" on 2026-09-23.
   Local development runs without Docker (`README.md`); Docker is for the VPS and CI only.
 - **Git**: always ask before committing, pushing or tagging. No intermediate commits while a version is being built. Tag a version only
-  after its commits are pushed and CI is green.
+  after its commits are on `main` and CI is green there.
+- **Pushing** (2026-12-30): never push to `main` directly, also not for a small change in a document: GitHub refuses a commit without green
+  CI, for admins too. Push a branch, open a pull request, wait until every check is green, then merge it with a merge commit. No force push
+  to `main`; a tag `v*` or `status-host-v*` is never moved or reused. Never switch a ruleset off to get something through: say what blocks and
+  ask. Approval counts per step: push, merge, tag and publish are asked separately. Everything pushed is public at once, also on a branch: a
+  security fix is pushed only when its release and the update of the instances follow right away.
 - **Source control**: git, default branch `main`, public GitHub repository `404-developer-AI/Fleeto` as `origin` (public since 2026-09-21,
   so CI runs on free GitHub Actions minutes; the release images on ghcr.io stay private). Source-available under the Business Source
   License 1.1 (`LICENSE`): non-production use is granted, production use only to Steaan; each published version turns into Apache-2.0 on
@@ -86,8 +91,9 @@ The hierarchy inside an instance is **Client → Site → Endpoint**. Everything
 the tenant boundary inside an instance: every query is scoped by client, and deleting a client removes all of its data.
 
 - **Client**: a client code (short, unique, uppercase, e.g. `ACME`) and a name; it has at least one **site**.
-- **Endpoint**: a machine with a Fleeto agent, with a **class** `workstation` or `server` (from the OS edition, overridable by hand) and a
-  **license tier** (see Licensing).
+- **Endpoint**: a machine with a Fleeto agent, with a **class** `workstation` or `server` (from the OS edition, fixed by fleeto-signer
+  when the agent enrolls; what the agent reports later is only shown, and a technician overrides it by hand, 2026-12-26) and a **license tier**
+  (see Licensing).
 - **Links on three levels** (0.6.0): a **policy**, **patch policy** and **monitoring templates** are linked to a client, a site or one
   endpoint. For the policy and patch policy the most specific link wins (endpoint over site over client); without any, the default policy
   applies and no patch policy. Monitoring templates add up; each says where it can be linked. One rule decides it, in C#, SQL and EF Core kept equal by a test
@@ -132,7 +138,7 @@ the tenant boundary inside an instance: every query is scoped by client, and del
 - **Maintenance** needs a reason. Its endpoints open and escalate no alerts; open alerts stay open and still resolve.
 - **Alerts**: "on hold" (at most 7 days) is never called snooze or mute, and the alert itself stays real. Acknowledging, putting on hold and
   resolving an alert by hand need a comment. During a flood only email, Slack and Teams get digests: a generic webhook always gets every
-  notification on its own.
+  notification on its own. Resolved alerts are kept 13 months by default (0.9.1); one that is not resolved is never deleted.
 - **Tags**: at most 10 per client; one name is one tag with one color across the instance. Admins rename, recolor
   and delete them.
 - **Instance health** (0.6.0): a problem of the instance is not an alert: it belongs to no client or endpoint. The diagnostics report never
@@ -185,11 +191,14 @@ endpoints only, and only for users whose roles give that kind (admins and techni
   the session, and the prompt always names the technician. Remote background never prompts.
 - Audited per session, participant and action; never terminal content. Files are never stored on the server.
 - The agent connects the Proxmox web interface to `127.0.0.1:8006` and the Synology one to `127.0.0.1:5001`, and to nothing else (another
-  port is not supported and says so). Fleeto never sees the pages or the password.
+  port is not supported and says so). Fleeto never sees the pages or the password. Fleeto Connect takes the keys of the endpoint only from the
+  signed token, verified with the instance signing key it pinned at the first session (0.9.1): that key never changes without a new question on
+  every technician's PC.
 - Windows 10 and Server 2016 or newer, and Linux with X11. On Wayland, or without a graphical desktop, remote control is not offered or says
   so; remote background works. macOS is not supported for now (2026-09-15).
 - At most one remote control session per Windows session: opening another joins it. Remote background: up to 8 sessions per endpoint.
-- Of several technicians only the first is asked for consent. No answer grants access after the timeout, and so does nobody being signed in;
+- Of several technicians only the first is asked for consent. Consent belongs to the person who gave it: when somebody else comes on the
+  screen, they are asked again and nothing is shown until they answer (2026-12-26). No answer grants access after the timeout, and so does nobody being signed in;
   Deny stays the default button.
 - A session without input closes after the policy's idle timeout (default 30 minutes); there is no maximum duration. A file is at most 10 GB,
   by policy.
@@ -210,7 +219,10 @@ Every user signs in with two factors: local accounts with a password (Argon2id) 
 - **Matched on `oid` and `tid` from the token**, never on the email address: an address changes and can be given to somebody else, which would
   hand over the account with it.
 - The second factor of a linked user is the customer's choice (Fleeto's own TOTP by default); switching "Microsoft handles the second factor" off
-  ends the sessions of linked users. Local accounts always keep TOTP.
+  ends the sessions of linked users. Switching it on needs an admin with a fresh code. Local accounts always keep TOTP.
+  Only that switch skips the code of Fleeto, never what the token says; while it is off, a linked user without an authenticator sets one up with
+  a one-time setup code of an admin (0.9.1).
+- **Sign out ends the session**: every tab of that browser and every copy of its cookie; a page resolves its caller again for every read (`FleetoPageBase`).
 - **A linked user has no local password**: one way in, one place to disable an account, and the password form answers a
   linked account as it answers a wrong password. At least one admin keeps a password and TOTP as the
   break-glass account for an Entra ID outage: Settings refuses to link, demote or delete the last one.
@@ -225,19 +237,23 @@ Fleeto watches for attacks itself and refuses the addresses they come from. Rule
 
 - **Inside Fleeto, per instance**: web and the gateway enforce, nothing on the host (no firewall rule, no fail2ban, the host Caddy
   unchanged), managed in Settings, Security and audited. No blocking by country.
-- **Signals, never a write per request**: counted per minute and address (an IPv6 address with its /64), written once a minute.
+- **Signals, never a write per request**: counted per minute and address (an IPv6 address with its /64), written once a minute, kept 30 days
+  (2026-12-23).
+- **What a caller without a session or certificate can make Fleeto do or store has a limit over all addresses together**, never only one per
+  address: an IPv6 caller has as many as it wants (2026-12-23). Failed sign-ins above a number share one audit entry.
 - A path Fleeto never serves gets a bare 404 and counts. A real route is never judged by its path.
 - **An allow always wins. Private and reserved ranges are never blocked**, whatever lists them. An admin cannot block a network wider than /8
   or /19, or one holding their own address. A manual block holds everywhere; an automatic block or a blocklist never refuses an agent that
   presents a valid certificate. The list fails open while it was never loaded.
 - Automatic blocks are never permanent, and never hit an allowed address, a reserved range or a network a user signed in from or a managed
-  endpoint connected from in the last 30 days; an admin can switch automatic blocking off. A probe a browser marks as made for another web
-  site (`Sec-Fetch-Site: cross-site`) is reported but never blocks on its own, so a page elsewhere cannot get its visitors blocked
-  (2026-11-10).
+  endpoint connected from in the last 30 days; an admin can switch automatic blocking off. What a page
+  elsewhere can make the browser of a visitor send (`Sec-Fetch-Site: cross-site`, a foreign `Origin`, a broken off TLS connection to the
+  agent port) is reported but never blocks on its own (2026-11-10, 2026-12-23), and never uses up the sign-in attempts of that visitor.
+- 16 blocked /64 networks of one IPv6 /48 become one automatic block of the /48, never when it holds a network to keep free (2026-12-23).
 - A blocklist never refuses a network a user signed in from in the last 30 days (2026-11-10). CrowdSec is fetched once a day, also after a
   failure: its plan answers 429 to more, and only at `admin.api.crowdsec.net`. A list that looks broken is refused. **No sharing with CrowdSec.**
 - Security incidents are not alerts: they belong to no client. Handling one needs a comment; a scan Fleeto blocked by itself sends no
-  notification.
+  notification, and of incidents about an address at most 10 of a kind an hour are announced one by one.
 
 When working on the security monitor: read `MD-Files/ARCHITECTURE.md` §5 (Security monitor) first.
 
@@ -245,7 +261,7 @@ When working on the security monitor: read `MD-Files/ARCHITECTURE.md` §5 (Secur
 
 Every instance exposes a versioned REST API (`/api/v1`) so the customer can pull data out of Fleeto into other tools.
 
-- **API keys** created in Settings by an admin: named, optionally limited to clients, optionally expiring, revocable, shown once and stored
+- **API keys** created in Settings by an admin, or by a user that holds every permission of read-only itself: named, optionally limited to clients, optionally expiring, revocable, shown once and stored
   hashed. Format `flt_<id>_<secret>` with a 256-bit random secret, so SHA-256 is a sufficient hash and secret scanners recognise leaked keys.
   Every call is rate limited and audited.
 - Keyset pagination, ISO 8601 timestamps in UTC, stable field names once 1.0.0 ships.
@@ -314,9 +330,9 @@ Patching by Fleeto:
 Action1 (0.4.0 and later):
 
 - **Endpoints are matched only by the Action1 id the Fleeto agent reads** on the endpoint (`agent.guid`), never by host name: a wrong match
-  would show one machine's patch state on another. That id is only the word of an agent, so `Action1Claims` judges a move between
-  organizations.
-- One enterprise credential per instance, not per client. Use the EU region, so patch data stays in the EU.
+  would show one machine's patch state on another. That id is only the word of an agent, so every move to
+  the organization of another client waits for an admin's confirmation, for the endpoint that was shown (2026-12-25, `Action1Claims`).
+- One enterprise credential per instance, not per client; another account or mapping needs an admin with a fresh code. Use the EU region, so patch data stays in the EU.
 - **Starting a deployment is an ordinary privileged action**: the permission Deploy updates (admins and technicians by default), on managed
   endpoints, recorded in the audit log like a job. No second-admin approval, because Action1 installs only what is in its own catalog. A deployment installs what Fleeto showed: "every missing update"
   is sent with `require_update_approval: "no"`, so update approval in Action1 is not a gate.
@@ -337,6 +353,14 @@ Action1 (0.4.0 and later):
   result back. The rule for every integration.
 - **Polling stays under Action1's budget**: Action1 recommends fewer than 30 requests a minute per enterprise; the workers hold one token bucket
   at 20 a minute for all clients together, honour `details.retry_after` from a 429, and fall back to the circuit breaker.
+- **An installer link counts only after an admin confirmed it** (0.9.1, fresh code): web stores a hash of client, organization and link that only
+  web may write, and web, the workers and fleeto-signer install nothing without it. An organization is taken over without a question only when
+  it carries `[CODE] Name`.
+- **Never repeat a request to make something in Action1 whose outcome is unknown**: save that it was sent, put the id of Fleeto's row in the name
+  and look it up; a listing that is `Partial` never proves that something is gone. Removing the integration deletes the automations of Fleeto
+  first; switched off, Action1 goes on with them, and the UI says so.
+- **What Action1 leaves out or cannot be read is unknown and never good** (`PatchStateRules`, 0.9.1): it keeps an open alert open and counts nowhere
+  as compliant. An Action1 agent is removed only while no other endpoint of any client has the same Action1 id.
 - An endpoint Action1 no longer patches (above its license quota) opens an alert, so an unpatched endpoint never looks compliant.
 
 When working on:
@@ -351,8 +375,12 @@ One script does both, on a fresh or an existing Ubuntu VPS: `install.sh`, per in
 
 - **Never `curl | sudo bash`.** `install.sh` is downloaded from the release with its signature and verified against the Steaan release public
   key before it runs. Every release carries a manifest with image digests, signed with the release key outside CI; `install.sh` verifies it
-  and pulls images by digest only.
-- `install.sh` is idempotent and safe to re-run; a failed update rolls back to the previous images. `--check` changes nothing.
+  and pulls images by digest only. A signature never says a release is the newest: install.sh and the status host refuse an older one before
+  anything of it runs (0.9.1).
+- **The public keys of a release are files in `deploy/keys/`** (0.9.1), never settings on GitHub. `deploy/sign-release.ps1` signs only what the
+  workflow run of a tested commit on `main` made; a new manifest field is added there in the same commit.
+- `install.sh` is idempotent and safe to re-run; a failed update rolls back to the previous images. `--check` changes nothing on the instances.
+  Web and the gateway publish no port on the VPS: the host Caddy reaches them on a fixed address in the edge network (0.9.1).
   It asks once per VPS for two read-only GitHub tokens and stores them root-only.
 - Agents are installed with a one-line command generated in the UI (it carries the instance FQDN, the site enrollment token and the instance
   CA fingerprint) and self-update from the server, staged by update ring per policy. The server only distributes binaries; the agent installs
@@ -365,6 +393,7 @@ One script does both, on a fresh or an existing Ubuntu VPS: `install.sh`, per in
   recovers itself.
 
 When working on:
+- pushing, pull requests or the rulesets on GitHub: read `deploy/RELEASING.md` (To `main` through a pull request) first.
 - `install.sh`, releases or the host proxy: read `MD-Files/ARCHITECTURE.md` §7, `deploy/README.md` and `deploy/RELEASING.md` first.
 - agent updates or recovery: read "Agent update", "Roll an agent update out again" and "Recover agent" in `MD-Files/ARCHITECTURE.md` §4 first.
 
@@ -383,7 +412,9 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
 ## Security requirements (non-negotiable)
 
 - **Enrollment**: one-time enrollment token (per site, expiring, revocable, stored hashed) exchanged for a unique per-agent certificate (90
-  days, auto-renewed, TPM-backed key where available). All agent traffic is mTLS. No shared API keys across agents.
+  days, auto-renewed, TPM-backed key where available). All agent traffic is mTLS. No shared API keys across agents. The agent never sends the
+  token: it signs its request with a key derived from it, for its own certificate key alone, so the gateway never holds a token
+  (2026-12-26), and no install command puts it on a command line (`--token-file`). An agent accepts no job or configuration signed before its own enrollment, the moment of which the instance CA signs.
 - **Deployment tokens** (2026-11-30, 0.9.0, `MD-Files/fleeto-deployment-tokens.md`): for Intune and Autopilot a site can have an enrollment
   token without a limit on uses that never expires (or after one year), created with Add endpoints and the whole site, no fresh TOTP. Every
   endpoint that enrolls with it **waits for approval**: agent-only (a check constraint), so it gets nothing that runs code, until a user with
@@ -394,9 +425,13 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
 - **An installer built once keeps working** (2026-11-30): an Intune package or a saved install command holds no agent, only the instance
   address, the token and the CA fingerprint, and downloads the agent of the current release when it runs. So every later release keeps
   `fleeto-agent install --server --token --token-file --ca-fingerprint` with the same meaning, the download path
-  `/agent/download/<platform>-<architecture>` and the enrollment endpoints of the gateway (`/v1/ca`, `/v1/enroll`) working; a change that
+  `/agent/download/<platform>-<architecture>`, `/agent/download/manifest.json` with its `.installsig` and the enrollment endpoints of the gateway (`/v1/ca`, `/v1/enroll`) working; a change that
   breaks one of them is a breaking change and needs a decision recorded here. The package is rebuilt only when the token is revoked or
-  expires, the FQDN changes, or the instance CA is replaced (it lasts 10 years).
+  expires, the FQDN changes, the instance CA is replaced (it lasts 10 years) or, for a package
+  that checks the first program, Steaan replaces the install key. **One exception** (decided 2026-12-26): a deployment token
+  of the first format (`fet_`) has to be sent as it is, so it works for 30 days after the update that brought the second (`fet2_`), at most
+  until its own expiry; Instance health and the token list say so, and its package is rebuilt once. Every other token of the first format
+  keeps its own, short lifetime, except for Enroll again, which refuses it.
 - **Revocation**: the gateway accepts a client certificate only when it is on the allow list in the database (issued, not revoked, not
   expired) and drops live connections the moment a certificate is revoked. Deleting an endpoint removes its certificates. A certificate
   connecting twice at once is refused and raises an alert (cloned VM).
@@ -404,9 +439,12 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
   an uninstall command signed by fleeto-signer, only for an endpoint that no longer exists, deleted by a user who may delete endpoints or
   clients. Agent and watchdog verify it against the pinned instance key, also on an agent-only endpoint. Settings, Agent
   uninstalls lists them.
-- **Two signing keys, never mixed** (ed25519):
+- **Signing keys, never mixed** (ed25519, the install key RSA 3072):
   - the **Steaan release key** signs agent binaries, `install.sh` and the release manifest. It lives offline on a hardware token, never on a
     VPS or in CI secrets; its public keys are compiled into the agent and `install.sh`. A compromised instance cannot push an agent update.
+  - the **Steaan install key**, offline like the release key, signs the release manifest once more, only so that install commands and Intune
+    packages can check the first agent before they start it (0.9.1). A build without its public key says that it does not check; a build with
+    it never falls back.
   - the **instance signing key** signs jobs, policies, check definitions and remote control session tokens for one instance. It is held only by
     **fleeto-signer**, which re-checks the permission of the user, tier, script approval and validity before signing. Agents pin its public key
     at enrollment.
@@ -417,9 +455,13 @@ needed anyway, and one mechanism is simpler on a single VPS. Details, diagrams a
   they run; each change needs new approval. Off by default, recommended for servers. Switching it off needs the same permission, and so does
   taking an endpoint out from under a policy that requires it: linking, unlinking, deleting, narrowing the endpoints a policy is for, moving an
   endpoint, overriding its class or changing a client template (2026-11-10, 0.9.0). A script check runs a library script on every endpoint it
-  reaches, so managing one, or linking a monitoring template that holds one, needs View scripts and Run scripts.
-- **Accepted risk**: full control of fleeto-web still lets an attacker get jobs signed within the signer's rules. The signer keeps the key out
+  reaches, so managing one, saving a new version of a script one uses, or linking a monitoring template that holds one, needs View scripts and Run scripts.
+  The same holds for a task with a script and for every change that brings either to an endpoint (a new client from a template, a move, a class; `ScriptPlacementGuard`).
+- **Accepted risk**: full control of fleeto-web still lets an attacker get jobs signed within the signer's rules, and write a script approval. The signer keeps the key out
   of web, enforces the rules and rate limits, and is the single audited choke point (`MD-Files/ARCHITECTURE.md` §5).
+- **What a container may write is limited in the database** (`RoleWriteLimitSql`, 0.9.1): a new column of an endpoint, job, certificate or
+  signing request, or a new audit action, decides there which role writes it. What the signer must be able to trust is in a table only the
+  signer writes. A setting the workers write is added to `RoleWriteLimitSql.Settings`, or the database refuses it. Only web writes audit entries in the name of a user, except those of the gateway about a remote session.
 - **Command authorization**: every job records who initiated it, when, on which endpoints, with what payload. Immutable audit log for all
   privileged actions (script run, script approval, patch, remote control session, credential change, API key change, license change, login,
   permission change, certificate revocation, client or site deletion).
@@ -447,23 +489,24 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
 - **All secrets live in the database, encrypted at rest**: integration credentials (Sophos, Veeam, vCenter, Proxmox, Action1), SMTP, Microsoft
   Entra ID and Microsoft Graph client secrets or certificates (with their expiry date, warned about before they expire), webhook secrets,
   backup destination credentials, the instance signing key and internal CA key (encrypted under the signer key, readable only by
-  fleeto-signer), TOTP seeds, enrollment tokens and API keys (hashed), the license document. Nothing in `.env`, `appsettings` or any other
+  fleeto-signer), TOTP seeds and recovery codes (under the web key, which the workers never get, 0.9.1), enrollment tokens and API keys (hashed), the license document. Nothing in `.env`, `appsettings` or any other
   file on the server, and nothing in the repository. The Steaan release and license signing keys never touch a server at all.
 - **Envelope encryption**: one root key (KEK) wraps per-purpose data keys (DEKs) that are stored, wrapped, in the database. DEKs encrypt the
-  data with AES-256-GCM. Rotating a DEK re-encrypts its data without touching the root key; rotating the root key only rewraps the DEKs.
-- **The root key and the signer key are the only keys that cannot live in the database** (they would encrypt themselves). `install.sh`
-  generates both per instance and stores them as Docker secrets: root-owned files readable only by the container user (`0440 root:10001` in a
+  data with AES-256-GCM. Rotation of keys is not built yet (`MD-Files/ROADMAP.md`).
+- **The root key, the signer key and the web key are the only keys that cannot live in the database** (they would encrypt themselves). `install.sh`
+  generates them per instance and stores them as Docker secrets: root-owned files readable only by the container user (`0440 root:10001` in a
   `0700` directory) outside the repository, never in `.env`, never in a Compose file, each mounted only in the containers that need it (root
-  key: web and workers; signer key: signer). Database passwords are handled the same way. Offline backups of both keys are part of the key
+  key: web and workers; signer key: signer; web key: web). Database passwords are handled the same way. Offline backups of the three keys are part of the key
   ceremony.
 - User passwords: Argon2id. A lockout stops new sign-ins only, never a session or a signed job, and the sign-in form never tells which
   accounts exist (0.9.0). Secrets are never logged, never returned by the API after creation (write-only fields), never included in backups
   in plaintext.
 - **Backups leave the VPS encrypted with a public key**: the VPS holds only the backup public key; the private key is created in the key
-  ceremony and stays offline. Backup storage credentials are write-only, so a compromised VPS can neither read nor delete backups. An admin can
+  ceremony and stays offline. Backup storage credentials are write-only, so a compromised VPS can neither read nor delete backups; the bucket
+  needs versioning with Object Lock, or it could overwrite them (0.9.1). An admin can
   choose **backups made outside Fleeto** (2026-10-13, 0.6.0, for example a Veeam image of the VPS), with a required description;
   Fleeto then makes none of its own (except before an update) and counts the backups as healthy. Accepted risk:
-  such an image holds the database with the root key and signer key, protected only by the repository it is kept in
+  such an image holds the database with the root key, signer key and web key, protected only by the repository it is kept in
   (`MD-Files/ARCHITECTURE.md` §5).
 - **GDPR**: Fleeto processes personal data (user accounts, endpoint user names, IP addresses, log content, remote session history) on behalf of
   customers and their clients. Data stays in the EU; retention limits apply to every data type and are enforced automatically; deleting a client
@@ -474,6 +517,10 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
 
 ## Robustness requirements
 
+- **Text that is stored is cut only with `SafeText.Cut`**, never `value[..max]` (a test enforces it), and a workers loop that saves rows of
+  many endpoints together does it through `IsolatedBatch`: one endpoint never holds back the others (`MD-Files/ARCHITECTURE.md` §5).
+- **What one endpoint can make Fleeto store, or hold of something the endpoints share, has a limit per endpoint** in the gateway and in
+  check evaluation (a new check type decides in `CheckTargets` whether it has one target), also with a valid certificate; reaching it is recorded once a day, never silent (`MD-Files/ARCHITECTURE.md` §5, Limits for one endpoint).
 - Idempotent job execution: re-delivered commands must not run twice (job IDs + agent-side dedupe).
 - **Acknowledge only after a durable write**: the gateway writes agent batches (check results) and job output chunks to Postgres and only then
   acks; the agent deletes data from its disk buffer only after the ack. Job output travels as numbered chunks per stream, stored idempotently,
@@ -490,14 +537,16 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
   accepted until point-in-time recovery is built.
 - Health endpoints on every container; Compose restart policies; every instance self-recovers from a VPS reboot with no manual steps.
 - Clock skew tolerance: never trust agent timestamps for ordering; stamp on ingest.
+- **A stored time in the future is never believed** (`StoredTimes`), and work that deletes for good asks `ClockGuard` first (0.9.1): the clock of
+  the VPS can be wrong for a while. A workers loop that can take longer than 5 minutes sets its own `MaxRunDuration`; past it the run is cancelled.
 - A remote control session that drops reconnects on its own; a dropped session never leaves input stuck (keys released) on the endpoint.
 
 ## Performance requirements
 
 - Log and event search must return first results in under 1 second at 10,000 endpoints. Use GIN/tsvector indexes, time-bucketed partitions,
   keyset pagination (no OFFSET on large sets).
-- Retention is configurable per data type (e.g. raw check results 30 days, aggregates 13 months, logs 90 days) and enforced by TimescaleDB
-  retention policies — the disk on a VPS is finite.
+- Retention is configurable per data type (e.g. raw check results 30 days, aggregates 13 months, logs 90 days) and enforced by the workers, which
+  drop whole days only while the clock can be trusted (never a TimescaleDB retention policy) — the disk on a VPS is finite.
 - Dashboard queries read continuous aggregates, never raw hypertables.
 - Live endpoint status via database notifications pushed to the UI, not polling loops.
 - Remote control: under 100 ms input latency on a LAN-quality link, adaptive quality on poor links.

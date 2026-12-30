@@ -70,8 +70,8 @@ public static class GatewayOutageRules
         && (outage.EndedAt is not { } ended || offlineSince <= ended)
         && (outage.AlertsFrom is not { } from || from > now);
 
-    /// <summary>The heartbeat says the gateway runs.</summary>
-    public static bool IsAlive(DateTime sweptAt, DateTime now) => now - sweptAt <= HeartbeatStaleAfter;
+    /// <summary>The heartbeat says the gateway runs. One from the future was written while the clock ran ahead and says nothing.</summary>
+    public static bool IsAlive(DateTime sweptAt, DateTime now) => now - sweptAt <= HeartbeatStaleAfter && !StoredTimes.IsInFuture(sweptAt, now);
 
     /// <summary>
     /// The last seen to show for an endpoint: for one that is online, the sweep of a live gateway heartbeat, which the gateway promises is

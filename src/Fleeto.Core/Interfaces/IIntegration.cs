@@ -34,6 +34,18 @@ public sealed record ExternalTenant(string Id, string Name);
 /// </param>
 public record IntegrationResult(bool Ok, string Message, bool Permanent = false)
 {
+    /// <summary>
+    /// The product refuses this one item (its name, or because it no longer exists) and would take others: not a missing permission, a limit
+    /// on requests or a product that is down.
+    /// </summary>
+    public bool ItemRefused { get; init; }
+
+    /// <summary>
+    /// A change was sent and its answer never arrived, was an error on the side of the product or could not be read, so the product may have
+    /// carried it out. Asking again could do it twice, so the caller looks for the result first.
+    /// </summary>
+    public bool OutcomeUnknown { get; init; }
+
     public static IntegrationResult Success(string message = "") => new(true, message);
     public static IntegrationResult Fail(string message, bool permanent = false) => new(false, message, permanent);
 }
@@ -42,6 +54,12 @@ public record IntegrationResult(bool Ok, string Message, bool Permanent = false)
 public sealed record IntegrationResult<T>(bool Ok, string Message, T? Value, bool Permanent = false)
     : IntegrationResult(Ok, Message, Permanent)
 {
+    /// <summary>
+    /// The product listed records that could not be read, or one of them twice. What is in the list is right, but a record that is not in it may
+    /// still exist.
+    /// </summary>
+    public bool Partial { get; init; }
+
     public static IntegrationResult<T> Success(T value) => new(true, string.Empty, value);
     public static new IntegrationResult<T> Fail(string message, bool permanent = false) => new(false, message, default, permanent);
 }

@@ -203,4 +203,23 @@ public sealed class SecurityMonitorDatabaseTests
 #pragma warning restore CA2100
         await command.ExecuteNonQueryAsync();
     }
+
+    [Fact]
+    public async Task Signals_that_did_not_fit_are_stored_as_a_number()
+    {
+        await ClearAsync();
+        var recorder = new SecuritySignalRecorder("gateway", _db.Time);
+        for (var i = 0; i < SecuritySignalRecorder.MaxKeysPerMinute + 25; i++)
+        {
+            recorder.Record(SecuritySignalKind.TlsHandshakeFailed, new IPAddress([81, 3, (byte)(i / 256), (byte)(i % 256)]));
+        }
+
+        var flusher = new SecuritySignalFlusher(recorder, _db.DataSource, _db.Time, NullLogger<SecuritySignalFlusher>.Instance);
+        await flusher.FlushAsync(_db.Time.GetUtcNow().UtcDateTime.AddMinutes(1), CancellationToken.None);
+
+        await using var db = _db.DbFactory.CreateSystem();
+        var lost = await db.SecuritySignals.AsNoTracking().SingleAsync(s => s.Kind == SecuritySignalKind.Lost);
+        Assert.Equal((SecuritySignal.NoNetwork, 25), (lost.Network, lost.Count));
+        await ClearAsync();
+    }
 }

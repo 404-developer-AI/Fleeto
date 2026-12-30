@@ -7,6 +7,7 @@ using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Hosting;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Security;
+using Fleeto.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -63,6 +64,19 @@ migrate.SetAction(async (parse, cancellationToken) =>
     return 0;
 });
 root.Subcommands.Add(migrate);
+
+var afterRestore = new Command("after-restore",
+    "After a restore, before the containers start: ends the jobs, tasks, installations, restarts and changes in Action1 the backup still had open. Safe to run again.");
+afterRestore.SetAction(async (_, cancellationToken) =>
+{
+    using var host = BuildHost(args);
+    await using var db = host.Services.GetRequiredService<IFleetoDbContextFactory>().CreateSystem();
+    var settled = await RestoreSettlement.RunAsync(db, DateTime.UtcNow, cancellationToken);
+    Console.WriteLine($"Ended what the backup still had open: {settled.Jobs} job(s), {settled.TaskRuns} task run(s), {settled.StepsAgain} step(s) to run again, " +
+                      $"{settled.Installations} installation(s), {settled.Restarts} planned restart(s) and {settled.ProductChanges} change(s) in Action1. Tasks and patch policies count from now.");
+    return 0;
+});
+root.Subcommands.Add(afterRestore);
 
 // ---------------------------------------------------------------------------------------------------------------
 // license
@@ -175,6 +189,10 @@ var versionOption = new Option<string>("--version") { Description = "Release ver
 var imageOption = new Option<string[]>("--image") { Description = "name=digest, repeatable, e.g. web=sha256:...", Required = true, AllowMultipleArgumentsPerToken = true };
 var installShOption = new Option<FileInfo>("--install-sh") { Description = "The install.sh of this release.", Required = true };
 var rollbackOption = new Option<string>("--rollback") { Description = "images (the previous release runs on the new schema) or restore.", DefaultValueFactory = _ => "images" };
+var rollbackMinimumOption = new Option<string>("--rollback-minimum-version")
+{
+    Description = "The lowest version that runs on the database schema of this release (deploy/release-minimum-version).", Required = true
+};
 var manifestOutOption = new Option<FileInfo>("--out") { Description = "Manifest file to write.", Required = true };
 var agentBinariesOption = new Option<DirectoryInfo?>("--agent-binaries")
 {
@@ -186,7 +204,7 @@ var connectFilesOption = new Option<DirectoryInfo?>("--connect-files")
 };
 var releaseManifest = new Command("manifest", "Write a release manifest with image digests and agent binaries. Sign it with 'release sign'.")
 {
-    versionOption, imageOption, installShOption, rollbackOption, manifestOutOption, agentBinariesOption, connectFilesOption
+    versionOption, imageOption, installShOption, rollbackOption, rollbackMinimumOption, manifestOutOption, agentBinariesOption, connectFilesOption
 };
 releaseManifest.SetAction(parse =>
 {
@@ -194,6 +212,15 @@ releaseManifest.SetAction(parse =>
     if (rollback is not ("images" or "restore"))
     {
         Console.Error.WriteLine("--rollback must be images or restore.");
+        return 2;
+    }
+
+    var minimum = parse.GetValue(rollbackMinimumOption)!;
+    if (!Fleeto.Core.Domain.SemanticVersion.TryParse(minimum, out var minimumVersion)
+        || !Fleeto.Core.Domain.SemanticVersion.TryParse(parse.GetValue(versionOption)!, out var releaseVersion)
+        || minimumVersion.CompareTo(releaseVersion) > 0)
+    {
+        Console.Error.WriteLine("--rollback-minimum-version must be a version that is not higher than --version.");
         return 2;
     }
 
@@ -219,6 +246,7 @@ releaseManifest.SetAction(parse =>
         images,
         installShSha256 = KeyIds.Sha256Hex(File.ReadAllBytes(parse.GetValue(installShOption)!.FullName)),
         rollback,
+        rollbackMinimumVersion = minimum,
         agentBinaries,
         // Read by people and the download page, never by an agent: older parsers ignore the field.
         connectFiles
@@ -286,9 +314,30 @@ backupDecrypt.SetAction(async (parse, cancellationToken) =>
 {
     var privateKey = BackupCipher.DecodePrivateKey(File.ReadAllText(parse.GetValue(backupKeyOption)!.FullName));
     await using var input = File.OpenRead(parse.GetValue(inOption)!.FullName);
-    await using var output = File.Create(parse.GetValue(outOption)!.FullName);
-    await BackupCipher.DecryptAsync(input, output, privateKey, cancellationToken);
-    Console.WriteLine("Backup decrypted and verified.");
+    // The dump holds everything of the instance: only its owner reads it, and a file that is not complete never gets the name asked for.
+    var target = parse.GetValue(outOption)!.FullName;
+    var partial = $"{target}.{Guid.NewGuid():N}.partial";
+    var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+    if (!OperatingSystem.IsWindows())
+    {
+        options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    }
+
+    try
+    {
+        await using (var output = new FileStream(partial, options))
+        {
+            await BackupCipher.DecryptAsync(input, output, privateKey, cancellationToken);
+        }
+
+        File.Move(partial, target, overwrite: true);
+    }
+    finally
+    {
+        File.Delete(partial);
+    }
+
+    Console.WriteLine("Backup decrypted and complete. This does not prove who made it or when: compare its upload time and versions in the backup storage before you restore it (deploy/README.md, Restore).");
     return 0;
 });
 backup.Subcommands.Add(backupDecrypt);
@@ -299,13 +348,13 @@ root.Subcommands.Add(backup);
 // ---------------------------------------------------------------------------------------------------------------
 var keys = new Command("keys", "Instance key files.");
 var keyFileOption = new Option<FileInfo>("--out") { Description = "Key file to write (refuses to overwrite).", Required = true };
-var keysGenerate = new Command("generate", "Write a new random 32-byte key (root key or signer key) as base64.") { keyFileOption };
+var keysGenerate = new Command("generate", "Write a new random 32-byte key (root key, signer key or web key) as base64.") { keyFileOption };
 keysGenerate.SetAction(parse =>
 {
     var file = parse.GetValue(keyFileOption)!;
     if (file.Exists)
     {
-        Console.Error.WriteLine($"{file.FullName} already exists. Replacing an instance key makes its data unreadable; rotate instead.");
+        Console.Error.WriteLine($"{file.FullName} already exists. Replacing an instance key makes its data unreadable, so it is never overwritten. See deploy/README.md (Key ceremony).");
         return 1;
     }
 

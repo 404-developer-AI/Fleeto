@@ -314,16 +314,18 @@ public sealed class PublicApiQueries
             return new ManagedRead<ApiPatchState?>(true, null);
         }
 
-        // A Fleeto patch state whose scans never read the updates (0.9.0) is not compliant: nothing is known yet.
+        // A state that says nothing about now is not compliant (0.9.1), such as one of Fleeto whose scans never read the updates.
         var fleeto = state.Engine == PatchEngine.Fleeto;
+        var notCurrent = view.NotCurrentReason;
         return new ManagedRead<ApiPatchState?>(true, new ApiPatchState(endpointId, Map(state.Coverage),
-            state.IsCompliant && (!fleeto || state.ProductLastSeenAt is not null),
+            state.IsCompliant && notCurrent is null,
             state.MissingCritical, state.MissingOther, state.RebootRequired, UtcOrNull(state.ProductLastSeenAt), state.ProductAgentVersion,
             Utc(state.UpdatedAt), UtcOrNull(view.DetailUpdatedAt),
             view.Missing.Select(u => new ApiMissingUpdate(u.Id, u.Name, u.Vendor, u.Version, u.InstalledVersion, u.ReleaseDate, u.KbNumber,
                 u.UpdateType, u.ApprovalStatus, Map(u.Severity), u.CveList, u.Advisory, u.Origin, u.Held, u.Removal, UtcOrNull(u.FirstSeenAt), u.SizeBytes, u.Downloaded, u.IsFeatureUpdate)).ToList(),
             fleeto ? ApiPatchEngine.Fleeto : ApiPatchEngine.Action1, fleeto ? state.ScanTool : null, fleeto ? state.ScanProblem : null,
-            fleeto && state.ScanSource.Length > 0 ? state.ScanSource : null, fleeto && state.ScanSourceServer.Length > 0 ? state.ScanSourceServer : null));
+            fleeto && state.ScanSource.Length > 0 ? state.ScanSource : null, fleeto && state.ScanSourceServer.Length > 0 ? state.ScanSourceServer : null,
+            notCurrent is null, notCurrent));
     }
 
     /// <summary>

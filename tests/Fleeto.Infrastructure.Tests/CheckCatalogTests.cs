@@ -38,6 +38,32 @@ public sealed class CheckCatalogTests
         CriticalThreshold = critical
     };
 
+    [Theory]
+    [InlineData(@"C:\Backups\nightly.bak", true)]
+    [InlineData("/var/backups", true)]
+    [InlineData(@"\\server\share\file", false)]
+    [InlineData("//server/share/file", false)]
+    [InlineData(@"\/server/share", false)]
+    [InlineData(@"/\server\share", false)]
+    [InlineData(@"\\?\C:\file", false)]
+    public void A_path_of_a_check_is_on_the_endpoint_itself(string path, bool accepted)
+    {
+        var parameters = CheckCatalog.All.SelectMany(t => t.Parameters).Where(p => p.Name == "path").ToList();
+        Assert.Equal(2, parameters.Count);
+        Assert.All(parameters, p => Assert.Equal(accepted, p.Validate!(path) is null));
+    }
+
+    [Theory]
+    [InlineData("nginx", true)]
+    [InlineData("SQL Server Agent (X)", true)]
+    [InlineData("--host=example", false)]
+    [InlineData("ssh*", false)]
+    public void A_service_name_is_never_an_option_or_a_pattern(string service, bool accepted)
+    {
+        var parameter = CheckCatalog.All.SelectMany(t => t.Parameters).First(p => p.Name == "service");
+        Assert.Equal(accepted, parameter.Validate!(service) is null);
+    }
+
     [Fact]
     public void Every_check_type_is_in_the_catalog_and_in_the_agent_protocol()
     {

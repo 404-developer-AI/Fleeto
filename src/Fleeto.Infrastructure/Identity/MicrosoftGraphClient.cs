@@ -1,3 +1,4 @@
+using Fleeto.Core.Domain;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -418,7 +419,7 @@ public sealed class MicrosoftGraphClient : IDisposable
 
     private static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text
-            ? text.Length > 320 ? text[..320] : text
+            ? SafeText.Cut(text, 320)
             : null;
 
     public void Dispose() => _http.Dispose();

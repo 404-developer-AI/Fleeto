@@ -76,7 +76,8 @@ func (Systemd) Query(name string) (State, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// show never fails on an unknown unit: it answers LoadState=not-found.
-	out, err := systemctl(ctx, "show", unitName(name), "--property=LoadState", "--property=ActiveState", "--property=UnitFileState")
+	// The name can come from a check, so it goes last, where it is never read as an option.
+	out, err := systemctl(ctx, "show", "--property=LoadState", "--property=ActiveState", "--property=UnitFileState", "--", unitName(name))
 	if err != nil {
 		return StateUnknown, err
 	}

@@ -294,5 +294,5 @@ public sealed class AgentUpdateService
     public static bool Behind(string? release, string agentVersion, string watchdogVersion) =>
         release is not null && (SemanticVersion.IsOlder(agentVersion, release) || (watchdogVersion.Length > 0 && SemanticVersion.IsOlder(watchdogVersion, release)));
 
-    private static string Truncate(string value) => value.Length <= 200 ? value : value[..200];
+    private static string Truncate(string value) => SafeText.Cut(value, 200);
 }

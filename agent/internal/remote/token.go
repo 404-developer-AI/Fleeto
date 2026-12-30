@@ -18,6 +18,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/404-developer-AI/Fleeto/agent/internal/limits"
 	"github.com/404-developer-AI/Fleeto/agent/internal/protocol/agentv1"
 	"github.com/404-developer-AI/Fleeto/agent/internal/signedconfig"
 )
@@ -82,7 +83,7 @@ func VerifyToken(signed *agentv1.SignedRemoteSession, trust signedconfig.Trust, 
 		return nil, errors.New("the endpoint has no pinned instance signing key: enroll the agent again")
 	}
 	if signed.GetKeyId() != trust.KeyID {
-		return nil, fmt.Errorf("the session token is signed with key %q, but the pinned instance signing key is %q", signed.GetKeyId(), trust.KeyID)
+		return nil, limits.KeyMismatch("the session token", signed.GetKeyId(), trust.KeyID)
 	}
 	if len(signed.GetSignature()) != ed25519.SignatureSize {
 		return nil, errors.New("the session token signature is invalid")

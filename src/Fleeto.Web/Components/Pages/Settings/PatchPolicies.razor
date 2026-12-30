@@ -4,6 +4,7 @@
 @inject PatchPolicyService PatchPolicySvc
 @inject PatchManagementService PatchManagementSvc
 @inject ClientService ClientSvc
+@inject ClientTemplateService ClientTemplateSvc
 @inject IDialogService DialogService
 
 <PageTitle>Patch policies - Fleeto</PageTitle>
@@ -246,6 +247,7 @@
         var usage = policy.Links > 0
             ? $"It is linked {Ui.Count(policy.Links, "time")}; those clients, sites and endpoints follow the next wider level once it is gone. "
             : string.Empty;
+        usage += await ClientTemplateSvc.UsageTextAsync(await CurrentCallerAsync(), TemplateKind.PatchPolicy, policy.Id);
         var automations = policy.Automations > 0 ? $"Fleeto removes its {Ui.Count(policy.Automations, "automation")} from Action1. " : string.Empty;
         var parameters = new DialogParameters<ConfirmDialog>
         {

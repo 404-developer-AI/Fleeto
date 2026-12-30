@@ -3,6 +3,7 @@
 @inherits FleetoPageBase
 @inject MonitoringTemplateService TemplateSvc
 @inject ClientService ClientSvc
+@inject ClientTemplateService ClientTemplateSvc
 @inject IDialogService DialogService
 
 <PageTitle>Monitoring templates - Fleeto</PageTitle>
@@ -133,6 +134,7 @@
         var usage = template.ClientCount + template.SiteCount + template.ClientTemplateSiteCount > 0
             ? $"This template is linked to {Usage(template)}. Its checks stop running on those endpoints. "
             : string.Empty;
+        usage += await ClientTemplateSvc.UsageTextAsync(await CurrentCallerAsync(), TemplateKind.MonitoringTemplate, template.Id);
         var parameters = new DialogParameters<ConfirmDialog>
         {
             { d => d.Title, $"Delete monitoring template {template.Name}" },

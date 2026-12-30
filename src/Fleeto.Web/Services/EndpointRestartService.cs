@@ -249,7 +249,7 @@ public sealed class EndpointRestartService
     private static string? OfflineProblem(RestartEndpoint endpoint) =>
         endpoint.IsOnline ? null : "This endpoint is offline, so it cannot be restarted now. Try again when it is online, or choose Restart later.";
 
-    private static string Name(Caller caller) => caller.Name.Length <= 200 ? caller.Name : caller.Name[..200];
+    private static string Name(Caller caller) => SafeText.Cut(caller.Name, 200);
 
     private async Task PublishAsync(string channel, Guid endpointId)
     {

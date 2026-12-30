@@ -8,6 +8,11 @@ public enum StatusMessageKind
     UpdateEnded,
     KeyChanged,
     Removed,
+
+    /// <summary>
+    /// Without a valid license, when a user took a page offline, deleted it or renewed its address. Understood by a status host from 0.1.4.
+    /// </summary>
+    Withdrawn,
 }
 
 public enum ComponentStatus
@@ -49,10 +54,19 @@ public sealed record StatusMessage
 
     public required StatusMessageKind Kind { get; init; }
 
-    /// <summary>Snapshot: every page of the instance. A page that is not listed is removed from the status host.</summary>
+    /// <summary>
+    /// The name of the status host the message is for. Another one refuses it, so a status host cannot pass a message on to the next. Null from
+    /// a Fleeto older than 0.9.1; ignored by a status host older than 0.1.4.
+    /// </summary>
+    public string? Recipient { get; init; }
+
+    /// <summary>
+    /// Snapshot: every page of the instance. A page that is not listed is removed from the status host. Withdrawn: the pages that stay, with
+    /// their address and never with content.
+    /// </summary>
     public IReadOnlyList<PageEntry> Pages { get; init; } = [];
 
-    /// <summary>Snapshot: everything the status host measures for the instance.</summary>
+    /// <summary>Snapshot: everything the status host measures for the instance. Withdrawn: what it goes on measuring of that.</summary>
     public IReadOnlyList<MeasuringTarget> Targets { get; init; } = [];
 
     /// <summary>Snapshot: the last measurement the instance has stored; the status host drops everything up to it.</summary>

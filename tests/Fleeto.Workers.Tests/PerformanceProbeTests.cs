@@ -204,7 +204,7 @@ public sealed class PerformanceProbeTests
     // ---- Instance health ----
 
     private InstanceHealthService Health() =>
-        new(_fixture.Db.DbFactory, _fixture.Settings(), new HostMetricsReader(), _fixture.Heartbeat(), _fixture.Db.Bus, _fixture.Db.Time,
+        new(_fixture.Db.DbFactory, _fixture.Settings(), new HostMetricsReader(), _fixture.Clock(), _fixture.Heartbeat(), _fixture.Db.Bus, _fixture.Db.Time,
             NullLogger<InstanceHealthService>.Instance);
 
     private async Task SlowPageAsync(DateTime minute)

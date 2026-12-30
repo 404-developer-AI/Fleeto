@@ -459,6 +459,17 @@ func TestValidateRefusesPassesAndFeatureUpdatesThatDoNotFit(t *testing.T) {
 	feature := func(job *agentv1.PatchInstallJob) *agentv1.PatchInstallJob { job.FeatureUpdate = true; return job }
 	repeats := named(1)
 	repeats.MaxPasses = 2
+	limited := func(job *agentv1.PatchInstallJob, l *agentv1.PatchInstallLimits) *agentv1.PatchInstallJob {
+		job.Limits = l
+		return job
+	}
+	upTo := func(product uint32, version string) *agentv1.PatchInstallJob {
+		job := feature(named(1))
+		job.FeatureUpdateLimits = &agentv1.FeatureUpdateLimits{Product: product, MaxVersion: version}
+		return job
+	}
+	ordinary := upTo(11, "26H2")
+	ordinary.FeatureUpdate = false
 	for name, c := range map[string]struct {
 		job    *agentv1.PatchInstallJob
 		engine string
@@ -470,6 +481,14 @@ func TestValidateRefusesPassesAndFeatureUpdatesThatDoNotFit(t *testing.T) {
 		"passes of named updates":             {repeats, EngineWindowsUpdate, false},
 		"one feature update":                  {feature(named(1)), EngineWindowsUpdate, true},
 		"a feature update with another":       {feature(named(2)), EngineWindowsUpdate, false},
+		"limits on Windows":                   {limited(withRestart(allMissing(1)), &agentv1.PatchInstallLimits{Severities: []string{"Low"}}), EngineWindowsUpdate, true},
+		"limits of Windows on Linux":          {limited(withRestart(allMissing(1)), &agentv1.PatchInstallLimits{Severities: []string{"Low"}}), EngineApt, false},
+		"limits of named updates":             {limited(named(1), &agentv1.PatchInstallLimits{}), EngineWindowsUpdate, false},
+		"an empty name in the limits":         {limited(withRestart(allMissing(1)), &agentv1.PatchInstallLimits{ExcludedPatterns: []string{" "}}), EngineApt, false},
+		"a feature update up to 26H2":         {upTo(11, "26H2"), EngineWindowsUpdate, true},
+		"a feature update of no Windows":      {upTo(0, "26H2"), EngineWindowsUpdate, false},
+		"a feature update up to nothing":      {upTo(11, ""), EngineWindowsUpdate, false},
+		"feature limits without one":          {ordinary, EngineWindowsUpdate, false},
 		"a feature update of all that misses": {feature(withRestart(allMissing(1))), EngineWindowsUpdate, false},
 	} {
 		if err := ValidateInstallJob(c.job, c.engine); (err == nil) != c.ok {

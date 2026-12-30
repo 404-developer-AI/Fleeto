@@ -9,17 +9,21 @@ which installs and updates instances. Design background: `MD-Files/ARCHITECTURE.
 | `compose/compose.yml` | Template of one instance stack (postgres, migrator, signer, gateway, workers, web). |
 | `postgres/init/10-fleeto-roles.sh` | Creates the database roles at first start of an instance database. |
 | `caddy/Dockerfile`, `caddy/compose.yml` | Host proxy image (Caddy + layer4 module) and its Compose file. |
+| `caddy/caddy-l4.patch` | Our change to the layer4 module, with its tests; applied when the image is built. |
 | `ci/bundle-install.sh` | Produces the release `install.sh` (version, public keys, embedded templates). |
 | `ci/test-deploy.sh` | Self-test of the bundle, signature checks, Caddyfile generation and Compose rendering. |
+| `ci/test-sign-release.ps1` | Self-test of `sign-release.ps1` with throwaway keys. |
 | `ci/branding-check.sh` | Fails on the old internal name outside the migration files, and on "device" or "machine" in user-visible UI text. |
 | `release-rollback` | Rollback mode (`images` or `restore`) of the next release. |
+| `release-minimum-version` | The lowest version that runs on the database schema of the next release. |
+| `keys/` | The public keys compiled into a release (`RELEASING.md`, Public keys). |
 | `RELEASING.md` | How a release is built, signed offline and published. |
 
 ## VPS requirements
 
 - Ubuntu 24.04 or 22.04, amd64, root access, a public IPv4 address (IPv6 optional).
 - Inbound TCP 80 and 443 open (80 for certificate issuance and redirects; 443 for the web UI, the API and agents).
-  Nothing else needs to be reachable from outside: every instance port is bound to 127.0.0.1.
+  Nothing else needs to be reachable from outside: web and the gateway of an instance publish no port on the VPS at all.
 - Behind a firewall or NAT the DNS records point to the public address that forwards TCP 80 and 443 to the VPS, which
   may differ from the address the VPS uses outbound. Use a plain port forward that keeps the client address, so agents
   are shown with their own public address. install.sh asks once to confirm such an address and stores it in
@@ -38,7 +42,10 @@ which installs and updates instances. Design background: `MD-Files/ARCHITECTURE.
   10.211.0.0/16, stored as `EDGE_SUBNET` and `EDGE_GATEWAY` in `instance.conf`: the first one that no other instance holds
   and that overlaps no route or Docker network on the VPS. Web and the gateway trust forwarded client addresses
   (X-Forwarded-For, X-Forwarded-Proto, the PROXY protocol header of agent connections) only from `EDGE_GATEWAY`, the address
-  the host proxy arrives from through the loopback ports, so no other container can choose the address Fleeto sees. An
+  the host proxy arrives from, so no other container can choose the address Fleeto sees. In that network web is always `.10` (port 8080)
+  and the gateway `.11` (8443 for agents, 8082 for the relay of remote sessions); the host proxy connects there. There is no port on
+  127.0.0.1 that another account on the VPS could take while an instance is stopped (0.9.1), and a route of last resort
+  (`unreachable 10.211.0.0/16`) keeps requests for an instance whose network is gone from leaving the VPS. An
   instance from before 0.9.0 gets its subnet on its next update, which recreates its networks (the instance restarts;
   volumes stay); a rollback to such a release recreates them again.
 
@@ -55,6 +62,11 @@ connected agent, workers 200 MB, signer 100 MB. Disk grows with check results, l
 of RAM for the shared host proxy. PostgreSQL memory settings follow `POSTGRES_MEMORY` and `POSTGRES_CPUS` in
 `instance.conf` (default 1GB and 2, applied when the database is created). Treat these figures as a starting point:
 they are not measured yet.
+
+Every service has a memory limit and a limit on processes (0.9.1), so one instance never takes the VPS from the others: 2 GB for web, the
+gateway, the workers and the migrator, 512 MB for the signer, and 4 GB or three times `POSTGRES_MEMORY` for PostgreSQL. A large instance
+may need more: change `WEB_MEMORY_LIMIT`, `GATEWAY_MEMORY_LIMIT`, `WORKERS_MEMORY_LIMIT`, `SIGNER_MEMORY_LIMIT` or `POSTGRES_MEMORY_LIMIT`
+in `instance.conf` and run install.sh again; the host proxy has `CADDY_MEMORY_LIMIT` (2 GB) in `/opt/fleeto/caddy/caddy.conf`.
 
 ## DNS records
 
@@ -113,9 +125,12 @@ Build the Steaan release public key from its base64 form, taken from the key cer
 ```bash
 { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' '<base64 release public key>' | base64 -d; } \
   | openssl pkey -pubin -inform DER -out steaan-release.pub
-openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in install.sh -sigfile install.sh.sig
-bash install.sh
+openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in install.sh -sigfile install.sh.sig \
+  && bash install.sh --version <version>
 ```
+
+The two commands are one line on purpose: a script that does not verify never starts. `--version` is the version you chose above; without
+it install.sh takes the newest release GitHub lists, which may never be older than the script itself.
 
 The prefix bytes are the fixed DER header of an ed25519 public key. From a workstation with the GitHub CLI,
 `gh release download v<version> --repo 404-developer-AI/Fleeto --pattern 'install.sh*'` and `scp` work as well.
@@ -125,7 +140,7 @@ packages, Docker Engine (from Docker's apt repository, key fingerprint checked) 
 then:
 
 1. checks DNS, verifies the release manifest and pulls every image by digest;
-2. creates `/opt/fleeto/<instance>/` and generates `root.key`, `signer.key` and one database password per role;
+2. creates `/opt/fleeto/<instance>/` and generates `root.key`, `signer.key`, `web.key` and one database password per role;
 3. starts PostgreSQL, runs the migrator, starts the stack and waits until every service is healthy;
 4. adds the HTTPS route and the SNI passthrough route to the host proxy (the passthrough sends a PROXY protocol v2
    header, so the gateway sees the agent's address; the gateway trusts that header only from `EDGE_GATEWAY`, the
@@ -141,14 +156,14 @@ Running it again is safe: an interrupted install continues, existing secrets are
   bin/install.sh                       the verified install.sh of the latest applied release
   caddy/                               host proxy: compose.yml, caddy.conf (image digest), config/Caddyfile (generated)
   <instance>/                          0700 root; <instance> is the FQDN with dots replaced by dashes
-    compose.yml, instance.conf         no secrets (instance.conf: FQDN, version, state, loopback ports of web, gateway and relay, image digests)
+    compose.yml, instance.conf         no secrets (instance.conf: FQDN, version, state, addresses of web and gateway, memory limits, image digests)
     secrets/                           0700 root; files 0440 root:10001
-      root.key, signer.key             32 random bytes, base64
+      root.key, signer.key, web.key    32 random bytes, base64
       db-<role>.password               postgres, migrator, web, gateway, signer, workers, backup
     postgres/                          init script
     work/                              0700 10001, scratch space of the nightly backup
     backups/                           0700 root, pre-update database dumps (the last 3)
-    state/                             history.log, configuration snapshot of the last update
+    state/                             history.log, configuration snapshot of the last update, record of an unfinished one
 ```
 
 Why the secret files are `0440 root:10001` and not `0600 root`: Compose mounts file secrets as bind mounts that keep
@@ -169,8 +184,9 @@ sudo /opt/fleeto/bin/install.sh --list
 An update verifies the new manifest (and switches to the install.sh listed in it), pulls the images, dumps the
 database to `backups/`, runs the migrator, restarts the stack and runs the health check (container health, web
 `/health`, a TLS handshake with the gateway). When anything fails it rolls back to the previous images; for a release
-marked `rollback: restore` it first restores the pre-update dump, and it asks for confirmation (or `--yes`) before
-such an update starts. install.sh never downgrades an instance. After a successful update it removes the Fleeto images that no
+marked `rollback: restore`, or when the installed version is older than the lowest one that runs on the new schema, it first restores the pre-update dump, and it asks for confirmation (or `--yes`) before
+such an update starts. install.sh never downgrades an instance, the host proxy or itself: a list of releases that names an
+older one than the script is refused, unless you choose that version with `--version`. After a successful update it removes the Fleeto images that no
 container uses and that no instance, no previous configuration of an instance (what a rollback returns to) and not the host proxy
 refers to, so a VPS keeps at most the current and the previous release of each instance.
 
@@ -178,29 +194,12 @@ Before anything changes, an update checks free disk space: the pre-update dump, 
 rollback and the new images, plus 2 GB. A rollback restores the dump into a separate database and replaces the
 instance database only when the restore is complete. If a restore still fails, the instance stays stopped with state
 `rollback-failed` (`--list`), the dump moves to `backups/kept/`, and running the same install.sh command again, after
-solving the cause, updates from the previous configuration.
+solving the cause, updates from the previous configuration. The same holds for an update that was interrupted (a VPS that restarted):
+the next run goes back, if it has to, to the dump from before the first migrations. It makes a new dump as well, which holds what was
+entered since then. A new host proxy that does not become healthy gives way to the one before it.
 
 When the instance has published status pages, the update asks whether to announce it on them (0.9.0); `--announce` and `--no-announce`
 answer that for an update without a terminal. The end is announced by itself, also after a rollback.
-
-### Moving from the Fleetify layout (0.2.1)
-
-A VPS installed before 0.2.1 uses the old internal name: `/opt/fleetify`, projects `fleetify-*`, database `fleetify`. The
-first update to 0.2.1 or later moves it (MD-Files/ARCHITECTURE.md §7, Rename to Fleeto):
-
-```
-sudo /opt/fleetify/bin/install.sh --all          # first attempt: the installed install.sh hands over to the new one
-sudo /opt/fleeto/bin/install.sh --all            # every later run, also a retry after a failed move
-```
-
-- It asks once for confirmation (or `--yes`): every instance on the VPS is stopped while its data is copied, then updated.
-  Plan it like an update of every instance at once; the copies need free disk space for the volumes (checked first).
-- The old layout stays untouched until an instance runs the new release; an instance whose update fails runs again from
-  `/opt/fleetify` and moves with the next run. Once the host proxy has moved (the first attempt usually gets that far),
-  `/opt/fleetify/bin/install.sh` only points to `/opt/fleeto/bin/install.sh`, so retry with the latter. Afterwards `/opt/fleetify` and the `fleetify-*` volumes are gone, and the
-  install.sh to use is `/opt/fleeto/bin/install.sh`. The pre-rename dump is in `/opt/fleeto/<instance>/backups/`.
-- Endpoints with a Fleetify agent (0.2.0) keep reporting but take no new configuration or jobs until the install command
-  of their site is run again on them; it takes the agent over with its enrollment (no new endpoint, no token used).
 
 ## Locked out by the security monitor
 
@@ -262,7 +261,9 @@ Sophos Firewall (SFOS 22):
 
 - The nightly `pg_dump` is done by fleeto-workers, encrypted with the instance's backup public key before upload to
   S3-compatible storage in the EU. Configure the destination and the backup public key in Settings, Backups; until then
-  the dashboard warns. A restore returns the instance to the last nightly backup: up to 24 hours of changes can be lost.
+  the dashboard warns. The credentials may only write (`s3:PutObject`), and **the bucket needs versioning with Object Lock** for the
+  retention period: who may write a file may also overwrite it, so without versions a compromised VPS could replace every backup. Set the retention period as the default
+  retention of the bucket, and a lifecycle rule that deletes the files and their earlier versions after it. A restore returns the instance to the last nightly backup: up to 24 hours of changes can be lost.
 - There is no WAL archiving (removed in 0.2.2): archived WAL cannot be restored without physical base backups. An update
   to 0.2.2 or later removes the `wal-spool/` directory of earlier releases.
 - The pre-update dumps in `backups/` are a rollback aid only. They are not encrypted and never leave the VPS.
@@ -273,33 +274,63 @@ Sophos Firewall (SFOS 22):
 Do this on the day an instance is installed. The full procedure is part of the key ceremony document planned in
 `MD-Files/ARCHITECTURE.md` section 5; the minimum:
 
-1. Copy `secrets/root.key` and `secrets/signer.key` to two offline locations (for example two encrypted USB drives
+1. Copy `secrets/root.key`, `secrets/signer.key` and `secrets/web.key` to two offline locations (for example two encrypted USB drives
    kept in different places). Record who holds them.
 2. On an offline machine, create the backup key pair: `fleeto-tool backup keygen --out <folder>`. Keep
    `backup.key` offline next to the instance keys; paste the public key into Settings, Backups.
 3. Store read credentials for the backup destination with the offline keys.
-4. Rehearse a restore (below) onto a scratch VPS before relying on the backups.
+4. Rehearse a restore (below, Rehearsing a restore) onto a scratch VPS before relying on the backups.
+
+An instance from before 0.9.1 gets `web.key` with its update: add it to the offline copies then. Keys are never replaced in place. What to
+do after one leaked is in `MD-Files/ARCHITECTURE.md` section 5 (After a leaked instance key).
 
 ## Restore (outline)
 
-A restore needs the offline backup private key, the original `root.key` and `signer.key`, and read access to the
+A restore needs the offline backup private key, the original `root.key`, `signer.key` and `web.key`, and read access to the
 backup destination.
 
 1. Prepare a VPS with DNS for the same FQDN and run `install.sh --fqdn <fqdn>` once so the stack and secrets exist.
 2. Stop the application services: `docker compose -p fleeto-<instance> --env-file instance.conf -f compose.yml stop web gateway workers signer migrator`.
-3. Replace `secrets/root.key` and `secrets/signer.key` with the offline originals (mode 0440, root:10001).
-4. Download the latest nightly dump and decrypt it offline: `fleeto-tool backup decrypt --key backup.key --in <file> --out fleeto.dump`.
-5. Recreate the database and restore, as the postgres superuser inside the postgres container:
-   `DROP DATABASE fleeto WITH (FORCE); CREATE DATABASE fleeto OWNER fleeto_migrator;`, grant CONNECT to the
-   fleeto roles, `CREATE EXTENSION timescaledb; SELECT timescaledb_pre_restore();`, then
+3. Choose the backup by the upload time and version the backup storage shows, not by its name. Decrypting proves that a file is
+   complete and was made for this key, not who made it: the public key is on the VPS. After a compromise use a version from before it.
+4. Replace `secrets/root.key`, `secrets/signer.key` and `secrets/web.key` with the offline originals (mode 0440, root:10001). Without
+   `web.key` the restore works, and every user needs a reset of two-factor authentication.
+5. Download that dump and decrypt it offline: `fleeto-tool backup decrypt --key backup.key --in <file> --out fleeto.dump`.
+6. Recreate the database and restore, as the postgres superuser inside the postgres container:
+   `DROP DATABASE fleeto WITH (FORCE); CREATE DATABASE fleeto OWNER fleeto_migrator; REVOKE ALL ON DATABASE fleeto FROM PUBLIC;`,
+   grant CONNECT to the fleeto roles, `CREATE EXTENSION timescaledb; SELECT timescaledb_pre_restore();`, then
    `pg_restore --dbname=fleeto fleeto.dump` and `SELECT timescaledb_post_restore();`
    (`restore_database` in install.sh does the same for pre-update dumps, into `fleeto_restore` first).
-6. Start the stack with `install.sh --fqdn <fqdn>`, which runs the migrator and the health check.
+7. End what the backup still had open, before any container starts:
+   `docker compose -p fleeto-<instance> --env-file instance.conf -f compose.yml run --rm migrator`, which brings the restored database to
+   the installed release, and then the same command with `migrator after-restore`. Without it jobs that already ran may be handed out
+   again, and tasks and patch rounds of the time since the backup start at once. What Fleeto still had to remove or move in Action1 is
+   not done either: Settings, Integrations lists it as "Not carried out", for an admin to try again or dismiss. A removal of the
+   integration that was under way is stopped, with the integration switched off.
+8. Start the stack with `install.sh --fqdn <fqdn>`, which runs the migrator and the health check.
+9. With Action1: Fleeto writes its automations once more. An automation it made after the backup is unknown to it now and shows on the
+   client as one Fleeto does not manage; delete it in the Action1 console, or its endpoints are patched twice.
+
+The log of web can name a key of the sign-in cookies it cannot read after a restore. That is harmless: web makes a new one, and whoever
+signed in after the backup signs in again.
+
+A VPS that already runs a newer release needs the `install.sh` of that release, also to add an instance; an older one refuses.
+
+### Rehearsing a restore
+
+A restored instance holds everything of the real one: the agents' certificates, open emails and webhooks, the credentials of Action1,
+Microsoft and the backup storage. A rehearsal must reach none of them:
+
+- Use a scratch VPS and **another FQDN** than the real instance, so no agent connects to it.
+- Install it with `install.sh --fqdn <rehearsal fqdn> --rehearsal`: its containers cannot connect to anything outside the VPS. Then follow
+  the steps above with that FQDN. An update keeps it a rehearsal; it never becomes a real instance.
+- Block outbound traffic of the VPS in the firewall in front of it as well once the images are there.
+- Delete the VPS, with its disk and snapshots, when the rehearsal is done: it holds the keys and data of the instance.
 
 ## Development and CI
 
 - Validate locally without Docker: `bash deploy/ci/test-deploy.sh`, `bash deploy/ci/branding-check.sh`,
-  `shellcheck deploy/install.sh deploy/status-host/status-host.sh deploy/ci/*.sh`, `bash deploy/ci/test-status-host.sh` and `shellcheck --shell=sh deploy/postgres/*.sh deploy/postgres/init/*.sh`.
+  `shellcheck deploy/install.sh deploy/status-host/status-host.sh deploy/ci/*.sh`, `bash deploy/ci/test-status-host.sh`, `pwsh deploy/ci/test-sign-release.ps1` and `shellcheck --shell=sh deploy/postgres/*.sh deploy/postgres/init/*.sh`.
 - `deploy/install.sh` in a checkout contains a placeholder instead of the release public keys and refuses to install
   anything. Test on a scratch VPS with a pre-release built and signed with test keys (`RELEASING.md`);
   `FLEETO_RELEASE_REPOSITORY=<owner>/<repo>` points install.sh at the releases of another repository, such as a fork.

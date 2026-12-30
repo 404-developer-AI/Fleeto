@@ -171,4 +171,43 @@ public sealed class StorageScanServiceTests
         Assert.DoesNotContain(laterSameWeek.Id, kept);
         Assert.DoesNotContain(tooOld.Id, kept);
     }
+
+    [Fact]
+    public async Task Many_scans_at_once_never_keep_the_scans_after_them_from_being_looked_at()
+    {
+        var (_, site) = await _fixture.CreateClientAndSiteAsync();
+        var busy = await ManagedEndpointAsync(site, "SRV-GROWTH-BUSY");
+        var other = await ManagedEndpointAsync(site, "SRV-GROWTH-AFTER");
+        var check = await _fixture.CreateCheckAsync(site, CheckType.FolderGrowth, 10, 50, parameters: """{"drive":"*","period_days":"7"}""");
+        var service = _fixture.StorageScans();
+        // Whatever earlier tests left behind.
+        while (await service.EvaluateNewScansAsync(CancellationToken.None) > 0)
+        {
+        }
+
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(1));
+        var now = _fixture.Now;
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            for (var i = 0; i < Checks.StorageScanService.BatchSize + 50; i++)
+            {
+                db.StorageScans.Add(new StorageScan
+                {
+                    Id = Guid.NewGuid(), ClientId = busy.ClientId, EndpointId = busy.Id, AgentScanId = Guid.NewGuid(), Volume = "C:", Filesystem = "NTFS",
+                    ReceivedAt = now.AddSeconds(-30), Method = StorageScanMethod.Mft, Complete = false, FoldersJson = "[]", FilesJson = "[]"
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        await AddScanAsync(other, now.AddDays(-7), true, "C:", (@"C:\", 10));
+        await AddScanAsync(other, now, true, "C:", (@"C:\", 90));
+
+        Assert.Equal(Checks.StorageScanService.BatchSize, await service.EvaluateNewScansAsync(CancellationToken.None));
+        Assert.Equal(51, await service.EvaluateNewScansAsync(CancellationToken.None));
+        Assert.Equal(0, await service.EvaluateNewScansAsync(CancellationToken.None));
+
+        Assert.Equal(80, Assert.Single(await ResultsAsync(other, check)).Value);
+    }
 }

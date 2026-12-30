@@ -13,7 +13,7 @@ public sealed record AdvisoryFeedParse(IReadOnlyList<ParsedAdvisory> Advisories,
 
 /// <summary>
 /// Reads the feed of a source of security advisories (0.8.0 step 0, VULNERABILITIES.md §2). The feed is untrusted input: no DTD and
-/// no external entities, every text becomes one line of plain text, and a link is kept only when it points to the host of the source.
+/// no external entities, no deep nesting, every text becomes one line of plain text, and a link is kept only when it points to the host of the source.
 /// An item without a title, an id or a readable date is left out and counted, never fatal; a document that is not a feed throws
 /// <see cref="InvalidDataException"/> so the previous advisories stay.
 /// </summary>
@@ -39,6 +39,7 @@ public static class AdvisoryFeedParser
         XDocument document;
         try
         {
+            RefuseDeepNesting(text);
             using var reader = XmlReader.Create(new StringReader(text), ReaderSettings);
             document = XDocument.Load(reader);
         }
@@ -82,6 +83,22 @@ public static class AdvisoryFeedParser
         }
 
         return new AdvisoryFeedParse(advisories, skipped);
+    }
+
+    /// <summary>
+    /// Refuses a document nested deeper than a feed can be, before anything reads the text of an element: that goes down one call per level,
+    /// and a stack that runs out ends the whole process.
+    /// </summary>
+    private static void RefuseDeepNesting(string text)
+    {
+        using var reader = XmlReader.Create(new StringReader(text), ReaderSettings);
+        while (reader.Read())
+        {
+            if (reader.Depth > AdvisorySources.MaxDepth)
+            {
+                throw new InvalidDataException("The feed is nested deeper than a feed can be. The advisories fetched before stay.");
+            }
+        }
     }
 
     /// <summary>

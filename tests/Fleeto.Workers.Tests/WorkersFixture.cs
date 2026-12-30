@@ -75,11 +75,13 @@ public sealed class WorkersFixture : IAsyncLifetime
 
     public WorkerHeartbeat Heartbeat() => new(Db.Time);
 
+    public ClockGuard Clock() => new(Db.DbFactory, Db.Time);
+
     public ConfigChangeFanoutService Fanout() =>
         new(Db.DbFactory, Db.Bus, Heartbeat(), Db.Time, NullLogger<ConfigChangeFanoutService>.Instance);
 
-    public CheckEvaluationService CheckEvaluation() =>
-        new(Db.DbFactory, Db.Bus, Db.Licenses, new AlertNotificationService(Db.Time), MsOptions.Create(new CheckEvaluationOptions()),
+    public CheckEvaluationService CheckEvaluation(CheckEvaluationOptions? options = null) =>
+        new(Db.DbFactory, Db.Bus, Db.Licenses, new AlertNotificationService(Db.Time), MsOptions.Create(options ?? new CheckEvaluationOptions()),
             Heartbeat(), Db.Time, NullLogger<CheckEvaluationService>.Instance);
 
     public CheckRunRequestService CheckRunRequests() =>
@@ -116,6 +118,10 @@ public sealed class WorkersFixture : IAsyncLifetime
         new(Db.DbFactory, Db.Licenses, Settings(), Heartbeat(), Db.Time, NullLogger<StatusPages.StatusTargetService>.Instance,
             (_, _) => Task.FromResult(new Fleeto.StatusPages.ProbeResult(outcome)));
 
+    public StatusPages.StatusTargetService StatusTargets(Func<Fleeto.StatusPages.MeasuringTarget, Fleeto.StatusPages.ProbeResult> measure) =>
+        new(Db.DbFactory, Db.Licenses, Settings(), Heartbeat(), Db.Time, NullLogger<StatusPages.StatusTargetService>.Instance,
+            (target, _) => Task.FromResult(measure(target)));
+
     public StatusPages.UpdateAnnouncer UpdateAnnouncer(HttpMessageHandler handler) =>
         new(Db.DbFactory, Settings(), new StatusPages.StatusKeyStore(Db.DbFactory, Db.SecretProtector, Db.Time), new StatusPages.StatusHostClient(handler), Db.Time);
 
@@ -136,10 +142,10 @@ public sealed class WorkersFixture : IAsyncLifetime
     public Fleeto.Workers.Alerts.NotificationBundler Bundler() => new(Db.DbFactory, Db.Time, NullLogger<Fleeto.Workers.Alerts.NotificationBundler>.Instance);
 
     public LicenseMonitorService LicenseMonitor() =>
-        new(Db.DbFactory, Db.Licenses, Db.SecretProtector, Heartbeat(), Db.Time, NullLogger<LicenseMonitorService>.Instance);
+        new(Db.DbFactory, Db.Licenses, Db.SecretProtector, Clock(), Heartbeat(), Db.Time, NullLogger<LicenseMonitorService>.Instance);
 
-    public RetentionService Retention() =>
-        new(Db.DbFactory, Settings(), Heartbeat(), Db.Time, NullLogger<RetentionService>.Instance);
+    public RetentionService Retention(int maxSecuritySignals = Fleeto.Core.Domain.SecurityMonitorRules.MaxSignals) =>
+        new(Db.DbFactory, Settings(), Clock(), Heartbeat(), Db.Time, NullLogger<RetentionService>.Instance) { MaxSecuritySignals = maxSecuritySignals };
 
     public async Task<(Client Client, Site Site)> CreateClientAndSiteAsync(string siteName = "Monitoring")
     {

@@ -5,7 +5,9 @@ using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Integrations.Action1;
 using Fleeto.Infrastructure.Licensing;
+using Fleeto.Infrastructure.Services;
 using Fleeto.Workers.Alerts;
+using Fleeto.Workers.Common;
 using Fleeto.Workers.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -37,11 +39,26 @@ public sealed class PatchDeploymentService : WorkerLoop
 
     public static readonly TimeSpan StepsRefresh = TimeSpan.FromMinutes(5);
 
+    /// <summary>The longest a history that could not be read waits; the first time it waits <see cref="StepsRefresh"/>, then twice as long each time.</summary>
+    public static readonly TimeSpan MaxStepsWait = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// How long Fleeto looks for a deployment Action1 may have taken without saying so (0.9.1). Action1 lists a run within seconds of
+    /// starting it; one that is not there after this long gets the honest answer that nobody knows.
+    /// </summary>
+    public static readonly TimeSpan LookupFor = TimeSpan.FromMinutes(10);
+
     private readonly IFleetoDbContextFactory _dbFactory;
     private readonly INotificationBus _bus;
     private readonly Action1ClientFactory _clients;
     private readonly AlertNotificationService _notifier;
     private readonly LicenseService _licenses;
+
+    /// <summary>For reading histories, which nobody waits for: while Action1 does not answer they pause and leave the requests to the rest.</summary>
+    private readonly CircuitBreaker _historyBreaker;
+
+    /// <summary>Histories that could not be read: how often in a row, and until when they wait. Forgotten at a restart.</summary>
+    private readonly Dictionary<Guid, (int Failures, DateTime Until)> _historyWaits = [];
     private IDisposable? _subscription;
 
     public PatchDeploymentService(IFleetoDbContextFactory dbFactory, INotificationBus bus, Action1ClientFactory clients,
@@ -54,6 +71,7 @@ public sealed class PatchDeploymentService : WorkerLoop
         _clients = clients;
         _notifier = notifier;
         _licenses = licenses;
+        _historyBreaker = new CircuitBreaker(failureThreshold: 3, pause: TimeSpan.FromMinutes(15), time);
     }
 
     protected override TimeSpan Interval => PatchRules.PollInterval;
@@ -80,7 +98,9 @@ public sealed class PatchDeploymentService : WorkerLoop
             .Include(d => d.Updates)
             // A deployment by Fleeto (0.9.0) is followed from its jobs by FleetoDeploymentService, never handed to Action1.
             .Where(d => d.Engine == PatchEngine.Action1 && (d.State == PatchDeploymentState.Requested || d.State == PatchDeploymentState.Running))
-            .OrderBy(d => d.RequestedAt)
+            // What waited longest since its last call goes first, and what was never sent before all: a pile of deployments that stay open for
+            // a day never keeps a newer one from starting.
+            .OrderBy(d => d.PolledAt != null).ThenBy(d => d.PolledAt).ThenBy(d => d.State == PatchDeploymentState.Requested ? 0 : 1).ThenBy(d => d.RequestedAt)
             .ToListAsync(cancellationToken);
         if (open.Count == 0 && !await StepsDue(db, Time.GetUtcNow().UtcDateTime).AnyAsync(cancellationToken))
         {
@@ -88,7 +108,7 @@ public sealed class PatchDeploymentService : WorkerLoop
         }
 
         var now = Time.GetUtcNow().UtcDateTime;
-        var integration = await db.Integrations.Include(i => i.Mappings)
+        var integration = await db.Integrations.AsNoTracking().Include(i => i.Mappings)
             .SingleOrDefaultAsync(i => i.Type == IntegrationType.Action1, cancellationToken);
         var license = await _licenses.GetStatusAsync(cancellationToken);
 
@@ -103,6 +123,12 @@ public sealed class PatchDeploymentService : WorkerLoop
         {
             foreach (var deployment in open)
             {
+                if (OutcomeUnknown(deployment))
+                {
+                    EndUnknown(db, deployment, now);
+                    continue;
+                }
+
                 End(deployment, PatchDeploymentState.Failed, blocked, now);
                 Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
             }
@@ -119,6 +145,12 @@ public sealed class PatchDeploymentService : WorkerLoop
             Logger.LogWarning("The Action1 credentials could not be read; {Count} deployment(s) wait", open.Count);
             foreach (var deployment in open.Where(d => Expired(d, now)))
             {
+                if (OutcomeUnknown(deployment))
+                {
+                    EndUnknown(db, deployment, now);
+                    continue;
+                }
+
                 End(deployment, PatchDeploymentState.Failed,
                     "The Action1 credentials could not be read, so the deployment never started. Enter them again in Settings, Integrations.", now);
                 Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
@@ -130,24 +162,39 @@ public sealed class PatchDeploymentService : WorkerLoop
 
         var calls = 0;
         var more = false;
-        var finished = false;
+        var failures = new PassFailures();
         var scheduled = new HashSet<Guid>();
         foreach (var deployment in open)
         {
             var mapping = integration!.Mappings.FirstOrDefault(m => m.ClientId == deployment.ClientId);
             if (mapping is null || mapping.ExternalTenantId != deployment.ExternalTenantId)
             {
-                End(deployment, PatchDeploymentState.Failed,
-                    "The client is no longer mapped to the Action1 organization of this deployment. Check the mapping in Settings, Integrations.",
-                    now);
-                Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
-                finished = true;
+                if (OutcomeUnknown(deployment))
+                {
+                    EndUnknown(db, deployment, now);
+                }
+                else
+                {
+                    End(deployment, PatchDeploymentState.Failed,
+                        "The client is no longer mapped to the Action1 organization of this deployment. Check the mapping in Settings, Integrations.",
+                        now);
+                    Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
+                }
+
+                await StoreAsync(db, integration.Id, deployment, cancellationToken);
                 continue;
             }
 
             // A request the product could not take yet carries PolledAt too, and waits as long as a running one.
-            if (deployment.PolledAt is { } polled && now - polled < PatchRules.PollInterval)
+            if (!StoredTimes.IsDue(deployment.PolledAt, PatchRules.PollInterval, now))
             {
+                continue;
+            }
+
+            if (deployment.State == PatchDeploymentState.Requested && !OutcomeUnknown(deployment) &&
+                await MayNotStartAsync(db, deployment, license, now, cancellationToken))
+            {
+                await StoreAsync(db, integration.Id, deployment, cancellationToken);
                 continue;
             }
 
@@ -157,27 +204,67 @@ public sealed class PatchDeploymentService : WorkerLoop
                 break;
             }
 
-            var ended = deployment.State == PatchDeploymentState.Requested
-                ? await StartAsync(db, client, deployment, now, cancellationToken)
-                : await PollAsync(db, client, deployment, now, cancellationToken);
-            finished |= ended;
+            await (OutcomeUnknown(deployment) ? LookUpAsync(db, client, deployment, failures, now, cancellationToken)
+                : deployment.State == PatchDeploymentState.Requested ? StartAsync(db, client, deployment, failures, now, cancellationToken)
+                : PollAsync(db, client, deployment, failures, now, cancellationToken));
+            // Stored at once and also when Fleeto is stopping: what Action1 just said, such as the id it gave, is known only here.
+            await StoreAsync(db, integration.Id, deployment, CancellationToken.None);
             if (deployment.Scope == PatchDeploymentScope.PatchPolicy)
             {
                 scheduled.UnionWith(deployment.Targets.Where(t => t.UpdatedAt == now).Select(t => t.EndpointId));
             }
+
+            if (failures.Stop)
+            {
+                // Action1 does not answer: the others wait for the next pass instead of one timeout each.
+                more = false;
+                break;
+            }
         }
 
-        // A deployment that ended changes what its endpoints are missing, so the patch state is read again instead of
-        // showing for up to four hours what a technician has just installed.
-        if (finished)
-        {
-            integration!.PatchSyncedAt = null;
-        }
-
-        await SaveAsync(db, open, cancellationToken);
         await EvaluateScheduledAsync(db, scheduled, now, cancellationToken);
-        more |= await ReadStepsAsync(db, client, now, cancellationToken);
-        return more;
+        return (!failures.Stop && await ReadStepsAsync(db, client, now, cancellationToken)) || more;
+    }
+
+    /// <summary>
+    /// Stores one deployment and announces it when it changed. One that ended changes what its endpoints are missing, so the patch state is
+    /// read again instead of showing for up to four hours what a technician has just installed.
+    /// </summary>
+    private async Task StoreAsync(FleetoDbContext db, Guid integrationId, PatchDeployment deployment, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await SaveAsync(db, [deployment], cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Its client was deleted meanwhile. What this pass wanted to store about it goes, so the other deployments still can be stored.
+            Logger.LogInformation("Deployment {DeploymentId} disappeared while Fleeto followed it", deployment.Id);
+            foreach (var entry in db.ChangeTracker.Entries().Where(e => e.State != EntityState.Unchanged).ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+
+            return;
+        }
+
+        if (!deployment.IsOpen)
+        {
+            await db.Integrations.Where(i => i.Id == integrationId)
+                .ExecuteUpdateAsync(u => u.SetProperty(i => i.PatchSyncedAt, (DateTime?)null), cancellationToken);
+        }
+    }
+
+    /// <summary>True when Action1 may have taken the deployment while Fleeto does not know under which id: it is looked up, never sent again.</summary>
+    private static bool OutcomeUnknown(PatchDeployment deployment) =>
+        deployment is { State: PatchDeploymentState.Requested, StartAttemptedAt: not null, ExternalDeploymentId.Length: 0 };
+
+    private static void EndUnknown(FleetoDbContext db, PatchDeployment deployment, DateTime now)
+    {
+        End(deployment, PatchDeploymentState.Abandoned,
+            "Action1 did not say whether it took this deployment, and Fleeto did not find it there. It may have installed the updates. Check the automation " +
+            "history in the Action1 console before you start it again.", now);
+        Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
     }
 
     /// <summary>
@@ -193,8 +280,7 @@ public sealed class PatchDeploymentService : WorkerLoop
             return;
         }
 
-        await _notifier.AddNotificationsAsync(db, transitions, cancellationToken);
-        await db.SaveChangesAsync(cancellationToken);
+        await PatchStateWriter.SaveWithNotificationsAsync(db, _notifier, transitions, cancellationToken);
         await AlertCleanup.PublishAsync(_bus, transitions.Select(t => t.AlertId), cancellationToken);
         foreach (var endpointId in written)
         {
@@ -204,10 +290,13 @@ public sealed class PatchDeploymentService : WorkerLoop
 
     /// <summary>
     /// True when Fleeto stops following a deployment: after its own follow window (a scheduled one, by the retry window of
-    /// its patch policy), or <see cref="PatchRules.FollowFor"/> after it started.
+    /// its patch policy), or <see cref="PatchRules.FollowFor"/> after it started. One that started in the future did so while the clock ran
+    /// ahead: its window says nothing, and it would be followed until that date.
     /// </summary>
     internal static bool Expired(PatchDeployment deployment, DateTime now) =>
-        deployment.FollowUntil is { } until ? now > until : now - (deployment.StartedAt ?? deployment.RequestedAt) > PatchRules.FollowFor;
+        StoredTimes.IsInFuture(deployment.StartedAt ?? deployment.RequestedAt, now) || (deployment.FollowUntil is { } until
+            ? now > until
+            : now - (deployment.StartedAt ?? deployment.RequestedAt) > PatchRules.FollowFor);
 
     /// <summary>
     /// The endpoints of deployments of the last two days whose history is worth reading: never read since the state last
@@ -226,88 +315,197 @@ public sealed class PatchDeploymentService : WorkerLoop
 
     /// <summary>
     /// Reads what Action1 logged per endpoint (0.6.0), the lines of its "Automation History", and replaces what Fleeto kept.
-    /// Runs after the states of this pass are saved, so it sees them. Returns true when more histories wait.
+    /// Runs after the states of this pass are saved, so it sees them. One that cannot be read waits longer each time, and while Action1 does
+    /// not answer all of them pause (0.9.1): the requests belong to the patch state and the deployments first. Returns true when more
+    /// histories wait that Fleeto can read now.
     /// </summary>
     private async Task<bool> ReadStepsAsync(FleetoDbContext db, Action1Client client, DateTime now, CancellationToken cancellationToken)
     {
-        var due = await StepsDue(db, now)
-            .OrderByDescending(t => t.UpdatedAt)
-            .Take(MaxStepReadsPerPass + 1)
-            .Select(t => new
-            {
-                Target = t,
-                Deployment = db.PatchDeployments.Where(d => d.Id == t.DeploymentId)
-                    .Select(d => new { d.ExternalTenantId, d.ExternalDeploymentId }).First()
-            })
-            .ToListAsync(cancellationToken);
-        if (due.Count == 0)
+        if (_historyBreaker.IsOpen)
         {
             return false;
         }
 
+        foreach (var (id, wait) in _historyWaits.ToList())
+        {
+            // Kept a while after its wait, so the next failure waits longer; a history nobody asks for any more is forgotten.
+            if (now - wait.Until > 2 * MaxStepsWait || StoredTimes.IsInFuture(wait.Until, now + MaxStepsWait))
+            {
+                _historyWaits.Remove(id);
+            }
+        }
+
+        var waiting = _historyWaits.Where(w => w.Value.Until > now).Select(w => w.Key).ToList();
+        var due = await StepsDue(db, now)
+            .Where(t => !waiting.Contains(t.Id))
+            .OrderByDescending(t => t.UpdatedAt)
+            .Take(MaxStepReadsPerPass + 1)
+            .Select(t => new
+            {
+                t.Id, t.DeploymentId, t.EndpointId, t.ExternalEndpointId,
+                Deployment = db.PatchDeployments.Where(d => d.Id == t.DeploymentId)
+                    .Select(d => new { d.ExternalTenantId, d.ExternalDeploymentId }).First()
+            })
+            .ToListAsync(cancellationToken);
+        var failures = new PassFailures();
         var touched = new HashSet<Guid>();
         foreach (var item in due.Take(MaxStepReadsPerPass))
         {
-            var target = item.Target;
             var result = await client.ListDeploymentStepsAsync(item.Deployment.ExternalTenantId, item.Deployment.ExternalDeploymentId,
-                target.ExternalEndpointId, cancellationToken);
+                item.ExternalEndpointId, cancellationToken);
+            failures.Record(result.Ok, result.Permanent);
             if (!result.Ok)
             {
                 Logger.LogInformation("The Action1 history of endpoint {EndpointId} in deployment {DeploymentId} could not be read: {Message}",
-                    target.EndpointId, target.DeploymentId, result.Message);
+                    item.EndpointId, item.DeploymentId, result.Message);
                 if (result.Permanent)
                 {
                     // Asking again changes nothing; the next change of state tries once more.
-                    target.StepsReadAt = now;
+                    await db.PatchDeploymentTargets.Where(t => t.Id == item.Id).ExecuteUpdateAsync(u => u.SetProperty(t => t.StepsReadAt, now), cancellationToken);
+                    continue;
+                }
+
+                HistoryWaits(item.Id, now);
+                if (failures.Stop)
+                {
+                    break;
                 }
 
                 continue;
             }
 
-            // Old lines and new lines swap in one transaction, so a reader never sees half a history.
-            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-            await db.PatchDeploymentSteps.Where(s => s.TargetId == target.Id).ExecuteDeleteAsync(cancellationToken);
-            var position = 0;
-            foreach (var step in (result.Value ?? []).Take(500))
+            try
             {
-                db.PatchDeploymentSteps.Add(new PatchDeploymentStep
-                {
-                    Id = Guid.NewGuid(),
-                    TargetId = target.Id,
-                    ClientId = target.ClientId,
-                    Position = position++,
-                    Time = step.Time,
-                    Operation = step.Operation,
-                    Status = step.Status,
-                    Details = step.Details
-                });
+                await StoreStepsAsync(item.Id, result.Value ?? [], now, cancellationToken);
+                _historyWaits.Remove(item.Id);
+                touched.Add(item.DeploymentId);
             }
-
-            target.StepsReadAt = now;
-            touched.Add(target.DeploymentId);
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                Logger.LogError(ex, "The Action1 history of endpoint {EndpointId} in deployment {DeploymentId} could not be stored", item.EndpointId, item.DeploymentId);
+                HistoryWaits(item.Id, now);
+            }
         }
 
-        await db.SaveChangesAsync(cancellationToken);
+        if (failures.RecordOn(_historyBreaker))
+        {
+            Logger.LogWarning("Reading histories from Action1 failed repeatedly; pausing until {OpenUntil}", _historyBreaker.OpenUntil);
+        }
+
         foreach (var deploymentId in touched)
         {
             await _bus.PublishAsync(NotificationChannels.PatchDeployments, deploymentId.ToString(), cancellationToken);
         }
 
-        return due.Count > MaxStepReadsPerPass;
+        return due.Count > MaxStepReadsPerPass && !failures.Stop && touched.Count > 0;
     }
 
-    /// <summary>Hands one deployment to the product. Returns true when it ended here, because the product refused it.</summary>
-    private async Task<bool> StartAsync(FleetoDbContext db, Action1Client client, PatchDeployment deployment, DateTime now,
+    private void HistoryWaits(Guid targetId, DateTime now)
+    {
+        var failed = _historyWaits.GetValueOrDefault(targetId).Failures;
+        var wait = StepsRefresh * (1 << Math.Min(failed, 10));
+        _historyWaits[targetId] = (failed + 1, now + (wait < MaxStepsWait ? wait : MaxStepsWait));
+    }
+
+    /// <summary>Old lines and new lines swap in one transaction, so a reader never sees half a history.</summary>
+    private async Task StoreStepsAsync(Guid targetId, IReadOnlyList<Action1DeploymentStep> steps, DateTime now, CancellationToken cancellationToken)
+    {
+        await using var db = _dbFactory.CreateSystem();
+        var target = await db.PatchDeploymentTargets.SingleOrDefaultAsync(t => t.Id == targetId, cancellationToken);
+        if (target is null)
+        {
+            return;
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.PatchDeploymentSteps.Where(s => s.TargetId == targetId).ExecuteDeleteAsync(cancellationToken);
+        var position = 0;
+        foreach (var step in steps.Take(500))
+        {
+            db.PatchDeploymentSteps.Add(new PatchDeploymentStep
+            {
+                Id = Guid.NewGuid(),
+                TargetId = target.Id,
+                ClientId = target.ClientId,
+                Position = position++,
+                Time = step.Time,
+                Operation = step.Operation,
+                Status = step.Status,
+                Details = step.Details
+            });
+        }
+
+        target.StepsReadAt = now;
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Judges a deployment again right before it is handed over, as fleeto-signer does for a job: it can have waited for hours. The user who
+    /// asked must still have the permission and each endpoint in its groups, the endpoint must still be managed, and it is not started a day
+    /// late. An endpoint that no longer passes ends with its reason; true when none is left and the deployment ended.
+    /// </summary>
+    private async Task<bool> MayNotStartAsync(FleetoDbContext db, PatchDeployment deployment, LicenseStatus license, DateTime now,
         CancellationToken cancellationToken)
     {
-        var endpointIds = deployment.Targets.Select(t => t.ExternalEndpointId).Where(id => id.Length > 0).Distinct().ToList();
+        string? problem = null;
+        if (Expired(deployment, now))
+        {
+            problem = "Action1 could not take this deployment within a day, so nothing was installed. Start it again.";
+        }
+        else if (!await ScriptCheckResolver.UserHasPermissionAsync(db, deployment.RequestedByUserId, Permissions.PatchesDeploy, cancellationToken))
+        {
+            problem = "The user who started this deployment may no longer deploy updates, so nothing was installed.";
+        }
+
+        if (problem is null)
+        {
+            var ids = deployment.Targets.Select(t => t.EndpointId).ToList();
+            var endpoints = await db.Endpoints.AsNoTracking().Where(e => ids.Contains(e.Id) && e.ClientId == deployment.ClientId)
+                .Select(e => new { e.Id, e.SiteId, e.Tier }).ToDictionaryAsync(e => e.Id, cancellationToken);
+            foreach (var target in deployment.Targets.Where(t => t.State == PatchDeploymentTargetState.Pending))
+            {
+                var endpoint = endpoints.GetValueOrDefault(target.EndpointId);
+                var refusal = endpoint is null
+                    ? "The endpoint no longer belongs to this client, so nothing was installed on it."
+                    : TierRules.EffectiveTier(endpoint.Tier, license) != EndpointTier.Managed
+                        ? "The endpoint is no longer managed, so nothing was installed on it."
+                    : !await UserAccessResolver.MayReachAsync(db, deployment.RequestedByUserId, deployment.ClientId, endpoint.SiteId, endpoint.Id, cancellationToken)
+                        ? "The user who started this deployment no longer has access to this endpoint, so nothing was installed on it."
+                        : null;
+                if (refusal is not null)
+                {
+                    (target.State, target.Message, target.UpdatedAt) = (PatchDeploymentTargetState.Failed, refusal, now);
+                }
+            }
+
+            if (deployment.Targets.Any(t => t.State == PatchDeploymentTargetState.Pending))
+            {
+                return false;
+            }
+
+            problem = deployment.Targets.FirstOrDefault()?.Message ?? "None of the endpoints can take this deployment any more, so nothing was installed.";
+        }
+
+        End(deployment, PatchDeploymentState.Failed, problem, now);
+        Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
+        return true;
+    }
+
+    /// <summary>
+    /// Hands one deployment to the product, once. The attempt is stored before the request: when the answer is lost, or Fleeto stops at that
+    /// moment, the next pass looks the deployment up instead of installing everything a second time.
+    /// </summary>
+    private async Task StartAsync(FleetoDbContext db, Action1Client client, PatchDeployment deployment, PassFailures failures, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var endpointIds = deployment.Targets.Where(t => t.State == PatchDeploymentTargetState.Pending)
+            .Select(t => t.ExternalEndpointId).Where(id => id.Length > 0).Distinct().ToList();
         if (endpointIds.Count == 0)
         {
             End(deployment, PatchDeploymentState.Failed, "None of the endpoints is known to Action1 any more, so nothing was deployed.", now);
             Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
-            return true;
+            return;
         }
 
         var packages = deployment.Scope == PatchDeploymentScope.Specified
@@ -317,7 +515,7 @@ public sealed class PatchDeploymentService : WorkerLoop
             ? $"{Count(deployment.Updates.Count, "update")} on {Count(endpointIds.Count, "endpoint")}"
             : $"Every missing update on {Count(endpointIds.Count, "endpoint")}";
         var request = new Action1Deployment(
-            $"Fleeto {deployment.RequestedAt:yyyy-MM-dd HH:mm} UTC",
+            $"Fleeto {deployment.RequestedAt:yyyy-MM-dd HH:mm} UTC ({Mark(deployment)})",
             summary,
             endpointIds,
             packages,
@@ -326,45 +524,89 @@ public sealed class PatchDeploymentService : WorkerLoop
             PatchRules.RebootTimeoutMinutes,
             PatchRules.RetryMinutes);
 
+        deployment.StartAttemptedAt = now;
+        await db.SaveChangesAsync(cancellationToken);
         var result = await client.StartDeploymentAsync(deployment.ExternalTenantId, request, cancellationToken);
-        if (result.Ok && result.Value is { Length: > 0 } externalId)
+        failures.Record(result.Ok, result.Permanent);
+        if (result is { Ok: true, Value: { Length: > 0 } externalId })
         {
-            deployment.ExternalDeploymentId = Cut(externalId, 200);
-            deployment.State = PatchDeploymentState.Running;
-            deployment.StartedAt = now;
-            deployment.PolledAt = now;
-            deployment.StatusMessage = null;
-            Audit(db, deployment, AuditActions.PatchDeploymentAccepted, now);
-            Logger.LogInformation("Deployment {DeploymentId} accepted by Action1 as {ExternalId} for {Endpoints} endpoint(s)",
-                deployment.Id, deployment.ExternalDeploymentId, endpointIds.Count);
-            return false;
+            Accepted(db, deployment, externalId, now, now);
+            return;
         }
 
+        if (result.OutcomeUnknown)
+        {
+            deployment.StatusMessage = "Action1 did not say whether it took this deployment. Fleeto looks for it and does not start it a second time.";
+            deployment.PolledAt = now;
+            Logger.LogWarning("Action1 did not say whether it took deployment {DeploymentId}: {Message}", deployment.Id, result.Message);
+            return;
+        }
+
+        deployment.StartAttemptedAt = null;
         if (result.Permanent || Expired(deployment, now))
         {
             End(deployment, PatchDeploymentState.Failed, result.Message, now);
             Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
-            return true;
+            return;
         }
 
         // Temporary: the product may take it in the next pass, and the technician sees why it has not started yet.
         deployment.StatusMessage = Cut(result.Message, 1000);
         deployment.PolledAt = now;
-        return false;
     }
 
-    /// <summary>Reads what the product says about a running deployment. Returns true when it ended here.</summary>
-    private async Task<bool> PollAsync(FleetoDbContext db, Action1Client client, PatchDeployment deployment, DateTime now,
+    /// <summary>How the id of a deployment is written in the name Fleeto gives it in Action1, where <see cref="LookUpAsync"/> finds it again.</summary>
+    internal static string Mark(PatchDeployment deployment) => deployment.Id.ToString("N");
+
+    private void Accepted(FleetoDbContext db, PatchDeployment deployment, string externalId, DateTime startedAt, DateTime now)
+    {
+        deployment.ExternalDeploymentId = externalId;
+        deployment.State = PatchDeploymentState.Running;
+        deployment.StartedAt = startedAt;
+        deployment.PolledAt = now;
+        deployment.StatusMessage = null;
+        Audit(db, deployment, AuditActions.PatchDeploymentAccepted, now);
+        Logger.LogInformation("Deployment {DeploymentId} accepted by Action1 as {ExternalId} for {Endpoints} endpoint(s)",
+            deployment.Id, deployment.ExternalDeploymentId, deployment.Targets.Count(t => t.State == PatchDeploymentTargetState.Pending));
+    }
+
+    /// <summary>
+    /// Looks for a deployment Action1 may have taken among the runs of its organization, by the id Fleeto put in its name, and follows it from
+    /// there. One that is not found within <see cref="LookupFor"/> ends with the outcome unknown; it is never sent a second time.
+    /// </summary>
+    private async Task LookUpAsync(FleetoDbContext db, Action1Client client, PatchDeployment deployment, PassFailures failures, DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var attempted = deployment.StartAttemptedAt!.Value;
+        deployment.PolledAt = now;
+        var runs = await client.ListAutomationRunsAsync(deployment.ExternalTenantId, cancellationToken);
+        failures.Record(runs.Ok, runs.Permanent);
+        if (runs.Ok && runs.Value!.FirstOrDefault(r => r.Carries(Mark(deployment))) is { } run)
+        {
+            Accepted(db, deployment, run.Id, attempted, now);
+            return;
+        }
+
+        // While Action1 cannot be asked there is still something to find out, for as long as a deployment is followed.
+        if (runs.Ok ? StoredTimes.IsDue(attempted, LookupFor, now) : Expired(deployment, now))
+        {
+            EndUnknown(db, deployment, now);
+        }
+    }
+
+    /// <summary>Reads what the product says about a running deployment.</summary>
+    private async Task PollAsync(FleetoDbContext db, Action1Client client, PatchDeployment deployment, PassFailures failures, DateTime now,
         CancellationToken cancellationToken)
     {
         deployment.PolledAt = now;
         var result = await client.ListDeploymentResultsAsync(deployment.ExternalTenantId, deployment.ExternalDeploymentId, cancellationToken);
+        failures.Record(result.Ok, result.Permanent);
         if (!result.Ok)
         {
             deployment.StatusMessage = Cut(result.Message, 1000);
             if (!result.Permanent && !Expired(deployment, now))
             {
-                return false;
+                return;
             }
 
             // Either the product will never answer about this deployment, or it has had long enough. What each endpoint
@@ -372,7 +614,7 @@ public sealed class PatchDeploymentService : WorkerLoop
             End(deployment, PatchDeploymentState.Abandoned,
                 $"Fleeto stopped following this deployment: {result.Message} Check it in the Action1 console.", now);
             Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
-            return true;
+            return;
         }
 
         deployment.StatusMessage = null;
@@ -404,7 +646,7 @@ public sealed class PatchDeploymentService : WorkerLoop
         {
             End(deployment, PatchDeploymentState.Completed, null, now);
             Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
-            return true;
+            return;
         }
 
         if (Expired(deployment, now))
@@ -415,10 +657,7 @@ public sealed class PatchDeploymentService : WorkerLoop
                     : "Action1 did not finish this deployment within the retry window of its patch policy, so Fleeto stopped following it. Check it in the Action1 console.",
                 now);
             Audit(db, deployment, AuditActions.PatchDeploymentEnded, now);
-            return true;
         }
-
-        return false;
     }
 
     /// <summary>Closes a deployment and gives every endpoint without an answer the only honest state there is.</summary>
@@ -469,5 +708,5 @@ public sealed class PatchDeploymentService : WorkerLoop
 
     private static string Count(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
-    private static string Cut(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string Cut(string value, int max) => SafeText.Cut(value, max);
 }

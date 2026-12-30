@@ -17,6 +17,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/404-developer-AI/Fleeto/agent/internal/winproc"
 )
 
 var (
@@ -34,6 +36,10 @@ const ClipboardCommand = "remote-clipboard"
 // ConsentCommand runs the consent prompt (0.8.0 on Windows): started by the agent service as the user signed in on the Windows session,
 // on its default desktop, because the service in session 0 cannot draw there (consent_window_windows.go).
 const ConsentCommand = "remote-consent"
+
+// consoleCheck is how often the shown session is checked for a switch to another Windows session (fast user switching) and, where consent
+// is required, for another user on it. Both are cheap calls on Windows.
+const consoleCheck = 500 * time.Millisecond
 
 // batchMode is the mode of a folder of pasted files; on Windows the folder's access list decides who reads it.
 const batchMode = 0o700
@@ -150,39 +156,21 @@ func spawnChild(logger *slog.Logger, sessionID uint32, command, label string, to
 
 	// Only the three pipe ends are inherited, even when other code of the agent holds inheritable handles at this moment (a job's
 	// output pipes).
-	handles := []windows.Handle{stdinRead, stdoutWrite, stderrWrite}
-	attributes, err := windows.NewProcThreadAttributeList(1)
-	if err == nil {
-		err = attributes.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), uintptr(len(handles))*unsafe.Sizeof(handles[0]))
-	}
-	if err != nil {
-		if attributes != nil {
-			attributes.Delete()
-		}
-		closeAll()
-		for _, h := range []windows.Handle{stdinWrite, stdoutRead, stderrRead} {
-			_ = windows.CloseHandle(h)
-		}
-		return nil, fmt.Errorf("limit the handles of the %s: %w", label, err)
-	}
-	startup := windows.StartupInfoEx{
-		StartupInfo: windows.StartupInfo{
+	info, err := winproc.CreateAsUser(winproc.Process{
+		Token:       token,
+		Application: exe,
+		CommandLine: windows.ComposeCommandLine([]string{exe, command}),
+		Environment: environment,
+		Flags:       windows.CREATE_SUSPENDED,
+		Startup: windows.StartupInfo{
 			Desktop:    windows.StringToUTF16Ptr(helperDesktop),
-			Flags:      windows.STARTF_USESTDHANDLES | windows.STARTF_USESHOWWINDOW,
+			Flags:      windows.STARTF_USESHOWWINDOW,
 			ShowWindow: windows.SW_HIDE,
 			StdInput:   stdinRead,
 			StdOutput:  stdoutWrite,
 			StdErr:     stderrWrite,
 		},
-		ProcThreadAttributeList: attributes.List(),
-	}
-	startup.Cb = uint32(unsafe.Sizeof(startup))
-	commandLine := windows.ComposeCommandLine([]string{exe, command})
-	var info windows.ProcessInformation
-	err = windows.CreateProcessAsUser(token, windows.StringToUTF16Ptr(exe), windows.StringToUTF16Ptr(commandLine), nil, nil, true,
-		windows.CREATE_NO_WINDOW|windows.CREATE_SUSPENDED|windows.CREATE_UNICODE_ENVIRONMENT|windows.EXTENDED_STARTUPINFO_PRESENT,
-		environment, nil, &startup.StartupInfo, &info)
-	attributes.Delete()
+	})
 	closeAll()
 	if err != nil {
 		_ = windows.CloseHandle(stdinWrite)
@@ -251,7 +239,8 @@ func (h *windowsHelper) Out() io.Reader { return h.out }
 // Close closes the helper's input, which makes it release every key and button and exit, and ends it when it does not within 2 seconds.
 func (h *windowsHelper) Close() error {
 	h.once.Do(func() {
-		_ = h.in.Close()
+		// Not waited for: a user can suspend a process that runs with their token, and a write to it then holds the pipe until it is ended.
+		go func() { _ = h.in.Close() }()
 		if event, err := windows.WaitForSingleObject(h.process, uint32((2 * time.Second).Milliseconds())); err != nil || event != windows.WAIT_OBJECT_0 {
 			_ = windows.TerminateJobObject(h.job, 1)
 		}

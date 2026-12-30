@@ -6,6 +6,8 @@ using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Licensing;
 using Fleeto.Infrastructure.Security;
+using EnrollRequest = Fleeto.Protocol.Agent.V1.EnrollRequest;
+using EnrollSignedRequest = Fleeto.Protocol.Agent.V1.EnrollSignedRequest;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -189,12 +191,27 @@ public sealed class TestDatabase : IAsyncDisposable
         return endpoint;
     }
 
+    private static (string Token, Guid Id, string SecretHash, byte[]? PublicKey) FirstFormatToken()
+    {
+        var (token, id, hash) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
+        return (token, id, hash, null);
+    }
+
+    /// <summary>The request an agent sends for a token of either format.</summary>
+    public static EnrollRequest EnrollRequest(string token, EnrollSignedRequest request) =>
+        token.StartsWith(OpaqueTokens.SignedEnrollmentPrefix, StringComparison.Ordinal)
+            ? EnrollmentTokens.Sign(token, request)
+            : new EnrollRequest
+            {
+                Token = token, CsrDer = request.CsrDer, Hostname = request.Hostname, Os = request.Os, AgentVersion = request.AgentVersion
+            };
+
     /// <summary>Creates an enrollment token and returns the plaintext token with the stored row.</summary>
-    public async Task<(string Token, EnrollmentToken Row)> CreateEnrollmentTokenAsync(Site site, int? maxUses = 1, TimeSpan? lifetime = null)
+    public async Task<(string Token, EnrollmentToken Row)> CreateEnrollmentTokenAsync(Site site, int? maxUses = 1, TimeSpan? lifetime = null, bool firstFormat = false)
     {
         await using var db = DbFactory.CreateSystem();
         var now = Time.GetUtcNow().UtcDateTime;
-        var (token, id, hash) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
+        var (token, id, hash, publicKey) = firstFormat ? FirstFormatToken() : EnrollmentTokens.Create();
         var row = new EnrollmentToken
         {
             Id = id,
@@ -202,6 +219,7 @@ public sealed class TestDatabase : IAsyncDisposable
             SiteId = site.Id,
             Name = "Test token",
             TokenHash = hash,
+            PublicKey = publicKey,
             ExpiresAt = now + (lifetime ?? TimeSpan.FromDays(1)),
             MaxUses = maxUses,
             CreatedAt = now
@@ -212,11 +230,11 @@ public sealed class TestDatabase : IAsyncDisposable
     }
 
     /// <summary>A deployment token (0.9.0): no limit on uses, no expiry unless given, endpoints from it wait for approval.</summary>
-    public async Task<(string Token, EnrollmentToken Row)> CreateDeploymentTokenAsync(Site site, int maxPending = 25, TimeSpan? lifetime = null)
+    public async Task<(string Token, EnrollmentToken Row)> CreateDeploymentTokenAsync(Site site, int maxPending = 25, TimeSpan? lifetime = null, bool firstFormat = false)
     {
         await using var db = DbFactory.CreateSystem();
         var now = Time.GetUtcNow().UtcDateTime;
-        var (token, id, hash) = OpaqueTokens.Create(OpaqueTokens.EnrollmentPrefix);
+        var (token, id, hash, publicKey) = firstFormat ? FirstFormatToken() : EnrollmentTokens.Create();
         var row = new EnrollmentToken
         {
             Id = id,
@@ -224,6 +242,7 @@ public sealed class TestDatabase : IAsyncDisposable
             SiteId = site.Id,
             Name = "Intune",
             TokenHash = hash,
+            PublicKey = publicKey,
             Kind = EnrollmentTokenKind.Deployment,
             ExpiresAt = lifetime is { } span ? now + span : null,
             MaxUses = null,

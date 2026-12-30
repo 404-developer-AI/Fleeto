@@ -85,14 +85,29 @@
                                 @if (file.Platform == "windows")
                                 {
                                     <span>Download it and run it once: it installs itself for your Windows account, without an administrator. Windows SmartScreen
-                                        may warn that it does not know the program; choose More info and Run anyway after you checked the SHA-256 below.</span>
+                                        may warn that it does not know the program; choose More info and Run anyway only after you checked the SHA-256 as below.</span>
                                 }
                                 else
                                 {
-                                    <span>Download it and install it with <code>sudo apt install ./@(file.DownloadName.Replace("{version}", FleetoVersion.Current))</code>.</span>
+                                    <span>Download it, check the SHA-256 as below, then install it with <code>sudo apt install ./@file.NameOf(FleetoVersion.Current)</code>.</span>
                                 }
                             </MudText>
-                            <MudText Typo="Typo.caption" Class="muted d-block mb-2">SHA-256 @ConnectEndpoints.Sha256(path)</MudText>
+                            <MudText Typo="Typo.caption" Class="muted d-block">SHA-256 according to this instance: @ConnectEndpoints.Sha256(path)</MudText>
+                            <MudText Typo="Typo.caption" Class="muted d-block mb-2">
+                                @if (ConnectDownloads.ReleasePage(FleetoVersion.Current) is { } releasePage)
+                                {
+                                    <span>This value and the file come from the same server, so on their own they prove little. Compare the SHA-256 of the
+                                        downloaded file with the one on the
+                                        <a href="@releasePage" target="_blank" rel="noopener noreferrer">release page of Fleeto @FleetoVersion.Current on GitHub</a>.
+                                        Do not start the file when they differ, and tell your admin.</span>
+                                }
+                                else
+                                {
+                                    <span>This is a development build; no release page lists its SHA-256.</span>
+                                }
+                                In @(file.Platform == "windows" ? "PowerShell" : "a terminal"), in the folder of the download:
+                                <code>@file.HashCommandOf(FleetoVersion.Current)</code>
+                            </MudText>
                             <MudButton Variant="@(file.Platform == _platform ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" Size="Size.Small"
                                        StartIcon="@Icons.Material.Outlined.Download" Href="@($"/connect/download/{file.Platform}")" Target="_blank">Download</MudButton>
                         }
@@ -106,7 +121,7 @@
                     <MudProgressCircular Size="Size.Small" Indeterminate="true" />
                     <MudText Typo="Typo.body1">
                         @(_progress?.State == WebInterfaceProgressState.Connecting
-                            ? $"{_progress.ClaimedBy} is connecting to {target.Hostname}."
+                            ? $"{_progress.ClaimedBy} is connecting to {target.Hostname}. If it asks a question on this PC, answer it within a minute."
                             : "Starting Fleeto Connect. If the browser asks whether to open Fleeto Connect, allow it.")
                     </MudText>
                 </div>
@@ -278,7 +293,7 @@
         _timer?.Dispose();
         try
         {
-            // Closing the window ends the session (PROXMOX-WEB.md §3, step 10).
+            // Closing the window ends the session (PROXMOX-WEB.md §3, step 11).
             if (_claimId is { } claimId && _progress?.State is WebInterfaceProgressState.Connecting or WebInterfaceProgressState.Connected or WebInterfaceProgressState.WaitingForConnect)
             {
                 await RemoteSvc.EndWebInterfaceAsync(await CurrentUser.GetAsync(), claimId);

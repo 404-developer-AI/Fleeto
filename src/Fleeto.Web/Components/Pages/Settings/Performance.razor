@@ -294,7 +294,7 @@
 
     private async Task<IReadOnlyList<PerfFlowPoint>?> LoadFlowAsync(PerfSeries flow)
     {
-        var caller = Caller ?? await CurrentUser.GetAsync();
+        var caller = await CurrentCallerAsync();
         try
         {
             return await PerformanceSvc.GetFlowTimelineAsync(caller, _period, flow.Kind, flow.Key, flow.SubKey);
@@ -312,7 +312,7 @@
 
     private async Task<PerfProbeView?> LoadProbeAsync(Guid id)
     {
-        var caller = Caller ?? await CurrentUser.GetAsync();
+        var caller = await CurrentCallerAsync();
         try
         {
             return await PerformanceSvc.GetProbeAsync(caller, id);
@@ -336,7 +336,7 @@
 
     private async Task<PerfLiveDatabase?> LoadLiveAsync()
     {
-        var caller = Caller ?? await CurrentUser.GetAsync();
+        var caller = await CurrentCallerAsync();
         try
         {
             return await PerformanceSvc.GetLiveDatabaseAsync(caller);

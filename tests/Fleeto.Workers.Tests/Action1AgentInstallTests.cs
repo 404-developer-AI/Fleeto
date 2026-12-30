@@ -26,7 +26,7 @@ public sealed class Action1AgentInstallTests
     private DateTime Now => _fixture.Now;
 
     private async Task<(Client Client, Site Site, Endpoint Endpoint)> SeedAsync(bool autoInstall = true, bool online = true,
-        string installerUrl = InstallerUrl)
+        string installerUrl = InstallerUrl, bool confirmed = true)
     {
         await _fixture.Db.LoadTestLicenseAsync(1000);
         var client = await _fixture.Db.CreateClientAsync();
@@ -47,7 +47,8 @@ public sealed class Action1AgentInstallTests
         db.IntegrationMappings.Add(new IntegrationMapping
         {
             Id = Guid.NewGuid(), IntegrationId = integration.Id, ClientId = client.Id, ExternalTenantId = "org-auto", ExternalTenantName = "Auto org",
-            AgentInstallerUrl = installerUrl, CreatedAt = Now
+            AgentInstallerUrl = installerUrl, CreatedAt = Now,
+            AgentInstallerConfirmedSha256 = confirmed ? Action1AgentInstall.ConfirmationHash(client.Id, "org-auto", installerUrl) : null
         });
         var policy = new PatchPolicy
         {
@@ -129,6 +130,26 @@ public sealed class Action1AgentInstallTests
         await using var db = _fixture.Db.DbFactory.CreateSystem();
         Assert.True(await db.SigningRequests.AnyAsync(r => r.SubjectId == job.Id && r.Kind == SigningRequestKind.Job));
         Assert.True(await db.AuditEntries.AnyAsync(a => a.TargetId == job.Id.ToString() && a.ClientId == client.Id));
+    }
+
+    [Fact]
+    public async Task A_link_nobody_confirmed_starts_nothing_and_shows_as_a_problem_of_the_instance()
+    {
+        var (client, _, endpoint) = await SeedAsync(confirmed: false);
+
+        await Service().RunAsync(CancellationToken.None);
+
+        Assert.Empty(await JobsAsync(endpoint));
+        Assert.Equal(Action1AgentInstall.NotConfirmedReason, (await StateAsync(endpoint)).Failure);
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        var problem = Assert.Single(await InstallerLinkHealth.FindingsAsync(db, CancellationToken.None));
+        Assert.Contains("1 client,", problem.Detail);
+
+        await db.IntegrationMappings.Where(m => m.ClientId == client.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.AgentInstallerConfirmedSha256,
+            Action1AgentInstall.ConfirmationHash(client.Id, "org-auto", InstallerUrl)));
+        Assert.Empty(await InstallerLinkHealth.FindingsAsync(db, CancellationToken.None));
+        await Service().RunAsync(CancellationToken.None);
+        Assert.Single(await JobsAsync(endpoint));
     }
 
     [Fact]
@@ -298,6 +319,57 @@ public sealed class Action1AgentInstallTests
     {
         await using var db = _fixture.Db.DbFactory.CreateSystem();
         return await db.ConfigChangeEvents.CountAsync(e => e.Scope == ConfigChangeScope.Endpoint && e.ScopeId == endpoint.Id);
+    }
+
+    [Fact]
+    public async Task The_patch_state_of_a_scan_by_Fleeto_does_not_prove_that_Action1_reports_the_endpoint()
+    {
+        var (client, _, endpoint) = await SeedAsync(autoInstall: false);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.EndpointPatchStates.Add(new EndpointPatchState
+            {
+                EndpointId = endpoint.Id, ClientId = client.Id, Engine = PatchEngine.Fleeto, ScanTool = "windows_update", ProductLastSeenAt = Now, UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await Service().RunAsync(CancellationToken.None);
+        Assert.Equal(Action1AgentStatus.Missing, (await StateAsync(endpoint)).Status);
+    }
+
+    [Theory]
+    [InlineData(Action1AgentStatus.Removed)]
+    [InlineData(Action1AgentStatus.Missing)]
+    public async Task An_agent_removed_through_Action1_stays_removed_also_when_its_patch_state_was_seen_once_more(Action1AgentStatus stored)
+    {
+        // The removal is done by Action1 and named on the row; Missing is how an earlier release could leave it.
+        var (client, _, endpoint) = await SeedAsync();
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            db.Action1AgentInstallStates.Add(new Action1AgentInstallState
+            {
+                EndpointId = endpoint.Id, ClientId = client.Id, Status = stored, RemovalId = Guid.NewGuid(), UpdatedAt = Now
+            });
+            db.EndpointPatchStates.Add(new EndpointPatchState
+            {
+                EndpointId = endpoint.Id, ClientId = client.Id, ExternalEndpointId = Guid.NewGuid().ToString(), ExternalTenantId = "org-auto", ProductLastSeenAt = Now,
+                UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await Service().RunAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.EndpointPatchStates.Where(s => s.EndpointId == endpoint.Id).ExecuteDeleteAsync();
+        }
+
+        await Service().RunAsync(CancellationToken.None);
+        await Service().RunAsync(CancellationToken.None);
+
+        Assert.Empty(await JobsAsync(endpoint));
+        Assert.Equal(Action1AgentStatus.Removed, (await StateAsync(endpoint)).Status);
     }
 
     [Fact]

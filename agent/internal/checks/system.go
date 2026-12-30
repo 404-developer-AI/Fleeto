@@ -61,7 +61,7 @@ func (c SystemCollector) Collect(ctx context.Context, spec *agentv1.CheckSpec) [
 	case agentv1.CheckType_CHECK_TYPE_FILE:
 		return []Measurement{fileCheck(ctx, spec.GetParameters())}
 	case agentv1.CheckType_CHECK_TYPE_CERTIFICATE_EXPIRY:
-		return certificateCheck(spec.GetParameters(), time.Now())
+		return certificateCheck(ctx, spec.GetParameters(), time.Now())
 	case agentv1.CheckType_CHECK_TYPE_EVENT_LOG:
 		return []Measurement{eventLogCheck(ctx, spec.GetParameters())}
 	case agentv1.CheckType_CHECK_TYPE_SECURITY_CENTER:

@@ -148,6 +148,34 @@ public sealed class JobSessionTests
     }
 
     [Fact]
+    public async Task Only_output_that_was_stored_wakes_the_pages_and_not_a_resend_or_output_of_no_job()
+    {
+        await _fixture.Database.LoadTestLicenseAsync(1000);
+        using var harness = _fixture.CreateHarness();
+        var endpoint = await _fixture.CreateEndpointAsync(EndpointTier.Managed);
+        var job = await CreateJobAsync(endpoint, delivered: true);
+        var session = await harness.OpenAsync(endpoint);
+        int Woken() => _fixture.Database.Bus.PayloadsFor(Core.Interfaces.NotificationChannels.Jobs).Count(p => p == endpoint.Id.ToString());
+        Task SendAsync(Guid id, ulong sequence) => harness.Manager.HandleAsync(session, new AgentMessage
+        {
+            JobOutput = new JobOutput { JobId = id.ToString("D"), Stream = JobStream.Stdout, Sequence = sequence, Data = ByteString.CopyFrom([1, 2, 3]) }
+        }, CancellationToken.None);
+        var before = Woken();
+
+        for (var i = 0; i < 5; i++)
+        {
+            await SendAsync(job.Id, 0);
+            await SendAsync(Guid.NewGuid(), 0);
+        }
+
+        Assert.Equal(before + 1, Woken());
+        await SendAsync(job.Id, 1);
+        Assert.Equal(before + 1, Woken());
+        await SendAsync(job.Id, 16);
+        Assert.Equal(before + 2, Woken());
+    }
+
+    [Fact]
     public async Task Started_output_and_completion_are_stored_once_and_the_output_is_verified()
     {
         await _fixture.Database.LoadTestLicenseAsync(1000);

@@ -110,6 +110,63 @@ public sealed class AutomationTaskServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_task_whose_schedule_cannot_be_read_never_holds_back_the_tasks_of_the_others()
+    {
+        var (_, site, _) = await SeedAsync("BROKEN");
+        await _fixture.Db.CreateTaskAsync(site, EveryQuarter(t => t.StartDate = DateOnly.MinValue));
+        await _fixture.Db.CreateTaskAsync(site, EveryQuarter(t => (t.StartDate, t.EndDate) = (DateOnly.MinValue, DateOnly.MaxValue)));
+        var (_, otherSite, endpoint) = await SeedAsync("FINE");
+        await _fixture.Db.CreateTaskAsync(otherSite, EveryQuarter());
+        var service = Service();
+        await PassAsync(service);
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(16));
+        await PassAsync(service);
+        Assert.Single(await JobsAsync(endpoint.Id));
+    }
+
+    [Fact]
+    public async Task Targets_that_wait_for_the_previous_run_never_take_the_places_of_the_others()
+    {
+        var (client, site, endpoint) = await SeedAsync("WAITING");
+        var (waiting, _, _) = await _fixture.Db.CreateTaskAsync(site, EveryQuarter(t => t.Overlap = TaskOverlap.Wait));
+        var service = Service();
+        await PassAsync(service);
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(16));
+        await PassAsync(service);
+        var running = Assert.Single(await JobsAsync(endpoint.Id));
+
+        // More runs of the same task than a pass reads, all waiting for that job, and one of another task that came later.
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var run = await db.AutomationTaskRuns.AsNoTracking().FirstAsync(r => r.AutomationTaskId == waiting.Id);
+            for (var i = 0; i < AutomationTaskService.BatchSize + 5; i++)
+            {
+                var copy = await db.AutomationTaskRuns.AsNoTracking().FirstAsync(r => r.Id == run.Id);
+                copy.Id = Guid.NewGuid();
+                copy.OccurrenceAt = run.OccurrenceAt.AddMinutes(-1 - i);
+                db.AutomationTaskRuns.Add(copy);
+                db.AutomationTaskRunTargets.Add(new AutomationTaskRunTarget
+                {
+                    RunId = copy.Id, EndpointId = endpoint.Id, ClientId = client.Id, AutomationTaskId = waiting.Id, DueAt = Now.AddMinutes(-60), ValidUntil = Now.AddDays(1)
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var (_, otherSite, other) = await SeedAsync("PASSED-BY");
+        await _fixture.Db.CreateTaskAsync(otherSite, EveryQuarter());
+        await PassAsync(service);
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(16));
+        await service.StartRunsAsync(CancellationToken.None);
+        await service.StartJobsAsync(CancellationToken.None);
+
+        Assert.Single(await JobsAsync(other.Id));
+        Assert.Equal(running.Id, Assert.Single(await JobsAsync(endpoint.Id)).Id);
+        Assert.Equal(0, await service.StartJobsAsync(CancellationToken.None));
+    }
+
+    [Fact]
     public async Task A_schedule_starts_a_job_without_a_user_for_every_endpoint_from_the_moment_the_task_exists()
     {
         var (_, site, endpoint) = await SeedAsync("SCHED");
@@ -366,5 +423,73 @@ public sealed class AutomationTaskServiceTests : IAsyncLifetime
         await PassAsync(service);
 
         Assert.Empty(await JobsAsync(endpoint.Id));
+    }
+
+    [Fact]
+    public async Task Many_alerts_or_switches_at_one_moment_start_the_task_on_every_endpoint()
+    {
+        const int many = AutomationTaskService.EventPageSize + 60;
+        var (client, site, last) = await SeedAsync("MANY");
+        var checkId = Guid.NewGuid();
+        var endpoints = new List<Guid> { last.Id };
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var template = new MonitoringTemplate { Id = Guid.NewGuid(), Name = "Many " + checkId, CreatedAt = Now, UpdatedAt = Now };
+            db.MonitoringTemplates.Add(template);
+            db.CheckDefinitions.Add(new CheckDefinition
+            {
+                Id = checkId, MonitoringTemplateId = template.Id, Name = "Print spooler", Type = CheckType.ServiceRunning,
+                ParametersJson = """{"service":"Spooler"}""", CreatedAt = Now, UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+            // Copies of the seeded endpoint: enough to fill more than a page.
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TEMP TABLE copy AS SELECT e.* FROM "Endpoints" e, generate_series(1, {0}) WHERE e."Id" = {1};
+                UPDATE copy SET "Id" = gen_random_uuid();
+                INSERT INTO "Endpoints" SELECT * FROM copy;
+                DROP TABLE copy;
+                """, many - 1, last.Id);
+            endpoints = await db.Endpoints.Where(e => e.SiteId == site.Id).Select(e => e.Id).ToListAsync();
+        }
+
+        Assert.Equal(many, endpoints.Count);
+        var (onAlert, _, _) = await _fixture.Db.CreateTaskAsync(site, t => t.TriggerCheckIds = [checkId]);
+        var (onManaged, _, _) = await _fixture.Db.CreateTaskAsync(site, t => t.OnManaged = true);
+        var service = Service();
+        await service.StartRunsAsync(CancellationToken.None);
+
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(1));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            // First many alerts of one endpoint, then one of every other, all at the same moment or later.
+            db.Alerts.AddRange(Enumerable.Range(0, AutomationTaskService.EventPageSize + 5).Select(_ => AlertOf(endpoints[0], Now.AddSeconds(-1)))
+                .Concat(endpoints.Select(id => AlertOf(id, Now))));
+            await db.SaveChangesAsync();
+            await db.Endpoints.Where(e => e.SiteId == site.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.ManagedSince, Now));
+        }
+
+        await service.StartRunsAsync(CancellationToken.None);
+        Assert.Equal(0, await service.StartRunsAsync(CancellationToken.None));
+
+        foreach (var task in new[] { onAlert, onManaged })
+        {
+            var started = (await TargetsAsync(task.Id)).Select(t => t.EndpointId).ToList();
+            Assert.Equal(many, started.Count);
+            Assert.Equal(many, started.Distinct().Count());
+        }
+
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            // Nothing left for the other tests, which count the jobs of a pass.
+            await db.AutomationTasks.Where(t => t.Id == onAlert.Id || t.Id == onManaged.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Enabled, false));
+            await db.AutomationTaskRuns.Where(r => r.AutomationTaskId == onAlert.Id || r.AutomationTaskId == onManaged.Id).ExecuteDeleteAsync();
+            await db.Endpoints.Where(e => e.SiteId == site.Id).ExecuteDeleteAsync();
+        }
+
+        Alert AlertOf(Guid endpointId, DateTime at) => new()
+        {
+            Id = Guid.NewGuid(), ClientId = client.Id, EndpointId = endpointId, Kind = AlertKind.Check, CheckDefinitionId = checkId,
+            Target = Guid.NewGuid().ToString(), Severity = AlertSeverity.Critical, Title = "Print spooler is stopped", OpenedAt = at, UpdatedAt = at
+        };
     }
 }

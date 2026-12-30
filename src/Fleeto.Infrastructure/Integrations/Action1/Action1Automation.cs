@@ -15,8 +15,9 @@ public sealed record Action1AutomationInfo(string Id, string Name, string Settin
     string LastInstanceId = "")
 {
     public static Action1AutomationInfo? From(JsonElement item) =>
-        Action1Client.Text(item, "id") is { Length: > 0 } id
-            ? new Action1AutomationInfo(id, Action1Client.Text(item, "name"), Action1Client.Text(item, "settings"),
+        Action1Client.Id(item) is var id && IsId(id)
+            ? new Action1AutomationInfo(id, SafeText.Cut(Action1Client.Text(item, "name"), MaxTextLength),
+                SafeText.Cut(Action1Client.Text(item, "settings"), MaxTextLength),
                 Action1Api.ParseTime(Action1Client.Text(item, "next_run")), Action1Api.ParseTime(Action1Client.Text(item, "last_run")),
                 LastInstance(item))
             : null;
@@ -34,10 +35,10 @@ public sealed record Action1AutomationInfo(string Id, string Name, string Settin
 
         return value.ValueKind switch
         {
-            JsonValueKind.String => LastSegment(value.GetString()),
-            JsonValueKind.Object => Action1Client.Text(value, "id") is { Length: > 0 } id
+            JsonValueKind.String => LastSegment(Action1Client.Id(item, "last_instance", MaxLinkLength)),
+            JsonValueKind.Object => Action1Client.Id(value, maxLength: MaxLinkLength) is { Length: > 0 } id
                 ? LastSegment(id)
-                : LastSegment(Action1Client.Text(value, "self")),
+                : LastSegment(Action1Client.Id(value, "self", MaxLinkLength)),
             _ => string.Empty
         };
     }
@@ -47,8 +48,20 @@ public sealed record Action1AutomationInfo(string Id, string Name, string Settin
     {
         var trimmed = (link ?? string.Empty).Trim().TrimEnd('/');
         var id = trimmed.Length == 0 ? string.Empty : trimmed[(trimmed.LastIndexOf('/') + 1)..];
-        return id.Length is > 0 and <= 200 && !id.Contains('{') ? id : string.Empty;
+        return IsId(id) && !id.Contains('{') ? id : string.Empty;
     }
+
+    /// <summary>The longest name or schedule Fleeto keeps of an automation it lists: they come from outside and are only shown.</summary>
+    public const int MaxTextLength = 200;
+
+    /// <summary>The longest link Fleeto takes an id from.</summary>
+    public const int MaxLinkLength = 2000;
+
+    /// <summary>
+    /// True for an id Fleeto can store and send back unchanged: 1 to 200 characters, no control characters and no half of a character. One
+    /// that cannot be stored would fail everything saved with it, and one that was cut or cleaned would name something else.
+    /// </summary>
+    public static bool IsId(string? id) => id is { Length: > 0 and <= 200 } && !id.Any(char.IsControl) && SafeText.Cut(id, 200) == id;
 }
 
 /// <summary>
@@ -57,12 +70,21 @@ public sealed record Action1AutomationInfo(string Id, string Name, string Settin
 /// </summary>
 /// <param name="AutomationId">The automation it is a run of, the last segment of its <c>schedule</c> link; empty when not named.</param>
 /// <param name="StartedAt">When it started, as Action1 writes it (no time zone); null when not named.</param>
-public sealed record Action1AutomationRun(string Id, string AutomationId, DateTime? StartedAt)
+/// <param name="Name">What Action1 calls it: the name Fleeto gave a deployment; empty when not named.</param>
+public sealed record Action1AutomationRun(string Id, string AutomationId, DateTime? StartedAt, string Name = "")
 {
+    /// <summary>
+    /// True when this is the run of something Fleeto named with this mark: in its name, or in an id, which Action1 builds from the name.
+    /// </summary>
+    public bool Carries(string mark) =>
+        Name.Contains(mark, StringComparison.OrdinalIgnoreCase) || Id.Contains(mark, StringComparison.OrdinalIgnoreCase) ||
+        AutomationId.Contains(mark, StringComparison.OrdinalIgnoreCase);
+
     public static Action1AutomationRun? From(JsonElement item) =>
-        Action1AutomationInfo.LastSegment(Action1Client.Text(item, "id")) is { Length: > 0 } id
-            ? new Action1AutomationRun(id, Action1AutomationInfo.LastSegment(Action1Client.Text(item, "schedule")),
-                Action1Api.ParseTime(Action1Client.Text(item, "start_time")))
+        Action1AutomationInfo.LastSegment(Action1Client.Id(item, maxLength: Action1AutomationInfo.MaxLinkLength)) is { Length: > 0 } id
+            ? new Action1AutomationRun(id, Action1AutomationInfo.LastSegment(Action1Client.Id(item, "schedule", Action1AutomationInfo.MaxLinkLength)),
+                Action1Api.ParseTime(Action1Client.Text(item, "start_time")),
+                SafeText.Cut(Action1Client.Text(item, "name"), Action1AutomationInfo.MaxTextLength))
             : null;
 
     /// <summary>
@@ -81,12 +103,21 @@ public sealed record Action1AutomationRun(string Id, string AutomationId, DateTi
 /// <c>AutomationSchedulePayload</c> and <c>DeployUpdate</c>; every option maps one-to-one on <see cref="PatchPolicy"/>.
 /// </summary>
 /// <param name="EndpointIds">The Action1 ids of the endpoints, never host names. Action1 needs at least one.</param>
-public sealed record Action1Automation(PatchPolicy Policy, IReadOnlyList<string> EndpointIds)
+/// <param name="RowId">
+/// The id of Fleeto's own row (0.9.1), put behind the name so an automation is found again when the answer to its creation was lost. Left out
+/// of the hash of what was sent: an automation made earlier keeps its name until something else about it changes.
+/// </param>
+public sealed record Action1Automation(PatchPolicy Policy, IReadOnlyList<string> EndpointIds, Guid? RowId = null)
 {
     /// <summary>Automation names start with this, so an admin in the Action1 console sees where one came from.</summary>
     public const string NamePrefix = "Fleeto: ";
 
-    public string Name => Cut(NamePrefix + Policy.Name, 200);
+    public string Name => RowId is { } id
+        ? Cut(NamePrefix + Policy.Name, 200 - Mark(id).Length - 3) + $" ({Mark(id)})"
+        : Cut(NamePrefix + Policy.Name, 200);
+
+    /// <summary>How the id of Fleeto's row is written in a name.</summary>
+    public static string Mark(Guid rowId) => rowId.ToString("N");
 
     /// <summary>
     /// The schedule in Action1's notation: <c>ENABLED|DISABLED</c>, the frequency and the start time. Action1 has no daily
@@ -181,5 +212,5 @@ public sealed record Action1Automation(PatchPolicy Policy, IReadOnlyList<string>
         }
     }
 
-    private static string Cut(string value, int length) => value.Length <= length ? value : value[..length];
+    private static string Cut(string value, int length) => SafeText.Cut(value, length);
 }

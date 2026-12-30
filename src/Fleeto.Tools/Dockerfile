@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # fleeto-tool: one-shot migrator (`migrate --fqdn ...`) run by install.sh through Compose, as the fleeto_migrator
 # role. The Steaan signing commands are in the same binary but are never used on a VPS: no private Steaan key ever
 # reaches an instance. Build context: repository root.

@@ -223,4 +223,72 @@ public sealed class SecurityMonitorRuleTests
         Assert.Equal(1, counts[(SecuritySignalKind.ApiKeyInvalid, "203.0.113.7/32", new string('k', SecuritySignalRecorder.MaxSubjectLength))]);
         Assert.Equal(3, counts.Count);
     }
+
+    private static SecuritySignalRecorder Recorder() => new("web", new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+    private static IPAddress V6(int line, int network) => IPAddress.Parse($"2a01:4f8:{line:x}:{network:x}::1");
+
+    [Fact]
+    public void One_line_never_uses_up_the_room_of_a_minute()
+    {
+        var recorder = Recorder();
+        for (var i = 0; i < 20_000; i++)
+        {
+            recorder.Record(SecuritySignalKind.ScannerPath, V6(1, i));
+        }
+
+        recorder.Record(SecuritySignalKind.ScannerPath, IPAddress.Parse("81.2.69.7"));
+
+        var counts = recorder.Current();
+        Assert.Equal(1, counts[(SecuritySignalKind.ScannerPath, "81.2.69.7/32", null)]);
+        // Nothing is lost: what is over the share counts for the whole /48.
+        Assert.Equal(20_000 - SecuritySignalRecorder.MaxKeysPerLine, counts[(SecuritySignalKind.ScannerPath, "2a01:4f8:1::/48", null)]);
+        Assert.Equal(20_001, counts.Values.Sum());
+        Assert.Equal(SecuritySignalRecorder.MaxKeysPerLine + 2, counts.Count);
+    }
+
+    [Fact]
+    public void Many_subjects_from_one_network_never_count_for_its_neighbours()
+    {
+        var recorder = Recorder();
+        for (var i = 0; i < 2000; i++)
+        {
+            recorder.Record(SecuritySignalKind.ApiKeyInvalid, V6(1, 1), "key-" + i);
+            recorder.Record(SecuritySignalKind.ApiKeyInvalid, IPAddress.Parse("81.2.69.7"), "key-" + i);
+        }
+
+        recorder.Record(SecuritySignalKind.SensitivePath, V6(1, 1), SecuritySignal.CrossSiteSubject);
+
+        var counts = recorder.Current();
+        Assert.All(counts.Keys, k => Assert.Contains(k.Network, new[] { "2a01:4f8:1:1::/64", "81.2.69.7/32" }));
+        Assert.Equal(2000 - SecuritySignalRecorder.MaxKeysPerLine, counts[(SecuritySignalKind.ApiKeyInvalid, "81.2.69.7/32", null)]);
+        Assert.Equal(1, counts[(SecuritySignalKind.SensitivePath, "2a01:4f8:1:1::/64", SecuritySignal.CrossSiteSubject)]);
+    }
+
+    [Fact]
+    public void A_flood_from_many_lines_leaves_room_for_failed_sign_ins_and_revoked_certificates()
+    {
+        var recorder = Recorder();
+        for (var i = 0; i < SecuritySignalRecorder.MaxKeysPerMinute + 1000; i++)
+        {
+            recorder.Record(SecuritySignalKind.TlsHandshakeFailed, V6(i, 1));
+        }
+
+        recorder.Record(SecuritySignalKind.SignInFailed, IPAddress.Parse("81.2.69.7"));
+        recorder.Record(SecuritySignalKind.AgentCertificateRevoked, IPAddress.Parse("81.2.69.8"));
+
+        var counts = recorder.Current();
+        Assert.Equal(1, counts[(SecuritySignalKind.SignInFailed, "81.2.69.7/32", null)]);
+        Assert.Equal(1, counts[(SecuritySignalKind.AgentCertificateRevoked, "81.2.69.8/32", null)]);
+        Assert.Equal(SecuritySignalRecorder.MaxKeysPerMinute + 2, counts.Count);
+    }
+
+    [Fact]
+    public void Signals_that_were_not_counted_are_an_incident_without_an_address()
+    {
+        var evidence = new SecurityEvidence(DateTime.UtcNow, [new SignalCount(SecuritySignalKind.Lost, SecuritySignal.NoNetwork, 700, 700, 700)], [], [], [], null);
+        var finding = Assert.Single(SecurityRules.Evaluate(evidence));
+        Assert.Equal(("signals-lost", null, 700), (finding.Key, finding.Network, finding.Count));
+        Assert.Contains("700 signals", finding.Detail);
+    }
 }

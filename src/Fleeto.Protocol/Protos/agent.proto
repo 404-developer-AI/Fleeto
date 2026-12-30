@@ -67,8 +67,26 @@ import "google/protobuf/timestamp.proto";
 // ---------------------------------------------------------------------------------------------------------------
 
 message EnrollRequest {
-  // The enrollment token from the install command: fet_<id>_<secret>.
+  // A token of the first format, fet_<id>_<secret>, sent as it is. Only deployment tokens made before the second format still work this
+  // way, for 30 days after the update; the signer refuses it for every other token that has a key.
   string token = 1;
+  // PKCS#10 certificate signing request, ECDSA P-256, DER.
+  bytes csr_der = 2;
+  string hostname = 3;
+  OsInfo os = 4;
+  string agent_version = 5;
+  // With a token of the second format, fet2_<id>_<secret>, the fields above stay empty: the agent sends the serialized
+  // EnrollSignedRequest and its signature, never the token. The signature is ed25519 over "fleeto-enroll-request-v1" || 0x00 ||
+  // signed_request, with the key whose 32-byte seed is SHA-256("fleeto-enrollment-key-v1" || 0x00 || the 32 bytes of the secret). The
+  // instance keeps only the public key, so nobody between the agent and fleeto-signer can enroll another key with the token.
+  bytes signed_request = 6;
+  bytes token_signature = 7;
+}
+
+// What the holder of an enrollment token asks for. The receiver verifies the exact bytes and never serializes them again.
+message EnrollSignedRequest {
+  // The id in the token, 32 hexadecimal digits. Not a secret.
+  string token_id = 1;
   // PKCS#10 certificate signing request, ECDSA P-256, DER.
   bytes csr_der = 2;
   string hostname = 3;
@@ -91,6 +109,14 @@ message EnrollResponse {
   // review). The agent pins the signing key only when this verifies against the CA it pinned by fingerprint, so a gateway, which holds a
   // certificate of the CA but never its key, cannot substitute a signing key of its own.
   bytes instance_signing_key_ca_signature = 7;
+  // From when signed work counts for this enrollment: the agent refuses a job issued before enrolled_at and a configuration with a
+  // version below minimum_config_version, so work signed for an earlier enrollment of the same endpoint cannot run again.
+  google.protobuf.Timestamp enrolled_at = 8;
+  uint64 minimum_config_version = 9;
+  // ECDSA P-256 signature (ASN.1 DER) with the key of the instance CA over SHA-256("fleeto-enrollment-v1" || 0x00 || instance_id ||
+  // 0x00 || endpoint_id || 0x00 || SHA-256(certificate_der) || seconds of enrolled_at || nanoseconds of enrolled_at ||
+  // minimum_config_version), the three numbers as 8 bytes big-endian. Required.
+  bytes enrollment_ca_signature = 10;
 }
 
 // Renewal of an expired certificate (0.2.0). The CSR must use the key of the expired certificate the TLS connection
@@ -355,6 +381,9 @@ message PackageInfo {
   // rpm only: the module streams that are enabled, as "name:stream" (e.g. "container-tools:rhel8"), from /etc/dnf/modules.d. The
   // packages of a stream carry no %{MODULARITYLABEL} on AlmaLinux 8, so the server takes the stream from here (0.8.0).
   repeated string module_streams = 12;
+  // The installed packages could not be read, so Inventory.software is empty or incomplete and says nothing about what is installed. An
+  // older agent does not send it; the server then takes an empty list on a supported distribution the same way (0.9.1).
+  bool packages_unreadable = 13;
 }
 
 message ServiceItem {
@@ -877,6 +906,8 @@ message JobPayload {
   PatchInstallJob patch_install = 13;
   // With JOB_TYPE_RECOVER_AGENT or JOB_TYPE_RECOVER_WATCHDOG (0.9.0): restart the other Fleeto service.
   RecoverJob recover = 14;
+  // When fleeto-signer signed the job. An agent that enrolled with enrolled_at refuses a job without it or issued before it.
+  google.protobuf.Timestamp issued_at = 15;
 }
 
 // A recovery has no input (0.9.0): the service that runs it stops the other Fleeto service, ends its process when it does not stop,
@@ -947,6 +978,41 @@ message PatchInstallJob {
   // until the final minute and restart_postpone_limit_seconds 0. An agent older than 0.9.0-alpha.25 ignores it and shows its notice
   // without postponing.
   bool restart_warning = 15;
+  // True for a round of a patch policy: nobody chose this moment for this endpoint, so the agent never restarts a Proxmox VE host for it,
+  // whatever restart says, by what it finds on the endpoint itself (two nodes that restart together can cost a cluster its quorum).
+  bool round = 16;
+  // The limits of the patch policy (0.9.1), for the search before the installation: filter.allowed_ids is judged from what the server
+  // keeps of the last scan, and the agent judges its own search again, so an id alone never brings in what the policy leaves out. An
+  // update outside the limits is left out (status excluded). Set for a round whose policy has filters or a wait after release, with
+  // SCOPE_ALL_MISSING; unset otherwise. An agent older than 0.9.1 ignores it and compares the ids alone.
+  PatchInstallLimits limits = 17;
+  // The limits of a feature update a round installs (0.9.1), with feature_update: the update the search of the agent returns must be a
+  // feature update whose own title names this Windows and a version up to this one, or nothing is installed. Unset for one a user chose.
+  // An agent older than 0.9.1 ignores it.
+  FeatureUpdateLimits feature_update_limits = 18;
+}
+
+// What the agent can judge of a patch policy by its own search. Empty fields do not limit. What only the server knows is not here: on
+// Linux the update type, the severity and since when a version waits.
+message PatchInstallLimits {
+  // Windows: only these update classifications; "Unknown" stands for every classification PatchUpdate does not name.
+  repeated string classifications = 1;
+  // Windows: only these severities ("Unspecified" for updates without one).
+  repeated string severities = 2;
+  // Never these: case-insensitive patterns over the whole title (Windows) or package name (Linux) with * as a wildcard; at most 20.
+  repeated string excluded_patterns = 3;
+  // Windows: only updates released before this time. An update without a release date passes: the server counts from the day it first
+  // saw it, which the agent does not know.
+  google.protobuf.Timestamp released_before = 4;
+}
+
+message FeatureUpdateLimits {
+  // 10 or 11: the Windows the endpoint runs.
+  uint32 product = 1;
+  // The highest version, such as "26H2".
+  string max_version = 2;
+  // As PatchInstallLimits.excluded_patterns.
+  repeated string excluded_patterns = 3;
 }
 
 enum PatchInstallScope {
@@ -995,6 +1061,10 @@ message PatchInstallFilter {
   // Windows (0.9.0): never these titles: case-insensitive patterns over the whole title with * as a wildcard, as a patch policy writes
   // them; at most 20. Only used in PatchInstallJob.repeat_filter.
   repeated string excluded_patterns = 9;
+  // Linux, with restrict_to_ids: the version fleeto-signer judged of each entry of allowed_ids, in the same order and number. The agent
+  // installs that version and no other; an update whose version changed since is left out (status excluded). Set for a policy with a wait
+  // after release, empty otherwise. An agent older than 0.9.1 ignores it and compares the id alone.
+  repeated string allowed_versions = 10;
 }
 
 enum JobRunAs {
@@ -1150,7 +1220,7 @@ message WatchdogCertificateResponse {
   bool temporary = 3;
 }
 
-// The current release of the instance, sent after HelloAck and whenever update_allowed changes.
+// The current release of the instance, sent after HelloAck and whenever update_allowed or paused changes.
 message UpdateOffer {
   // The release manifest (manifest.json of the GitHub release), exact bytes.
   bytes manifest = 1;
@@ -1161,8 +1231,12 @@ message UpdateOffer {
   bool update_allowed = 3;
   // A user rolled this release out again to the endpoint (0.9.0): a GUID, empty when not. An installer handles each id once: it forgets
   // that this version was rolled back and the wait for its next attempt, and installs it now without the random delay, also when
-  // update_allowed is false. The manifest is verified and the version must be newer than the installed one as always.
+  // update_allowed is false. The manifest is verified and the version must be newer than the installed one as always. Empty while the
+  // release is paused.
   string retry_id = 4;
+  // The release is paused: nothing replaces an installed binary by it, also not an installer that accepted a retry_id before the pause.
+  // That retry goes on when the release is resumed. An installer from before this field sees only update_allowed.
+  bool paused = 5;
 }
 
 // Progress of installing a component, reported by the service that installs it.
@@ -1263,6 +1337,12 @@ message RemoteSessionToken {
   string consent_message = 20;
   string consent_allow_label = 21;
   string consent_deny_label = 22;
+  // The web interface kinds only (0.9.1), for Fleeto Connect, which verifies the signature of this token with the instance signing key it
+  // pinned: the SHA-256 (32 bytes) of the SubjectPublicKeyInfo of every valid certificate of the serving service, read by the signer from
+  // the database. Fleeto Connect accepts the key of the endpoint only with one of these. The endpoint ignores both fields.
+  repeated bytes certificate_key_fingerprints = 23;
+  // The host name of the endpoint as the instance knows it, for the question and the local address of Fleeto Connect.
+  string endpoint_hostname = 24;
 }
 
 enum RemoteSessionKind {
@@ -1357,7 +1437,7 @@ message Disconnect {
 
 enum DisconnectCode {
   DISCONNECT_CODE_UNSPECIFIED = 0;
-  // Certificate revoked or endpoint deleted. The agent stops reconnecting and reports that it needs enrollment.
+  // Certificate revoked or endpoint deleted. The agent stops its work and asks again every hour, because this message is not signed.
   DISCONNECT_CODE_REVOKED = 1;
   // Another live connection uses the same certificate.
   DISCONNECT_CODE_DUPLICATE_IDENTITY = 2;

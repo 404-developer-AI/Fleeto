@@ -32,7 +32,14 @@
                         @:the endpoints they apply to that have no Action1 agent;
                     }
                 </li>
-                @if (Preview.Automations > 0)
+                @if (Preview.Automations > 0 && Preview.IntegrationOff)
+                {
+                    <li>
+                        leaves the @Ui.Count(Preview.Automations, "automation") Fleeto made in Action1, which go on there because the Action1 integration is
+                        switched off. Switch it on in Settings, Integrations, so Fleeto deletes them;
+                    </li>
+                }
+                else if (Preview.Automations > 0)
                 {
                     <li>removes the @Ui.Count(Preview.Automations, "automation") Fleeto made in Action1;</li>
                 }

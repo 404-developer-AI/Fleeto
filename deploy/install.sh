@@ -8,8 +8,8 @@
 #
 #   gh release download v<version> --repo 404-developer-AI/Fleeto --pattern 'install.sh*'     (on a Steaan workstation)
 #   scp install.sh install.sh.sig steaan-release.pub root@<vps>:                               (to the VPS)
-#   openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in install.sh -sigfile install.sh.sig
-#   sudo bash install.sh
+#   openssl pkeyutl -verify -rawin -pubin -inkey steaan-release.pub -in install.sh -sigfile install.sh.sig \
+#     && sudo bash install.sh --version <version>
 #
 # After that first manual check the script verifies everything itself: every release manifest and every newer install.sh
 # are checked against the release public keys embedded below before they are used, and container images are pulled by
@@ -41,14 +41,6 @@ readonly PACKAGES_USER_FILE="$CREDENTIALS_DIR/github-packages.user"
 # Public addresses a firewall or NAT forwards to this VPS (TCP 80 and 443), confirmed once by the operator.
 readonly PUBLIC_ADDRESSES_FILE="$FLEETO_ROOT/public-addresses"
 readonly CADDY_DIR="$FLEETO_ROOT/caddy"
-# The layout before the internal rename from Fleetify to Fleeto (0.2.1); install.sh moves a VPS from it once (migrate_legacy_vps).
-readonly LEGACY_ROOT="${FLEETO_LEGACY_ROOT:-/opt/fleetify}"
-readonly LEGACY_PREFIX="fleetify"
-# Where instance functions look; with_legacy_layout points them at the old layout while a VPS moves.
-INSTANCES_ROOT="$FLEETO_ROOT"
-PROJECT_PREFIX="fleeto"
-CONF_PREFIX="FLEETO"
-DB_NAME="fleeto"
 readonly INSTALLED_SCRIPT="$FLEETO_ROOT/bin/install.sh"
 # PostgreSQL 17 with TimescaleDB, pinned by digest. This script is covered by the signed manifest, so this pin is too.
 readonly POSTGRES_IMAGE="timescale/timescaledb:2.30.0-pg17@sha256:3113d12b78392c064aa7475caf7a52b447b29ddd4f9bfd23526733fcb03e3459"
@@ -56,19 +48,16 @@ readonly POSTGRES_IMAGE="timescale/timescaledb:2.30.0-pg17@sha256:3113d12b78392c
 readonly RELEASE_IMAGES=(web gateway signer workers tool caddy)
 # Long-running services of an instance, in health-check order.
 readonly INSTANCE_SERVICES=(postgres signer gateway workers web)
-# Named volumes of an instance (deploy/compose/compose.yml).
-readonly INSTANCE_VOLUMES=(postgres-data web-keys web-logs)
 # Container identities (Dockerfiles and deploy/compose/compose.yml).
 readonly APP_UID=10001
 readonly APP_GID=10001
 # Docker's apt repository signing key (https://download.docker.com/linux/ubuntu/gpg).
 readonly DOCKER_APT_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
-# Loopback port range for instance web and gateway ports.
-readonly PORT_RANGE_START=20000
-readonly PORT_RANGE_END=29998
 # The edge network of every instance gets a fixed /24 from this range (allocate_edge_subnet), outside the pool Docker allocates
 # other networks from, so web and the gateway can trust exactly its gateway address: the address the host Caddy arrives from.
 readonly EDGE_SUBNET_PREFIX="10.211"
+# The health site of the host proxy: below 1024, so no ordinary account on the VPS can hold it (deploy/caddy/Dockerfile checks it).
+readonly CADDY_HEALTH_PORT=1020
 readonly HEALTH_TIMEOUT_SECONDS=300
 readonly PRE_UPDATE_BACKUPS_KEPT=3
 # Free space an update needs on top of the database copies: new images, migrations, logs (KiB).
@@ -167,6 +156,7 @@ ARG_GITHUB_TOKENS=false
 ARG_UNBLOCK=false
 ARG_ALLOW=""
 ARG_ANNOUNCE=""
+ARG_REHEARSAL=false
 ORIGINAL_ARGS=("$@")
 
 usage() {
@@ -188,6 +178,8 @@ Usage:
 
 Options:
   --yes     Do not ask for confirmation (needed for releases that can only roll back by restoring a backup)
+  --rehearsal
+            With a new instance, to rehearse a restore on a scratch VPS: its containers cannot connect to anything outside the VPS
   --announce, --no-announce
             Announce the update on the status pages, or not, without asking; without a terminal nothing is announced by itself
 
@@ -214,6 +206,7 @@ parse_args() {
             --all) ARG_ALL=true; shift ;;
             --yes | -y) ARG_YES=true; shift ;;
             --github-tokens) ARG_GITHUB_TOKENS=true; shift ;;
+            --rehearsal) ARG_REHEARSAL=true; shift ;;
             --announce) ARG_ANNOUNCE=true; shift ;;
             --no-announce) ARG_ANNOUNCE=false; shift ;;
             --unblock) ARG_UNBLOCK=true; shift ;;
@@ -240,6 +233,9 @@ parse_args() {
         $ARG_UNBLOCK || die "--allow works only together with --unblock." "Run install.sh --fqdn <name> --unblock --allow <address>."
         is_ip_address "$ARG_ALLOW" \
             || die "'$ARG_ALLOW' is not an IP address." "Give one address, for example --allow 203.0.113.7 or --allow 2001:db8::7; allow a network in Settings, Security."
+    fi
+    if $ARG_REHEARSAL && { $ARG_LIST || $ARG_CHECK || $ARG_ALL || $ARG_GITHUB_TOKENS || $ARG_UNBLOCK || [[ -z "$ARG_FQDN" ]]; }; then
+        die "--rehearsal works only with --fqdn, for a new instance." "Run install.sh --fqdn <name> --rehearsal on a scratch VPS."
     fi
     if $ARG_ALL && { $ARG_CHECK || [[ -n "$ARG_FQDN" ]]; }; then
         die "--all updates every instance and cannot be combined with --fqdn or --check." "Run install.sh --all on its own, optionally with --version."
@@ -536,12 +532,10 @@ fetch_verified_asset() {
 
 # running_pre_release: true when an instance on this VPS runs a pre-release.
 running_pre_release() {
-    local conf installed
-    while read -r conf; do
-        installed="$(conf_get "$conf" FLEETO_VERSION)"
-        installed="${installed:-$(conf_get "$conf" FLEETIFY_VERSION)}"
-        [[ "$installed" == *-* ]] && return 0
-    done < <(routed_instance_confs)
+    local instance
+    for instance in $(list_instances); do
+        [[ "$(conf_get "$(instance_dir "$instance")/instance.conf" FLEETO_VERSION)" == *-* ]] && return 0
+    done
     return 1
 }
 
@@ -584,6 +578,8 @@ resolve_latest_version() {
 # Manifest of the target release, loaded by load_manifest.
 MANIFEST_VERSION=""
 MANIFEST_ROLLBACK=""
+# The lowest version that runs on the database schema of this release; empty in a manifest from before 0.9.1.
+MANIFEST_MINIMUM_VERSION=""
 MANIFEST_INSTALL_SH_SHA256=""
 declare -A MANIFEST_IMAGES=()
 
@@ -602,6 +598,9 @@ load_manifest() {
     MANIFEST_ROLLBACK="$(jq -r '.rollback' "$file")"
     [[ "$MANIFEST_ROLLBACK" == "images" || "$MANIFEST_ROLLBACK" == "restore" ]] \
         || die "The manifest for $version has an invalid rollback mode." "Report this to Steaan support."
+    MANIFEST_MINIMUM_VERSION="$(jq -r '.rollbackMinimumVersion // ""' "$file")"
+    [[ -z "$MANIFEST_MINIMUM_VERSION" ]] || is_version "$MANIFEST_MINIMUM_VERSION" \
+        || die "The manifest for $version has an invalid lowest version for a rollback." "Report this to Steaan support."
     MANIFEST_INSTALL_SH_SHA256="$(jq -r '.installShSha256' "$file")"
     [[ "$MANIFEST_INSTALL_SH_SHA256" =~ ^[0-9a-f]{64}$ ]] \
         || die "The manifest for $version has an invalid install.sh hash." "Report this to Steaan support."
@@ -614,8 +613,49 @@ load_manifest() {
             || die "The manifest for $version has no valid image digest for '$name'." "Report this to Steaan support."
         MANIFEST_IMAGES[$name]="$REGISTRY/fleeto-$name@$digest"
     done
+    # The signature the first installation of an agent checks (deploy/RELEASING.md). Web hands it out and the installation command
+    # verifies it, so it is only passed on here.
+    rm -f -- "$file.installsig"
+    if jq -e '[.assets[]? | select(.name == "manifest.json.installsig")] | length > 0' "$WORK_DIR/release-$version.json" >/dev/null 2>&1; then
+        release_asset "$version" manifest.json.installsig "$file.installsig"
+    fi
     MANIFEST_VERSION="$version"
     ok "Manifest for $version verified (rollback mode: $MANIFEST_ROLLBACK)"
+}
+
+# rollback_mode_for <installed version>: images or restore. The manifest says whether the release before it runs on the new schema; an
+# instance that skipped releases may be older than the lowest version that does, and then only the backup brings it back.
+rollback_mode_for() {
+    if [[ -n "$MANIFEST_MINIMUM_VERSION" ]] && version_lt "$1" "$MANIFEST_MINIMUM_VERSION"; then
+        printf 'restore'
+    else
+        printf '%s' "$MANIFEST_ROLLBACK"
+    fi
+}
+
+# refuse_older_release <version>: before anything of that release is used. Every release is signed, also an old one with weaknesses that
+# were fixed since, and the list of releases is not signed.
+refuse_older_release() {
+    local version="$1" caddy_release="" installed instance
+    if [[ -z "$ARG_VERSION" ]] && version_lt "$version" "$INSTALLER_VERSION"; then
+        die "The newest release GitHub lists is $version, but this install.sh is of $INSTALLER_VERSION. Nothing was changed." \
+            "Check the releases on GitHub with the Steaan release manager: a release may have been removed. Use --version to choose one yourself."
+    fi
+    if [[ -f "$CADDY_DIR/caddy.conf" ]]; then
+        caddy_release="$(conf_get "$CADDY_DIR/caddy.conf" CADDY_RELEASE)"
+    fi
+    if is_version "$caddy_release" && version_lt "$version" "$caddy_release"; then
+        die "The host proxy of this VPS is of release $caddy_release; $version is older and cannot be installed here. Nothing was changed." \
+            "Install $caddy_release or newer."
+    fi
+    [[ -n "$ARG_FQDN" ]] || return 0
+    instance="$(instance_name_for "$ARG_FQDN")"
+    [[ -f "$(instance_dir "$instance")/instance.conf" ]] || return 0
+    installed="$(conf_get "$(instance_dir "$instance")/instance.conf" FLEETO_VERSION)"
+    if is_version "$installed" && version_lt "$version" "$installed"; then
+        die "$ARG_FQDN runs $installed; install.sh does not downgrade to $version (the database schema may be newer)." \
+            "To go back, restore a backup made before the update into a fresh instance (deploy/README.md, Restore)."
+    fi
 }
 
 # The install.sh that applies a release must be the one listed in its verified manifest: templates and pins in this
@@ -634,8 +674,7 @@ ensure_installer_for_release() {
         return 0
     fi
 
-    # FLEETIFY_HANDOFF: handed over by an install.sh from before the rename to Fleeto.
-    if [[ "${FLEETO_HANDOFF:-}" == "1" || "${FLEETIFY_HANDOFF:-}" == "1" ]]; then
+    if [[ "${FLEETO_HANDOFF:-}" == "1" ]]; then
         die "The install.sh handed over to does not match the manifest for $version." "Report this to Steaan support."
     fi
 
@@ -688,8 +727,8 @@ pull_image() {
 remove_unused_release_images() {
     local -A keep=()
     local file ref id repository removed=0
-    for file in "$INSTANCES_ROOT"/*/instance.conf "$INSTANCES_ROOT"/*/state/previous/instance.conf "$CADDY_DIR/caddy.conf" \
-        "$LEGACY_ROOT"/*/*.conf; do
+    for file in "$FLEETO_ROOT"/*/instance.conf "$FLEETO_ROOT"/*/state/previous/instance.conf "$CADDY_DIR/caddy.conf" \
+        "$CADDY_DIR/previous/caddy.conf"; do
         [[ -f "$file" ]] || continue
         while IFS= read -r ref; do
             if [[ -n "$ref" ]] && id="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null)" && [[ -n "$id" ]]; then
@@ -748,11 +787,15 @@ ensure_docker() {
     step "Installing Docker Engine from Docker's apt repository"
     export DEBIAN_FRONTEND=noninteractive
     make_work_dir
-    local key="$WORK_DIR/docker.asc" fingerprint codename
+    local key="$WORK_DIR/docker.asc" keys fingerprint codename
     install -d -m 0700 "$WORK_DIR/gnupg"
     download "https://download.docker.com/linux/ubuntu/gpg" "$key" \
         || die "Could not download Docker's repository key." "Check the outbound HTTPS connection of this VPS and try again."
-    fingerprint="$(GNUPGHOME="$WORK_DIR/gnupg" gpg --batch --show-keys --with-colons "$key" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+    # Exactly one key: apt trusts every key in the file, so a second one next to the expected key would be trusted too.
+    keys="$(GNUPGHOME="$WORK_DIR/gnupg" gpg --batch --show-keys --with-colons "$key" 2>/dev/null || true)"
+    [[ "$(grep -c '^pub:' <<<"$keys")" == 1 ]] \
+        || die "Docker's repository key file does not hold exactly one key. It was not trusted." "Report this to Steaan support."
+    fingerprint="$(awk -F: '$1 == "fpr" { print $10; exit }' <<<"$keys")"
     [[ "$fingerprint" == "$DOCKER_APT_KEY_FINGERPRINT" ]] \
         || die "Docker's repository key has fingerprint '${fingerprint:-none}', expected $DOCKER_APT_KEY_FINGERPRINT. It was not trusted." \
             "Check https://docs.docker.com/engine/install/ubuntu/ for a key change and report it to Steaan support."
@@ -811,34 +854,62 @@ dc_caddy() {
         --env-file "$CADDY_DIR/caddy.conf" -f "$CADDY_DIR/compose.yml" "$@"
 }
 
-# ensure_caddy <release version>: installs or updates the host proxy. The proxy is shared, so it only moves forward:
-# a release older than the running proxy never replaces it.
+# ensure_caddy <release version>: installs or updates the host proxy. The proxy is shared, so it only moves forward: main refuses a
+# release older than the proxy. What counts is the container that runs, not only what caddy.conf says: an earlier run may have stopped
+# between the two. Image, compose.yml and Caddyfile belong together; when the new proxy does not become healthy all three go back.
 ensure_caddy() {
-    local version="$1" image="${MANIFEST_IMAGES[caddy]}" current_release="" changed=false
+    local version="$1" image="${MANIFEST_IMAGES[caddy]}" current_release="" memory="" previous="$CADDY_DIR/previous" candidate
     install -d -m 0700 -o root -g root "$CADDY_DIR" "$CADDY_DIR/config"
     if [[ -f "$CADDY_DIR/caddy.conf" ]]; then
         current_release="$(conf_get "$CADDY_DIR/caddy.conf" CADDY_RELEASE)"
+        memory="$(conf_get "$CADDY_DIR/caddy.conf" CADDY_MEMORY_LIMIT)"
     fi
-    if [[ -z "$current_release" ]] || version_lt "$current_release" "$version"; then
-        step "Setting up the host proxy (Caddy with SNI passthrough) from release $version"
-        write_file_atomic "$CADDY_DIR/caddy.conf" 0600 <<CONF
-# Fleeto host proxy configuration, written by install.sh. Contains no secrets.
+    if [[ -n "$current_release" ]] && ! version_lt "$current_release" "$version"; then
+        image="$(conf_get "$CADDY_DIR/caddy.conf" CADDY_IMAGE)"
+        if caddy_runs_image "$image"; then return 0; fi
+    fi
+
+    step "Setting up the host proxy (Caddy with SNI passthrough) from release $version"
+    pull_image "$image"
+    make_work_dir
+    candidate="$WORK_DIR/caddy-new"
+    mkdir -p "$candidate"
+    generate_caddyfile >"$candidate/Caddyfile"
+    caddy_adapt "$image" "$candidate" || die "The generated proxy configuration is invalid; the running proxy was not changed." "Report this output to Steaan support."
+    # Only what a healthy proxy runs with is worth going back to.
+    if [[ -f "$CADDY_DIR/caddy.conf" && -f "$CADDY_DIR/compose.yml" && -f "$CADDY_DIR/config/Caddyfile" ]] \
+        && caddy_runs_image "$(conf_get "$CADDY_DIR/caddy.conf" CADDY_IMAGE)"; then
+        rm -rf -- "$previous"
+        install -d -m 0700 "$previous"
+        cp -p "$CADDY_DIR/caddy.conf" "$CADDY_DIR/compose.yml" "$CADDY_DIR/config/Caddyfile" "$previous/"
+    fi
+    write_file_atomic "$CADDY_DIR/caddy.conf" 0600 <<CONF
+# Fleeto host proxy configuration, written by install.sh. Contains no secrets. Edit only CADDY_MEMORY_LIMIT.
 CADDY_RELEASE=$version
 CADDY_IMAGE=$image
+CADDY_MEMORY_LIMIT=${memory:-2g}
 CONF
-        changed=true
-    fi
     template "caddy/compose.yml" | write_file_atomic "$CADDY_DIR/compose.yml" 0600
-    if [[ ! -f "$CADDY_DIR/config/Caddyfile" ]]; then
-        generate_caddyfile | write_file_atomic "$CADDY_DIR/config/Caddyfile" 0600
-    fi
-    image="$(conf_get "$CADDY_DIR/caddy.conf" CADDY_IMAGE)"
-    pull_image "$image"
-    if $changed || ! caddy_running; then
-        dc_caddy up -d --remove-orphans >/dev/null
-        wait_for_container_health fleeto-caddy 90 || die "The host proxy did not become healthy." "Check 'docker logs fleeto-caddy' and run install.sh again."
+    write_file_atomic "$CADDY_DIR/config/Caddyfile" 0600 <"$candidate/Caddyfile"
+    if dc_caddy up -d --remove-orphans >/dev/null && wait_for_container_health fleeto-caddy 90 && caddy_runs_image "$image"; then
         ok "host proxy running"
+        return 0
     fi
+    docker logs --tail 25 fleeto-caddy >&2 2>&1 || true
+    [[ -d "$previous" ]] || die "The host proxy did not become healthy." "Read the log lines above, solve the cause and run install.sh again."
+    warn "The new host proxy did not become healthy; going back to the one before it."
+    write_file_atomic "$CADDY_DIR/caddy.conf" 0600 <"$previous/caddy.conf"
+    write_file_atomic "$CADDY_DIR/compose.yml" 0600 <"$previous/compose.yml"
+    write_file_atomic "$CADDY_DIR/config/Caddyfile" 0600 <"$previous/Caddyfile"
+    if dc_caddy up -d --remove-orphans >/dev/null && wait_for_container_health fleeto-caddy 90; then
+        die "The host proxy of release $version did not become healthy; the previous one runs again." "Send the log lines above to Steaan support before trying again."
+    fi
+    die "The host proxy of release $version did not become healthy, and the previous one did not start either." "Check 'docker logs fleeto-caddy' and contact Steaan support: no instance on this VPS can be reached."
+}
+
+# caddy_runs_image <image>: the host proxy runs that image and is healthy.
+caddy_runs_image() {
+    [[ "$(docker inspect -f '{{.Config.Image}} {{.State.Status}}/{{.State.Health.Status}}' fleeto-caddy 2>/dev/null || true)" == "$1 running/healthy" ]]
 }
 
 caddy_running() {
@@ -870,12 +941,12 @@ validate_fqdn() {
 }
 
 instance_name_for() { printf '%s' "${1//./-}"; }
-instance_dir() { printf '%s/%s' "$INSTANCES_ROOT" "$1"; }
+instance_dir() { printf '%s/%s' "$FLEETO_ROOT" "$1"; }
 
 # All instance directories (those with an instance.conf), sorted.
 list_instances() {
     local conf
-    for conf in "$INSTANCES_ROOT"/*/instance.conf; do
+    for conf in "$FLEETO_ROOT"/*/instance.conf; do
         [[ -f "$conf" ]] || continue
         basename "$(dirname "$conf")"
     done | sort
@@ -885,52 +956,10 @@ dc_instance() {
     local instance="$1" dir
     shift
     dir="$(instance_dir "$instance")"
-    docker compose --project-name "$PROJECT_PREFIX-$instance" --project-directory "$dir" \
+    docker compose --project-name "fleeto-$instance" --project-directory "$dir" \
         --env-file "$dir/instance.conf" -f "$dir/compose.yml" "$@"
 }
 
-port_in_use() {
-    local port="$1" conf
-    for conf in "$FLEETO_ROOT"/*/instance.conf; do
-        [[ -f "$conf" ]] || continue
-        if [[ "$(conf_get "$conf" WEB_PORT)" == "$port" || "$(conf_get "$conf" AGENT_PORT)" == "$port" || "$(conf_get "$conf" RELAY_PORT)" == "$port" ]]; then
-            return 0
-        fi
-    done
-    [[ -n "$(ss -Htan "sport = :$port" 2>/dev/null)" ]]
-}
-
-# allocate_relay_port [existing]: prints the loopback port of the gateway's remote session relay (0.3.0). An instance keeps the port it has;
-# an instance from before 0.3.0 gets the first free port, from the top of the range down so the web and agent pairs stay together.
-allocate_relay_port() {
-    local existing="${1:-}" port
-    if [[ "$existing" =~ ^[0-9]{4,5}$ ]]; then
-        printf '%s' "$existing"
-        return 0
-    fi
-    for ((port = PORT_RANGE_END + 1; port > PORT_RANGE_START; port--)); do
-        if ! port_in_use "$port"; then
-            printf '%s' "$port"
-            return 0
-        fi
-    done
-    die "No free loopback port left between $PORT_RANGE_START and $PORT_RANGE_END." "Remove unused instances from this VPS."
-}
-
-# Sets WEB_PORT and AGENT_PORT to the first free pair of loopback ports.
-allocate_ports() {
-    local port
-    for ((port = PORT_RANGE_START; port <= PORT_RANGE_END; port += 2)); do
-        if ! port_in_use "$port" && ! port_in_use "$((port + 1))"; then
-            WEB_PORT="$port"
-            AGENT_PORT="$((port + 1))"
-            return 0
-        fi
-    done
-    die "No free loopback ports left between $PORT_RANGE_START and $PORT_RANGE_END." "Remove unused instances from this VPS."
-}
-
-# write_instance_conf <instance> <fqdn> <version> <state> <web port> <agent port>; images from the loaded manifest.
 # host_network_mtu: the MTU of the interface the default route leaves through (a 1400 link, a tunnel), between 1280 and
 # 1500. Containers on a Docker network with a larger MTU than the uplink send packets the uplink cannot carry; that only
 # works while every hop returns "packet too big", so the instance networks use this MTU instead.
@@ -993,7 +1022,8 @@ allocate_edge_subnet() {
         [[ -f "$conf" && "$conf" != "$own" ]] || continue
         taken+="$(conf_get "$conf" EDGE_SUBNET) "
     done
-    in_use="$(networks_in_use)"
+    # Without the route of hold_edge_range, which covers the whole range on purpose.
+    in_use="$(networks_in_use | grep -vxF "$EDGE_SUBNET_PREFIX.0.0/16" || true)"
     for ((n = 0; n <= 255; n++)); do
         candidate="$EDGE_SUBNET_PREFIX.$n.0/24"
         [[ "$taken" == *" $candidate "* ]] && continue
@@ -1034,6 +1064,11 @@ instance_networks_diverge() {
             return 0
         fi
     done
+    # A rehearsal without its closed network would reach the real world.
+    if [[ "$(conf_get "$(instance_dir "$instance")/instance.conf" REHEARSAL)" == "true" ]] \
+        && actual="$(docker network inspect --format '{{.Internal}}' "fleeto-${instance}_egress" 2>/dev/null)" && [[ "$actual" != "true" ]]; then
+        return 0
+    fi
     return 1
 }
 
@@ -1044,11 +1079,70 @@ recreate_networks_if_diverged() {
     instance_networks_diverge "$instance" || return 0
     conf="$(instance_dir "$instance")/instance.conf"
     step "Recreating the networks of $instance with MTU $(conf_get "$conf" NETWORK_MTU) and edge subnet $(conf_get "$conf" EDGE_SUBNET)"
+    hold_edge_range
     dc_instance "$instance" down --timeout 30 --remove-orphans >/dev/null
 }
 
+# container_address <instance> <web | agent | relay>: the address the container of an instance was made with; nothing without a container.
+container_address() {
+    local instance="$1" container port id actual
+    case "$2" in
+        web) container=web port=8080 ;;
+        agent) container=gateway port=8443 ;;
+        relay) container=gateway port=8082 ;;
+    esac
+    id="$(docker ps --all --quiet --no-trunc --filter "label=com.docker.compose.project=fleeto-$instance" \
+        --filter "label=com.docker.compose.service=$container" --filter "label=com.docker.compose.oneoff=False" 2>/dev/null || true)"
+    [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || return 0
+    actual="$(docker inspect --format "{{range \$p, \$b := .HostConfig.PortBindings}}{{if eq (print \$p) \"$port/tcp\"}}{{range \$b}}127.0.0.1:{{.HostPort}} {{end}}{{end}}{{end}}" "$id" 2>/dev/null || true)"
+    if [[ -z "${actual// /}" ]]; then
+        actual="$(docker inspect --format "{{with index .NetworkSettings.Networks \"fleeto-${instance}_edge\"}}{{with .IPAMConfig}}{{with .IPv4Address}}{{.}}:$port{{end}}{{end}}{{end}}" "$id" 2>/dev/null || true)"
+    fi
+    actual="${actual%% *}"
+    # Anything else is not an address install.sh gave out; instance.conf decides then.
+    if [[ "$actual" =~ ^(127\.0\.0\.1|10\.211\.[0-9]{1,3}\.1[01]):[0-9]{4,5}$ ]]; then printf '%s' "$actual"; fi
+}
+
+# service_address <instance.conf> <web | agent | relay>: where the host proxy and the health check reach a service. An instance on this
+# release answers on its own fixed address in the edge network, which no account on the VPS can take while the instance is stopped. One
+# that still runs a release from before 0.9.1, or was rolled back to it, has a published loopback port instead. Prints nothing for a
+# relay an older instance does not have.
+# What runs decides: after an interrupted update instance.conf and the containers can differ until that update is run again, and the routes
+# of every instance are written again when another one is updated.
+service_address() {
+    local conf="$1" service="$2" subnet port running
+    running="$(container_address "$(basename "$(dirname "$conf")")" "$service")"
+    if [[ -n "$running" ]]; then
+        printf '%s' "$running"
+        return 0
+    fi
+    subnet="$(conf_get "$conf" EDGE_SUBNET)"
+    if [[ "$(conf_get "$conf" FIXED_ADDRESSES)" == "true" ]]; then
+        [[ "$subnet" =~ ^10\.211\.[0-9]{1,3}\.0/24$ ]] || return 1
+        case "$service" in
+            web) printf '%s.10:8080' "${subnet%.0/24}" ;;
+            agent) printf '%s.11:8443' "${subnet%.0/24}" ;;
+            relay) printf '%s.11:8082' "${subnet%.0/24}" ;;
+        esac
+        return 0
+    fi
+    port="$(conf_get "$conf" "${service^^}_PORT")"
+    if [[ -z "$port" && "$service" == "relay" ]]; then return 0; fi
+    [[ "$port" =~ ^[0-9]{4,5}$ ]] || return 1
+    printf '127.0.0.1:%s' "$port"
+}
+
+# hold_edge_range: while the network of an instance does not exist, its addresses would follow the default route off this VPS. This route
+# refuses them; the route of an existing network is more specific and wins.
+hold_edge_range() {
+    ip route replace unreachable "$EDGE_SUBNET_PREFIX.0.0/16" metric 4294967295 2>/dev/null \
+        || warn "The route that keeps $EDGE_SUBNET_PREFIX.0.0/16 on this VPS could not be added."
+}
+
+# write_instance_conf <instance> <fqdn> <version> <state> <rollback mode>; images from the loaded manifest.
 write_instance_conf() {
-    local instance="$1" fqdn="$2" version="$3" state="$4" web_port="$5" agent_port="$6" relay_port="$7" dir edge_egress="false" memory="1GB" cpus="2" edge_subnet=""
+    local instance="$1" fqdn="$2" version="$3" state="$4" rollback="$5" dir edge_egress="false" memory="1GB" cpus="2" edge_subnet="" service limits="" value rehearsal="$ARG_REHEARSAL"
+    local -A defaults=([POSTGRES]=4g [WEB]=2g [GATEWAY]=2g [WORKERS]=2g [SIGNER]=512m)
     dir="$(instance_dir "$instance")"
     # Keep settings the VPS owner may have tuned, and the edge subnet.
     if [[ -f "$dir/instance.conf" ]]; then
@@ -1056,25 +1150,39 @@ write_instance_conf() {
         memory="$(conf_get "$dir/instance.conf" POSTGRES_MEMORY)"; memory="${memory:-1GB}"
         cpus="$(conf_get "$dir/instance.conf" POSTGRES_CPUS)"; cpus="${cpus:-2}"
         edge_subnet="$(conf_get "$dir/instance.conf" EDGE_SUBNET)"
+        if [[ "$(conf_get "$dir/instance.conf" REHEARSAL)" == "true" ]]; then rehearsal=true; fi
     fi
+    # PostgreSQL may use what it was tuned for several times over; a limit below that would end it under load.
+    if [[ "$memory" =~ ^([0-9]{1,3})GB$ ]] && ((BASH_REMATCH[1] > 1)); then defaults[POSTGRES]="$((BASH_REMATCH[1] * 3))g"; fi
+    for service in POSTGRES WEB GATEWAY WORKERS SIGNER; do
+        value=""
+        if [[ -f "$dir/instance.conf" ]]; then value="$(conf_get "$dir/instance.conf" "${service}_MEMORY_LIMIT")"; fi
+        limits+="${service}_MEMORY_LIMIT=${value:-${defaults[$service]}}"$'\n'
+    done
     edge_subnet="$(allocate_edge_subnet "$instance" "$edge_subnet")"
     write_file_atomic "$dir/instance.conf" 0600 <<CONF
 # Fleeto instance configuration, written by install.sh. It contains NO secrets: secrets are files in ./secrets/.
-# Used as the Compose --env-file for interpolation only. Edit only EDGE_EGRESS, POSTGRES_MEMORY and POSTGRES_CPUS.
+# Used as the Compose --env-file for interpolation only. Edit only EDGE_EGRESS, POSTGRES_MEMORY,
+# POSTGRES_CPUS and the memory limits.
 FLEETO_INSTANCE=$instance
 FLEETO_FQDN=$fqdn
 FLEETO_VERSION=$version
 FLEETO_STATE=$state
-FLEETO_ROLLBACK=$MANIFEST_ROLLBACK
-WEB_PORT=$web_port
-AGENT_PORT=$agent_port
-RELAY_PORT=$relay_port
+FLEETO_ROLLBACK=$rollback
 EDGE_EGRESS=$edge_egress
+# true: a rehearsal of a restore, whose containers cannot connect to anything outside the VPS. Never changed by an update.
+REHEARSAL=$rehearsal
 # Fixed subnet of the edge network: web and the gateway trust forwarded addresses only from its gateway, the host Caddy.
 EDGE_SUBNET=$edge_subnet
 EDGE_GATEWAY=${edge_subnet%.0/24}.1
+# Fixed addresses in that network, which the host Caddy connects to; nothing is published on the VPS.
+FIXED_ADDRESSES=true
+WEB_ADDRESS=${edge_subnet%.0/24}.10
+GATEWAY_ADDRESS=${edge_subnet%.0/24}.11
 POSTGRES_MEMORY=$memory
 POSTGRES_CPUS=$cpus
+# The most memory a service may use, so one instance never takes the memory of the others or of the host proxy.
+${limits%$'\n'}
 # MTU of the instance networks, detected from the uplink of this VPS on every install and update.
 NETWORK_MTU=$(host_network_mtu)
 POSTGRES_IMAGE=$POSTGRES_IMAGE
@@ -1099,7 +1207,7 @@ set_instance_version() {
 }
 
 # write_release_manifest <instance dir>: the manifest of the loaded release and its signature, both verified by load_manifest, for the
-# gateway to offer agent updates. Agents verify the signature again against the release keys compiled into them.
+# gateway to offer agent updates and for web to hand to the first installation of an agent. Agents verify the signature again against the release keys compiled into them.
 write_release_manifest() {
     local dir="$1" source="$WORK_DIR/manifest-$MANIFEST_VERSION.json"
     [[ -n "$MANIFEST_VERSION" && -f "$source" && -f "$source.sig" ]] \
@@ -1107,6 +1215,11 @@ write_release_manifest() {
     install -d -m 0755 -o root -g root "$dir/release"
     install -m 0644 -o root -g root "$source" "$dir/release/manifest.json.new"
     install -m 0644 -o root -g root "$source.sig" "$dir/release/manifest.json.sig.new"
+    if [[ -f "$source.installsig" ]]; then
+        install -m 0644 -o root -g root "$source.installsig" "$dir/release/manifest.json.installsig"
+    else
+        rm -f -- "$dir/release/manifest.json.installsig"
+    fi
     mv -f "$dir/release/manifest.json.sig.new" "$dir/release/manifest.json.sig"
     mv -f "$dir/release/manifest.json.new" "$dir/release/manifest.json"
 }
@@ -1136,7 +1249,7 @@ create_instance_directories() {
     install -d -m 0700 -o "$APP_UID" -g "$APP_GID" "$dir/work"
 }
 
-# Secret files are generated once and never overwritten: replacing root.key or signer.key makes the instance's
+# Secret files are generated once and never overwritten: replacing root.key, signer.key or web.key makes the instance's
 # encrypted data unreadable. Mode 0440 root:10001, because Compose mounts file secrets as bind mounts that keep host
 # ownership and the containers run as uid 10001 (postgres joins group 10001). The directory is 0700 root.
 generate_secret_file() {
@@ -1163,6 +1276,7 @@ generate_instance_secrets() {
     local secrets="$1/secrets" role
     generate_secret_file "$secrets/root.key" key
     generate_secret_file "$secrets/signer.key" key
+    generate_secret_file "$secrets/web.key" key
     for role in postgres migrator web gateway signer workers backup; do
         generate_secret_file "$secrets/db-$role.password" password
     done
@@ -1200,7 +1314,9 @@ stored_public_addresses() {
 }
 
 host_addresses() {
-    { detected_host_addresses; stored_public_addresses; } | { grep -v '^$' || true; } | tr 'A-F' 'a-f' | sort -u
+    # Only addresses: part of the list is the answer of a web service.
+    { detected_host_addresses; stored_public_addresses; } \
+        | { grep -E '^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.|$)){4}$|^([0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}$' | grep -v ':::' || true; } | tr 'A-F' 'a-f' | sort -u
 }
 
 # is_interactive: stdin is a terminal. Callers never redirect stdin around a question (a loop over a here-string would
@@ -1275,34 +1391,13 @@ check_dns() {
 # ---------------------------------------------------------------------------------------------------------------------
 # The Caddyfile is generated from every instance.conf on this VPS. Agent traffic for agents.<fqdn> is matched by SNI in
 # a layer4 listener wrapper on :443 and proxied to the gateway untouched (mTLS stays end to end), preceded by a PROXY
-# protocol v2 header so the gateway learns the agent's address (it trusts the header only from the Docker networks the
-# published port is reached through). Every other
+# protocol v2 header so the gateway learns the agent's address (it trusts the header only from the gateway address of the
+# edge network, which the proxy arrives from). Every other
 # connection falls through to Caddy's own TLS, which terminates HTTPS per FQDN with automatic certificates.
-# routed_instance_confs: instance.conf of every instance the proxy routes: the Fleeto instances and, while a VPS moves, the instances
-# still in the old layout (same loopback ports, so their routes do not change).
-routed_instance_confs() {
-    local instance
-    for instance in $(list_instances); do
-        printf '%s\n' "$(instance_dir "$instance")/instance.conf"
-    done
-    if [[ -d "$LEGACY_ROOT" ]]; then
-        for instance in $(list_legacy_instances); do
-            [[ -f "$(instance_dir "$instance")/instance.conf" ]] || printf '%s\n' "$LEGACY_ROOT/$instance/instance.conf"
-        done
-    fi
-}
-
-# conf_fqdn <instance.conf>: the FQDN from an instance.conf of either layout.
-conf_fqdn() {
-    local value
-    value="$(conf_get "$1" FLEETO_FQDN)"
-    printf '%s' "${value:-$(conf_get "$1" FLEETIFY_FQDN)}"
-}
-
 generate_caddyfile() {
-    local instance conf fqdn web_port agent_port relay_port matcher
+    local instance conf fqdn web agent relay matcher
     local -a instances=()
-    mapfile -t instances < <(routed_instance_confs)
+    mapfile -t instances < <(list_instances)
 
     printf '# Generated by install.sh from %s/*/instance.conf. Do not edit: install.sh overwrites this file.\n' "$FLEETO_ROOT"
     printf '{\n'
@@ -1310,18 +1405,30 @@ generate_caddyfile() {
     printf '\tadmin unix//run/caddy/admin.sock\n'
     if [[ ${#instances[@]} -gt 0 ]]; then
         printf '\n\tservers :443 {\n'
+        printf '\t\t# No HTTP/3: its packets do not pass the listener below, so nothing there would see or limit them.\n'
+        printf '\t\tprotocols h1 h2\n'
+        printf '\t\t# A visitor who stops reading or sending loses the request; the hour is for an agent download on a slow line.\n'
+        printf '\t\t# WebSockets (the UI, remote sessions) have no limit here.\n'
+        printf '\t\ttimeouts {\n'
+        printf '\t\t\tread_header 15s\n'
+        printf '\t\t\tread_body 1h\n'
+        printf '\t\t\tread_body_idle 1m\n'
+        printf '\t\t\twrite 1h\n'
+        printf '\t\t\twrite_idle 1m\n'
+        printf '\t\t}\n'
         printf '\t\tlistener_wrappers {\n'
         printf '\t\t\tlayer4 {\n'
-        for conf in "${instances[@]}"; do
-            instance="$(basename "$(dirname "$conf")")"
-            fqdn="$(conf_fqdn "$conf")"
-            agent_port="$(conf_get "$conf" AGENT_PORT)"
-            validate_generated_values "$instance" "$fqdn" "$agent_port"
+        for instance in "${instances[@]}"; do
+            conf="$(instance_dir "$instance")/instance.conf"
+            fqdn="$(conf_get "$conf" FLEETO_FQDN)"
+            agent="$(service_address "$conf" agent || true)"
+            validate_generated_values "$instance" "$fqdn" "$agent"
             matcher="agents_${instance//-/_}"
             printf '\t\t\t\t@%s tls sni agents.%s\n' "$matcher" "$fqdn"
             printf '\t\t\t\troute @%s {\n' "$matcher"
-            printf '\t\t\t\t\tproxy 127.0.0.1:%s {\n' "$agent_port"
+            printf '\t\t\t\t\tproxy %s {\n' "$agent"
             printf '\t\t\t\t\t\tproxy_protocol v2\n'
+            printf '\t\t\t\t\t\thalf_close_timeout 10s\n'
             printf '\t\t\t\t\t}\n'
             printf '\t\t\t\t}\n'
         done
@@ -1333,28 +1440,28 @@ generate_caddyfile() {
     printf '}\n\n'
 
     printf '# Container health check (loopback only).\n'
-    printf 'http://127.0.0.1:2020 {\n\tbind 127.0.0.1\n\trespond "ok" 200\n}\n'
+    printf 'http://127.0.0.1:%s {\n\tbind 127.0.0.1\n\trespond "ok" 200\n}\n' "$CADDY_HEALTH_PORT"
 
-    for conf in "${instances[@]}"; do
-        instance="$(basename "$(dirname "$conf")")"
-        fqdn="$(conf_fqdn "$conf")"
-        web_port="$(conf_get "$conf" WEB_PORT)"
-        relay_port="$(conf_get "$conf" RELAY_PORT)"
-        validate_generated_values "$instance" "$fqdn" "$web_port"
+    for instance in "${instances[@]}"; do
+        conf="$(instance_dir "$instance")/instance.conf"
+        fqdn="$(conf_get "$conf" FLEETO_FQDN)"
+        web="$(service_address "$conf" web || true)"
+        relay="$(service_address "$conf" relay || printf invalid)"
+        validate_generated_values "$instance" "$fqdn" "$web"
         printf '\n# Instance %s\n' "$instance"
         printf '%s {\n' "$fqdn"
         printf '\theader Strict-Transport-Security "max-age=31536000; includeSubDomains"\n'
-        if [[ -n "$relay_port" ]]; then
+        if [[ -n "$relay" ]]; then
             # Remote sessions (0.3.0): the browser side of the relay runs in the gateway. What passes is end-to-end encrypted.
-            validate_generated_values "$instance" "$fqdn" "$relay_port"
+            validate_generated_values "$instance" "$fqdn" "$relay"
             printf '\thandle /relay/* {\n'
-            printf '\t\treverse_proxy 127.0.0.1:%s\n' "$relay_port"
+            printf '\t\treverse_proxy %s\n' "$relay"
             printf '\t}\n'
             printf '\thandle {\n'
-            printf '\t\treverse_proxy 127.0.0.1:%s\n' "$web_port"
+            printf '\t\treverse_proxy %s\n' "$web"
             printf '\t}\n'
         else
-            printf '\treverse_proxy 127.0.0.1:%s\n' "$web_port"
+            printf '\treverse_proxy %s\n' "$web"
         fi
         printf '}\n'
     done
@@ -1362,9 +1469,9 @@ generate_caddyfile() {
 
 # Values from instance.conf end up in the proxy configuration; never let a damaged file inject directives.
 validate_generated_values() {
-    local instance="$1" fqdn="$2" port="$3"
-    [[ "$fqdn" =~ ^[a-z0-9.-]+$ && "$port" =~ ^[0-9]{4,5}$ ]] \
-        || die "instance.conf of $instance contains an invalid FQDN or port." "Check $(instance_dir "$instance")/instance.conf."
+    local instance="$1" fqdn="$2" address="$3"
+    [[ "$fqdn" =~ ^[a-z0-9.-]+$ && "$address" =~ ^(127\.0\.0\.1|10\.211\.[0-9]{1,3}\.1[01]):[0-9]{4,5}$ ]] \
+        || die "instance.conf of $instance contains an invalid FQDN, port or edge subnet." "Check $(instance_dir "$instance")/instance.conf."
 }
 
 # Regenerates the Caddyfile, validates it with the Caddy image and reloads the running proxy gracefully (agent
@@ -1430,11 +1537,12 @@ wait_for_container_health() {
 
 # instance_health_problems <instance>: prints one line per problem; prints nothing when healthy.
 instance_health_problems() {
-    local instance="$1" dir service container_id status fqdn web_port agent_port relay_port
+    local instance="$1" dir service container_id status conf fqdn web agent relay
     dir="$(instance_dir "$instance")"
-    fqdn="$(conf_get "$dir/instance.conf" "${CONF_PREFIX}_FQDN")"
-    web_port="$(conf_get "$dir/instance.conf" WEB_PORT)"
-    agent_port="$(conf_get "$dir/instance.conf" AGENT_PORT)"
+    conf="$dir/instance.conf"
+    fqdn="$(conf_get "$conf" FLEETO_FQDN)"
+    web="$(service_address "$conf" web || true)"
+    agent="$(service_address "$conf" agent || true)"
     for service in "${INSTANCE_SERVICES[@]}"; do
         container_id="$(dc_instance "$instance" ps -q "$service" 2>/dev/null || true)"
         if [[ -z "$container_id" ]]; then
@@ -1444,17 +1552,17 @@ instance_health_problems() {
         status="$(docker inspect -f '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id" 2>/dev/null || true)"
         [[ "$status" == "running/healthy" ]] || echo "$service is ${status:-unknown}"
     done
-    curl --fail --silent --max-time 5 --output /dev/null "http://127.0.0.1:$web_port/health" \
-        || echo "web does not answer /health on 127.0.0.1:$web_port"
+    curl --fail --silent --max-time 5 --output /dev/null "http://$web/health" \
+        || echo "web does not answer /health on $web"
     # A completed TLS handshake proves the gateway obtained its server certificate from the signer.
-    timeout 10 openssl s_client -connect "127.0.0.1:$agent_port" -servername "agents.$fqdn" </dev/null >/dev/null 2>&1 \
-        || echo "gateway does not complete a TLS handshake on 127.0.0.1:$agent_port"
+    timeout 10 openssl s_client -connect "$agent" -servername "agents.$fqdn" </dev/null >/dev/null 2>&1 \
+        || echo "gateway does not complete a TLS handshake on $agent"
     # The remote session relay (0.3.0) answers a plain request with 400 (WebSocket required) once it has read its database.
-    relay_port="$(conf_get "$dir/instance.conf" RELAY_PORT)"
-    if [[ -n "$relay_port" ]]; then
+    relay="$(service_address "$conf" relay || true)"
+    if [[ -n "$relay" ]]; then
         [[ "$(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' \
-            "http://127.0.0.1:$relay_port/relay/v1/sessions/00000000-0000-0000-0000-000000000000" || true)" == 400 ]] \
-            || echo "the remote session relay does not answer on 127.0.0.1:$relay_port"
+            "http://$relay/relay/v1/sessions/00000000-0000-0000-0000-000000000000" || true)" == 400 ]] \
+            || echo "the remote session relay does not answer on $relay"
     fi
 }
 
@@ -1512,7 +1620,7 @@ run_migrator() {
 # and the performance monitor then say the statistics are missing.
 ensure_query_statistics() {
     local instance="$1"
-    if dc_instance "$instance" exec -T postgres psql --no-psqlrc --set ON_ERROR_STOP=1 --username=postgres --dbname="$DB_NAME" >/dev/null 2>&1 <<'SQL'
+    if dc_instance "$instance" exec -T postgres psql --no-psqlrc --set ON_ERROR_STOP=1 --username=postgres --dbname=fleeto >/dev/null 2>&1 <<'SQL'
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 GRANT pg_monitor TO fleeto_workers;
 SQL
@@ -1523,7 +1631,44 @@ SQL
     fi
 }
 
-dc_hint() { printf 'docker compose -p %s-%s --env-file %s/instance.conf -f %s/compose.yml' "$PROJECT_PREFIX" "$1" "$(instance_dir "$1")" "$(instance_dir "$1")"; }
+# renew_role_passwords <instance>: gives every database role a new password, once per instance (0.9.1). Until 0.9.1 the statement
+# statistics could keep the statements that set them, readable for the workers, so those entries are removed as well. The new passwords
+# are written next to the old ones first and take their place only after the database knows them; a run that was interrupted or failed
+# continues with the same ones, so a password the database may know is never lost. The containers read their password when they start, so they stop for it. Never fails an update by itself: with an
+# error in the database the old passwords stay and the next run tries again.
+readonly PASSWORD_ROLES=(migrator web gateway signer workers backup)
+renew_role_passwords() {
+    local instance="$1" dir secrets role
+    dir="$(instance_dir "$instance")"
+    secrets="$dir/secrets"
+    [[ ! -f "$dir/state/role-passwords-renewed" ]] || return 0
+    step "Renewing the database passwords of $instance"
+    for role in "${PASSWORD_ROLES[@]}"; do
+        generate_secret_file "$secrets/db-$role.password.new" password >/dev/null
+    done
+    dc_instance "$instance" stop --timeout 30 web gateway workers signer >/dev/null 2>&1 || true
+    # Over standard input, so no password is on a command line. Every password is hexadecimal (generate_secret_file).
+    if {
+        printf 'SET pg_stat_statements.track_utility = off;\nBEGIN;\n'
+        for role in "${PASSWORD_ROLES[@]}"; do
+            printf "ALTER ROLE fleeto_%s PASSWORD '%s';\n" "$role" "$(<"$secrets/db-$role.password.new")"
+        done
+        printf 'COMMIT;\n'
+    } | dc_instance "$instance" exec -T postgres psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --username=postgres --dbname=postgres >/dev/null 2>&1; then
+        for role in "${PASSWORD_ROLES[@]}"; do
+            mv -f "$secrets/db-$role.password.new" "$secrets/db-$role.password"
+        done
+        # Statistics only; they count again from here. The extension may be missing (ensure_query_statistics).
+        dc_instance "$instance" exec -T postgres psql --no-psqlrc --quiet --username=postgres --dbname=fleeto \
+            --command='SELECT pg_stat_statements_reset()' >/dev/null 2>&1 || true
+        date -u +%Y-%m-%dT%H:%M:%SZ >"$dir/state/role-passwords-renewed"
+        ok "database passwords renewed"
+    else
+        warn "The database passwords of $instance could not be renewed; the next run of install.sh tries again."
+    fi
+}
+
+dc_hint() { printf 'docker compose -p fleeto-%s --env-file %s/instance.conf -f %s/compose.yml' "$1" "$(instance_dir "$1")" "$(instance_dir "$1")"; }
 
 setup_link_of() {
     dc_instance "$1" logs --no-color --no-log-prefix migrator 2>/dev/null \
@@ -1538,19 +1683,38 @@ backup_database() {
     dir="$(instance_dir "$instance")/backups"
     file="$dir/$label-$(date -u +%Y%m%dT%H%M%SZ).dump"
     step "Backing up the database of $instance"
-    if ! dc_instance "$instance" exec -T postgres pg_dump --username=postgres --dbname="$DB_NAME" --format=custom >"$file.partial"; then
+    if ! dc_instance "$instance" exec -T postgres pg_dump --username=postgres --dbname=fleeto --format=custom >"$file.partial"; then
         rm -f "$file.partial"
         die "The pre-update backup of $instance failed; nothing was changed." "Check '$(dc_hint "$instance") logs postgres' and free disk space, then run install.sh again."
     fi
     chmod 0600 "$file.partial"
     mv "$file.partial" "$file"
     ok "backup written: $file ($(du -h "$file" | awk '{ print $1 }'))"
-    # Keep the most recent pre-update backups only; they exist for rollback, not as the backup strategy.
+    # Keep the most recent pre-update backups only; they exist for rollback, not as the backup strategy. The one an unfinished update
+    # goes back to stays.
     find "$dir" -maxdepth 1 -type f -name 'pre-update-*.dump' -printf '%T@ %p\n' | sort -rn \
-        | awk -v keep="$PRE_UPDATE_BACKUPS_KEPT" 'NR > keep { sub(/^[^ ]+ /, ""); print }' \
+        | awk -v keep="$PRE_UPDATE_BACKUPS_KEPT" -v held="$(update_record "$instance" BACKUP)" \
+            '{ sub(/^[^ ]+ /, "") } $0 != held && ++n > keep { print }' \
         | while read -r old; do rm -f -- "$old"; done
     LAST_BACKUP_FILE="$file"
 }
+
+# The record of an update, state/update.conf, written before the migrations: from then on the database may have the schema of the new
+# release, whatever instance.conf says. SCHEMA_VERSION is that release; BACKUP is the dump from before its migrations, the only one the
+# release before it can go back to. A later run that starts again after an interruption uses that dump, not one it makes itself.
+# update_record <instance> <key>: prints the value, or nothing.
+update_record() {
+    local file
+    file="$(instance_dir "$1")/state/update.conf"
+    if [[ -f "$file" ]]; then conf_get "$file" "$2"; fi
+}
+
+# write_update_record <instance> <schema version> [backup file]
+write_update_record() {
+    printf 'SCHEMA_VERSION=%s\nBACKUP=%s\n' "$2" "${3:-}" | write_file_atomic "$(instance_dir "$1")/state/update.conf" 0600
+}
+
+clear_update_record() { rm -f -- "$(instance_dir "$1")/state/update.conf"; }
 
 # restore_database <instance> <dump file>: restores a pre-update dump. The dump is restored into a new database first and
 # replaces the instance database only when it restored completely, so a failed restore (a full disk, a crash of PostgreSQL)
@@ -1701,16 +1865,35 @@ require_space_for_update() {
 # ---------------------------------------------------------------------------------------------------------------------
 # Install a new instance
 # ---------------------------------------------------------------------------------------------------------------------
+# require_instance <fqdn>: the instance of exactly this FQDN is on this VPS. Two names can lead to one instance name (dots become dashes).
+require_instance() {
+    local fqdn="$1" conf existing
+    conf="$(instance_dir "$(instance_name_for "$fqdn")")/instance.conf"
+    [[ -f "$conf" ]] || die "There is no instance for $fqdn on this VPS." "Run install.sh --list to see the instances."
+    existing="$(conf_get "$conf" FLEETO_FQDN)"
+    [[ "$existing" == "$fqdn" ]] || die "There is no instance for $fqdn on this VPS; that instance name belongs to $existing." "Run install.sh --list to see the instances."
+}
+
+# refuse_conflicting_fqdn <fqdn>: no other instance has the same instance name, and neither name is the agent address of the other: the
+# host proxy could not tell them apart.
+refuse_conflicting_fqdn() {
+    local fqdn="$1" instance existing
+    for instance in $(list_instances); do
+        existing="$(conf_get "$(instance_dir "$instance")/instance.conf" FLEETO_FQDN)"
+        [[ "$existing" != "$fqdn" ]] || continue
+        [[ "$instance" != "$(instance_name_for "$fqdn")" ]] \
+            || die "Instance name $instance is already used by $existing." "Choose an FQDN that does not map to the same name (dots become dashes)."
+        [[ "$fqdn" != "agents.$existing" && "$existing" != "agents.$fqdn" ]] \
+            || die "$fqdn clashes with $existing: agents connect to agents.<name of the instance>." "Choose another FQDN."
+    done
+}
+
 install_instance() {
-    local fqdn="$1" version="$2" instance dir existing_fqdn
+    local fqdn="$1" version="$2" instance dir
     instance="$(instance_name_for "$fqdn")"
     dir="$(instance_dir "$instance")"
 
-    if [[ -f "$dir/instance.conf" ]]; then
-        existing_fqdn="$(conf_get "$dir/instance.conf" FLEETO_FQDN)"
-        [[ "$existing_fqdn" == "$fqdn" ]] \
-            || die "Instance name $instance is already used by $existing_fqdn." "Choose an FQDN that does not map to the same name (dots become dashes)."
-    fi
+    refuse_conflicting_fqdn "$fqdn"
 
     step "Installing Fleeto $version for $fqdn (instance $instance)"
     pull_release_images
@@ -1719,24 +1902,15 @@ install_instance() {
     step "Preparing $dir"
     create_instance_directories "$dir"
     generate_instance_secrets "$dir"
-    local web_port agent_port relay_port
-    if [[ -f "$dir/instance.conf" ]]; then
-        # A previous attempt got this far: keep its ports.
-        web_port="$(conf_get "$dir/instance.conf" WEB_PORT)"
-        agent_port="$(conf_get "$dir/instance.conf" AGENT_PORT)"
-        relay_port="$(allocate_relay_port "$(conf_get "$dir/instance.conf" RELAY_PORT)")"
-    else
-        allocate_ports
-        web_port="$WEB_PORT"
-        agent_port="$AGENT_PORT"
-        relay_port="$(allocate_relay_port)"
-    fi
     write_instance_templates "$dir"
     write_release_manifest "$dir"
-    write_instance_conf "$instance" "$fqdn" "$version" installing "$web_port" "$agent_port" "$relay_port"
-    ok "web on 127.0.0.1:$web_port, gateway on 127.0.0.1:$agent_port, remote session relay on 127.0.0.1:$relay_port"
+    write_instance_conf "$instance" "$fqdn" "$version" installing "$MANIFEST_ROLLBACK"
+    hold_edge_range
 
     recreate_networks_if_diverged "$instance"
+    # The init script of this release leaves no password in the statement statistics: a new database has nothing to renew.
+    docker volume inspect "fleeto-${instance}_postgres-data" >/dev/null 2>&1 \
+        || date -u +%Y-%m-%dT%H:%M:%SZ >"$dir/state/role-passwords-renewed"
     step "Starting PostgreSQL"
     wait_for_postgres "$instance"
 
@@ -1772,338 +1946,12 @@ install_instance() {
 print_key_ceremony_reminder() {
     local dir="$1"
     printf '    %sKey ceremony, do this today:%s\n' "$C_BOLD" "$C_RESET"
-    info "1. Copy $dir/secrets/root.key and signer.key to offline storage (two copies, separate places)."
-    info "   Without them no backup of this instance can ever be restored."
+    info "1. Copy $dir/secrets/root.key, signer.key and web.key to offline storage (two copies, separate places)."
+    info "   Without the first two no backup of this instance can ever be restored; without web.key every user sets up two-factor again."
     info "2. On an offline machine, create the backup key pair: fleeto-tool backup keygen --out <folder>"
     info "   Keep backup.key offline; paste the public key into Settings, Backups during first-admin setup."
     info "3. Configure the backup destination in Settings, Backups. Until then backups exist on this VPS only."
     info "See deploy/README.md (Key ceremony) for the full procedure."
-}
-
-# ---------------------------------------------------------------------------------------------------------------------
-# Moving a VPS from the Fleetify layout (0.2.1)
-# ---------------------------------------------------------------------------------------------------------------------
-# Until 0.2.1 Fleeto was installed under its internal name Fleetify: /opt/fleetify, Compose projects fleetify-<instance> and
-# fleetify-caddy, database fleetify with login roles fleetify_*. The images of this release only run under the Fleeto names, so
-# install.sh moves a VPS once, every instance at the same time (MD-Files/ARCHITECTURE.md section 7, Rename to Fleeto):
-#   1. each instance: pre-rename backup, stop, copy of its directory and volumes to the Fleeto names, database and roles renamed in
-#      the copy. The old instance stays untouched; if a copy fails, every instance starts again from the old layout;
-#   2. the host proxy: same, with its certificates, so no certificate is requested again;
-#   3. each instance is updated to the release. An instance whose update fails is started again from the old layout and moves
-#      with the next install.sh run; one that succeeds loses its old copy.
-
-LEGACY_FALLBACK_INSTANCE=""
-MIGRATED_INSTANCES=()
-
-# Instances in the old layout that have not moved yet, sorted.
-list_legacy_instances() {
-    local conf
-    for conf in "$LEGACY_ROOT"/*/instance.conf; do
-        [[ -f "$conf" && ! -e "$(dirname "$conf")/.moved-to-fleeto" ]] || continue
-        basename "$(dirname "$conf")"
-    done | sort
-}
-
-legacy_vps() {
-    [[ -d "$LEGACY_ROOT" ]] || return 1
-    [[ -n "$(list_legacy_instances)" || -f "$LEGACY_ROOT/caddy/caddy.conf" ]]
-}
-
-# with_legacy_layout <command...>: runs an instance function (dc_instance, wait_for_instance_health, ...) against the old layout.
-with_legacy_layout() {
-    local INSTANCES_ROOT="$LEGACY_ROOT" PROJECT_PREFIX="$LEGACY_PREFIX" CONF_PREFIX="FLEETIFY" DB_NAME="fleetify"
-    "$@"
-}
-
-# adopt_legacy_settings: the GitHub tokens and confirmed public addresses of a VPS in the old layout, copied (never moved) before anything
-# needs them, so the first run after the rename asks for nothing new.
-adopt_legacy_settings() {
-    [[ -d "$LEGACY_ROOT" ]] || return 0
-    install -d -m 0700 -o root -g root "$FLEETO_ROOT"
-    if [[ -d "$LEGACY_ROOT/credentials" && ! -e "$CREDENTIALS_DIR" ]]; then
-        cp -a "$LEGACY_ROOT/credentials" "$CREDENTIALS_DIR"
-    fi
-    if [[ -f "$LEGACY_ROOT/public-addresses" && ! -e "$PUBLIC_ADDRESSES_FILE" ]]; then
-        cp -a "$LEGACY_ROOT/public-addresses" "$PUBLIC_ADDRESSES_FILE"
-    fi
-}
-
-volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
-
-# copy_volume <from> <to> <compose project> <compose volume>: a new volume with the labels Compose expects, filled with a copy.
-copy_volume() {
-    local from="$1" to="$2" project="$3" volume="$4"
-    if ! volume_exists "$from"; then
-        info "volume $from does not exist; nothing to copy"
-        return 0
-    fi
-    ! volume_exists "$to" || die "Volume $to already exists." "Remove it after checking that it holds nothing needed, then run install.sh again."
-    docker volume create --label "com.docker.compose.project=$project" --label "com.docker.compose.volume=$volume" "$to" >/dev/null
-    docker run --rm --network none --user 0:0 --entrypoint sh -v "$from:/from:ro" -v "$to:/to" "$POSTGRES_IMAGE" -c 'cp -a /from/. /to/'
-    ok "copied volume $from to $to"
-}
-
-# require_space_for_volumes <volume...>: the copies need as much space as the volumes use, plus a margin.
-require_space_for_volumes() {
-    local volume size needed=0 available root
-    for volume in "$@"; do
-        volume_exists "$volume" || continue
-        size="$(docker run --rm --network none --user 0:0 --entrypoint du -v "$volume:/v:ro" "$POSTGRES_IMAGE" -sk /v | awk '{ print $1 }')"
-        needed=$((needed + ${size:-0}))
-    done
-    root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)"
-    available="$(df -Pk "$root" | awk 'NR == 2 { print $4 }')"
-    ((available > needed + needed / 10 + 1048576)) \
-        || die "Moving to the Fleeto layout copies $((needed / 1024)) MB of volumes, but $root has $((available / 1024)) MB free." \
-            "Free disk space (at least $((needed / 1024 + needed / 10240 + 1024)) MB) and run install.sh again; nothing was changed."
-}
-
-# discard_moved_copy <instance>: removes the Fleeto copy of an instance whose move did not finish. The old layout is not touched.
-discard_moved_copy() {
-    local instance="$1" dir volume
-    dir="$(instance_dir "$instance")"
-    if [[ -f "$dir/compose.yml" && -f "$dir/instance.conf" ]]; then
-        dc_instance "$instance" down --timeout 30 --remove-orphans >/dev/null 2>&1 || true
-    fi
-    for volume in "${INSTANCE_VOLUMES[@]}"; do
-        docker volume rm "fleeto-${instance}_$volume" >/dev/null 2>&1 || true
-    done
-    if [[ -f "$dir/state/history.log" && -d "$LEGACY_ROOT/$instance/state" ]]; then
-        cp "$dir/state/history.log" "$LEGACY_ROOT/$instance/state/move-to-fleeto-$(date -u +%Y%m%dT%H%M%SZ).log" 2>/dev/null || true
-    fi
-    rm -rf -- "$dir"
-}
-
-# rename_database_and_roles <instance>: in the copied volume, database fleetify becomes fleeto and every fleetify_* role its fleeto_*
-# counterpart; the passwords are set again from the secret files (SCRAM survives a rename, but a set password is certain).
-rename_database_and_roles() {
-    local instance="$1"
-    dc_instance "$instance" exec -T postgres psql --no-psqlrc --set ON_ERROR_STOP=1 --username=postgres --dbname=postgres >/dev/null <<'SQL'
-\set QUIET on
-SELECT 'ALTER DATABASE fleetify RENAME TO fleeto'
-WHERE EXISTS (SELECT 1 FROM pg_database WHERE datname = 'fleetify') AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'fleeto')
-\gexec
-SELECT format('ALTER ROLE %I RENAME TO %I', rolname, 'fleeto_' || substr(rolname, 10))
-FROM pg_roles
-WHERE rolname IN ('fleetify_migrator', 'fleetify_web', 'fleetify_gateway', 'fleetify_signer', 'fleetify_workers', 'fleetify_backup')
-\gexec
-\set migrator_password `cat /run/secrets/db-migrator.password`
-\set web_password `cat /run/secrets/db-web.password`
-\set gateway_password `cat /run/secrets/db-gateway.password`
-\set signer_password `cat /run/secrets/db-signer.password`
-\set workers_password `cat /run/secrets/db-workers.password`
-\set backup_password `cat /run/secrets/db-backup.password`
-ALTER ROLE fleeto_migrator PASSWORD :'migrator_password';
-ALTER ROLE fleeto_web PASSWORD :'web_password';
-ALTER ROLE fleeto_gateway PASSWORD :'gateway_password';
-ALTER ROLE fleeto_signer PASSWORD :'signer_password';
-ALTER ROLE fleeto_workers PASSWORD :'workers_password';
-ALTER ROLE fleeto_backup PASSWORD :'backup_password';
-SQL
-    ok "database and roles renamed to fleeto"
-}
-
-# copy_legacy_instance <instance>: step 1 for one instance. Leaves the Fleeto copy stopped, at the installed version.
-copy_legacy_instance() {
-    local instance="$1" legacy_dir dir volume version
-    legacy_dir="$LEGACY_ROOT/$instance"
-    dir="$(instance_dir "$instance")"
-    version="$(conf_get "$legacy_dir/instance.conf" FLEETIFY_VERSION)"
-    step "Moving $instance to $dir"
-    discard_moved_copy "$instance"
-
-    with_legacy_layout wait_for_postgres "$instance"
-    with_legacy_layout backup_database "$instance" "pre-rename-$version"
-    with_legacy_layout dc_instance "$instance" down --timeout 30 --remove-orphans >/dev/null
-    ok "stopped ${LEGACY_PREFIX}-$instance"
-
-    cp -a "$legacy_dir" "$dir"
-    rm -rf -- "$dir/state/previous" "$dir/postgres/init/10-fleetify-roles.sh"
-    sed 's/^FLEETIFY_/FLEETO_/' "$legacy_dir/instance.conf" | write_file_atomic "$dir/instance.conf" 0600
-    for volume in "${INSTANCE_VOLUMES[@]}"; do
-        copy_volume "${LEGACY_PREFIX}-${instance}_$volume" "fleeto-${instance}_$volume" "fleeto-$instance" "$volume"
-    done
-    write_instance_templates "$dir"
-    wait_for_postgres "$instance"
-    rename_database_and_roles "$instance"
-    dc_instance "$instance" stop postgres >/dev/null
-    append_history "$instance" "moved from $legacy_dir (Fleetify layout, $version)"
-}
-
-# fall_back_to_legacy_instance <instance>: stops and removes the Fleeto copy and starts the instance again from the old layout.
-fall_back_to_legacy_instance() {
-    local instance="$1"
-    warn "Starting $instance again from $LEGACY_ROOT/$instance."
-    discard_moved_copy "$instance"
-    with_legacy_layout dc_instance "$instance" up -d --remove-orphans >/dev/null 2>&1 && with_legacy_layout wait_for_instance_health "$instance"
-}
-
-legacy_instance_running() {
-    [[ -n "$(with_legacy_layout dc_instance "$1" ps --status running -q web 2>/dev/null)" ]]
-}
-
-dc_legacy_caddy() {
-    docker compose --project-name "${LEGACY_PREFIX}-caddy" --project-directory "$LEGACY_ROOT/caddy" \
-        --env-file "$LEGACY_ROOT/caddy/caddy.conf" -f "$LEGACY_ROOT/caddy/compose.yml" "$@"
-}
-
-# move_legacy_caddy <version>: step 2. Returns non-zero with the old proxy running again when the new one does not come up.
-move_legacy_caddy() {
-    local version="$1" volume status=0
-    [[ -f "$LEGACY_ROOT/caddy/caddy.conf" ]] || return 0
-    if caddy_running; then
-        return 0
-    fi
-    step "Moving the host proxy to $CADDY_DIR (certificates included)"
-    require_space_for_volumes "${LEGACY_PREFIX}-caddy_caddy-data" "${LEGACY_PREFIX}-caddy_caddy-config"
-    dc_legacy_caddy down --timeout 30 >/dev/null 2>&1 || true
-    rm -rf -- "$CADDY_DIR"
-    cp -a "$LEGACY_ROOT/caddy" "$CADDY_DIR"
-    for volume in caddy-data caddy-config; do
-        docker volume rm "fleeto-caddy_$volume" >/dev/null 2>&1 || true
-        copy_volume "${LEGACY_PREFIX}-caddy_$volume" "fleeto-caddy_$volume" fleeto-caddy "$volume"
-    done
-    generate_caddyfile | write_file_atomic "$CADDY_DIR/config/Caddyfile" 0600
-    set +e
-    (
-        set -e
-        ensure_caddy "$version"
-        caddy_running || dc_caddy up -d >/dev/null
-        wait_for_container_health fleeto-caddy 90
-    )
-    status=$?
-    set -e
-    if [[ "$status" -ne 0 ]]; then
-        dc_caddy down --timeout 30 >/dev/null 2>&1 || true
-        dc_legacy_caddy up -d >/dev/null 2>&1 || true
-        return 1
-    fi
-    ok "host proxy runs as fleeto-caddy"
-}
-
-# The installed install.sh of the old layout must never start the old proxy or stacks again next to the new ones.
-disable_legacy_installer() {
-    [[ -d "$LEGACY_ROOT/bin" ]] || return 0
-    write_file_atomic "$LEGACY_ROOT/bin/install.sh" 0700 <<STUB
-#!/usr/bin/env bash
-echo "Error: this VPS was moved to the Fleeto layout; this install.sh no longer works." >&2
-echo "       Run $INSTALLED_SCRIPT instead." >&2
-exit 1
-STUB
-}
-
-# finish_legacy_instance <instance>: the instance runs the release under the Fleeto names; its old copy goes.
-finish_legacy_instance() {
-    local instance="$1" volume
-    : >"$LEGACY_ROOT/$instance/.moved-to-fleeto"
-    for volume in "${INSTANCE_VOLUMES[@]}"; do
-        docker volume rm "${LEGACY_PREFIX}-${instance}_$volume" >/dev/null 2>&1 || warn "Volume ${LEGACY_PREFIX}-${instance}_$volume could not be removed; remove it by hand."
-    done
-    rm -rf -- "${LEGACY_ROOT:?}/$instance"
-}
-
-# remove_legacy_root: once no instance is left in the old layout, the old proxy volumes and /opt/fleetify go.
-remove_legacy_root() {
-    [[ -z "$(list_legacy_instances)" ]] || return 0
-    local volume
-    for volume in caddy-data caddy-config; do
-        docker volume rm "${LEGACY_PREFIX}-caddy_$volume" >/dev/null 2>&1 || true
-    done
-    rm -rf -- "${LEGACY_ROOT:?}"
-    ok "removed $LEGACY_ROOT; this VPS uses the Fleeto layout"
-}
-
-# migrate_legacy_vps <version>: moves every instance and the host proxy (see the start of this section). Dies when any instance
-# could not be moved; the others run the release.
-migrate_legacy_vps() {
-    local version="$1" instance status volume
-    local -a instances=() copied=() failures=() volumes=()
-    legacy_vps || return 0
-    # An instance that already runs this release under the Fleeto names, but whose old copy was not removed (install.sh stopped in
-    # between), is only cleaned up.
-    for instance in $(list_legacy_instances); do
-        local conf
-        conf="$(instance_dir "$instance")/instance.conf"
-        if [[ -f "$conf" && "$(conf_get "$conf" FLEETO_STATE)" == ok && "$(conf_get "$conf" FLEETO_VERSION)" == "$version" ]]; then
-            finish_legacy_instance "$instance"
-            MIGRATED_INSTANCES+=("$instance")
-        fi
-    done
-    mapfile -t instances < <(list_legacy_instances)
-
-    step "Moving this VPS from the Fleetify layout to Fleeto"
-    info "Fleeto was installed under its internal name Fleetify. Release $version uses the Fleeto names:"
-    info "$LEGACY_ROOT becomes $FLEETO_ROOT, Compose projects fleetify-* become fleeto-*, database fleetify becomes fleeto."
-    if [[ ${#instances[@]} -gt 0 ]]; then
-        info "Every instance on this VPS moves and is updated to $version now: ${instances[*]}."
-        info "Each is stopped while its data is copied; the old copy stays until the instance runs $version."
-    fi
-    confirm "Move this VPS to the Fleeto layout and update every instance to $version?" \
-        || die "Nothing was changed." "Run install.sh again when a short interruption of every instance on this VPS is acceptable."
-
-    exec 8>"$LEGACY_ROOT/.install.lock"
-    flock -n 8 || die "An install.sh from before the rename is running on this VPS." "Wait for it to finish and run install.sh again."
-
-    pull_release_images
-    for instance in "${instances[@]}"; do
-        for volume in "${INSTANCE_VOLUMES[@]}"; do volumes+=("${LEGACY_PREFIX}-${instance}_$volume"); done
-    done
-    require_space_for_volumes "${volumes[@]}"
-
-    # 1. Copies. Any failure puts every instance back on the old layout.
-    for instance in "${instances[@]}"; do
-        copied+=("$instance")
-        set +e
-        (
-            set -e
-            copy_legacy_instance "$instance"
-        )
-        status=$?
-        set -e
-        if [[ "$status" -ne 0 ]]; then
-            local copy
-            for copy in "${copied[@]}"; do fall_back_to_legacy_instance "$copy" || true; done
-            die "Moving the instances to the Fleeto layout failed; every instance runs again from $LEGACY_ROOT." \
-                "Read the output above, fix the cause and run install.sh again."
-        fi
-    done
-
-    # 2. Host proxy.
-    if ! move_legacy_caddy "$version"; then
-        for instance in "${instances[@]}"; do fall_back_to_legacy_instance "$instance" || true; done
-        die "The host proxy did not start under the Fleeto names; the old proxy and every instance run again from $LEGACY_ROOT." \
-            "Check 'docker logs fleeto-caddy' and run install.sh again."
-    fi
-    disable_legacy_installer
-
-    # 3. Updates.
-    for instance in "${instances[@]}"; do
-        LEGACY_FALLBACK_INSTANCE="$instance"
-        set +e
-        (
-            set -e
-            update_instance "$instance" "$version"
-        )
-        status=$?
-        set -e
-        LEGACY_FALLBACK_INSTANCE=""
-        if [[ "$status" -eq 0 ]]; then
-            finish_legacy_instance "$instance"
-            MIGRATED_INSTANCES+=("$instance")
-        else
-            failures+=("$instance")
-            if ! legacy_instance_running "$instance"; then
-                fall_back_to_legacy_instance "$instance" || warn "$instance did not start again from $LEGACY_ROOT; see the output above."
-            fi
-        fi
-    done
-    remove_legacy_root
-    if [[ ${#failures[@]} -gt 0 ]]; then
-        update_caddy_routes
-        die "These instances could not move to Fleeto $version and run again from $LEGACY_ROOT: ${failures[*]}." \
-            "Send the output above to Steaan support; install.sh moves them with its next run."
-    fi
-    ok "This VPS uses the Fleeto layout; every instance runs Fleeto $version"
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -2133,15 +1981,22 @@ update_instance() {
         restore_previous_release_manifest "$dir"
         installed_version="$(conf_get "$dir/instance.conf" FLEETO_VERSION)"
     fi
+    local schema_version
+    schema_version="$(update_record "$instance" SCHEMA_VERSION)"
     is_version "$installed_version" || die "instance.conf of $instance has no valid installed version." "Check $dir/instance.conf."
     if version_lt "$version" "$installed_version"; then
         die "$fqdn runs $installed_version; install.sh does not downgrade to $version (the database schema may be newer)." \
             "To go back, restore a backup made before the update into a fresh instance (deploy/README.md, Restore)."
     fi
 
+    if is_version "$schema_version" && version_lt "$version" "$schema_version"; then
+        die "An earlier update already brought the database of $fqdn to $schema_version; $version is older." "Update to $schema_version or newer."
+    fi
+
     step "Updating $fqdn from $installed_version to $version"
-    if [[ "$MANIFEST_ROLLBACK" == "restore" && "$LEGACY_FALLBACK_INSTANCE" != "$instance" ]]; then
-        warn "Release $version changes the database in a way the previous release cannot run on."
+    rollback_mode="$(rollback_mode_for "$installed_version")"
+    if [[ "$rollback_mode" == "restore" ]]; then
+        warn "Release $version changes the database in a way $installed_version cannot run on."
         warn "If the update fails, install.sh restores the pre-update backup: changes made during the update are lost."
         confirm "Update $fqdn to $version?" || die "Update of $fqdn cancelled; nothing was changed." ""
     fi
@@ -2149,6 +2004,8 @@ update_instance() {
     ask_to_announce "$instance" "$fqdn" "$installed_version"
 
     wait_for_postgres "$instance"
+    # An earlier run stopped between the database and the files: until both agree no container can sign in.
+    if compgen -G "$dir/secrets/db-*.password.new" >/dev/null; then renew_role_passwords "$instance"; fi
     require_space_for_update "$instance"
     pull_release_images
     ensure_caddy "$version"
@@ -2157,27 +2014,37 @@ update_instance() {
 
     wait_for_postgres "$instance"
     backup_database "$instance" "pre-update-$installed_version-to-$version"
-    local backup_file="$LAST_BACKUP_FILE"
+    local backup_file="$LAST_BACKUP_FILE" recorded
+    recorded="$(update_record "$instance" BACKUP)"
+    if [[ -n "$recorded" && -f "$recorded" ]]; then
+        # The dump just made may hold the schema of the interrupted update; it is there so nothing entered since then is lost.
+        backup_file="$recorded"
+        warn "A rollback uses the backup from before the interrupted update: $recorded"
+        warn "Changes made since then are only in $LAST_BACKUP_FILE."
+    elif [[ -n "$recorded" ]]; then
+        # Only a rollback that restores needs it; the other one keeps the database.
+        [[ "$rollback_mode" != "restore" ]] \
+            || die "The backup from before the interrupted update is gone: $recorded. Without it a failed update cannot be rolled back." \
+                "Contact Steaan support; the database was not changed."
+        warn "The backup from before the interrupted update is gone: $recorded"
+    fi
 
     # Snapshot of the current configuration for rollback.
     rm -rf -- "$dir/state/previous"
     install -d -m 0700 "$dir/state/previous"
     cp -a "$dir/compose.yml" "$dir/instance.conf" "$dir/postgres" "$dir/state/previous/"
     [[ -d "$dir/release" ]] && cp -a "$dir/release" "$dir/state/previous/"
-    rollback_mode="$MANIFEST_ROLLBACK"
 
     # Before anything changes: the workers that run now send it.
     announce_update_start "$instance"
 
-    local web_port agent_port relay_port
-    web_port="$(conf_get "$dir/instance.conf" WEB_PORT)"
-    agent_port="$(conf_get "$dir/instance.conf" AGENT_PORT)"
-    # An instance from before 0.3.0 gets its relay port now; a rollback restores the previous instance.conf without it.
-    relay_port="$(allocate_relay_port "$(conf_get "$dir/instance.conf" RELAY_PORT)")"
     write_instance_templates "$dir"
     write_release_manifest "$dir"
     # The recorded version changes only after the health check passes.
-    write_instance_conf "$instance" "$fqdn" "$installed_version" updating "$web_port" "$agent_port" "$relay_port"
+    write_instance_conf "$instance" "$fqdn" "$installed_version" updating "$rollback_mode"
+    hold_edge_range
+    # From here on the database may get the new schema.
+    write_update_record "$instance" "$version" "$backup_file"
 
     if instance_networks_diverge "$instance"; then
         if ! recreate_networks_if_diverged "$instance"; then
@@ -2196,6 +2063,10 @@ update_instance() {
     if ! dc_instance "$instance" up -d --remove-orphans >/dev/null; then
         rollback_instance "$instance" "$installed_version" "$version" "$rollback_mode" "$backup_file" "the containers did not start"
     fi
+    # At once, not after the health check: the addresses the proxy used until now may no longer belong to this instance.
+    if ! ( update_caddy_routes ); then
+        rollback_instance "$instance" "$installed_version" "$version" "$rollback_mode" "$backup_file" "the host proxy refused its routes"
+    fi
     if ! wait_for_instance_health "$instance"; then
         show_unhealthy_logs "$instance"
         rollback_instance "$instance" "$installed_version" "$version" "$rollback_mode" "$backup_file" "the health check failed"
@@ -2204,9 +2075,18 @@ update_instance() {
 
     set_instance_version "$instance" "$version"
     set_instance_state "$instance" ok
+    clear_update_record "$instance"
+    if [[ ! -f "$dir/state/role-passwords-renewed" ]]; then
+        renew_role_passwords "$instance"
+        dc_instance "$instance" up -d --remove-orphans >/dev/null || true
+        if ! wait_for_instance_health "$instance"; then
+            show_unhealthy_logs "$instance"
+            die "$instance runs $version but did not become healthy after its database passwords were renewed." \
+                "Read the log lines above, fix the cause and run install.sh again."
+        fi
+    fi
     announce_update_end "$instance"
     remove_wal_archiving "$dir"
-    update_caddy_routes
     append_history "$instance" "updated $installed_version -> $version"
     remove_unused_release_images
     ok "$fqdn runs Fleeto $version"
@@ -2285,27 +2165,23 @@ rollback_instance() {
     error "Update of $instance to $failed_version failed: $reason. Rolling back to $previous_version."
     append_history "$instance" "update $previous_version -> $failed_version failed ($reason); rolling back"
 
-    if [[ "$LEGACY_FALLBACK_INSTANCE" == "$instance" ]]; then
-        # The instance is moving from the Fleetify layout, which is untouched: it runs again from there.
-        if fall_back_to_legacy_instance "$instance"; then
-            die "The update to $failed_version failed ($reason); $instance runs $previous_version again from $LEGACY_ROOT/$instance." \
-                "Send the log lines above to Steaan support before trying again."
-        fi
-        die "Starting $instance again from $LEGACY_ROOT/$instance did not bring it back to health." \
-            "Contact Steaan support with the output above. The pre-rename backup is in $LEGACY_ROOT/$instance/backups."
-    fi
-
     dc_instance "$instance" stop --timeout 30 web gateway workers signer >/dev/null 2>&1 || true
 
     if [[ "$mode" == "restore" ]]; then
         if ! restore_database "$instance" "$backup_file"; then
             local kept
             kept="$(keep_backup "$instance" "$backup_file")"
+            write_update_record "$instance" "$failed_version" "$kept"
             set_instance_state "$instance" rollback-failed
             append_history "$instance" "restoring the pre-update backup failed; the database is as the update to $failed_version left it"
             die "Restoring the pre-update backup of $instance failed. The instance is stopped; its database is as the failed update left it." \
                 "Solve the cause above (for example free disk space), then run install.sh again: it updates to $failed_version again from the previous configuration. The backup is kept as $kept; restore logs are in $dir/backups."
         fi
+        # The database is again as it was before the update.
+        clear_update_record "$instance"
+    else
+        # The schema stays; from now on changes are made on it, so the backup is no longer what a later update may go back to.
+        write_update_record "$instance" "$failed_version"
     fi
 
     cp -a "$dir/state/previous/compose.yml" "$dir/state/previous/instance.conf" "$dir/"
@@ -2315,7 +2191,7 @@ rollback_instance() {
     set_instance_state "$instance" rolled-back
     recreate_networks_if_diverged "$instance" || true
 
-    if dc_instance "$instance" up -d --remove-orphans >/dev/null 2>&1 && wait_for_instance_health "$instance"; then
+    if dc_instance "$instance" up -d --remove-orphans >/dev/null 2>&1 && ( update_caddy_routes ) && wait_for_instance_health "$instance"; then
         append_history "$instance" "rolled back to $previous_version"
         announce_update_end "$instance"
         die "The update to $failed_version failed ($reason); $instance was rolled back to $previous_version and is running." \
@@ -2336,9 +2212,6 @@ command_list() {
     local instance conf running total=${#INSTANCE_SERVICES[@]}
     local -a instances=()
     mapfile -t instances < <(list_instances)
-    if legacy_vps; then
-        warn "This VPS still uses the Fleetify layout ($LEGACY_ROOT: $(list_legacy_instances | tr '\n' ' ')). The next update moves it to Fleeto."
-    fi
     if [[ ${#instances[@]} -eq 0 ]]; then
         info "No Fleeto instances on this VPS. Install one with: install.sh --fqdn <name>"
         return 0
@@ -2362,15 +2235,12 @@ command_check() {
     if [[ -n "$fqdn" ]]; then
         validate_fqdn "$fqdn"
         instance="$(instance_name_for "$fqdn")"
-        [[ -f "$(instance_dir "$instance")/instance.conf" ]] || die "There is no instance for $fqdn on this VPS." "Run install.sh --list to see the instances."
+        require_instance "$fqdn"
         instances=("$instance")
     else
         mapfile -t instances < <(list_instances)
     fi
     info "Latest release: $LATEST_VERSION (this install.sh: $INSTALLER_VERSION)"
-    if legacy_vps; then
-        warn "This VPS still uses the Fleetify layout ($LEGACY_ROOT). Updating moves every instance to Fleeto: install.sh --all"
-    fi
     if [[ -n "$NEWER_PRE_RELEASE" ]]; then
         info "Pre-release $NEWER_PRE_RELEASE is available; install it on a test VPS with --version $NEWER_PRE_RELEASE."
     fi
@@ -2429,12 +2299,12 @@ command_unblock() {
     fqdn="$(tr '[:upper:]' '[:lower:]' <<<"$fqdn")"
     validate_fqdn "$fqdn"
     instance="$(instance_name_for "$fqdn")"
-    [[ -f "$(instance_dir "$instance")/instance.conf" ]] || die "There is no instance for $fqdn on this VPS." "Run install.sh --list to see the instances."
+    require_instance "$fqdn"
     question="Lift every blocked address of $fqdn? Automatic blocks return if an attack goes on."
     [[ -n "$allow" ]] && question="Lift every blocked address of $fqdn and allow $allow, so it is never blocked again until an admin removes it in Settings, Security?"
     confirm "$question" || die "Nothing was changed." "Run the command again to confirm."
     local result lifted allowed
-    result="$(dc_instance "$instance" exec -T postgres psql --no-psqlrc --set ON_ERROR_STOP=1 --set allow="$allow" --username=postgres --dbname="$DB_NAME" -Atq <<'SQL'
+    result="$(dc_instance "$instance" exec -T postgres psql --no-psqlrc --set ON_ERROR_STOP=1 --set allow="$allow" --username=postgres --dbname=fleeto -Atq <<'SQL'
 WITH lifted AS (DELETE FROM "IpBlocks" RETURNING "Network")
 , allowed AS (
   INSERT INTO "IpAllows" ("Id", "Network", "Description", "CreatedAt", "CreatedByName")
@@ -2481,7 +2351,6 @@ main() {
     require_root "$@"
     require_supported_os
     ensure_packages
-    adopt_legacy_settings
 
     if $ARG_GITHUB_TOKENS; then
         ensure_github_credentials true
@@ -2517,20 +2386,10 @@ main() {
         resolve_latest_version
         version="$LATEST_VERSION"
     fi
+    refuse_older_release "$version"
     load_release_keys
     load_manifest "$version"
     ensure_installer_for_release "$version"
-
-    if legacy_vps; then
-        # Every instance moves and is updated at once; only a new instance (--fqdn of a name not on this VPS) remains to be done.
-        ensure_docker
-        migrate_legacy_vps "$version"
-        $ARG_ALL && return 0
-        local moved
-        for moved in "${MIGRATED_INSTANCES[@]}"; do
-            [[ "$moved" == "$(instance_name_for "$ARG_FQDN")" ]] && return 0
-        done
-    fi
 
     if $ARG_ALL; then
         ensure_docker
@@ -2541,7 +2400,11 @@ main() {
     local instance conf
     instance="$(instance_name_for "$ARG_FQDN")"
     conf="$(instance_dir "$instance")/instance.conf"
+    refuse_conflicting_fqdn "$ARG_FQDN"
     if [[ -f "$conf" && "$(conf_get "$conf" FLEETO_STATE)" != "installing" ]]; then
+        if $ARG_REHEARSAL && [[ "$(conf_get "$conf" REHEARSAL)" != "true" ]]; then
+            die "$ARG_FQDN is an existing instance, not a rehearsal." "Rehearse a restore on a scratch VPS with a name of its own."
+        fi
         ensure_docker
         update_instance "$instance" "$version"
     else

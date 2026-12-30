@@ -5,6 +5,7 @@ using Fleeto.Infrastructure.Audit;
 using Fleeto.Infrastructure.Data;
 using Fleeto.Infrastructure.Identity;
 using Fleeto.Infrastructure.Settings;
+using Fleeto.Web.Account;
 using Fleeto.Web.Security;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -251,6 +252,60 @@ public sealed class UserAdminService
     }
 
     /// <summary>
+    /// Makes the one-time code a linked user needs to set up its first authenticator (<see cref="AuthenticatorSetupCode"/>). It is shown once
+    /// and replaces an earlier one.
+    /// </summary>
+    public async Task<ServiceResult<string>> CreateAuthenticatorSetupCodeAsync(Caller caller, Guid userId, CancellationToken cancellationToken = default)
+    {
+        if (!caller.Has(Permissions.UsersManage))
+        {
+            return ServiceResult<string>.Forbidden();
+        }
+
+        if (userId == caller.UserId)
+        {
+            return ServiceResult<string>.Fail("You cannot create a setup code for yourself. Ask another admin.");
+        }
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var db = scope.ServiceProvider.GetRequiredService<FleetoDbContext>();
+        var user = await users.FindByIdAsync(userId.ToString());
+        if (user is null)
+        {
+            return ServiceResult<string>.Fail("This user no longer exists. Reload the page.");
+        }
+
+        if (await RoleAuthority.ManageProblemAsync(db, caller, user.Id, cancellationToken) is { } manageProblem)
+        {
+            return ServiceResult<string>.Fail(manageProblem);
+        }
+
+        if (await users.GetTwoFactorEnabledAsync(user))
+        {
+            return ServiceResult<string>.Fail("This user already has an authenticator. Use Reset 2FA first when it was lost.");
+        }
+
+        if (!AuthenticatorSetupCode.IsNeeded(user, await _settings.GetAsync<EntraSignInSettings>(SettingKeys.EntraSignIn, cancellationToken)))
+        {
+            return ServiceResult<string>.Fail("This user needs no setup code: only a user that signs in with Microsoft does, while Fleeto asks its own code.");
+        }
+
+        var now = _time.GetUtcNow();
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (await AuthenticatorSetupCode.CreateAsync(users, user, now) is not { } code)
+        {
+            return ServiceResult<string>.Fail("The user changed in the meantime. Try again.");
+        }
+
+        db.AuditEntries.Add(AuditLog.ToEntry(caller.Audit(AuditActions.AuthenticatorSetupCodeCreated, "User", user.Id.ToString(), null,
+            new { user.Email, ExpiresAt = (now + AuthenticatorSetupCode.Lifetime).UtcDateTime }), now.UtcDateTime));
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return ServiceResult<string>.Ok(code);
+    }
+
+    /// <summary>
     /// Links a user to an Entra ID account (0.5.0), so it signs in with Microsoft instead of with a password. The object id
     /// comes from a search of the tenant in Settings, or an admin enters it from the Entra ID portal when the app registration
     /// may not read users. Fleeto never matches on an email address, which changes and can be given to somebody else.
@@ -379,7 +434,7 @@ public sealed class UserAdminService
         var cleanName = ServiceSupport.Clean(displayName) ?? cleanEmail!;
         if (cleanName.Length > 200)
         {
-            cleanName = cleanName[..200];
+            cleanName = SafeText.Cut(cleanName, 200);
         }
 
         var cleanAccount = ServiceSupport.Clean(account);
@@ -558,6 +613,8 @@ public sealed class UserAdminService
         // A lockout by wrong attempts of somebody else ends here: the admin just decided how this user signs in.
         await users.SetLockoutEndDateAsync(user, null);
         await users.ResetAccessFailedCountAsync(user);
+        // Somebody with the previous password may have seen an authenticator key that was not enrolled yet.
+        await AccountService.RemovePendingAuthenticatorKeyAsync(users, user);
         // Every session of this user ends within the security stamp validation interval, and its remote session connections at once.
         await users.UpdateSecurityStampAsync(user);
         var now = _time.GetUtcNow().UtcDateTime;

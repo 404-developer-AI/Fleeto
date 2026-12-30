@@ -14,11 +14,31 @@ namespace Fleeto.Workers.Email;
 /// <summary>A delivery failure. Permanent failures (address refused or invalid) are not retried.</summary>
 public sealed class EmailDeliveryException : Exception
 {
-    public EmailDeliveryException(string message, bool permanent, Exception? inner = null)
+    public EmailDeliveryException(string message, bool permanent, Exception? inner = null, bool contentRefused = false,
+        bool recipientOnly = false, bool contentSuspected = false)
         : base(message, inner)
     {
+        ContentSuspected = contentSuspected;
         IsPermanent = permanent;
+        ContentRefused = contentRefused;
+        RecipientOnly = recipientOnly;
     }
+
+    /// <summary>True when a failure that can pass is about this recipient alone, so it does not count towards the circuit breaker.</summary>
+    public bool RecipientOnly { get; }
+
+    /// <summary>
+    /// True when the server took the recipient and refused what the message says. A digest holds the lines of several notifications, so the
+    /// ones it replaced are then sent by themselves.
+    /// </summary>
+    public bool ContentRefused { get; }
+
+    /// <summary>
+    /// True when the server refused the message for good without saying that it is about what the message says: it can as well be the sender
+    /// or a quota. Tried again, and it is about the message once the server took another one in between. It never counts towards the circuit
+    /// breaker, so text an endpoint chose cannot hold up the email about others.
+    /// </summary>
+    public bool ContentSuspected { get; }
 
     /// <summary>True when retrying cannot help; such failures also do not count towards the circuit breaker.</summary>
     public bool IsPermanent { get; }
@@ -169,12 +189,26 @@ internal sealed class SmtpEmailSession : IEmailSession
             var client = await ConnectAsync(timeoutCts.Token);
             await client.SendAsync(message, timeoutCts.Token);
         }
-        catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.RecipientNotAccepted ||
-                                               ex.StatusCode is SmtpStatusCode.MailboxUnavailable or SmtpStatusCode.MailboxNameNotAllowed
-                                                   or SmtpStatusCode.UserNotLocalTryAlternatePath)
+        catch (SmtpCommandException ex) when (IsRefusedAfterData(ex) && !IsContentRefusal(ex))
+        {
+            throw new EmailDeliveryException($"The mail server refused this message ({(int)ex.StatusCode}). Check the sender address and the limits of the " +
+                "account in Settings, Email.", permanent: false, ex, contentSuspected: true);
+        }
+        catch (SmtpCommandException ex) when (IsContentRefusal(ex))
+        {
+            // The server answered and refuses this message for good: the server is fine, so the other messages go on.
+            throw new EmailDeliveryException($"The mail server refused the content of this message ({(int)ex.StatusCode}).", permanent: true, ex, contentRefused: true);
+        }
+        catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.RecipientNotAccepted && (int)ex.StatusCode is >= 500 and < 600)
         {
             // The server answered and refused this recipient: the connection is fine, retrying changes nothing.
             throw new EmailDeliveryException($"The mail server refused the recipient ({(int)ex.StatusCode}).", permanent: true, ex);
+        }
+        catch (SmtpCommandException ex) when (ex.ErrorCode == SmtpErrorCode.RecipientNotAccepted && ex.StatusCode != SmtpStatusCode.ServiceNotAvailable)
+        {
+            // For now only (greylisting, a full or busy mailbox), and about this recipient: it is tried again, and email to others goes on.
+            throw new EmailDeliveryException($"The mail server does not take email for the recipient at the moment ({(int)ex.StatusCode}).",
+                permanent: false, ex, recipientOnly: true);
         }
         catch (EmailDeliveryException)
         {
@@ -186,6 +220,17 @@ internal sealed class SmtpEmailSession : IEmailSession
             throw new EmailDeliveryException(DescribeFailure(ex), permanent: false, ex);
         }
     }
+
+    /// <summary>A permanent answer (5xx) to the message itself, after sender and recipient were taken.</summary>
+    internal static bool IsRefusedAfterData(SmtpCommandException ex) =>
+        ex.ErrorCode == SmtpErrorCode.MessageNotAccepted && (int)ex.StatusCode is >= 500 and < 600;
+
+    /// <summary>
+    /// Such an answer whose enhanced status code (RFC 3463) says that it is about this message: its content (5.6.x) or its size (5.2.3, 5.3.4).
+    /// Every other code, 5.7.x included, is also given for a sender that may not send or an account over its quota.
+    /// </summary>
+    internal static bool IsContentRefusal(SmtpCommandException ex) =>
+        IsRefusedAfterData(ex) && System.Text.RegularExpressions.Regex.IsMatch(ex.Message, @"^\s*5\.(6\.[0-9]{1,3}|2\.3|3\.4)(?![0-9.])");
 
     private async Task<SmtpClient> ConnectAsync(CancellationToken cancellationToken)
     {
@@ -249,6 +294,8 @@ internal sealed class SmtpEmailSession : IEmailSession
     /// <summary>Cause and next step, without credentials (MailKit messages never contain the password).</summary>
     private string DescribeFailure(Exception ex) => ex switch
     {
+        SmtpCommandException { ErrorCode: SmtpErrorCode.SenderNotAccepted } refused =>
+            $"The mail server {_settings.Host} refused the sender {_settings.FromAddress} ({(int)refused.StatusCode}). Check the sender address in Settings, Email and what this account may send.",
         AuthenticationException => $"The mail server {_settings.Host} rejected the user name or password. Check the SMTP settings.",
         SslHandshakeException => $"The TLS connection to {_settings.Host}:{_settings.Port} failed. Check the security mode and the server certificate.",
         OperationCanceledException => $"The mail server {_settings.Host}:{_settings.Port} did not respond in time.",

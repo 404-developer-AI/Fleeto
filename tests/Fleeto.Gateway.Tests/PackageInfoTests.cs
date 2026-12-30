@@ -32,6 +32,17 @@ public sealed class PackageInfoTests
     }
 
     [Fact]
+    public void A_package_list_the_agent_could_not_read_is_stored_as_such()
+    {
+        var info = new PackageInfo { DistributionId = "ubuntu", DistributionVersion = "24.04", PackageManager = "dpkg", PackagesUnreadable = true };
+        Assert.True(PackageInventory.Parse(GatewayStore.PackageInfoJson(new Inventory { Packages = info }, Now))!.PackagesUnreadable);
+
+        // An older agent, and one that read them, says nothing.
+        info.PackagesUnreadable = false;
+        Assert.Null(PackageInventory.Parse(GatewayStore.PackageInfoJson(new Inventory { Packages = info }, Now))!.PackagesUnreadable);
+    }
+
+    [Fact]
     public void A_dpkg_endpoint_has_no_module_streams()
     {
         var info = new PackageInfo { DistributionId = "ubuntu", DistributionVersion = "24.04", PackageManager = "dpkg", PackageLists = "ok" };

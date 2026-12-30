@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/404-developer-AI/Fleeto/agent/internal/patch"
@@ -179,10 +180,13 @@ func (m *Manager) waitForNotice(id string, record restartRecord) {
 	done := make(chan struct{})
 	defer close(done)
 	closeCards := func() {
+		// Together: a card that has to be ended takes its time, and a server can have many.
+		var closing sync.WaitGroup
 		for session, card := range cards {
-			card.Close()
+			closing.Go(card.Close)
 			delete(cards, session)
 		}
+		closing.Wait()
 		clear(tried)
 	}
 	defer closeCards()
@@ -227,6 +231,7 @@ func (m *Manager) waitForNotice(id string, record restartRecord) {
 				for session, card := range cards {
 					if card == a.card {
 						delete(cards, session)
+						safego.Go(logger, "restart notice close "+id, card.Close)
 					}
 				}
 				continue

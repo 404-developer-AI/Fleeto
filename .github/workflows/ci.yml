@@ -64,7 +64,10 @@ jobs:
           PGDG_KEY_FINGERPRINT: B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
         run: |
           curl --fail --silent --show-error --location --proto '=https' --tlsv1.2             https://www.postgresql.org/media/keys/ACCC4CF8.asc --output "$RUNNER_TEMP/pgdg.asc"
-          actual="$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/pgdg.asc" | awk -F: '$1 == "fpr" { print $10; exit }')"
+          gpg --batch --show-keys --with-colons "$RUNNER_TEMP/pgdg.asc" > "$RUNNER_TEMP/pgdg.list"
+          # apt trusts every key in the file.
+          [[ "$(grep -c '^pub:' "$RUNNER_TEMP/pgdg.list")" == 1 ]] || { echo "::error::The PGDG key file does not hold exactly one key"; exit 1; }
+          actual="$(awk -F: '$1 == "fpr" { print $10; exit }' "$RUNNER_TEMP/pgdg.list")"
           [[ "$actual" == "$PGDG_KEY_FINGERPRINT" ]] || { echo "::error::PGDG key fingerprint mismatch: $actual"; exit 1; }
           sudo gpg --batch --yes --dearmor --output /usr/share/keyrings/pgdg.gpg "$RUNNER_TEMP/pgdg.asc"
           . /etc/os-release
@@ -236,7 +239,7 @@ jobs:
       # src/Fleeto.Web/wwwroot/js/remote-crypto.mjs against the vectors the Go endpoint verifies (agent/internal/remote).
       - run: |
           node --version
-          node --test tests/browser/remote-crypto.test.mjs tests/browser/remote-transfers.test.mjs tests/browser/remote-control.test.mjs tests/browser/remote-control-clipboard.test.mjs tests/browser/remote-video.test.mjs tests/browser/remote-terminal.test.mjs tests/browser/dashboard-grid.test.mjs tests/browser/status-layout.test.mjs
+          node --test tests/browser/remote-crypto.test.mjs tests/browser/remote-transfers.test.mjs tests/browser/remote-control.test.mjs tests/browser/remote-control-clipboard.test.mjs tests/browser/remote-video.test.mjs tests/browser/remote-terminal.test.mjs tests/browser/dashboard-grid.test.mjs tests/browser/status-layout.test.mjs tests/browser/session-ended.test.mjs
 
   branding:
     name: Branding check
@@ -268,6 +271,10 @@ jobs:
 
       - name: status host installer self-test (no Docker parts)
         run: bash deploy/ci/test-status-host.sh
+
+      - name: Release signing self-test
+        shell: pwsh
+        run: ./deploy/ci/test-sign-release.ps1
 
   docker:
     name: Docker image ${{ matrix.image }}
