@@ -778,7 +778,9 @@ CONF
 docker compose --project-name fleeto-rmm-a-example --project-directory "$instance" --env-file "$instance/instance.conf" \
     -f "$instance/compose.yml" config >"$work/rendered.yml" || fail "docker compose rejected compose.yml"
 if grep -q 'published:' "$work/rendered.yml"; then fail "a port is published on the VPS"; fi
-grep -q 'ipv4_address: 10.211.7.10' "$work/rendered.yml" && grep -q 'ipv4_address: 10.211.7.11' "$work/rendered.yml" || fail "web and the gateway have no fixed address"
+if ! grep -q 'ipv4_address: 10.211.7.10' "$work/rendered.yml" || ! grep -q 'ipv4_address: 10.211.7.11' "$work/rendered.yml"; then
+    fail "web and the gateway have no fixed address"
+fi
 [[ "$(grep -c '^    mem_limit:' "$work/rendered.yml")" -eq 6 && "$(grep -c '^    pids_limit:' "$work/rendered.yml")" -eq 6 ]] || fail "a service has no limit on memory or processes"
 grep -q 'subnet: 10.211.7.0/24' "$work/rendered.yml" || fail "the edge network does not use EDGE_SUBNET"
 grep -q 'ReverseProxy__KnownNetworks__0: 10.211.7.1/32' "$work/rendered.yml" || fail "web does not trust exactly the edge gateway"

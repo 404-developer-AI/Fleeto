@@ -154,6 +154,7 @@ SCRIPT_VERSION=1.1.0 run 'command_update' >/dev/null || fail "the update failed"
 grep -qx 'VERSION=1.1.0' "$work/opt/status-host.conf" || fail "the new version was not stored"
 [[ -f "$work/etc/instances/$a.json" ]] || fail "the update lost a linked instance"
 # An older version is refused before its script runs as root.
+# shellcheck disable=SC2016 # expanded by the shell that runs it
 if SCRIPT_VERSION=1.1.0 run 'exec() { touch "$WORK/ran"; }; ARG_VERSION=1.0.0; command_update' >/dev/null 2>&1; then fail "the status host was downgraded"; fi
 [[ ! -e "$work/ran" ]] || fail "the script of an older version was started"
 if SCRIPT_VERSION=2.0.0 run 'command_update' >/dev/null 2>&1; then fail "a list of versions without the newest one was followed"; fi
