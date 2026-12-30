@@ -13,7 +13,12 @@ clients. This file is the starting point for all development work: the rules, an
   `alpha.34`; the latest release is 0.9.1 (2026-12-30), the fixes of a security review of all of 0.9.0. What comes next is not decided yet: `MD-Files/ROADMAP.md`. The other integrations moved to "Not yet scheduled" on 2026-09-23.
   Local development runs without Docker (`README.md`); Docker is for the VPS and CI only.
 - **Git**: always ask before committing, pushing or tagging. No intermediate commits while a version is being built. Tag a version only
-  after its commits are pushed and CI is green.
+  after its commits are on `main` and CI is green there.
+- **Pushing** (2026-12-30): never push to `main` directly, also not for a small change in a document: GitHub refuses a commit without green
+  CI, for admins too. Push a branch, open a pull request, wait until every check is green, then merge it with a merge commit. No force push
+  to `main`; a tag `v*` or `status-host-v*` is never moved or reused. Never switch a ruleset off to get something through: say what blocks and
+  ask. Approval counts per step: push, merge, tag and publish are asked separately. Everything pushed is public at once, also on a branch: a
+  security fix is pushed only when its release and the update of the instances follow right away.
 - **Source control**: git, default branch `main`, public GitHub repository `404-developer-AI/Fleeto` as `origin` (public since 2026-09-21,
   so CI runs on free GitHub Actions minutes; the release images on ghcr.io stay private). Source-available under the Business Source
   License 1.1 (`LICENSE`): non-production use is granted, production use only to Steaan; each published version turns into Apache-2.0 on
@@ -388,6 +393,7 @@ One script does both, on a fresh or an existing Ubuntu VPS: `install.sh`, per in
   recovers itself.
 
 When working on:
+- pushing, pull requests or the rulesets on GitHub: read `deploy/RELEASING.md` (To `main` through a pull request) first.
 - `install.sh`, releases or the host proxy: read `MD-Files/ARCHITECTURE.md` §7, `deploy/README.md` and `deploy/RELEASING.md` first.
 - agent updates or recovery: read "Agent update", "Roll an agent update out again" and "Recover agent" in `MD-Files/ARCHITECTURE.md` §4 first.
 

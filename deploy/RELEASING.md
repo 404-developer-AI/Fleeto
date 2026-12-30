@@ -19,9 +19,39 @@ and publishes the release. No private key is ever available to CI, a runner or a
 3. Set `deploy/release-minimum-version`: the lowest version that runs on the schema of this release. Raise it to the version of this
    release whenever step 2 says `restore`; otherwise leave it. An instance that skipped releases and is older gets the dump back on a
    failed update, whatever step 2 says.
-4. Merge to `main`, wait until CI is green for that commit, then tag it: `git tag -a vX.Y.Z -m "Fleeto X.Y.Z" && git push origin vX.Y.Z`.
+4. Bring it to `main` through a pull request (below), wait until CI is green for the merge commit on `main` as well, then tag that commit:
+   `git tag -a vX.Y.Z -m "Fleeto X.Y.Z" && git push origin vX.Y.Z`.
 
-The release workflows refuse a tag on a commit that is not on `main` or has not passed CI.
+The release workflows refuse a tag on a commit that is not on `main` or has not passed CI there: the run of the pull request does not count.
+
+### To `main` through a pull request
+
+Every change goes this way, also one that is not a release:
+
+```
+git push -u origin <branch>
+gh pr create --base main --head <branch> --title "<conventional commit title>" --body-file <file>
+gh pr checks <number> --watch
+gh pr merge <number> --merge --match-head-commit <full hash of the checked commit>
+git switch main && git pull --ff-only
+gh run list --workflow ci.yml --branch main --limit 1
+```
+
+- CI runs on a push to `main` and on a pull request to `main`, not on another branch: without a pull request the checks never come.
+- Use a merge commit (`--merge`), not squash or rebase: those give the commits another hash.
+- A failed check is fixed with a new commit on the same branch; the checks then run again.
+- The repository is public, so a branch and its pull request can be read from the moment they are pushed. Push a security fix only when there is
+  time to finish the release and update the instances right after it.
+
+GitHub enforces this with two rulesets (Settings, Rules, Rulesets; since 2026-12-30):
+
+| Ruleset | What it does |
+|---|---|
+| Protect main | `main`: no force push, no deletion, and the checks of `ci.yml` are required. Nobody can bypass it. |
+| Protect release tags | `v*` and `status-host-v*`: only an admin of the repository creates, changes or deletes them. |
+
+The required checks are listed by name. Whoever adds, renames or removes a job of `ci.yml`, or an entry of its matrix, changes the list in
+"Protect main" too: a renamed check never arrives and blocks every pull request, and a new one is not required until it is listed.
 
 ### Public keys
 
@@ -93,8 +123,8 @@ and OpenSSL 3, and builds or runs nothing else from the repository while the key
 
 A new manifest field is added to the script in the commit that adds it to `fleeto-tool release manifest`.
 
-On GitHub, protect `main` (no force push, CI required) and the tags `v*` and `status-host-v*` (only the release manager), so the checks
-above rest on more than the script.
+The rulesets on GitHub (§1, To `main` through a pull request) protect `main` and the release tags, so the checks above rest on more than the
+script.
 
 Then run `install.sh --check` on a test VPS, update a test instance, and only then update the customer instances.
 
@@ -104,7 +134,7 @@ The status host (`MD-Files/STATUS-PAGES.md` §5) has its own version and release
 `src/Fleeto.StatusPages` changed in a way the status host needs, or for an update of its base images:
 
 1. Raise `<Version>` in `src/Fleeto.StatusHost/Fleeto.StatusHost.csproj` and `StatusProtocol.HostVersion` together.
-2. After CI is green: `git tag -a status-host-vX.Y.Z -m "Status host X.Y.Z" && git push origin status-host-vX.Y.Z`. The workflow
+2. After CI is green on `main`: `git tag -a status-host-vX.Y.Z -m "Status host X.Y.Z" && git push origin status-host-vX.Y.Z`. The workflow
    `status-host-release.yml` creates a draft with `status-host.sh`, `status-host-image.tar.gz`, `manifest.json` and `SHA256SUMS`.
 3. `pwsh deploy/sign-release.ps1 -Product status-host -Version X.Y.Z -Key <path>/release-signing.key`.
 
