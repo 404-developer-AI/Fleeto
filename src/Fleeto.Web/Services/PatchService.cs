@@ -380,7 +380,9 @@ public sealed class PatchService
             Rounds: policy is { Engine: PatchEngine.Fleeto } ? await RoundsAsync(db, endpoint, policy, now, cancellationToken) : null,
             DeployRestart: PatchRounds.DeploymentNotice(policy, allowPostpone: true, endpoint.EffectiveClass, warnServerUsers: true),
             FeatureUpdateNote: PatchRules.FeatureUpdateProblem(endpoint.EffectiveClass, endpoint.OsName, 1, missing.Count(u => u.IsFeatureUpdate)),
-            FeatureUpdatePlans: await FeatureUpdatePlansAsync(db, endpoint, policy, rows, now, cancellationToken));
+            FeatureUpdatePlans: await FeatureUpdatePlansAsync(db, endpoint, policy, rows, now, cancellationToken),
+            // Whether Action1 is switched on says nothing about an endpoint the Fleeto agent patches.
+            NotCurrentReason: state is null ? null : PatchStateRules.NotCurrentReason(state, action1Enabled: true, now));
     }
 
     /// <summary>What the rounds do with each feature update of a workstation (0.9.0, <c>PATCHING.md</c> §18.6), as fleeto-signer judges it.</summary>

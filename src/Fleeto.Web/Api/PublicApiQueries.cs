@@ -316,7 +316,7 @@ public sealed class PublicApiQueries
 
         // A state that says nothing about now is not compliant (after 0.9.1), such as one of Fleeto whose scans never read the updates.
         var fleeto = state.Engine == PatchEngine.Fleeto;
-        var notCurrent = view.NotCurrentReason ?? (fleeto ? PatchStateRules.NotCurrentReason(state, action1Enabled: true, _time.GetUtcNow().UtcDateTime) : null);
+        var notCurrent = view.NotCurrentReason;
         return new ManagedRead<ApiPatchState?>(true, new ApiPatchState(endpointId, Map(state.Coverage),
             state.IsCompliant && notCurrent is null,
             state.MissingCritical, state.MissingOther, state.RebootRequired, UtcOrNull(state.ProductLastSeenAt), state.ProductAgentVersion,
