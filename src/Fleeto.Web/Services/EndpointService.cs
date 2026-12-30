@@ -70,7 +70,7 @@ public sealed record EndpointRowExtras(IReadOnlyList<string> IpAddresses, string
     DateTime? BootTime, EndpointRowPatches? Patches);
 
 /// <param name="Engine">Who reported the state (0.9.0): Action1, or a scan of the Fleeto agent.</param>
-/// <param name="NotCurrentReason">Why the state says nothing about now (after 0.9.1, <see cref="PatchStateRules"/>); null when it does.</param>
+/// <param name="NotCurrentReason">Why the state says nothing about now (0.9.1, <see cref="PatchStateRules"/>); null when it does.</param>
 public sealed record EndpointRowPatches(PatchCoverage Coverage, int MissingCritical, int MissingOther, bool RebootRequired,
     PatchEngine Engine = PatchEngine.Action1, string? NotCurrentReason = null);
 

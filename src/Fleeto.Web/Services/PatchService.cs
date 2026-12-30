@@ -766,7 +766,7 @@ public sealed class PatchService
             states = states.Where(p => db.Endpoints.Any(e => e.Id == p.EndpointId && e.SiteId == site));
         }
 
-        // A state that is not current proves nothing, so it never counts as compliant (after 0.9.1).
+        // A state that is not current proves nothing, so it never counts as compliant (0.9.1).
         var action1Enabled = await Action1EnabledAsync(db, cancellationToken);
         var current = states.Where(PatchStateRules.Current(action1Enabled, _time.GetUtcNow().UtcDateTime));
         var counts = await states

@@ -278,7 +278,7 @@ client-owned row with its own `ClientId` and composite foreign keys.
   is the last scan, `RebootRequired` is what the scan said. `ScheduledPolicyId` and `ScheduledSince` keep their meaning for the
   "Scheduled patching" check; `AutomationId` stays null. The row exists from the first scan and is removed when the engine changes
   to *none* or Action1 takes over, as it is removed today when Action1 stops reporting. A row of Action1 also goes when nobody reads its
-  organization for the client any more (after 0.9.1, `ARCHITECTURE.md` §9); an endpoint where the Action1 agent still runs keeps engine Action1.
+  organization for the client any more (0.9.1, `ARCHITECTURE.md` §9); an endpoint where the Action1 agent still runs keeps engine Action1.
 - **`EndpointMissingUpdates`**: `FirstSeenAt` (also set for Action1 updates from now on, harmless), `Advisory?`, `Classification`
   (`Security`, `Other`, or the Windows category), `Origin?`, `SizeBytes?`, `Downloaded`, `Held`, `IsDriver`, `IsFeatureUpdate`. The
   id of a Fleeto update is its `PatchUpdate.id`; `ApprovalStatus` stays empty. Replaced per endpoint per scan with COPY; rows that
@@ -602,7 +602,7 @@ Taken with the developer on 2026-11-04: every recommendation of the proposal, wi
   Linux it also carries `allowed_versions`: the agent installs that version by name, and a package that got another version since is
   `excluded` until a next round. Filters alone name no versions: a newer security update is not held back. Without filters and without a
   wait the agent installs everything missing (a `dist-upgrade` on Linux).
-- **The agent judges its own search by the same policy** (after 0.9.1, `PatchInstallJob.limits`), because the last scan and its list are data
+- **The agent judges its own search by the same policy** (0.9.1, `PatchInstallJob.limits`), because the last scan and its list are data
   the workers can write: an update on the list that the policy leaves out is `excluded`, never installed. The limits only narrow the list. On
   Windows: update types, severities, names and the wait after release. On Linux: names only.
   What stays the word of the server: on Linux the type, the severity (from the security advisories) and the wait, and on Windows the wait
@@ -679,7 +679,7 @@ that lists every endpoint it reaches. Decided with the developer the same day, e
   managed Windows endpoint otherwise, and by hand on the rest (a Linux endpoint Action1 does not report, an agent-only endpoint Action1 does
   not report), which the confirmation and Settings, Instance say. The workers carry the operations out within the Action1 budget of 20
   requests a minute and retry them with backoff while Action1 is unreachable or the integration is switched off. A removal is not carried out
-  while another endpoint of any client has the same Action1 agent (after 0.9.1); the list below then says why, and it can be started again. Each removal has the audit
+  while another endpoint of any client has the same Action1 agent (0.9.1); the list below then says why, and it can be started again. Each removal has the audit
   entry of a removal, the choice one entry `patch_manager.changed` with the converted policies and the counts.
 - **Confirmed**: the dialog warns, lists every policy with what it loses, the automations and every endpoint with its client, class and
   way of removal, and asks a fresh code of the Fleeto authenticator (`FreshTotp`, the rule of script approval). Admins only: it reaches
@@ -1032,7 +1032,7 @@ may install (such as 26H2) and a **wait after its release** (0 to 365 days, defa
   counts too: while the version is still offered, it did not last. The tab then says so, and deploying by hand stays possible.
 - The signer picks the version itself from the last scan and signs one update with `feature_update`, with the restart of the policy and at
   least 4 hours. Agents that install by §5 need no update for it.
-- **The agent judges the update by its own title** (after 0.9.1, `PatchInstallJob.feature_update_limits`): the same Windows, a version up to the
+- **The agent judges the update by its own title** (0.9.1, `PatchInstallJob.feature_update_limits`): the same Windows, a version up to the
   highest one of the policy, and no name the policy leaves out. Anything else is refused with the reason in the output, so a wrong scan on the
   server never becomes another Windows. An agent older than this goes by the identity alone. The wait after the release of the version stays
   the word of the server, from the dates of the End of life report. A feature update by hand carries no such limits.

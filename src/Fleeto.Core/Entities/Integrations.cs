@@ -161,13 +161,13 @@ public class IntegrationMapping
     /// <summary>When the workers last read <see cref="OtherAutomationsJson"/>; null while never read.</summary>
     public DateTime? OtherAutomationsReadAt { get; set; }
 
-    /// <summary>When the workers last read and stored the patch state of the whole tenant (after 0.9.1); null while they never did.</summary>
+    /// <summary>When the workers last read and stored the patch state of the whole tenant (0.9.1); null while they never did.</summary>
     public DateTime? PatchReadAt { get; set; }
 
-    /// <summary>Cause and next step of the last failure to read the patch state of the tenant (after 0.9.1); null when the last read worked.</summary>
+    /// <summary>Cause and next step of the last failure to read the patch state of the tenant (0.9.1); null when the last read worked.</summary>
     public string? PatchReadError { get; set; }
 
-    /// <summary>Since when reading the patch state of the tenant fails (after 0.9.1); null when the last read worked.</summary>
+    /// <summary>Since when reading the patch state of the tenant fails (0.9.1); null when the last read worked.</summary>
     public DateTime? PatchReadFailingSince { get; set; }
 
     public DateTime CreatedAt { get; set; }
@@ -326,16 +326,16 @@ public class IntegrationOperation
     public DateTime NextAttemptAt { get; set; }
     public DateTime CreatedAt { get; set; }
 
-    /// <summary>The <see cref="NextAttemptAt"/> of an operation Fleeto decided not to carry out (after 0.9.1).</summary>
+    /// <summary>The <see cref="NextAttemptAt"/> of an operation Fleeto decided not to carry out (0.9.1).</summary>
     public static readonly DateTime Never = new(9999, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>
-    /// True when Fleeto did not carry out the operation and does not try again (after 0.9.1): <see cref="LastError"/> says why, until an admin dismisses it.
+    /// True when Fleeto did not carry out the operation and does not try again (0.9.1): <see cref="LastError"/> says why, until an admin dismisses it.
     /// </summary>
     public bool IsStopped => NextAttemptAt >= Never;
 
     /// <summary>
-    /// The Fleeto endpoint a removal is for (after 0.9.1; empty on older ones), also after it was deleted, or the one a move between clients is for. The workers set it once an admin can confirm the move, and the confirmation holds
+    /// The Fleeto endpoint a removal is for (0.9.1; empty on older ones), also after it was deleted, or the one a move between clients is for. The workers set it once an admin can confirm the move, and the confirmation holds
     /// for this endpoint alone: when another endpoint claims the Action1 agent, they clear it and an admin decides again.
     /// </summary>
     public Guid? ClaimedByEndpointId { get; set; }

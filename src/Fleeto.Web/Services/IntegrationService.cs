@@ -17,8 +17,8 @@ namespace Fleeto.Web.Services;
 /// Where the Action1 agent installer of this organization is downloaded (0.4.0 step 3), as the workers read it from Action1. Empty means
 /// Fleeto cannot install that agent for this client.
 /// </param>
-/// <param name="PatchReadAt">When the patch state of the organization was last read as a whole (after 0.9.1); null while it never was.</param>
-/// <param name="PatchReadError">Why the last read failed, with the next step (after 0.9.1); null when it worked.</param>
+/// <param name="PatchReadAt">When the patch state of the organization was last read as a whole (0.9.1); null while it never was.</param>
+/// <param name="PatchReadError">Why the last read failed, with the next step (0.9.1); null when it worked.</param>
 /// <param name="InstallerWaits">The link is new or changed, and Fleeto installs nothing with it until an admin confirms it (0.9.1).</param>
 /// <param name="InstallerConfirmedBy">Who confirmed the link as it is now; null while nobody did.</param>
 public sealed record IntegrationMappingView(Guid Id, Guid ClientId, string ClientCode, string ClientName, string TenantId, string TenantName,

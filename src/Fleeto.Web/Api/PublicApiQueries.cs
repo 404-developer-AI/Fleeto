@@ -314,7 +314,7 @@ public sealed class PublicApiQueries
             return new ManagedRead<ApiPatchState?>(true, null);
         }
 
-        // A state that says nothing about now is not compliant (after 0.9.1), such as one of Fleeto whose scans never read the updates.
+        // A state that says nothing about now is not compliant (0.9.1), such as one of Fleeto whose scans never read the updates.
         var fleeto = state.Engine == PatchEngine.Fleeto;
         var notCurrent = view.NotCurrentReason;
         return new ManagedRead<ApiPatchState?>(true, new ApiPatchState(endpointId, Map(state.Coverage),

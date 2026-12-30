@@ -289,7 +289,7 @@ public sealed record ApiMissingUpdate(string Id, string Name, string Vendor, str
     string KbNumber, string UpdateType, string ApprovalStatus, ApiPatchSeverity Severity, IReadOnlyList<string> Cves, string Advisory,
     string Origin, bool Held, bool Removal, DateTime? FirstSeenAt, long? SizeBytes, bool Downloaded, bool IsFeatureUpdate);
 
-/// <summary>The patch state of one endpoint (0.4.0), as patch management last reported it; whether it is current after 0.9.1.</summary>
+/// <summary>The patch state of one endpoint (0.4.0), as patch management last reported it; whether it is current since 0.9.1.</summary>
 public sealed record ApiPatchState(Guid EndpointId, ApiPatchCoverage Coverage, bool Compliant, int MissingCritical, int MissingOther,
     bool RebootRequired, DateTime? ProductLastSeenAt, string ProductAgentVersion, DateTime UpdatedAt, DateTime? DetailUpdatedAt,
     IReadOnlyList<ApiMissingUpdate> Missing, ApiPatchEngine Engine, string? ScanTool, string? ScanProblem, string? ScanSource,

@@ -5985,14 +5985,14 @@ type PatchInstallJob struct {
 	// True for a round of a patch policy: nobody chose this moment for this endpoint, so the agent never restarts a Proxmox VE host for it,
 	// whatever restart says, by what it finds on the endpoint itself (two nodes that restart together can cost a cluster its quorum).
 	Round bool `protobuf:"varint,16,opt,name=round,proto3" json:"round,omitempty"`
-	// The limits of the patch policy (after 0.9.1), for the search before the installation: filter.allowed_ids is judged from what the server
+	// The limits of the patch policy (0.9.1), for the search before the installation: filter.allowed_ids is judged from what the server
 	// keeps of the last scan, and the agent judges its own search again, so an id alone never brings in what the policy leaves out. An
 	// update outside the limits is left out (status excluded). Set for a round whose policy has filters or a wait after release, with
-	// SCOPE_ALL_MISSING; unset otherwise. An agent older than 0.9.2 ignores it and compares the ids alone.
+	// SCOPE_ALL_MISSING; unset otherwise. An agent older than 0.9.1 ignores it and compares the ids alone.
 	Limits *PatchInstallLimits `protobuf:"bytes,17,opt,name=limits,proto3" json:"limits,omitempty"`
-	// The limits of a feature update a round installs (after 0.9.1), with feature_update: the update the search of the agent returns must be a
+	// The limits of a feature update a round installs (0.9.1), with feature_update: the update the search of the agent returns must be a
 	// feature update whose own title names this Windows and a version up to this one, or nothing is installed. Unset for one a user chose.
-	// An agent older than 0.9.2 ignores it.
+	// An agent older than 0.9.1 ignores it.
 	FeatureUpdateLimits *FeatureUpdateLimits `protobuf:"bytes,18,opt,name=feature_update_limits,json=featureUpdateLimits,proto3" json:"feature_update_limits,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
@@ -6381,7 +6381,7 @@ type PatchInstallFilter struct {
 	ExcludedPatterns []string `protobuf:"bytes,9,rep,name=excluded_patterns,json=excludedPatterns,proto3" json:"excluded_patterns,omitempty"`
 	// Linux, with restrict_to_ids: the version fleeto-signer judged of each entry of allowed_ids, in the same order and number. The agent
 	// installs that version and no other; an update whose version changed since is left out (status excluded). Set for a policy with a wait
-	// after release, empty otherwise. An agent older than 0.9.2 ignores it and compares the id alone.
+	// after release, empty otherwise. An agent older than 0.9.1 ignores it and compares the id alone.
 	AllowedVersions []string `protobuf:"bytes,10,rep,name=allowed_versions,json=allowedVersions,proto3" json:"allowed_versions,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache

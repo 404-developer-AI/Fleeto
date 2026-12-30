@@ -183,7 +183,7 @@ public sealed class Action1AgentInstallService : WorkerLoop
                     .ToDictionaryAsync(p => p.Id, p => p.Name, cancellationToken);
             var policyOf = policies.Where(p => p.PatchPolicyId is { } id && automatic.ContainsKey(id))
                 .ToDictionary(p => p.EndpointId, p => automatic[p.PatchPolicyId!.Value]);
-            // Only a state Action1 reported (after 0.9.1): a scan of the Fleeto agent has a patch state too and says nothing about Action1.
+            // Only a state Action1 reported (0.9.1): a scan of the Fleeto agent has a patch state too and says nothing about Action1.
             var covered = (await db.EndpointPatchStates.AsNoTracking()
                     .Where(s => ids.Contains(s.EndpointId) && s.Engine == PatchEngine.Action1 && s.ExternalEndpointId != "")
                     .Select(s => s.EndpointId)

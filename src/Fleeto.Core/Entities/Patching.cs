@@ -93,7 +93,7 @@ public class EndpointPatchState
     public string ScanTool { get; set; } = string.Empty;
 
     /// <summary>
-    /// What went wrong in the last scan (0.9.0), in words for the Patches tab; null when it read everything. For a state of Action1 (after 0.9.1):
+    /// What went wrong in the last scan (0.9.0), in words for the Patches tab; null when it read everything. For a state of Action1 (0.9.1):
     /// what Action1 left out or Fleeto could not read, so the values it is about are older or missing.
     /// </summary>
     public string? ScanProblem { get; set; }
@@ -107,12 +107,12 @@ public class EndpointPatchState
     /// <summary>
     /// Since when the scans of the Fleeto agent read nothing because of a problem, or since when Fleeto waits for the first scan
     /// (<see cref="WaitsForFirstScan"/>) (0.9.0); null once a scan reads the updates. The patch state alert counts from here while no scan
-    /// ever read the updates. For a state of Action1 (after 0.9.1): since when something in it is unknown (<see cref="PatchStateRules"/>).
+    /// ever read the updates. For a state of Action1 (0.9.1): since when something in it is unknown (<see cref="PatchStateRules"/>).
     /// </summary>
     public DateTime? ScanFailingSince { get; set; }
 
     /// <summary>
-    /// When Fleeto last asked Action1 for the missing updates of the endpoint one by one (after 0.9.1), also when that failed, so every endpoint
+    /// When Fleeto last asked Action1 for the missing updates of the endpoint one by one (0.9.1), also when that failed, so every endpoint
     /// gets its turn; null while it never did.
     /// </summary>
     public DateTime? DetailAttemptedAt { get; set; }

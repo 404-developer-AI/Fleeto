@@ -9,6 +9,20 @@ When a third released version is added, the oldest entry moves to the top of
 
 ## [Unreleased]
 
+## [0.9.1] — 2026-12-30
+
+The fixes of a security review of all of Fleeto 0.9.0, with stricter limits, clearer patch states and safer updates and restores. The status
+host moves to 0.1.4; update it together with Fleeto.
+
+**What to do with this update** (the details are below):
+
+- Everybody signs in once again.
+- Copy the new key file `web.key` of every instance to the offline copies of `root.key` and `signer.key`.
+- Install Fleeto Connect 0.9.1 on the PCs of the technicians.
+- Within 30 days: create new deployment tokens, rebuild the Intune packages with them and revoke the old tokens.
+- When Action1 is used: confirm the installer links of the clients in Settings, Integrations.
+- Turn on versioning with Object Lock on the bucket of the backups, with a default retention period and a lifecycle rule.
+
 ### Added
 
 - Resolved alerts are kept 13 months, or what you choose in Settings, Notification channels (1 to 60 months). Open alerts are never deleted.
@@ -20,8 +34,7 @@ When a third released version is added, the oldest entry moves to the top of
 ### Changed
 
 - The Windows install command and the Intune script download the agent to a new folder below Program Files and remove it afterwards. The
-  command says so when it does not run as administrator. **Rebuild an existing Intune package with the new script**; the old one keeps
-  working, but without this protection.
+  command says so when it does not run as administrator. An existing Intune package gets this when it is rebuilt.
 - Installing the agent on Windows always starts with a new data folder, so the logs of an earlier installation in it are gone. When a
   program uses the folder, the install stops and says so.
 - Fleeto stores at most 512 MB of check results of one endpoint in a day. More is not stored; the audit log says so once a day. Normal use and
@@ -62,12 +75,13 @@ When a third released version is added, the oldest entry moves to the top of
 - **Every instance gets a new key file, `web.key`, with this update. Copy it to the offline copies of `root.key` and `signer.key`.** It protects
   the authenticator keys and recovery codes of the users; existing ones keep working and move to it a day after the update.
 - The update gives the database roles of an instance new passwords, once. The instance restarts one more time for it.
-- **Turn on versioning with Object Lock on the bucket of the backups.** The form and the documentation now ask for it.
+- **Turn on versioning with Object Lock on the bucket of the backups**, set the retention period as its default and add a lifecycle rule that
+  deletes after it. The form and the documentation now ask for it.
 - The installer link of the Action1 agent is always read from Action1 and can no longer be entered in Settings, Integrations. Links that were
   entered by hand are replaced by the one of Action1.
 - Changing the backup settings needs an admin and a fresh authenticator code. During the first setup of an instance it does too.
-- A new version of a script that a check or an enabled task uses, and a change of which endpoints a monitoring template with a script check is
-  for, needs View scripts and Run scripts. A task with a restart step needs Restart endpoints.
+- A new version of a script that a check or an enabled task uses, and a change of which endpoints a monitoring template with a script check or
+  script task is for, needs View scripts and Run scripts. A task with a restart step needs Restart endpoints.
 - An authenticator code works once in the whole of Fleeto, also when it was used to sign in. Wait for the next code when an action asks for one.
 - A linked user who sets up an authenticator signs in with Microsoft again first.
 - Entering another mail server, port or security mode asks for the password of the mail server again.
@@ -85,12 +99,12 @@ When a third released version is added, the oldest entry moves to the top of
 - A policy, patch policy, monitoring template or task that a client template uses is changed only by somebody who sees every client. The
   confirmation of a deletion names the client templates that use it.
 - A client, site or endpoint that is the last exclusion of a group is deleted by an admin when a member would get administration permissions by it.
-- A script cannot hold characters that a reader does not see. In versions from before the update they are shown by their code.
+- A script cannot hold characters that a reader does not see. In versions from before the update they are shown by their code, and so is the
+  one that colors an emoji.
 - Run script runs the version the dialog shows, and following a client template applies what the preview showed; both ask again when it changed.
 - One user has at most 1,000 jobs waiting for a signature and 5 endpoints syncing with Action1, and an endpoint at most 5 deployments through
   Action1 that still run.
 - A deployment through Action1 that waited is checked again before it starts, and does not start more than a day after it was asked for.
-- A new client no longer takes over an Action1 organization that has the name of another client. Map it by hand when that is meant.
 - The dates of a task lie between 2000 and 2100.
 - install.sh no longer moves a VPS from the layout of before 0.2.1, and the first installation names the version: see `deploy/README.md`.
 - Web and the gateway of an instance publish no port on the VPS any more; the host proxy reaches them on a fixed address in the network of
@@ -133,15 +147,12 @@ When a third released version is added, the oldest entry moves to the top of
 - Fleeto removes an Action1 agent only when no other endpoint has the same one, and not when the endpoint is managed again meanwhile. A
   removal it does not carry out stays in the list with the reason.
 - Removing the Action1 integration asks for a confirmation and first deletes the automations of Fleeto in Action1. When Action1 cannot be
-  reached, an admin can
-  remove it anyway; the automations then go on in Action1.
+  reached, an admin can remove it anyway; the automations then go on in Action1.
 - Settings, Integrations and the Patches tab say when Action1 goes on with the last schedule: with the integration switched off, or while a
   change has not reached it.
 - Automations and deployments in Action1 carry an id of Fleeto in their name; existing automations get it the next time they are written.
-- **Check the bucket of the backups**: with Object Lock, set the retention period as its default and add a lifecycle rule that deletes after it.
 - A web site on a status page that does not send its intermediate certificate counts as down, and a webhook receiver like that fails. Browsers
   often hide this; let the site send its whole certificate chain.
-- Changing which endpoints a monitoring template with a script task is for needs View scripts and Run scripts.
 - An endpoint patched by Fleeto no longer counts as up to date while its scans fail or stay away.
 - Security data that suddenly has less than half or more than twice its size is refused, and accepted once the source keeps giving that size
   for 3 days.
@@ -150,6 +161,10 @@ When a third released version is added, the oldest entry moves to the top of
   automations in Action1 once more.
 - An endpoint that waited for its security data is matched as soon as the data is there.
 - The confirmation of a removal of the Action1 integration names only problems since the removal started.
+- A status page that a user takes offline, deletes or gives a new address also leaves the status host while the license is not valid. The
+  pages that stay keep saying that the monitoring is interrupted. Needs status host 0.1.4.
+- The counts of attacks that the security monitor works with are kept 30 days instead of 90. Security incidents, blocked addresses and the
+  audit log are kept as before.
 
 ### Fixed
 
@@ -161,7 +176,8 @@ When a third released version is added, the oldest entry moves to the top of
 - A clock that ran ahead for a while no longer holds back backups, patch rounds or tasks afterwards, and no longer ends the license.
 - A task whose steps change place during a run no longer runs a step twice, and no longer holds up the other tasks.
 - An upload of a large backup to S3 that gets no answer at its start or end fails after the time limit instead of waiting for ever.
-- A mail server that refuses the sender no longer makes Fleeto drop the emails: they are tried again, and the message names the sender address.
+- A mail server that refuses the sender, or whose account is full, no longer makes Fleeto drop the emails: they are tried again, and the
+  message names the sender address.
 - A webhook whose name resolves to a private address for a while is tried again instead of dropped.
 - A digest or approval message in Slack or Teams never loses lines without counting them, and shows the severest alerts first.
 - The network of an endpoint that stays online for more than 30 days is no longer blocked automatically, and neither is the rest of its /24.
@@ -190,8 +206,7 @@ When a third released version is added, the oldest entry moves to the top of
 - Failing reads of the deployment history no longer use up the requests to Action1.
 - Backups to an S3 bucket with a default Object Lock retention work: every upload carries its checksum.
 - An agent whose new certificate got lost on the way after a long time offline gets the same one again instead of being refused.
-- A policy change that Action1 refused is written again after a removal that failed is no longer needed.
-- A mail server that refuses the sender or a full account after it received the message no longer makes Fleeto drop the email.
+- A change of a patch policy that Action1 refused is still tried again after an attempt to remove the automation failed.
 - After an update of an instance that was interrupted, updating another instance on the same VPS keeps its address in the host proxy.
 - Removals that wait while the Action1 integration is off no longer keep the workers busy.
 - After a clock that ran ahead is put right, offline alerts, checks, signing, connections of agents, and the patch state and deployments of
@@ -200,6 +215,8 @@ When a third released version is added, the oldest entry moves to the top of
 - A size or age check of a folder with very many files no longer uses the memory of the endpoint.
 
 ### Security
+
+Found by a security review of 0.9.0 and each reproduced with a test before it was fixed.
 
 - An installation on Windows uses nothing that another account put in the data folder of Fleeto before it, and that account keeps no access
   to it.
@@ -239,7 +256,6 @@ When a third released version is added, the oldest entry moves to the top of
 - Every action in a remote session reaches the audit log, whatever the name of the file or process.
 - The limits on what the workers may change in settings and endpoints cannot be avoided any more.
 - Two deletions at the same moment can no longer take away the last exclusions of a group.
-- More characters that a reader does not see are refused in a script; the one that colors an emoji is shown by its code at the approval.
 - A sign-in with Microsoft that was under way when "Microsoft handles the second factor" was switched off ends as well.
 - Fleeto Connect refuses a link that names an instance with a port.
 - One endpoint with a very long package list can no longer hold up the vulnerabilities of the others.
@@ -293,8 +309,8 @@ When a third released version is added, the oldest entry moves to the top of
   signing key is used by openssl alone, also on a hardware token.
 - A repository key file of Docker or PostgreSQL with more than one key is refused, and the build tools of a release are pinned.
 - The install command and the Intune package check the agent before they start it: only the agent of a release signed by Fleeto runs. In a
-  build without an install key, Add endpoints says that the first program is not checked. **Rebuild an existing Intune package** to get
-  the check.
+  build without an install key, Add endpoints says that the first program is not checked. An existing Intune package gets the check when it
+  is rebuilt.
 - Install commands no longer put the enrollment token on a command line that other users of the endpoint can read.
 - A missing watchdog is never installed from a release older than the agent.
 - Uninstalling an agent only removes the key that belongs to it.
@@ -315,28 +331,9 @@ When a third released version is added, the oldest entry moves to the top of
 - A feed whose data no longer changes is an instance health problem.
 - What one endpoint reports as its kernel no longer makes the workers fetch and match for every client again and again.
 - The Action1 agent is installed only with an installer link an admin confirmed in Settings, Integrations. **After this update confirm the
-  links of your clients
-  once**; until then Fleeto installs no Action1 agent, and Instance health says so.
+  links of your clients once**; until then Fleeto installs no Action1 agent, and Instance health says so.
 - A new client no longer takes over an Action1 organization that only has its name: an admin maps it or lets Fleeto create a new one.
 - An installer link read while a client is mapped to another organization is not stored for the new one.
-
-## [0.9.1] — 2026-12-22
-
-The fixes of a security review of the parts of Fleeto that can be reached without signing in. The status host moves to 0.1.4; update it
-together with Fleeto.
-
-### Changed
-
-- A status page that a user takes offline, deletes or gives a new address also leaves the status host while the license is not valid. The
-  pages that stay keep saying that the monitoring is interrupted. Needs status host 0.1.4.
-
-- The counts of attacks that the security monitor works with are kept 30 days instead of 90. Security incidents, blocked addresses and the
-  audit log are kept as before.
-
-### Security
-
-Found by a security review of 0.9.0 and each reproduced with a test before it was fixed.
-
 - The live connection of the web interface opens only from the web address of the instance itself and only for a signed-in user. A page whose session ended
   while it was disconnected goes to the sign-in page.
 - Every sign-in that leads to the two-factor setup gets an authenticator key of its own, and a new password set by an admin removes a key

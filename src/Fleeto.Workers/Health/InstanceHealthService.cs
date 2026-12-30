@@ -279,7 +279,7 @@ public sealed class InstanceHealthService : WorkerLoop
         var oldTokens = db.EnrollmentTokens.AsNoTracking()
             .Where(t => t.Kind == EnrollmentTokenKind.Deployment && t.PublicKey == null && t.RevokedAt == null);
 
-        // Organizations of Action1 whose patch state cannot be read (after 0.9.1); nothing is read while the integration is switched off.
+        // Organizations of Action1 whose patch state cannot be read (0.9.1); nothing is read while the integration is switched off.
         var unread = db.IntegrationMappings.AsNoTracking()
             .Where(m => m.PatchReadFailingSince != null && db.Integrations.Any(i => i.Id == m.IntegrationId && i.Enabled));
 

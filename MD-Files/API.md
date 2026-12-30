@@ -972,9 +972,9 @@ always `active`, `productLastSeenAt` is the last scan that read the updates, `pr
 |---|---|---|
 | `endpointId` | UUID | |
 | `coverage` | string | [Patch coverage](#patch-coverage). `inactive` means Action1 no longer patches this endpoint, so the counts below say nothing about its real state. |
-| `compliant` | boolean | True when the endpoint misses no update and the state is `current`. After 0.9.1 false when the state is not current, whatever the counts say. |
-| `current` | boolean | After 0.9.1: whether the state says how the endpoint is doing now. False for `action1` when the integration is switched off, when Action1 leaves out something Fleeto needs, does not patch the endpoint or has not seen it for over a week; false for `fleeto` while no scan has read the updates, while scans fail and when none arrived for too long. |
-| `notCurrentReason` | string, nullable | After 0.9.1: why `current` is false, as a sentence for people; null when it is true. The wording can change. |
+| `compliant` | boolean | True when the endpoint misses no update and the state is `current`. From 0.9.1 false when the state is not current, whatever the counts say. |
+| `current` | boolean | From 0.9.1: whether the state says how the endpoint is doing now. False for `action1` when the integration is switched off, when Action1 leaves out something Fleeto needs, does not patch the endpoint or has not seen it for over a week; false for `fleeto` while no scan has read the updates, while scans fail and when none arrived for too long. |
+| `notCurrentReason` | string, nullable | From 0.9.1: why `current` is false, as a sentence for people; null when it is true. The wording can change. |
 | `missingCritical` | integer | Missing updates the vendor calls critical. |
 | `missingOther` | integer | Missing updates of every other severity. |
 | `rebootRequired` | boolean | Action1 says the endpoint waits for a restart to finish its updates. |
@@ -1258,7 +1258,7 @@ Parameters that were never set are left out of `parameters`, and the check uses 
 (the same agent certificate connected twice at once, for example a cloned virtual machine), `agent_stopped` (the watchdog
 is online but the agent is not: its service is stopped or it does not connect; from Fleeto 0.2.1), `watchdog_stopped`
 (the agent is online but its watchdog is not; from Fleeto 0.2.1), `patch_state` (patch management does not patch the
-endpoint any more, or has not seen it for over a week; from Fleeto 0.4.0; after 0.9.1 also when Action1 leaves out for over a week how the endpoint is doing, with `target` `unknown`; from 0.9.0 also when the patch scans of the Fleeto agent
+endpoint any more, or has not seen it for over a week; from Fleeto 0.4.0; from 0.9.1 also when Action1 leaves out for over a week how the endpoint is doing, with `target` `unknown`; from 0.9.0 also when the patch scans of the Fleeto agent
 keep failing, or the first one never arrives, for 2 days; also when the endpoint reports the Action1 agent of another endpoint that is
 online, with `target` `claim`), `task` (a run of a task failed on the endpoint;
 its `target` is the id of the task, and the next successful run resolves it; from Fleeto 0.6.0).

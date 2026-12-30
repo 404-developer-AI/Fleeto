@@ -215,7 +215,7 @@ public sealed class PatchRequestService : WorkerLoop
     }
 
     /// <summary>
-    /// Why a removal that waited must not be carried out any more, or null when it may (after 0.9.1). An endpoint that is managed again while the
+    /// Why a removal that waited must not be carried out any more, or null when it may (0.9.1). An endpoint that is managed again while the
     /// instance patches with Action1 keeps its agent; a deleted one, an agent-only one and every one of an instance that patches with Fleeto
     /// still loses it. Never while another endpoint has the same Action1 agent.
     /// </summary>

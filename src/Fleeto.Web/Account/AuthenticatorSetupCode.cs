@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Identity;
 namespace Fleeto.Web.Account;
 
 /// <summary>
-/// The one-time code a linked user needs to set up its first Fleeto authenticator while Fleeto asks its own code (after 0.9.1). Web cannot
+/// The one-time code a linked user needs to set up its first Fleeto authenticator while Fleeto asks its own code (0.9.1). Web cannot
 /// check a token of Microsoft itself: the workers tell it who signed in. Without this code their word alone would be enough to give a user
 /// an authenticator. A user manager creates the code in Settings, Users and gives it to the person; a local user proves itself with its password.
 /// <para>

@@ -247,7 +247,7 @@ public static class AuditActions
     public const string TwoFactorEnabled = "user.2fa_enabled";
     public const string TwoFactorReset = "user.2fa_reset";
 
-    /// <summary>A code for a linked user to set up its first authenticator (after 0.9.1). The code itself is never in the entry.</summary>
+    /// <summary>A code for a linked user to set up its first authenticator (0.9.1). The code itself is never in the entry.</summary>
     public const string AuthenticatorSetupCodeCreated = "user.2fa_setup_code_created";
     public const string UserCreated = "user.created";
     public const string UserUpdated = "user.updated";

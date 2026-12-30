@@ -16,7 +16,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Fleeto.Workers.Tests;
 
 /// <summary>
-/// The patch state of Action1 says only what is known (after 0.9.1): what Action1 leaves out is unknown and never good, a state nobody reads any
+/// The patch state of Action1 says only what is known (0.9.1): what Action1 leaves out is unknown and never good, a state nobody reads any
 /// more goes, one organization, endpoint or request that fails never holds up the others, and an Action1 agent is removed only when no other
 /// endpoint has it. The services run as the workers role, with its grants.
 /// </summary>

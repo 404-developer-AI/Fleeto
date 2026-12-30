@@ -8,7 +8,7 @@ using Microsoft.Extensions.Time.Testing;
 namespace Fleeto.Infrastructure.Tests;
 
 /// <summary>
-/// Answers of Action1 that are incomplete, broken or not what Fleeto expects (after 0.9.1): they are failures or unknown values, never an empty
+/// Answers of Action1 that are incomplete, broken or not what Fleeto expects (0.9.1): they are failures or unknown values, never an empty
 /// list, a good state or an exception that ends the work of the workers.
 /// </summary>
 public class Action1AnswerTests
