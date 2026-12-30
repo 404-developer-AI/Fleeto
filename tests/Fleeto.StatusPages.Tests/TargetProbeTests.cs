@@ -71,6 +71,54 @@ public class TargetProbeTests
 
     private static string Answer(int status, string headers = "") => $"HTTP/1.1 {status} X\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n";
 
+    [Fact]
+    public async Task The_certificate_of_a_web_site_makes_no_request_of_its_own()
+    {
+        // The certificate names an address for its issuer; the site does not send that issuer along.
+        await using var elsewhere = new Server(_ => Answer(404));
+        using var issuerKey = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var sha = System.Security.Cryptography.HashAlgorithmName.SHA256;
+        var name = "CN=issuer " + Guid.NewGuid().ToString("N");
+        var from = DateTimeOffset.UtcNow.AddDays(-1);
+        var issuerRequest = new System.Security.Cryptography.X509Certificates.CertificateRequest(name, issuerKey, sha);
+        issuerRequest.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509BasicConstraintsExtension(true, false, 0, true));
+        using var issuer = issuerRequest.CreateSelfSigned(from, from.AddDays(30));
+        var request = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=127.0.0.1", key, sha);
+        request.CertificateExtensions.Add(new System.Security.Cryptography.X509Certificates.X509AuthorityInformationAccessExtension(
+            null, [$"http://127.0.0.1:{elsewhere.Port}/issuer.crt"]));
+        using var bare = request.Create(issuer, from, from.AddDays(20), Guid.NewGuid().ToByteArray());
+        using var withKey = System.Security.Cryptography.X509Certificates.ECDsaCertificateExtensions.CopyWithPrivateKey(bare, key);
+        using var leaf = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(
+            withKey.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pkcs12), null);
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var serve = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var tls = new System.Net.Security.SslStream(client.GetStream());
+            try
+            {
+                // Offline: this side must not look for the issuer either.
+                await tls.AuthenticateAsServerAsync(new System.Net.Security.SslServerAuthenticationOptions
+                {
+                    ServerCertificateContext = System.Net.Security.SslStreamCertificateContext.Create(leaf, null, offline: true)
+                });
+            }
+            catch (Exception ex) when (ex is IOException or System.Security.Authentication.AuthenticationException)
+            {
+                // The other side refuses the certificate.
+            }
+        });
+        var result = await Loopback.MeasureAsync(Http($"https://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/"), CancellationToken.None);
+        listener.Stop();
+        await serve;
+
+        Assert.Equal(ProbeOutcome.Down, result.Outcome);
+        Assert.Equal(0, elsewhere.Connections);
+    }
+
     [Theory]
     [InlineData(200, ProbeOutcome.Up)]
     [InlineData(404, ProbeOutcome.Down)]

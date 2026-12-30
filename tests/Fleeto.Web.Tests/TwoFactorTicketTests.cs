@@ -269,20 +269,42 @@ public sealed class TwoFactorTicketTests(TwoFactorTicketFixture fixture) : IClas
         return (user.Id, email, password, (await users.GetAuthenticatorKeyAsync(user))!);
     }
 
-    private Task EnableEntraAsync() =>
+    [Fact]
+    public async Task Microsoft_stops_handling_the_second_factor_also_for_a_sign_in_that_was_waiting()
+    {
+        var user = await NewUserAsync();
+        var objectId = Guid.NewGuid();
+        await EnableEntraAsync(microsoftHandlesSecondFactor: true);
+        await SucceedsAsync(Users.LinkEntraAsync(WebFixtureBase.Admin(), user.Id, objectId.ToString(), "user@test.example"));
+
+        using var control = fixture.NewBrowser();
+        Assert.Equal("/", await EntraSignInAsync(control, objectId));
+        Assert.Equal(user.Id.ToString(), await control.WhoAmIAsync());
+
+        // Switched off while the browser waits for the answer of Microsoft.
+        using var waiting = fixture.NewBrowser();
+        Assert.Equal("/account/two-factor", await EntraSignInAsync(waiting, objectId, async () =>
+            await SucceedsAsync(fixture.Services.GetRequiredService<SignInSettingsService>().SaveAsync(WebFixtureBase.Admin(),
+                new SignInInput(true, TenantId, "66666666-7777-8888-9999-000000000000", null, null, MicrosoftHandlesSecondFactor: false), null))));
+        Assert.Null(await waiting.WhoAmIAsync());
+        Assert.Null(await control.WhoAmIAsync());
+    }
+
+    private Task EnableEntraAsync(bool microsoftHandlesSecondFactor = false) =>
         fixture.Services.GetRequiredService<SettingsStore>().SetAsync(SettingKeys.EntraSignIn, new EntraSignInSettings
         {
             Enabled = true,
             TenantId = TenantId,
             ClientId = "66666666-7777-8888-9999-000000000000",
             ClientSecret = "secret-value",
-            ClientSecretExpiresAt = fixture.Database.Time.GetUtcNow().UtcDateTime.AddDays(90)
+            ClientSecretExpiresAt = fixture.Database.Time.GetUtcNow().UtcDateTime.AddDays(90),
+            MicrosoftHandlesSecondFactor = microsoftHandlesSecondFactor
         }, encrypted: true, userId: null);
 
     /// <summary>
     /// Signs in through the real endpoints with a token that proves one factor; the test takes the place of Microsoft and of the workers.
     /// </summary>
-    private async Task<string?> EntraSignInAsync(TwoFactorTicketBrowser browser, Guid objectId)
+    private async Task<string?> EntraSignInAsync(TwoFactorTicketBrowser browser, Guid objectId, Func<Task>? whileWaiting = null)
     {
         var authorize = await browser.PostAsync("/api/account/entra/start", []);
         var query = QueryHelpers.ParseQuery(new Uri(authorize!).Query);
@@ -296,6 +318,11 @@ public sealed class TwoFactorTicketTests(TwoFactorTicketFixture fixture) : IClas
             await using var db = fixture.Database.DbFactory.CreateSystem();
             if (await db.SignInExchanges.SingleOrDefaultAsync(e => e.State == SignInExchangeState.Requested) is { } exchange)
             {
+                if (whileWaiting is not null)
+                {
+                    await whileWaiting();
+                }
+
                 exchange.EncryptedClaims = SignInExchangeContents.ProtectClaims(fixture.Database.SecretProtector, exchange.Id, claims);
                 exchange.State = SignInExchangeState.Completed;
                 await db.SaveChangesAsync();

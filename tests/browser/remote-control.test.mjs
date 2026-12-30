@@ -66,6 +66,12 @@ test("an image is decoded only when its own size is that of its tile and the til
   assert.equal(imageSize(Buffer.from("no image, only text of some length"), 1), null);
   assert.equal(imageSize(jpeg(300, 64).subarray(0, 12), 2), null);
 
+  // A marker without a length before the frame header: what this reads as a segment holds the size a decoder uses.
+  for (const marker of [0x01, 0xd0, 0xd8, 0xc8, 0xcc, 0xf0]) {
+    const small = jpeg(64, 64);
+    assert.equal(imageSize(Buffer.concat([small.subarray(0, 2), Buffer.from([0xff, marker, 0, 2]), small.subarray(2)]), 2), null);
+  }
+
   const acks = [];
   const viewer = new Viewer({ activity() {}, sendControl() {} }, { replaceChildren() {}, append() {} }, {});
   viewer.render();

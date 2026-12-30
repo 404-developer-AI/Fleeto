@@ -49,6 +49,17 @@ public sealed class EndpointHealthService : WorkerLoop
         RETURNING e."Id" AS "Value"
         """;
 
+    /// <summary>
+    /// A last seen from when the clock ran ahead would keep an endpoint that is gone from ever counting as offline. It becomes the last change
+    /// of the row, or now when that time is just as wrong.
+    /// </summary>
+    private const string RepairLastSeenSql = """
+        UPDATE "Endpoints" e SET
+          "LastSeenAt" = CASE WHEN e."LastSeenAt" > @limit THEN LEAST(e."UpdatedAt", @now) ELSE e."LastSeenAt" END,
+          "WatchdogLastSeenAt" = CASE WHEN e."WatchdogLastSeenAt" > @limit THEN LEAST(e."UpdatedAt", @now) ELSE e."WatchdogLastSeenAt" END
+        WHERE e."LastSeenAt" > @limit OR e."WatchdogLastSeenAt" > @limit
+        """;
+
     /// <summary>Agents that disconnected within the window (their row changed then and their last message is recent) and agents online.</summary>
     private const string RecentDisconnectsSql = """
         SELECT count(*) FILTER (WHERE NOT e."IsOnline" AND e."UpdatedAt" >= @since AND e."LastSeenAt" >= @since - make_interval(secs => @tolerance))::int AS "Dropped",
@@ -183,10 +194,26 @@ public sealed class EndpointHealthService : WorkerLoop
 
     protected override async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
+        await RepairLastSeenAsync(cancellationToken);
         await CheckGatewayAsync(cancellationToken);
         var opened = await UpdateOfflineAlertsAsync(cancellationToken);
         var serviceAlerts = await UpdateServiceAlertsAsync(cancellationToken);
         return opened >= 2000 || serviceAlerts >= 2000;
+    }
+
+    /// <summary>Corrects a last seen that lies in the future. Returns the endpoints it corrected.</summary>
+    public async Task<int> RepairLastSeenAsync(CancellationToken cancellationToken)
+    {
+        var now = Time.GetUtcNow().UtcDateTime;
+        await using var db = _dbFactory.CreateSystem();
+        var repaired = await db.Database.ExecuteSqlRawAsync(RepairLastSeenSql,
+            [new NpgsqlParameter("now", now), new NpgsqlParameter("limit", now + StoredTimes.Tolerance)], cancellationToken);
+        if (repaired > 0)
+        {
+            Logger.LogWarning("The last seen of {Count} endpoints was in the future, so the clock ran ahead before; it was corrected", repaired);
+        }
+
+        return repaired;
     }
 
     /// <summary>
@@ -216,6 +243,12 @@ public sealed class EndpointHealthService : WorkerLoop
             }
 
             var sweptAt = Utc(heartbeat.SweptAt);
+            if (StoredTimes.IsInFuture(sweptAt, now))
+            {
+                // Swept while the clock ran ahead: the gateway did not sweep since it was set back, so nothing it left online is vouched for.
+                sweptAt = now - GatewayOutageRules.HeartbeatStaleAfter - TimeSpan.FromSeconds(1);
+            }
+
             var open = await db.GatewayOutages.Where(o => o.EndedAt == null).ToListAsync(cancellationToken);
             if (!GatewayOutageRules.IsAlive(sweptAt, now))
             {

@@ -268,8 +268,9 @@ public sealed class PatchAutomationService : WorkerLoop
 
             if (row?.RemovalFailedAt is not null)
             {
-                // Its removal failed, and meanwhile it is wanted again: what Action1 has is what Fleeto last sent.
-                (row.RemovalFailedAt, row.LastError) = (null, null);
+                // Its removal failed, and meanwhile it is wanted again. An update before that may have failed too, and its error is no longer
+                // here, so what Action1 has is not known: it is written once more.
+                (row.RemovalFailedAt, row.LastError, row.SyncedHash) = (null, null, string.Empty);
                 await pass.Db.SaveChangesAsync(CancellationToken.None);
             }
 

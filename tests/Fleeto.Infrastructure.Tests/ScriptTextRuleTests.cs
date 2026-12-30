@@ -20,6 +20,15 @@ public sealed class ScriptTextRuleTests
     [InlineData("\u3164", "U+3164")]
     [InlineData("\U000E0041", "U+E0041")]
     [InlineData("\uFEFF", "U+FEFF")]
+    [InlineData("\u034F", "U+034F")]
+    [InlineData("\u17B4", "U+17B4")]
+    [InlineData("\u180B", "U+180B")]
+    [InlineData("\u180F", "U+180F")]
+    [InlineData("\u2800", "U+2800")]
+    [InlineData("\uFE00", "U+FE00")]
+    [InlineData("\uFE0E", "U+FE0E")]
+    [InlineData("\u00A0", "U+00A0")]
+    [InlineData("\u3000", "U+3000")]
     public void A_character_a_reader_does_not_see_is_refused_with_its_line_and_shown_by_its_code(string character, string code)
     {
         var body = "Write-Output 'one'\nWrite-Output '" + character + "two'";
@@ -37,6 +46,15 @@ public sealed class ScriptTextRuleTests
         Assert.Null(ScriptLanguages.Validate(body));
         Assert.Equal(body, ScriptLanguages.ShowHidden(body, out var found));
         Assert.False(found);
+    }
+
+    [Fact]
+    public void The_mark_of_an_emoji_is_accepted_and_shown_by_its_code()
+    {
+        const string body = "echo '\u26A0\uFE0F disk full'";
+        Assert.Null(ScriptLanguages.Validate(body));
+        Assert.Equal("echo '\u26A0\u27E6U+FE0F\u27E7 disk full'", ScriptLanguages.ShowHidden(body, out var found));
+        Assert.True(found);
     }
 
     [Fact]

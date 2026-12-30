@@ -668,6 +668,29 @@ grep -qF 'handle /relay/* {' "$work/caddy-two/Caddyfile" || fail "remote session
 grep -q 'reverse_proxy 10.211.7.11:8082$' "$work/caddy-two/Caddyfile" || fail "remote session relay upstream missing"
 [[ "$(grep -cF 'handle /relay/' "$work/caddy-two/Caddyfile")" -eq 1 ]] || fail "a relay route was generated for an instance without a relay port"
 grep -q 'reverse_proxy 127.0.0.1:20002' "$work/caddy-two/Caddyfile" || fail "web upstream of the instance without a relay port missing"
+# What a container was made with counts more than instance.conf: an update that was interrupted leaves them different until it runs again,
+# and an update of another instance writes every route again.
+mkdir -p "$work/running/bin"
+cat >"$work/running/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    "ps "*fleeto-rmm-a-example*service=web*) printf '%s\n' aaaaaaaaaaaa ;;
+    "ps "*fleeto-rmm-b-example*service=web*) printf '%s\n' bbbbbbbbbbbb ;;
+    "ps "*fleeto-rmm-b-example*service=gateway*) printf '%s\n' cccccccccccc ;;
+    inspect*PortBindings*aaaaaaaaaaaa) printf '127.0.0.1:20000 \n' ;;
+    inspect*rmm-b-example_edge*bbbbbbbbbbbb) printf '10.211.9.10:8080\n' ;;
+    inspect*rmm-b-example_edge*cccccccccccc) printf '192.0.2.7:8443\n' ;;
+esac
+exit 0
+EOF
+chmod +x "$work/running/bin/docker"
+PATH="$work/running/bin:$PATH" FLEETO_ROOT="$work/root" bash -c "source '$repo_root/deploy/install.sh'; generate_caddyfile" >"$work/running/Caddyfile"
+grep -q 'reverse_proxy 127.0.0.1:20000$' "$work/running/Caddyfile" || fail "a container still on its port is not reached there"
+grep -q 'reverse_proxy 10.211.9.10:8080$' "$work/running/Caddyfile" || fail "a container on its own address is not reached there"
+grep -q 'proxy 10.211.7.11:8443 ' "$work/running/Caddyfile" || fail "without a container instance.conf does not decide"
+if grep -q '192.0.2.7' "$work/running/Caddyfile"; then fail "a route to an address install.sh never gives was generated"; fi
+pass "the routes follow the containers that run, also after an interrupted update"
+
 mkdir -p "$work/wrong/rmm-a-example"
 printf 'FLEETO_FQDN=rmm.a.example\nEDGE_SUBNET=192.0.2.0/24\nFIXED_ADDRESSES=true\n' >"$work/wrong/rmm-a-example/instance.conf"
 if FLEETO_ROOT="$work/wrong" bash -c "source '$repo_root/deploy/install.sh'; generate_caddyfile" >/dev/null 2>&1; then fail "a route to an address outside the edge networks was generated"; fi

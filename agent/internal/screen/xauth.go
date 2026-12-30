@@ -181,6 +181,20 @@ type loginSession struct {
 	active  bool
 }
 
+// isPerson says whether somebody signed in to this session. Only the class decides: root can sign in to a desktop like anybody else, and
+// a greeter does not have to run as root.
+func (s loginSession) isPerson() bool {
+	return s.class != "greeter" && s.class != "lock-screen"
+}
+
+// person is the name of the user of the session, never "", which would say that nobody is there.
+func (s loginSession) person() string {
+	if s.name == "" {
+		return UnknownUser
+	}
+	return s.name
+}
+
 // parseLoginSession reads the output of "loginctl show-session ID -p ...".
 func parseLoginSession(id, out string) (loginSession, error) {
 	values := map[string]string{}

@@ -22,17 +22,19 @@ public sealed class WorkerHeartbeat
     private readonly ConcurrentDictionary<string, LoopState> _loops = new();
     private readonly TimeProvider _time;
     private readonly long _startedAt;
-    private readonly DateTimeOffset _startedClock;
+    private readonly Lock _clockLock = new();
+    private DateTimeOffset _furthestStart;
 
     public WorkerHeartbeat(TimeProvider time)
     {
         _time = time;
         _startedAt = time.GetTimestamp();
-        _startedClock = time.GetUtcNow();
+        _furthestStart = time.GetUtcNow();
     }
 
     public void Report(string loop)
     {
+        ClockSetBack();
         var now = _time.GetTimestamp();
         _loops.AddOrUpdate(loop, _ => new LoopState(now, null), (_, state) => state with { LastReport = now });
     }
@@ -49,13 +51,24 @@ public sealed class WorkerHeartbeat
     public IReadOnlyList<string> StuckLoops() => SilentLoops(StuckAfter);
 
     /// <summary>
-    /// How far the clock was set back since the process started, null when it was not. Some loops keep the time of their last work in memory and
-    /// would wait until that time comes again.
+    /// How far the clock is behind the furthest it was since the process started, null when it is not. Some loops keep the time of their last
+    /// work in memory and would wait until that time comes again. Compared with the furthest moment, not with the start: a clock that first
+    /// ran ahead and was then corrected is as far behind for them.
     /// </summary>
     public TimeSpan? ClockSetBack()
     {
-        var behind = _startedClock + _time.GetElapsedTime(_startedAt) - _time.GetUtcNow();
-        return behind > StoredTimes.Tolerance ? behind : null;
+        // What the clock would have said at the start of the process, going by what it says now.
+        var start = _time.GetUtcNow() - _time.GetElapsedTime(_startedAt);
+        lock (_clockLock)
+        {
+            if (start > _furthestStart)
+            {
+                _furthestStart = start;
+            }
+
+            var behind = _furthestStart - start;
+            return behind > StoredTimes.Tolerance ? behind : null;
+        }
     }
 
     private IReadOnlyList<string> SilentLoops(TimeSpan extra) => _loops

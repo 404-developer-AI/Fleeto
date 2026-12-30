@@ -198,6 +198,8 @@ public sealed class UserGroupService
 
         var now = _time.GetUtcNow().UtcDateTime;
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Not at the same time as the deletion of something a group excludes: each would count on what the other takes away.
+        await GroupExcludeGuard.TakeTurnAsync(db, cancellationToken);
         UserGroup group;
         List<Guid> before;
         if (groupId is { } id)

@@ -356,14 +356,14 @@ public static class DatabaseGrants
     /// Functions an application role may call. Every one is created with EXECUTE revoked from PUBLIC, so only these roles can.
     /// The performance monitor (0.7.0 step 2): web runs ANALYZE on one table when an admin asks, and plans a stored statement. The
     /// workers analyze the vulnerability findings before they count them per site (0.8.0 step 2). Web moves an endpoint to another
-    /// client (0.9.0, <see cref="EndpointMoveSql"/>). The workers drop whole days of security signals (0.9.1).
+    /// client (0.9.0, <see cref="EndpointMoveSql"/>). The workers drop whole days of check results, security signals and measurements (0.9.1).
     /// </summary>
     public static readonly IReadOnlyList<(string Function, string Role)> FunctionGrants =
     [
         ("fleeto_perf_analyze(text)", DatabaseRoles.Web),
         ("fleeto_perf_explain(text)", DatabaseRoles.Web),
         ("fleeto_perf_analyze(text)", DatabaseRoles.Workers),
-        ("fleeto_drop_security_signals(timestamptz)", DatabaseRoles.Workers),
+        ("fleeto_drop_old_chunks(text, timestamptz)", DatabaseRoles.Workers),
         ("fleeto_move_endpoint(uuid, uuid, boolean, timestamptz)", DatabaseRoles.Web),
     ];
 
@@ -428,13 +428,13 @@ public static class DatabaseGrants
             END $$;
             """);
 
-        // A temporary table comes before a table of the schema in every lookup, so the rules in triggers name the schema first
-        // (0.9.1). Applied here, because replacing a function in a later migration drops the setting.
+        // A temporary table or type comes before one of the schema, and a type even before the built-in ones, in every lookup, so every
+        // trigger names the order itself (0.9.1). Applied here, because replacing a function in a later migration drops the setting.
         sql.AppendLine("""
             DO $$ DECLARE f regprocedure; BEGIN
               FOR f IN SELECT p.oid::regprocedure FROM pg_proc p
                        WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fleeto\_%' AND p.prorettype = 'trigger'::regtype
-                         AND p.prosrc ~ '(FROM|JOIN|INTO|UPDATE)\s+"' AND p.proconfig IS NULL
+                         AND p.proconfig IS NULL
               LOOP EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, public, pg_temp', f); END LOOP;
             END $$;
             """);

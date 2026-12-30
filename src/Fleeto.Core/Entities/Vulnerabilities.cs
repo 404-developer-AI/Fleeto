@@ -49,6 +49,12 @@ public class VulnerabilityFeed
     /// <summary>What the records were made for (the releases, the kernel flavours); a change fetches the feed again.</summary>
     public string? Scope { get; set; }
 
+    /// <summary>
+    /// The sizes of refused downloads that looked broken because they differ much from what is stored, and since when, as JSON (0.9.1): a size
+    /// that stays is accepted after some days. Null when nothing waits.
+    /// </summary>
+    public string? SizesJson { get; set; }
+
     public long Version { get; set; }
 
     /// <summary>An admin asked for a fetch now (Settings, Vulnerabilities); the workers fetch the feed and clear it.</summary>

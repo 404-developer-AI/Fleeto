@@ -66,14 +66,14 @@ migrate.SetAction(async (parse, cancellationToken) =>
 root.Subcommands.Add(migrate);
 
 var afterRestore = new Command("after-restore",
-    "After a restore, before the containers start: ends the jobs, tasks, installations and restarts the backup still had open. Safe to run again.");
+    "After a restore, before the containers start: ends the jobs, tasks, installations, restarts and changes in Action1 the backup still had open. Safe to run again.");
 afterRestore.SetAction(async (_, cancellationToken) =>
 {
     using var host = BuildHost(args);
     await using var db = host.Services.GetRequiredService<IFleetoDbContextFactory>().CreateSystem();
     var settled = await RestoreSettlement.RunAsync(db, DateTime.UtcNow, cancellationToken);
     Console.WriteLine($"Ended what the backup still had open: {settled.Jobs} job(s), {settled.TaskRuns} task run(s), {settled.StepsAgain} step(s) to run again, " +
-                      $"{settled.Installations} installation(s) and {settled.Restarts} planned restart(s). Tasks and patch policies count from now.");
+                      $"{settled.Installations} installation(s), {settled.Restarts} planned restart(s) and {settled.ProductChanges} change(s) in Action1. Tasks and patch policies count from now.");
     return 0;
 });
 root.Subcommands.Add(afterRestore);

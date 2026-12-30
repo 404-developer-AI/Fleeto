@@ -46,7 +46,34 @@ public sealed class SmtpRefusalTests
         await server;
     }
 
-    private static async Task ServeAsync(TcpListener listener, string mail, string rcpt)
+    [Theory]
+    [InlineData("554 5.6.0 message content rejected", true, false)]
+    [InlineData("552 5.3.4 message too big", true, false)]
+    [InlineData("550 5.7.1 sending quota exceeded", false, true)]
+    [InlineData("554 transaction failed", false, true)]
+    public async Task A_refusal_after_the_message_is_about_its_content_only_when_the_server_says_so(string answer, bool content, bool suspected)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = ServeAsync(listener, "250 ok", "250 ok", answer);
+        var settings = new SmtpSettings
+        {
+            Host = "127.0.0.1", Port = ((IPEndPoint)listener.LocalEndpoint).Port, Security = SmtpSecurity.None, FromName = "Fleeto",
+            FromAddress = "fleeto@example.com"
+        };
+        await using (var session = new SmtpEmailSession(settings, TimeSpan.FromSeconds(10), NullLogger.Instance))
+        {
+            var failure = await Assert.ThrowsAsync<EmailDeliveryException>(() => session.SendAsync(
+                new OutboxEmail { Id = Guid.NewGuid(), ToAddress = "ops@example.com", Subject = "s", HtmlBody = "<p>x</p>", TextBody = "x" }, CancellationToken.None));
+            Assert.Equal((content, suspected), (failure.ContentRefused, failure.ContentSuspected));
+            Assert.Equal(content, failure.IsPermanent);
+        }
+
+        listener.Stop();
+        await server;
+    }
+
+    private static async Task ServeAsync(TcpListener listener, string mail, string rcpt, string data = "250 ok")
     {
         try
         {
@@ -57,6 +84,17 @@ public sealed class SmtpRefusalTests
             await writer.WriteLineAsync("220 test");
             while (await reader.ReadLineAsync() is { } line)
             {
+                if (line == "DATA")
+                {
+                    await writer.WriteLineAsync("354 go on");
+                    while (await reader.ReadLineAsync() is { } text && text != ".")
+                    {
+                    }
+
+                    await writer.WriteLineAsync(data);
+                    continue;
+                }
+
                 await writer.WriteLineAsync(line.Split(' ', ':')[0].ToUpperInvariant() switch
                 {
                     "MAIL" => mail,

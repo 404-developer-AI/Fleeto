@@ -47,6 +47,7 @@ public sealed class BackupUploadTests : IDisposable
         {
             PutObjects++;
             Objects[request.Key] = File.ReadAllBytes(request.FilePath);
+            Assert.Equal(Convert.ToBase64String(System.Security.Cryptography.MD5.HashData(Objects[request.Key])), request.MD5Digest);
             return Task.FromResult(new PutObjectResponse { HttpStatusCode = HttpStatusCode.OK });
         }
 
@@ -68,6 +69,8 @@ public sealed class BackupUploadTests : IDisposable
             file.Position = request.FilePosition ?? 0;
             var bytes = new byte[request.PartSize ?? 0];
             await file.ReadExactlyAsync(bytes, cancellationToken);
+            // A bucket with a default Object Lock retention refuses a write without it.
+            Assert.Equal(Convert.ToBase64String(System.Security.Cryptography.MD5.HashData(bytes)), request.MD5Digest);
             Parts[request.PartNumber ?? 0] = bytes;
             return new UploadPartResponse { ETag = $"\"etag-{request.PartNumber}\"", PartNumber = request.PartNumber };
         }

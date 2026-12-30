@@ -539,8 +539,8 @@ When working on keys, signing, revocation or enrollment: read `MD-Files/ARCHITEC
 
 - Log and event search must return first results in under 1 second at 10,000 endpoints. Use GIN/tsvector indexes, time-bucketed partitions,
   keyset pagination (no OFFSET on large sets).
-- Retention is configurable per data type (e.g. raw check results 30 days, aggregates 13 months, logs 90 days) and enforced by TimescaleDB
-  retention policies — the disk on a VPS is finite.
+- Retention is configurable per data type (e.g. raw check results 30 days, aggregates 13 months, logs 90 days) and enforced by the workers, which
+  drop whole days only while the clock can be trusted (never a TimescaleDB retention policy) — the disk on a VPS is finite.
 - Dashboard queries read continuous aggregates, never raw hypertables.
 - Live endpoint status via database notifications pushed to the UI, not polling loops.
 - Remote control: under 100 ms input latency on a LAN-quality link, adaptive quality on poor links.

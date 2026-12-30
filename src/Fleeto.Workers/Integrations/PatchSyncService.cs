@@ -126,7 +126,7 @@ public sealed class PatchSyncService : WorkerLoop
                 return;
             }
 
-            if (integration.PatchSyncedAt is { } last && now - last < SyncInterval)
+            if (!StoredTimes.IsDue(integration.PatchSyncedAt, SyncInterval, now))
             {
                 return;
             }

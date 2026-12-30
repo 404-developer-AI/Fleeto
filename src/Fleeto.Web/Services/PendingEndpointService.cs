@@ -206,7 +206,8 @@ public sealed class PendingEndpointService
             }
         }
 
-        if (await GroupExcludeGuard.EndpointsProblemAsync(_dbFactory, caller, ids, cancellationToken) is { } groupProblem)
+        await using var exclusions = await GroupExcludeGuard.EndpointsAsync(_dbFactory, caller, ids, cancellationToken);
+        if (exclusions.Problem is { } groupProblem)
         {
             return ServiceResult<int>.Fail(groupProblem);
         }
@@ -245,7 +246,8 @@ public sealed class PendingEndpointService
             return ServiceResult<int>.Ok(0);
         }
 
-        if (await GroupExcludeGuard.EndpointsProblemAsync(_dbFactory, caller, waiting, cancellationToken) is { } groupProblem)
+        await using var exclusions = await GroupExcludeGuard.EndpointsAsync(_dbFactory, caller, waiting, cancellationToken);
+        if (exclusions.Problem is { } groupProblem)
         {
             return ServiceResult<int>.Fail("The token was revoked, but its waiting endpoints were not rejected. " + groupProblem);
         }

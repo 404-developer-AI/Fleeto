@@ -103,7 +103,17 @@ public static class ScriptChecks
         "Checks or tasks run this script by themselves, so a new version runs on their endpoints. Only somebody who may view and run scripts can save one. Ask an admin, or make a copy of the script and change that.";
 
     public static string ClassProblem(string templateName) =>
-        $"The monitoring template {templateName} holds a script check, which would start running on more endpoints. Only somebody who may view and run scripts can do that. Ask an admin, or keep the endpoints the template is for.";
+        $"The monitoring template {templateName} holds a script check or has a linked task that runs a script, which would start running on more endpoints. Only somebody who may view and run scripts can do that. Ask an admin, or keep the endpoints the template is for.";
+
+    /// <summary>The template runs a script by itself: an enabled script check, or an enabled task with a script linked to it, of any client.</summary>
+    public static async Task<bool> TemplateRunsScriptAsync(FleetoDbContext db, Guid templateId, CancellationToken cancellationToken)
+    {
+        var tasks = WithScript(db, db.AutomationTasks.IgnoreQueryFilters().Where(t => t.Enabled));
+        return await db.CheckDefinitions.IgnoreQueryFilters()
+                   .AnyAsync(c => c.MonitoringTemplateId == templateId && c.Type == CheckType.Script && c.Enabled, cancellationToken) ||
+               await db.MonitoringTemplateAutomationTasks.IgnoreQueryFilters()
+                   .AnyAsync(l => l.MonitoringTemplateId == templateId && tasks.Any(t => t.Id == l.AutomationTaskId), cancellationToken);
+    }
 
     /// <summary>A check or a task of any client uses the script, so its current version runs without anybody starting it.</summary>
     public static async Task<bool> RunsByItselfAsync(FleetoDbContext db, Guid scriptId, CancellationToken cancellationToken) =>

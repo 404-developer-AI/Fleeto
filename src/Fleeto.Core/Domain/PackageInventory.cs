@@ -45,6 +45,10 @@ public static class PackageInventory
     public const string LocalOrigin = "local";
 
     public const int MaxText = 200;
+
+    /// <summary>The software items kept per endpoint; the agent sends no more either.</summary>
+    public const int MaxSoftware = 5000;
+
     public const int MaxServices = 20;
     public const int MaxFixes = 2000;
     public const int MaxModuleStreams = 100;

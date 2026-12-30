@@ -445,8 +445,8 @@ func SessionUser(uint32) string {
 	if err != nil {
 		return UnknownUser
 	}
-	if session.uid != 0 && session.class != "greeter" && session.class != "lock-screen" {
-		return session.name
+	if session.isPerson() {
+		return session.person()
 	}
 	// The greeter (or a lock screen) shows: somebody may still be signed in behind it.
 	names, err := seatUsers(context.Background())
@@ -477,8 +477,8 @@ func seatUsers(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if s.uid != 0 && s.class != "greeter" && s.class != "lock-screen" {
-			names = append(names, s.name)
+		if s.isPerson() {
+			names = append(names, s.person())
 		}
 	}
 	return names, nil

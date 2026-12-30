@@ -17,6 +17,8 @@ import (
 const (
 	maxWalkEntries  = 200000
 	maxWalkDuration = 30 * time.Second
+	// walkBatch is how many entries of a folder are read before the limits are looked at again.
+	walkBatch = 1000
 )
 
 func processCheck(ctx context.Context, name string) Measurement {
@@ -126,37 +128,50 @@ func measureEntry(ctx context.Context, path string, info fs.FileInfo) (int64, ti
 	newestFile := time.Time{}
 	files, entries := 0, 0
 	deadline := time.Now().Add(maxWalkDuration)
-	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+	folders := []string{path}
+	for len(folders) > 0 {
+		folder := folders[len(folders)-1]
+		folders = folders[:len(folders)-1]
+		// Opened and read in parts: one folder can hold millions of entries, and reading them all first would pass every limit below.
+		dir, err := os.Open(folder)
 		if err != nil {
 			// An unreadable subfolder is skipped rather than failing the whole check.
-			if d != nil && d.IsDir() && p != path {
-				return fs.SkipDir
+			continue
+		}
+		for {
+			batch, readErr := dir.ReadDir(walkBatch)
+			for _, d := range batch {
+				entries++
+				if entries > maxWalkEntries {
+					_ = dir.Close()
+					return 0, time.Time{}, 0, fmt.Errorf("the folder has more than %d entries; check a smaller folder", maxWalkEntries)
+				}
+				if d.IsDir() {
+					folders = append(folders, filepath.Join(folder, d.Name()))
+					continue
+				}
+				if d.Type()&fs.ModeSymlink != 0 {
+					continue
+				}
+				fi, err := d.Info()
+				if err != nil {
+					continue
+				}
+				files++
+				size += fi.Size()
+				if fi.ModTime().After(newestFile) {
+					newestFile = fi.ModTime()
+				}
 			}
-			return nil
+			if ctx.Err() != nil || time.Now().After(deadline) {
+				_ = dir.Close()
+				return 0, time.Time{}, 0, errors.New("the folder could not be measured within 30 seconds; check a smaller folder")
+			}
+			if readErr != nil || len(batch) == 0 {
+				break
+			}
 		}
-		entries++
-		if entries > maxWalkEntries {
-			return fmt.Errorf("the folder has more than %d entries; check a smaller folder", maxWalkEntries)
-		}
-		if ctx.Err() != nil || time.Now().After(deadline) {
-			return errors.New("the folder could not be measured within 30 seconds; check a smaller folder")
-		}
-		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		fi, err := d.Info()
-		if err != nil {
-			return nil
-		}
-		files++
-		size += fi.Size()
-		if fi.ModTime().After(newestFile) {
-			newestFile = fi.ModTime()
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, time.Time{}, 0, err
+		_ = dir.Close()
 	}
 	if !newestFile.IsZero() {
 		newest = newestFile

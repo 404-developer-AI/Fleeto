@@ -1083,12 +1083,39 @@ recreate_networks_if_diverged() {
     dc_instance "$instance" down --timeout 30 --remove-orphans >/dev/null
 }
 
+# container_address <instance> <web | agent | relay>: the address the container of an instance was made with; nothing without a container.
+container_address() {
+    local instance="$1" container port id actual
+    case "$2" in
+        web) container=web port=8080 ;;
+        agent) container=gateway port=8443 ;;
+        relay) container=gateway port=8082 ;;
+    esac
+    id="$(docker ps --all --quiet --no-trunc --filter "label=com.docker.compose.project=fleeto-$instance" \
+        --filter "label=com.docker.compose.service=$container" --filter "label=com.docker.compose.oneoff=False" 2>/dev/null || true)"
+    [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || return 0
+    actual="$(docker inspect --format "{{range \$p, \$b := .HostConfig.PortBindings}}{{if eq (print \$p) \"$port/tcp\"}}{{range \$b}}127.0.0.1:{{.HostPort}} {{end}}{{end}}{{end}}" "$id" 2>/dev/null || true)"
+    if [[ -z "${actual// /}" ]]; then
+        actual="$(docker inspect --format "{{with index .NetworkSettings.Networks \"fleeto-${instance}_edge\"}}{{with .IPAMConfig}}{{with .IPv4Address}}{{.}}:$port{{end}}{{end}}{{end}}" "$id" 2>/dev/null || true)"
+    fi
+    actual="${actual%% *}"
+    # Anything else is not an address install.sh gave out; instance.conf decides then.
+    if [[ "$actual" =~ ^(127\.0\.0\.1|10\.211\.[0-9]{1,3}\.1[01]):[0-9]{4,5}$ ]]; then printf '%s' "$actual"; fi
+}
+
 # service_address <instance.conf> <web | agent | relay>: where the host proxy and the health check reach a service. An instance on this
 # release answers on its own fixed address in the edge network, which no account on the VPS can take while the instance is stopped. One
 # that still runs a release from before 0.9.1, or was rolled back to it, has a published loopback port instead. Prints nothing for a
 # relay an older instance does not have.
+# What runs decides: after an interrupted update instance.conf and the containers can differ until that update is run again, and the routes
+# of every instance are written again when another one is updated.
 service_address() {
-    local conf="$1" service="$2" subnet port
+    local conf="$1" service="$2" subnet port running
+    running="$(container_address "$(basename "$(dirname "$conf")")" "$service")"
+    if [[ -n "$running" ]]; then
+        printf '%s' "$running"
+        return 0
+    fi
     subnet="$(conf_get "$conf" EDGE_SUBNET)"
     if [[ "$(conf_get "$conf" FIXED_ADDRESSES)" == "true" ]]; then
         [[ "$subnet" =~ ^10\.211\.[0-9]{1,3}\.0/24$ ]] || return 1

@@ -84,18 +84,15 @@ public sealed class TargetProbe
             MaxResponseHeadersLength = 64,
             ConnectCallback = async (context, token) =>
                 new NetworkStream(await ConnectAsync(context.DnsEndPoint.Host, context.DnsEndPoint.Port, token), ownsSocket: true),
-            SslOptions = new SslClientAuthenticationOptions
+            SslOptions = OutboundCertificates.Options((_, certificate, _, errors) =>
             {
-                RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                if (certificate is X509Certificate2 leaf)
                 {
-                    if (certificate is X509Certificate2 leaf)
-                    {
-                        expires = leaf.NotAfter.ToUniversalTime();
-                    }
+                    expires = leaf.NotAfter.ToUniversalTime();
+                }
 
-                    return errors == SslPolicyErrors.None;
-                },
-            },
+                return errors == SslPolicyErrors.None;
+            }),
         };
         using var client = new HttpClient(handler) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         var watch = Stopwatch.StartNew();

@@ -225,6 +225,14 @@ public static class EntraSignInEndpoints
             return Results.Redirect("/account/login?error=entra");
         }
 
+        // The wait for Microsoft can take a while. Read again after the user: when an admin switched "Microsoft handles the second factor" off
+        // meanwhile, either this says so, or the user above still has the old security stamp and the session ends at its first request.
+        configured = await settings.GetAsync<EntraSignInSettings>(SettingKeys.EntraSignIn, context.RequestAborted);
+        if (configured is null || !configured.IsUsable)
+        {
+            return Results.Redirect("/account/login?error=entraoff");
+        }
+
         if (user.EntraTenantId is { Length: > 0 } linkedTenant && !string.Equals(linkedTenant, claims.TenantId, StringComparison.OrdinalIgnoreCase))
         {
             await FailAsync(failures, context, "The account belongs to another tenant than the link was made for", claims.Account);

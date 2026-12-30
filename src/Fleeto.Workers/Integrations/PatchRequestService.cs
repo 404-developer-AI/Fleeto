@@ -144,7 +144,8 @@ public sealed class PatchRequestService : WorkerLoop
             }
         }
 
-        return pending.Count > MaxPerPass || removals.Count > MaxPerPass;
+        // Removals wait while Action1 cannot be reached with these credentials: going on at once would find the same ones again.
+        return pending.Count > MaxPerPass || (client is not null && removals.Count > MaxPerPass);
     }
 
     private async Task HandleAsync(Guid requestId, Integration? integration, Action1Client? client, LicenseStatus license, CancellationToken cancellationToken)

@@ -573,6 +573,30 @@ public sealed class PatchAutomationTests
     }
 
     [Fact]
+    public async Task An_automation_that_is_needed_again_after_a_failed_removal_is_written_again()
+    {
+        var integration = await SeedAsync();
+        var (client, _, policy) = await ScheduledClientAsync(integration, "org-back");
+        var action1 = new FakeAction1();
+        await Service(action1).SyncAsync(CancellationToken.None);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            // Its removal failed before, after the automation was switched off there; now a policy asks for it again.
+            await db.IntegrationAutomations.Where(a => a.ClientId == client.Id).ExecuteUpdateAsync(u => u
+                .SetProperty(a => a.RemovalFailedAt, Now).SetProperty(a => a.LastError, "Action1 refused it."));
+        }
+
+        var id = Assert.Single(action1.Automations).Key;
+        action1.Automations[id].Body["settings"] = "DISABLED";
+        await Service(action1).SyncAsync(CancellationToken.None);
+
+        Assert.DoesNotContain("DISABLED", action1.Automations[id].Settings);
+        var row = await RowAsync(client.Id);
+        Assert.Equal((null, null), (row.RemovalFailedAt, row.LastError));
+        Assert.Equal(policy.Id, row.PatchPolicyId);
+    }
+
+    [Fact]
     public async Task An_integration_being_removed_takes_its_automations_along_and_then_goes()
     {
         var integration = await SeedAsync();

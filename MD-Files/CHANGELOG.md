@@ -138,6 +138,18 @@ When a third released version is added, the oldest entry moves to the top of
 - Settings, Integrations and the Patches tab say when Action1 goes on with the last schedule: with the integration switched off, or while a
   change has not reached it.
 - Automations and deployments in Action1 carry an id of Fleeto in their name; existing automations get it the next time they are written.
+- **Check the bucket of the backups**: with Object Lock, set the retention period as its default and add a lifecycle rule that deletes after it.
+- A web site on a status page that does not send its intermediate certificate counts as down, and a webhook receiver like that fails. Browsers
+  often hide this; let the site send its whole certificate chain.
+- Changing which endpoints a monitoring template with a script task is for needs View scripts and Run scripts.
+- An endpoint patched by Fleeto no longer counts as up to date while its scans fail or stay away.
+- Security data that suddenly has less than half or more than twice its size is refused, and accepted once the source keeps giving that size
+  for 3 days.
+- A policy that asks for consent also asks for it on a Linux desktop where root is signed in. The prompt never runs as root, so that session ends.
+- After a restore, a task that was under way starts no further step, open changes in Action1 wait for an admin, and Fleeto writes its
+  automations in Action1 once more.
+- An endpoint that waited for its security data is matched as soon as the data is there.
+- The confirmation of a removal of the Action1 integration names only problems since the removal started.
 
 ### Fixed
 
@@ -176,6 +188,16 @@ When a third released version is added, the oldest entry moves to the top of
 - An automation Action1 does not delete, a client, site or group it fails on, or an unusual name in one organization no longer holds up the
   other clients.
 - Failing reads of the deployment history no longer use up the requests to Action1.
+- Backups to an S3 bucket with a default Object Lock retention work: every upload carries its checksum.
+- An agent whose new certificate got lost on the way after a long time offline gets the same one again instead of being refused.
+- A policy change that Action1 refused is written again after a removal that failed is no longer needed.
+- A mail server that refuses the sender or a full account after it received the message no longer makes Fleeto drop the email.
+- After an update of an instance that was interrupted, updating another instance on the same VPS keeps its address in the host proxy.
+- Removals that wait while the Action1 integration is off no longer keep the workers busy.
+- After a clock that ran ahead is put right, offline alerts, checks, signing, connections of agents, and the patch state and deployments of
+  Action1 go on at once.
+- No check results are removed while the clock of the server cannot be trusted.
+- A size or age check of a folder with very many files no longer uses the memory of the endpoint.
 
 ### Security
 
@@ -215,6 +237,15 @@ When a third released version is added, the oldest entry moves to the top of
 - A program of the user on an endpoint can no longer hold up a remote control session or the restart after updates.
 - A script as the signed-in user on Windows always ends at its timeout.
 - Every action in a remote session reaches the audit log, whatever the name of the file or process.
+- The limits on what the workers may change in settings and endpoints cannot be avoided any more.
+- Two deletions at the same moment can no longer take away the last exclusions of a group.
+- More characters that a reader does not see are refused in a script; the one that colors an emoji is shown by its code at the approval.
+- A sign-in with Microsoft that was under way when "Microsoft handles the second factor" was switched off ends as well.
+- Fleeto Connect refuses a link that names an instance with a port.
+- One endpoint with a very long package list can no longer hold up the vulnerabilities of the others.
+- The status host keeps room for the instances that already send to it when others send unsigned messages.
+- Remote control refuses an image tile whose size it cannot read for certain.
+- The list of exploited CVEs of the EUVD has a limit over all its pages.
 - A folder copied in remote background on Linux is never readable by more users than the original.
 - The name of a file, certificate or process on an endpoint can no longer keep the results of its checks from arriving. A result that cannot
   be sent shows as an error of that check.

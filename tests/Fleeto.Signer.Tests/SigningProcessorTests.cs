@@ -155,6 +155,31 @@ public sealed class SigningProcessorTests
     }
 
     [Fact]
+    public void A_clock_that_is_set_back_never_leaves_the_limits_used_up()
+    {
+        var limiter = new SigningRateLimiter(new Dictionary<SigningRequestKind, int> { [SigningRequestKind.Job] = 1 });
+        var endpoint = Guid.NewGuid();
+        var ahead = _fixture.Now.AddDays(30);
+        Assert.True(limiter.TryAcquire(SigningRequestKind.Job, ahead));
+        Assert.False(limiter.TryAcquire(SigningRequestKind.Job, ahead));
+        for (var i = 0; i < SigningRateLimiter.EndpointLimit; i++)
+        {
+            limiter.Count(SigningRequestKind.AgentRenewal, endpoint, ahead);
+        }
+
+        for (var i = 0; i <= SigningRateLimiter.AuditedRefusals; i++)
+        {
+            limiter.MayAuditRefusal(ahead, out _);
+        }
+
+        Assert.False(limiter.HasRoomFor(SigningRequestKind.AgentRenewal, endpoint, ahead));
+        Assert.True(limiter.TryAcquire(SigningRequestKind.Job, _fixture.Now));
+        Assert.False(limiter.TryAcquire(SigningRequestKind.Job, _fixture.Now));
+        Assert.True(limiter.HasRoomFor(SigningRequestKind.AgentRenewal, endpoint, _fixture.Now));
+        Assert.True(limiter.MayAuditRefusal(_fixture.Now, out _));
+    }
+
+    [Fact]
     public async Task Rate_limited_configuration_request_stays_pending_until_capacity_returns()
     {
         var agent = await _fixture.EnrollAsync("WS-RATE-CONFIG");

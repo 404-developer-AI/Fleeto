@@ -208,6 +208,9 @@ public sealed class IntegrationServiceTests
         var manager = new Caller(Guid.NewGuid(), "Manager", "manager@example.com", [FleetoRoles.Technician], AccessScope.Everything, "127.0.0.1",
             Granted: new HashSet<string>([Permissions.IntegrationsManage]));
 
+        await SetProblemAsync(DateTime.UtcNow.AddDays(-1));
+        Assert.Equal("Refused.", (await Integrations.GetAction1Async(WebFixture.Admin()))!.AutomationProblem);
+
         // Leaving them is no way around the ordinary removal.
         Assert.False((await Integrations.RemoveAction1Async(WebFixture.Admin(), leaveAutomations: true)).Success);
         Assert.True((await Integrations.RemoveAction1Async(manager)).Success);
@@ -216,6 +219,11 @@ public sealed class IntegrationServiceTests
         Assert.Equal((id, false, 1, "Manager"), (view.Id, view.Enabled, view.Automations, view.RemovalRequestedBy));
         Assert.NotNull(view.RemovalRequestedAt);
         Assert.False((await SaveAccountAsync(Input())).Success);
+
+        // What went wrong before says nothing about the removal; a refusal since then does.
+        Assert.Null(view.AutomationProblem);
+        await SetProblemAsync(view.RemovalRequestedAt!.Value.AddMinutes(1));
+        Assert.Equal("Refused.", (await Integrations.GetAction1Async(WebFixture.Admin()))!.AutomationProblem);
 
         Assert.True((await Integrations.KeepAction1Async(manager)).Success);
         view = (await Integrations.GetAction1Async(WebFixture.Admin()))!;
@@ -228,6 +236,13 @@ public sealed class IntegrationServiceTests
         await using var db = _fixture.Database.DbFactory.CreateSystem();
         var entry = await db.AuditEntries.AsNoTracking().SingleAsync(a => a.Action == "integration.removed" && a.TargetId == id.ToString());
         Assert.Contains("automation-1", entry.DetailsJson);
+
+        async Task SetProblemAsync(DateTime at)
+        {
+            await using var write = _fixture.Database.DbFactory.CreateSystem();
+            await write.IntegrationAutomations.Where(a => a.IntegrationId == id).ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.LastError, "Refused.").SetProperty(a => a.RemovalFailedAt, at));
+        }
     }
 
     [Fact]

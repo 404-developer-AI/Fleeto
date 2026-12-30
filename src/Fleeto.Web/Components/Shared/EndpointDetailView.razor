@@ -1664,7 +1664,7 @@
 
         var now = Clock.GetUtcNow().UtcDateTime;
         <MudText Typo="Typo.body2" Class="muted mb-2">
-            @release · security data updated @(view.FeedsUpdatedAt is { } updated ? Time.Relative(updated) : "not yet") · matched @Time.Relative(summary.MatchedAt)
+            @release@(view.FeedsUpdatedAt is { } updated ? $" · security data updated {Time.Relative(updated)}" : "") · matched @Time.Relative(summary.MatchedAt)
         </MudText>
         @if (known)
         {
@@ -2188,8 +2188,8 @@
         var tool = PatchScanRules.DescribeSource(state?.ScanSource, state?.ScanSourceServer)
                    ?? (state?.ScanTool is { Length: > 0 } t ? t : null);
         <div class="d-flex gap-4 flex-wrap align-center mb-3">
-            <StatusChip Text="@(!scanned ? "Not scanned yet" : state!.IsCompliant ? "Up to date" : "Updates missing")"
-                        Kind="@(!scanned ? StatusKind.Neutral : state!.IsCompliant ? StatusKind.Ok : StatusKind.Warning)" />
+            <StatusChip Text="@(!scanned ? "Not scanned yet" : !state!.IsCompliant ? "Updates missing" : patches.NotCurrentReason is null ? "Up to date" : "Unknown")"
+                        Kind="@(!scanned ? StatusKind.Neutral : !state!.IsCompliant ? StatusKind.Warning : patches.NotCurrentReason is null ? StatusKind.Ok : StatusKind.Neutral)" />
             @if (state?.RebootRequired == true)
             {
                 <StatusChip Text="Restart required" Kind="StatusKind.Active" />
@@ -2321,7 +2321,11 @@
             </div>
         }
 
-        @if (patches.MissingUpdates.Count == 0)
+        @if (patches.MissingUpdates.Count == 0 && patches.NotCurrentReason is { } notCurrent)
+        {
+            <MudText Typo="Typo.body2" Class="muted">No missing updates are known, but the patch state of this endpoint is not current. @notCurrent</MudText>
+        }
+        else if (patches.MissingUpdates.Count == 0)
         {
             <EmptyState Icon="@Icons.Material.Outlined.CheckCircle" Title="Nothing missing"
                         Text="The last scan found no missing updates on this endpoint." />

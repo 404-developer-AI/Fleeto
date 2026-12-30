@@ -777,7 +777,7 @@ public sealed partial class GatewayStore
         writer.WriteEndArray();
     });
 
-    private static string SoftwareJson(Inventory inventory) => WriteArray(inventory.Software, static (writer, item) =>
+    private static string SoftwareJson(Inventory inventory) => WriteArray(inventory.Software.Take(PackageInventory.MaxSoftware), static (writer, item) =>
     {
         writer.WriteString("name", DbText.Clean(item.Name, MaxJsonString));
         writer.WriteString("version", DbText.Clean(item.Version, MaxJsonString));

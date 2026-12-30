@@ -170,7 +170,7 @@ AuditEntry (append-only)
 | **ColumnLayoutRole** | `LayoutId`, `RoleId` | A role whose users see the layout; the first layout in priority order linked to one of a user's roles applies (`ColumnLayoutRules.Pick`), otherwise `EndpointColumns.Default`. |
 | **DashboardDailyCount** | `ClientId`, `Day` (UTC date), `Warning`, `Critical`, `CountedAt` | Alerts opened per client and day for the dashboard charts, counted by the workers every 10 minutes (`DashboardCountService`) and kept 400 days, also after the alerts are gone. Client-owned. |
 | **RemoteSessionAction** | `Id`, `SessionId`, `ParticipantId?`, `ClientId`, `EndpointId`, `Time`, `Action`, `Target`, `Detail?` | An action inside a remote background session as the endpoint reports it (file, service or process action with its target; written from 0.3.0 step 2). Terminal content is never stored. |
-| **CheckResult** | `Time` (ingest), `ClientId`, `EndpointId`, `CheckDefinitionId`, `Status`, `Value`, `Payload`, `ProcessesJson?` | TimescaleDB hypertable, compressed, retention policy. Deduplicated per endpoint and agent batch sequence number. `ProcessesJson` (0.6.0): the process list of a CPU or memory usage result, null for every other result; a partial index covers the rows that have one. Holds user names (personal data), kept as long as the raw results. |
+| **CheckResult** | `Time` (ingest), `ClientId`, `EndpointId`, `CheckDefinitionId`, `Status`, `Value`, `Payload`, `ProcessesJson?` | TimescaleDB hypertable, compressed; the workers drop old days (§5, The clock of the VPS). Deduplicated per endpoint and agent batch sequence number. `ProcessesJson` (0.6.0): the process list of a CPU or memory usage result, null for every other result; a partial index covers the rows that have one. Holds user names (personal data), kept as long as the raw results. |
 | **Alert** | `Id`, `ClientId`, `EndpointId`, `CheckDefinitionId`, `Severity`, `State`, `AcknowledgedBy`, `HeldUntil?`, `HeldAt?`, `HeldBy?`, timestamps | Deduplicated per endpoint and check. On hold while `HeldUntil` is in the future (§4, Alert hold). Resolved ones are kept 13 months, or what Settings, Notification channels says (`retention.resolved-alerts-months`, 1 to 60, 0.9.1), then deleted with their comments; one that is not resolved is never deleted. |
 | **InventorySnapshot** | `EndpointId`, `ClientId`, `ReceivedAt`, `Hash`, hardware facts, `DisksJson`, `NetworkInterfacesJson`, `SoftwareJson`, `ServicesJson`, `Action1AgentId`, `Desktop`, `WindowsUpdate`, `PackageInfoJson`, `TimeZone`, `DistributionUpdates` (0.9.0) | Latest inventory, one row per endpoint. `Desktop` (0.6.0): `graphical`, `none` or empty (an agent older than 0.6.0), see *Remote control only where there is a desktop* in §4. `Action1AgentId` (0.4.0): the id of the Action1 agent installed next to the Fleeto agent, read on the endpoint itself and indexed, so patch state is matched on it instead of on the host name. `ServicesJson` (0.2.0): name, display name, start type and state per service (at most 2,000), used to pick the service of a service check; for a monitoring template the services of the most recent 1,000 inventories of its endpoints are offered. `TimeZone` (0.9.0): the IANA or Windows name the agent reports, for rounds in endpoint time; `DistributionUpdates` (0.9.0): where unattended-upgrades or dnf-automatic stand (`turned_off`, `kept`, `none`, `untouched`). |
 | **CheckResultHourly**, **CheckResultDaily** | `EndpointId`, `CheckDefinitionId`, `Target`, `Bucket`, `ClientId`, `MinValue?`, `MaxValue?`, `SumValue`, `ValueCount`, `ErrorCount`, `NoResponseCount` | Check history rollups (0.2.0), maintained by the workers with the evaluation, kept 13 months. Deleted with their endpoint or check. |
@@ -186,7 +186,7 @@ AuditEntry (append-only)
 | **InstanceHealthIssue** | `Id`, `Key`, `Component`, `Severity`, `Title`, `Detail`, `OpenedAt`, `UpdatedAt`, `ResolvedAt?` | A problem of the VPS or the instance (0.6.0, §4). At most one open per `Key` (unique partial index). Not an `Alert`: it has no client or endpoint. Resolved issues are kept 90 days. |
 | **GatewayHeartbeat** | `Id` (1), `BootId`, `StartedAt`, `SweptAt`, `Agents`, `Watchdogs`, `PreviousBootId?`, `PreviousSweptAt?`, `PreviousAgents` | The heartbeat of the gateway (0.9.0, §4 Online state and last seen): one row, updated every 10 seconds by the running gateway with the time of its last sweep, taken over by a new run. Web and the workers read it to show last seen and to find a stopped gateway. |
 | **GatewayOutage** | `Id`, `Cause` (`GatewayStopped`, `GatewayRestarted`, `MassDisconnect`), `StartedAt`, `EndedAt?`, `AlertsFrom?`, `ConnectedBefore`, `Endpoints`, `Clients`, `BootId?`, `EndedByBootId?` (unique) | A central outage (0.9.0, §4): written only by the workers; holds back the offline and service alerts of the endpoints it disconnected until `AlertsFrom`, and is one instance health problem. Kept 90 days after it ended. |
-| **PerfMinute** | `Minute`, `Id`, `Component`, `Kind`, `Key`, `SubKey`, `Count`, `Errors`, `Sum`, `Min`, `Max`, `Histogram` (`integer[]`), `Bytes`, `DbCount`, `DbMs`, `ExternalMs` | The performance monitor (0.7.0, §4): one flow of one component in one minute, written by the component itself in one binary COPY per minute. A TimescaleDB hypertable (1-day chunks, retention policy at 31 days as a ceiling) where the extension is installed. `Kind`: Interaction, Http, Db, WorkerRun, External, AgentMessage, JobDispatch, Relay, Signing, Broadcast, Notification, Exception, Connection, Circuit, Batch, and in Diagnose Statement (key: fingerprint, sub key: source) and NPlusOne (key: source, sub key: fingerprint, value: repeats in one unit of work). `Key` is a route template, type name or fixed name, never a value; at most 300 keys per kind and minute per process, the rest under `__other__`. `Histogram`: counts per bucket of the fixed log-linear set in `PerfHistogram`, trailing zeros left out, so histograms add up. `TR_PerfMinutes_Component` lets each role write only rows of its own name. Kept 7 days (setting). |
+| **PerfMinute** | `Minute`, `Id`, `Component`, `Kind`, `Key`, `SubKey`, `Count`, `Errors`, `Sum`, `Min`, `Max`, `Histogram` (`integer[]`), `Bytes`, `DbCount`, `DbMs`, `ExternalMs` | The performance monitor (0.7.0, §4): one flow of one component in one minute, written by the component itself in one binary COPY per minute. A TimescaleDB hypertable (1-day chunks, dropped by the workers) where the extension is installed. `Kind`: Interaction, Http, Db, WorkerRun, External, AgentMessage, JobDispatch, Relay, Signing, Broadcast, Notification, Exception, Connection, Circuit, Batch, and in Diagnose Statement (key: fingerprint, sub key: source) and NPlusOne (key: source, sub key: fingerprint, value: repeats in one unit of work). `Key` is a route template, type name or fixed name, never a value; at most 300 keys per kind and minute per process, the rest under `__other__`. `Histogram`: counts per bucket of the fixed log-linear set in `PerfHistogram`, trailing zeros left out, so histograms add up. `TR_PerfMinutes_Component` lets each role write only rows of its own name. Kept 7 days (setting). |
 | **PerfHour** | as **PerfMinute** with `Hour` and `PeakCount` | The minutes of a finished hour added up by the workers, rebuilt whole per hour (idempotent), watermark `perf-rollup`. Kept 90 days (setting). |
 | **PerfRuntimeMinute** | `Id`, `Minute`, `Component`, `Version`, `Level`, `CpuPercent`, `CpuPercentMax`, `Cores`, `WorkingSetBytes`, `HeapBytes`, `GcPauseMs`, `AllocatedBytes`, `ThreadPoolThreads`, `ThreadPoolQueue`, `LockContentions`, `Exceptions`, `Connections`, `DbPoolBusy`, `DbPoolIdle`, `DbPoolMax`, `DbPoolTimeouts`, `OverheadMs` | The runtime of one component in one minute (0.7.0), from samples every 10 seconds. CPU is a share of the whole machine. `Connections`: open circuits (web) or connected agents and watchdogs (gateway). `OverheadMs`: what the monitor itself cost. Own rows only (trigger). |
 | **PerfHostMinute** | `Minute`, `Cores?`, `CpuPercent?`, `StealPercent?`, `IowaitPercent?`, `Load1?`, memory and swap, `DiskLatencyMs?`, `DiskUtilizationPercent?`, disk total and free, `ThrottledPercent?` | The VPS in one minute (0.7.0), read by the workers from /proc and the cgroup. Shared by every instance on the VPS. |
@@ -692,7 +692,9 @@ list's expired set (never revoked, expired at most 365 days ago), chained to an 
 was valid, with the CSR key equal to the key the handshake proved → the signer checks on its own that the
 key belongs to the endpoint's most recently issued certificate, that it was never revoked, has expired and
 not longer than 365 days ago, then issues a new 90-day certificate and writes `certificate.recovered` →
-the agent stores it and connects. A refused recovery keeps the old certificate and retries hourly.
+the agent stores it and connects. When that answer never arrived, the agent asks again with the old certificate: the signer delivers the same new
+certificate once more and issues no other, as long as it is the newest of the endpoint, valid, not revoked, for the same key and never
+used to connect. A refused recovery keeps the old certificate and retries hourly.
 Revoking the agent still stops a lost or stolen device, and an older copy of the identity can never come
 back once a newer certificate exists.
 
@@ -1808,7 +1810,8 @@ ignore consent and banner.
   and the agent always draws the technician's name itself, so a policy cannot hide who is asking. Under a custom message the prompt shows
   only the seconds left; under the default one it says access is granted without an answer. The technician's window shows a card with
   who is asked and a bar counting down (`FrameConsent` with `user` and `secondsLeft`). With nobody signed in on the Windows session (the sign-in screen)
-  access is granted at once; when the prompt cannot be shown the session ends, because the policy asked for consent. The outcome is
+  access is granted at once; when the prompt cannot be shown the session ends, because the policy asked for consent. On Linux a desktop session of
+  root is somebody signed in as well; the prompt never runs as root, so such a session ends. The outcome is
   reported for the audit log (`consent.granted`, `consent.refused`, `consent.timeout`, `consent.not_asked`, `consent.failed`, target the
   signed-in account). Everyone who joins a granted session sees the screen at once.
 - **Consent belongs to the person who gave it (0.9.1).** Where the policy requires it, the agent checks who uses the shown session before
@@ -2291,15 +2294,22 @@ still write a wrong moment or outcome in the audit log for a remote session some
 - **The clock of the VPS can be wrong.** Loops wait on the monotonic clock. The workers restart when the clock is set back by more than 5
   minutes, so nothing that is kept in memory waits for the old time. A time in the database that lies in the future is never believed
   (`StoredTimes`): a loop that stores when it last did something, or until when it looked, reads it with `StoredTimes.IsDue` or
-  `StoredTimes.IsInFuture`.
+  `StoredTimes.IsInFuture`. The workers compare with the furthest time they saw, so a clock that ran ahead while they ran and is then put
+  right counts as set back too. A last seen in the future is put back to the last write of that endpoint, so its offline alert is not held
+  back; the signer starts its limits again; and the gateway looks every minute whether its server certificate is valid at the time it is now.
 - **A clock that is suddenly more than two days ahead** may be right (the VPS was off) or wrong. For a day `ClockGuard` does not believe it:
   retention and the automatic rejection of waiting endpoints do nothing, the license clock is not recorded, and Instance health says so.
-  Work that deletes for good asks it first.
+  Work that deletes for good asks it first. That is why TimescaleDB has no retention policies of its own: they would follow a wrong clock at
+  once. The workers drop whole days with `fleeto_drop_old_chunks`, which only they may call and which takes only `CheckResults`,
+  `SecuritySignals` and `PerfMinutes`.
 - **Switched off is not postponed.** What a patch policy or a task missed while it was switched off does not start when it is switched on: the
   workers forget how far they looked (`PatchRoundStates`, `AutomationTaskStates`) and count from then. What was missed because the workers
   were down is still made up for, within the window of the policy or the task.
 - **A restored database still holds open work.** `fleeto-tool after-restore` (deploy/README.md, Restore) ends the jobs, task runs,
-  installations and planned restarts that had not started, before the containers start, and policies and tasks count from the restore.
+  installations and planned restarts that had not started, before the containers start, and policies and tasks count from the restore. A
+  task run that was under way starts no further step. Open changes in Action1 (removing or moving something) wait for an admin as "Not
+  carried out", a removal of the integration stops with the integration switched off, and `SyncedHash` of every automation is emptied, so
+  what Action1 holds is written once more instead of trusted.
 - **A rehearsal of a restore** (`install.sh --rehearsal`) has an egress network without a way out, so the copy never sends the open messages,
   polls Action1 or Microsoft, or writes to the backup storage of the real instance.
 
@@ -2328,7 +2338,8 @@ still write a wrong moment or outcome in the audit log for a remote session some
   rule that backups expire on their own schedule.
 - **Versioning with Object Lock on the bucket is required** (0.9.1). The permission to write a file is also the permission to write it
   again, so without versions somebody who controls the VPS can replace every earlier backup. With a lock for the retention period an
-  overwritten file keeps its earlier version. Fleeto cannot check it, because its credentials may not read the settings of the bucket; the
+  overwritten file keeps its earlier version. The lock is the default retention of the bucket, with a lifecycle rule that deletes after it; every
+  upload carries the MD5 of its bytes, which S3 asks for in such a bucket. Fleeto cannot check it, because its credentials may not read the settings of the bucket; the
   form and `deploy/README.md` say so. A directory as destination needs the same from the file system behind it.
 - Until a destination is configured the dashboard shows a warning tile and backups exist on
   the VPS only.
@@ -2474,10 +2485,10 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   two-factor setups, invalid setup links, invalid API keys, revoked and unknown agent certificates (the allow list now also
   holds the revoked fingerprints that have not expired, to tell them apart), agent connections that never complete their TLS
   handshake, scanner paths, scanner tools, exploit patterns, other 404s of anonymous callers without a route, and refusals of a
-  blocked address. `TR_SecuritySignals_Component` lets each role write only its own rows; the table is a hypertable with a
-  31-day ceiling where TimescaleDB is installed, and the workers delete after 30 days (90 until 0.9.1; incidents and blocks keep their own
+  blocked address. `TR_SecuritySignals_Component` lets each role write only its own rows; the table is a hypertable
+  where TimescaleDB is installed, and the workers delete after 30 days (90 until 0.9.1; incidents and blocks keep their own
   time). They also keep at most 2 million signals, oldest removed first (0.9.1), so an attack from many addresses never fills the disk; whole
-  days go through `fleeto_drop_security_signals`, which only the workers may call. Detection reads the last hour, which always fits.
+  days go through `fleeto_drop_old_chunks`, which only the workers may call. Detection reads the last hour, which always fits.
 - **Limits for one endpoint** (`GatewayOptions`, `DailyLimit`): the endpoints of an instance share the disk of the database, so the gateway
   stores at most 512 MB of check results of one endpoint in a day, 100,000 remote session actions, and 2,000 events each for connections and
   for a duplicate identity. An agent keeps at most 256 MB of results during an outage, so a full backlog and a normal day fit together. More
@@ -2489,7 +2500,7 @@ hand, step 2 detection, incidents and automatic blocking, step 3 blocklists.
   endpoint, the newest (kind `ended vulnerability findings`). Certificate requests: see Enrollment in §4.
 - **Work on what endpoints send is shared out per endpoint** in the workers: of the waiting patch scans of an endpoint only the newest is
   read, each endpoint in a transaction of its own (`PatchScanWriter`); an endpoint is matched against the advisories at most once in 10
-  minutes (`RematchGap`); and late results for the status pages are read per endpoint with a time limit (`StatusSettlement`).
+  minutes (`RematchGap`), with at most as many packages as an agent sends (`PackageInventory`), unless it only waited for its feed; and late results for the status pages are read per endpoint with a time limit (`StatusSettlement`).
 - **Limits for callers without a certificate or session** (0.9.1). Every limit per address counts an IPv6 address with its /64. The relay of
   remote sessions also limits the WebSockets that wait for the message with their token: 1,000 in total and 100 per IPv4 address or IPv6 /48,
   a place that is free again once the message arrived. Enrollment: see the flow in §4.
@@ -2768,7 +2779,9 @@ container can publish a false status, and a public page shows an attacker what a
   with the reason; the Action1 agent and the vulnerabilities of that endpoint are tried again after an hour. The loops that take tasks, rounds
   and deployments one by one do the same with one that fails (`IsolatedWork`), and what only waits (a previous run, a poll of Action1) never
   takes the place of what can start. An email whose content the mail server refuses does not count for the pause of the email, and the
-  notifications of a refused digest go out one by one. Any other failure, such as a
+  notifications of a refused digest go out one by one. A refusal after the message counts as one of its content only when the server says so
+  (an enhanced code 5.6.x, or 5.3.4 for the size) or when it took another message since; until then it may be the sender or a quota, and the
+  email is tried again. Any other failure, such as a
   database that is down, still fails the whole pass, which is tried again.
 - **A check stays on its endpoint** (after 0.9.1): the agent runs as SYSTEM or root, so a file or certificate check opens no network path (web and
   the agent both refuse it; a mapped drive or a link to another machine is not recognised), and a service name is never read as an option.
@@ -2801,6 +2814,8 @@ container can publish a false status, and a public page shows an attacker what a
   name resolves to at connect time (`NetworkAddressPolicy`: no loopback, private, carrier-grade NAT,
   link-local or cloud metadata, multicast or reserved ranges, also when embedded in IPv6), so a
   webhook cannot reach the database, other containers or the host, also not through DNS rebinding.
+  The certificate of the receiver is judged with what the receiver sends alone: nothing is fetched from an address in it, so a receiver that
+  leaves out its intermediate certificate fails.
   Webhook URLs and signing secrets are write-only and never written to the audit log.
 - One database role per container with the minimum grants; the gateway has no access to
   encrypted secrets and does not mount the root key. On the database itself PUBLIC has nothing:
@@ -3092,7 +3107,7 @@ unread the integration stays failing, also after the connection itself was teste
 **Unknown is never good (after 0.9.1).** Coverage, last contact or counts that Action1 leaves out, words otherwise or dates in the future keep what
 was read before, and `ScanProblem` says what is unknown. `PatchStateRules` (C# and EF Core kept equal by a test) decides whether a state says
 something about now: for Action1 only when the integration is on, nothing is unknown, Action1 patches the endpoint and saw it in the last 7
-days. Anything else is shown as "Unknown" or not current with its reason, and counts nowhere as compliant.
+days; for Fleeto only while the last scan read the updates and scans arrive. Anything else is shown as "Unknown" or not current with its reason, and counts nowhere as compliant.
 
 **A state that nobody reads any more is forgotten (after 0.9.1)** within minutes, with its alert and its check results: when the integration is
 removed, the client is not mapped any more or is mapped to another organization, or the endpoint moved to a client with another organization.

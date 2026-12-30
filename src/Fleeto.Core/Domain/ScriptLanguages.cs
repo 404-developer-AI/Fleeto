@@ -68,7 +68,7 @@ public static class ScriptLanguages
             {
                 line++;
             }
-            else if (HiddenAt(text, i) is { } hidden)
+            else if (text[i] != EmojiPresentation && HiddenAt(text, i) is { } hidden)
             {
                 return $"Line {line} of the script contains a character that is not visible or changes the order in which text is shown ({hidden}). Remove it, or write it as an escape sequence of the script language.";
             }
@@ -107,6 +107,12 @@ public static class ScriptLanguages
     /// <summary>A byte order mark at the start is a mark of the file the text came from, not part of the script.</summary>
     private static string WithoutByteOrderMark(string body) => body.StartsWith('\uFEFF') ? body[1..] : body;
 
+    /// <summary>
+    /// Follows many emoji and asks for their colored form. It is not visible, so whoever approves the script sees its code, but refusing it would
+    /// refuse ordinary text.
+    /// </summary>
+    private const char EmojiPresentation = '\uFE0F';
+
     /// <summary>The code point (U+202E) when the character at this place is hidden, otherwise null. A low surrogate goes with its high one.</summary>
     private static string? HiddenAt(string text, int index)
     {
@@ -128,8 +134,11 @@ public static class ScriptLanguages
 
         var hidden = Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator
                          or UnicodeCategory.ParagraphSeparator ||
-                     // Letters without a shape, and the second set of variation selectors.
-                     rune.Value is 0x115F or 0x1160 or 0x3164 or 0xFFA0 or (>= 0xE0000 and <= 0xE0FFF);
+                     // Every space but the ordinary one: it looks the same and a shell reads it as a letter.
+                     Rune.GetUnicodeCategory(rune) is UnicodeCategory.SpaceSeparator ||
+                     // Letters and marks without a shape, the empty Braille pattern and the variation selectors.
+                     rune.Value is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or (>= 0x180B and <= 0x180F) or 0x2800 or 0x3164
+                         or (>= 0xFE00 and <= 0xFE0F) or 0xFFA0 or (>= 0xE0000 and <= 0xE0FFF);
         return hidden ? $"U+{rune.Value:X4}" : null;
     }
 }

@@ -262,6 +262,56 @@ public sealed class AutomationTaskStepServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task After_a_restore_a_run_under_way_starts_no_later_step_and_nothing_changes_in_Action1()
+    {
+        var (endpoint, task, steps) = await SeedAsync("RESTORE2", "0.6.0", null, new AutomationTaskStep { Kind = TaskStepKind.Script });
+        var service = Service();
+        await StartRunAsync(service);
+        var first = Assert.Single(await JobsAsync(endpoint.Id));
+        var (operation, create, request) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            var integration = await db.Integrations.SingleOrDefaultAsync(i => i.Type == IntegrationType.Action1);
+            if (integration is null)
+            {
+                db.Integrations.Add(integration = new Integration { Id = Guid.NewGuid(), Type = IntegrationType.Action1, Region = Action1Region.Europe, CredentialName = "restore", EncryptedCredentials = "sealed", CreatedAt = Now, UpdatedAt = Now });
+            }
+
+            (integration.Enabled, integration.RemovalRequestedAt, integration.RemovalRequestedByName) = (true, Now, "admin");
+            db.IntegrationOperations.AddRange(
+                new IntegrationOperation { Id = operation, IntegrationId = integration.Id, Kind = IntegrationOperationKind.DeleteTenant, ExternalTenantId = "org", Name = "Gone", CreatedAt = Now, NextAttemptAt = Now },
+                new IntegrationOperation { Id = create, IntegrationId = integration.Id, Kind = IntegrationOperationKind.CreateTenant, Name = "New", CreatedAt = Now, NextAttemptAt = Now });
+            db.PatchRequests.Add(new PatchRequest { Id = request, ClientId = endpoint.ClientId, EndpointId = endpoint.Id, RequestedByUserId = Guid.NewGuid(), RequestedByName = "Admin", RequestedAt = Now });
+            db.IntegrationAutomations.Add(new IntegrationAutomation
+            {
+                Id = Guid.NewGuid(), IntegrationId = integration.Id, ClientId = Guid.NewGuid(), PatchPolicyId = Guid.NewGuid(), ExternalTenantId = "org",
+                ExternalAutomationId = "restore", SyncedHash = "old", CreatedAt = Now, UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // The first step ended just before the backup was made.
+        await EndAsync(first.Id, JobState.Succeeded, 0, ExitStatus.Success);
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await Infrastructure.Services.RestoreSettlement.RunAsync(db, Now);
+        }
+
+        await PassAsync(service);
+        await PassAsync(service);
+        Assert.Single(await JobsAsync(endpoint.Id));
+
+        await using var check = _fixture.Db.DbFactory.CreateSystem();
+        Assert.True((await check.IntegrationOperations.AsNoTracking().SingleAsync(o => o.Id == operation)).IsStopped);
+        Assert.False((await check.IntegrationOperations.AsNoTracking().SingleAsync(o => o.Id == create)).IsStopped);
+        Assert.NotNull((await check.PatchRequests.AsNoTracking().SingleAsync(r => r.Id == request)).Failure);
+        Assert.Equal((false, (DateTime?)null), await check.Integrations.Where(i => i.Type == IntegrationType.Action1)
+            .Select(i => new ValueTuple<bool, DateTime?>(i.Enabled, i.RemovalRequestedAt)).SingleAsync());
+        Assert.Equal(string.Empty, (await check.IntegrationAutomations.AsNoTracking().SingleAsync(a => a.ExternalAutomationId == "restore")).SyncedHash);
+        await check.Integrations.ExecuteDeleteAsync();
+    }
+
+    [Fact]
     public async Task A_failed_step_stops_the_run_and_its_alert_names_the_step()
     {
         var (endpoint, task, _) = await SeedAsync("STOP", "0.6.0", null, new AutomationTaskStep { Kind = TaskStepKind.Script });

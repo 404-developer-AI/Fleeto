@@ -449,16 +449,34 @@ public sealed class StatusHostTests : IDisposable
     public void Messages_held_at_the_same_time_are_limited_over_all_instances()
     {
         var slots = new MessageSlots();
-        var instance = Guid.NewGuid();
-        var held = Enumerable.Range(0, MessageSlots.Total).Select(i => slots.TryTake(instance, $"sender-{i}")).ToList();
-        Assert.All(held, Assert.NotNull);
-        Assert.Null(slots.TryTake(Guid.NewGuid(), "another"));
+        var instances = Enumerable.Range(0, MessageSlots.Known + 1).Select(_ => Guid.NewGuid()).ToList();
 
-        held[0]!.Dispose();
-        held[0]!.Dispose();
-        Assert.Null(slots.TryTake(instance, "sender-1"));
-        Assert.NotNull(slots.TryTake(instance, "sender-0"));
-        Assert.Null(slots.TryTake(Guid.NewGuid(), "another"));
+        // Whoever knows one id holds one place, from however many networks; the other instances get in.
+        var first = slots.TryTake(instances[0], "stranger-1");
+        Assert.NotNull(first);
+        Assert.Null(slots.TryTake(instances[0], "stranger-2"));
+        var second = slots.TryTake(instances[1], "own-1");
+        Assert.NotNull(second);
+        Assert.Null(slots.TryTake(instances[2], "own-2"));
+
+        first.Dispose();
+        first.Dispose();
+        Assert.NotNull(slots.TryTake(instances[2], "stranger-3"));
+        Assert.Null(slots.TryTake(instances[0], "stranger-1"));
+
+        // With those places gone, the instances that sent before still get in from their own network, up to the limit.
+        for (var i = 0; i < instances.Count; i++)
+        {
+            slots.Accepted(instances[i], $"own-{i}");
+        }
+
+        for (var i = 0; i < MessageSlots.Known; i++)
+        {
+            Assert.NotNull(slots.TryTake(instances[i], $"own-{i}"));
+        }
+
+        Assert.Null(slots.TryTake(instances[0], "own-0"));
+        Assert.Null(slots.TryTake(instances[^1], $"own-{MessageSlots.Known}"));
     }
 
     [Fact]

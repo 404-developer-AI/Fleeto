@@ -98,7 +98,8 @@ else
 
         @if (overview.Rows.Count == 0)
         {
-            <EmptyState Icon="@Icons.Material.Outlined.VerifiedUser" Title="No vulnerabilities found"
+            <EmptyState Icon="@(counts.Linux == 0 || counts.AgentTooOld + counts.NotCovered + counts.NotFullyChecked > 0 ? Icons.Material.Outlined.GppMaybe : Icons.Material.Outlined.VerifiedUser)"
+                        Title="No vulnerabilities found"
                         Text="@(counts.Linux == 0 ? "No managed Linux endpoint in this selection reported its packages yet." : "No open vulnerability matches this selection. Change the filters to see more." + (counts.NotFullyChecked > 0 ? $" {counts.NotFullyChecked} endpoints are not fully checked; their Vulnerabilities tab says why." : ""))" />
         }
         else

@@ -307,6 +307,21 @@ public sealed class EndpointTextTests : IAsyncLifetime
     private VulnerabilityMatchService Matcher() =>
         new(_fixture.Db.DbFactory, _fixture.Heartbeat(), _fixture.Db.Time, NullLogger<VulnerabilityMatchService>.Instance);
 
+    [Fact]
+    public async Task An_endpoint_that_takes_too_long_to_match_is_put_off_for_an_hour()
+    {
+        var (first, _) = await VulnerableAsync("3.0.2");
+        using var matcher = new VulnerabilityMatchService(_fixture.Db.DbFactory, _fixture.Heartbeat(), _fixture.Db.Time,
+            NullLogger<VulnerabilityMatchService>.Instance) { MatchLimit = TimeSpan.Zero };
+        Assert.Equal(2, await matcher.MatchDueAsync(CancellationToken.None));
+        Assert.Empty(await FindingsAsync(first));
+
+        // Not tried again right away, and the loop goes on.
+        Assert.Equal(0, await matcher.MatchDueAsync(CancellationToken.None));
+        _fixture.Db.Time.Advance(TimeSpan.FromMinutes(61));
+        Assert.Equal(2, await matcher.MatchDueAsync(CancellationToken.None));
+    }
+
     private async Task<List<EndpointVulnerability>> FindingsAsync(Endpoint endpoint)
     {
         await using var db = _fixture.Db.DbFactory.CreateSystem();

@@ -105,7 +105,7 @@ public sealed class PatchStateTruthTests : IAsyncLifetime
         new PatchSyncService(_workers, _fixture.Db.Bus, Clients(), new AlertNotificationService(_fixture.Db.Time), _fixture.Db.Licenses,
             _fixture.Heartbeat(), _fixture.Db.Time, NullLogger<PatchSyncService>.Instance).SyncAsync(force: true, CancellationToken.None);
 
-    private Task RequestsAsync() =>
+    private Task<bool> RequestsAsync() =>
         new PatchRequestService(_workers, _fixture.Db.Bus, Clients(), new AlertNotificationService(_fixture.Db.Time), _fixture.Db.Licenses,
             _fixture.Heartbeat(), _fixture.Db.Time, NullLogger<PatchRequestService>.Instance).RunAsync(CancellationToken.None);
 
@@ -699,5 +699,29 @@ public sealed class PatchStateTruthTests : IAsyncLifetime
 
         private static Task<HttpResponseMessage> Json(string body, HttpStatusCode status = HttpStatusCode.OK) =>
             Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+    }
+
+    [Fact]
+    public async Task Removals_that_wait_for_the_integration_never_keep_the_loop_going()
+    {
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Integrations.ExecuteUpdateAsync(s => s.SetProperty(i => i.Enabled, false));
+            for (var i = 0; i < 8; i++)
+            {
+                db.IntegrationOperations.Add(new IntegrationOperation
+                {
+                    Id = Guid.NewGuid(), IntegrationId = _integration.Id, Kind = IntegrationOperationKind.RemoveEndpoint, ExternalTenantId = "org",
+                    ExternalEndpointId = "wait-" + i, Name = "WS", CreatedAt = _fixture.Now, NextAttemptAt = _fixture.Now
+                });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        Assert.False(await RequestsAsync());
+        await using var check = _fixture.Db.DbFactory.CreateSystem();
+        Assert.Equal(8, await check.IntegrationOperations.Where(o => o.ExternalEndpointId.StartsWith("wait-")).ExecuteDeleteAsync());
+        await check.Integrations.ExecuteUpdateAsync(s => s.SetProperty(i => i.Enabled, true));
     }
 }

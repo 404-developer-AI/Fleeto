@@ -106,6 +106,39 @@ public class ScriptCheckPermissionTests
     }
 
     [Fact]
+    public async Task Widening_the_class_of_a_template_with_a_linked_script_task_needs_run_scripts()
+    {
+        var (_, site, script) = await SetupAsync("TASKCLASS");
+        var template = await _fixture.Database.CreateMonitoringTemplateAsync(linkSite: site);
+        var (task, _, _) = await _fixture.Database.CreateTaskAsync(site);
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            if (!await db.AutomationTaskSteps.AnyAsync(s => s.AutomationTaskId == task.Id && s.Kind == TaskStepKind.Script))
+            {
+                db.AutomationTaskSteps.Add(new AutomationTaskStep { Id = Guid.NewGuid(), AutomationTaskId = task.Id, Position = 1, Kind = TaskStepKind.Script, ScriptId = script.Id });
+            }
+
+            await db.AutomationTasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Enabled, true));
+            db.MonitoringTemplateAutomationTasks.Add(new MonitoringTemplateAutomationTask { MonitoringTemplateId = template.Id, AutomationTaskId = task.Id });
+            await db.SaveChangesAsync();
+        }
+
+        var editor = await CallerWithAsync(Permissions.ClientsView, Permissions.MonitoringTemplatesView, Permissions.MonitoringTemplatesEdit);
+        Assert.True((await Templates.UpdateAsync(editor, template.Id, template.Name, null, CheckAppliesTo.Workstation)).Success);
+        foreach (var wider in new[] { CheckAppliesTo.All, CheckAppliesTo.Server })
+        {
+            Assert.Equal(ScriptChecks.ClassProblem(template.Name), (await Templates.UpdateAsync(editor, template.Id, template.Name, null, wider)).Problem);
+        }
+
+        await using (var db = _fixture.Database.DbFactory.CreateSystem())
+        {
+            await db.AutomationTasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(s => s.SetProperty(t => t.Enabled, false));
+        }
+
+        Assert.True((await Templates.UpdateAsync(editor, template.Id, template.Name, null, CheckAppliesTo.All)).Success);
+    }
+
+    [Fact]
     public async Task Template_script_check_needs_run_scripts()
     {
         var (endpoint, site, script) = await SetupAsync("SCRIPTCHECK-TPL");

@@ -49,7 +49,12 @@ export function imageSize(data, format) {
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
     }
-    if (marker === 0xda || marker === 0xd9) { // the image data starts, or the image ends, without a frame header
+    // Before the frame header only segments that carry their length: tables (DHT, DQT, DRI), application data and a comment. Anything else,
+    // such as a marker without a length, a decoder may read past in another way than this does, and then find another size.
+    if (marker !== 0xc4 && marker !== 0xdb && marker !== 0xdd && marker !== 0xfe && !(marker >= 0xe0 && marker <= 0xef)) {
+      return null;
+    }
+    if (view.getUint16(at + 2) < 2) {
       return null;
     }
     at += 2 + view.getUint16(at + 2);

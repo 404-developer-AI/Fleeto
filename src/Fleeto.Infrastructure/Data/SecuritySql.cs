@@ -13,7 +13,7 @@ public static class SecuritySql
         BEGIN
           IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
             PERFORM create_hypertable('"SecuritySignals"', by_range('Minute', INTERVAL '1 day'), migrate_data => true);
-            -- A ceiling: the workers delete signals before this drops them (30 days and 31 here since 0.9.1, RetentionUp).
+            -- A ceiling: the workers delete signals before this drops them (30 days and 31 here since 0.9.1, RetentionUp). Removed by OldChunksUp.
             PERFORM add_retention_policy('"SecuritySignals"', INTERVAL '91 days');
           END IF;
         END $$;

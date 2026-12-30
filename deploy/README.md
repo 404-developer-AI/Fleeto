@@ -262,7 +262,8 @@ Sophos Firewall (SFOS 22):
 - The nightly `pg_dump` is done by fleeto-workers, encrypted with the instance's backup public key before upload to
   S3-compatible storage in the EU. Configure the destination and the backup public key in Settings, Backups; until then
   the dashboard warns. The credentials may only write (`s3:PutObject`), and **the bucket needs versioning with Object Lock** for the
-  retention period: who may write a file may also overwrite it, so without versions a compromised VPS could replace every backup. A restore returns the instance to the last nightly backup: up to 24 hours of changes can be lost.
+  retention period: who may write a file may also overwrite it, so without versions a compromised VPS could replace every backup. Set the retention period as the default
+  retention of the bucket, and a lifecycle rule that deletes the files and their earlier versions after it. A restore returns the instance to the last nightly backup: up to 24 hours of changes can be lost.
 - There is no WAL archiving (removed in 0.2.2): archived WAL cannot be restored without physical base backups. An update
   to 0.2.2 or later removes the `wal-spool/` directory of earlier releases.
 - The pre-update dumps in `backups/` are a rollback aid only. They are not encrypted and never leave the VPS.
@@ -303,8 +304,17 @@ backup destination.
 7. End what the backup still had open, before any container starts:
    `docker compose -p fleeto-<instance> --env-file instance.conf -f compose.yml run --rm migrator`, which brings the restored database to
    the installed release, and then the same command with `migrator after-restore`. Without it jobs that already ran may be handed out
-   again, and tasks and patch rounds of the time since the backup start at once.
+   again, and tasks and patch rounds of the time since the backup start at once. What Fleeto still had to remove or move in Action1 is
+   not done either: Settings, Integrations lists it as "Not carried out", for an admin to try again or dismiss. A removal of the
+   integration that was under way is stopped, with the integration switched off.
 8. Start the stack with `install.sh --fqdn <fqdn>`, which runs the migrator and the health check.
+9. With Action1: Fleeto writes its automations once more. An automation it made after the backup is unknown to it now and shows on the
+   client as one Fleeto does not manage; delete it in the Action1 console, or its endpoints are patched twice.
+
+The log of web can name a key of the sign-in cookies it cannot read after a restore. That is harmless: web makes a new one, and whoever
+signed in after the backup signs in again.
+
+A VPS that already runs a newer release needs the `install.sh` of that release, also to add an instance; an older one refuses.
 
 ### Rehearsing a restore
 

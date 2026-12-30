@@ -145,7 +145,7 @@ public sealed class IntegrationService
             .ToList();
         var automations = await db.IntegrationAutomations.AsNoTracking().Where(a => a.IntegrationId == integration.Id)
             .OrderBy(a => a.UpdatedAt)
-            .Select(a => new { InProduct = a.ExternalAutomationId != null || a.CreateStartedAt != null, a.LastError })
+            .Select(a => new { InProduct = a.ExternalAutomationId != null || a.CreateStartedAt != null, a.LastError, a.RemovalFailedAt })
             .ToListAsync(cancellationToken);
 
         return ToView(integration, clients) with
@@ -153,7 +153,9 @@ public sealed class IntegrationService
             Operations = operations,
             Automations = automations.Count(a => a.InProduct),
             AutomationsWithProblem = automations.Count(a => a.LastError is not null),
-            AutomationProblem = automations.FirstOrDefault(a => a.LastError is not null)?.LastError,
+            // While the integration is being removed only what went wrong since then counts: an earlier problem says nothing about it.
+            AutomationProblem = automations.FirstOrDefault(a => a.LastError is not null &&
+                (integration.RemovalRequestedAt is not { } asked || a.RemovalFailedAt >= asked))?.LastError,
             RemovalRequestedAt = integration.RemovalRequestedAt,
             RemovalRequestedBy = integration.RemovalRequestedByName
         };

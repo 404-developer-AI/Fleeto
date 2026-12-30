@@ -351,6 +351,25 @@ public sealed class SettingsStore
         await db.SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Writes an encrypted setting in a context of the caller, who saves it together with what belongs to it. The caller holds a transaction
+    /// when more than one save belongs together.
+    /// </summary>
+    public async Task WriteEncryptedAsync<T>(FleetoDbContext db, string key, T value, Guid? userId, CancellationToken cancellationToken) where T : class
+    {
+        var setting = await db.Settings.SingleOrDefaultAsync(s => s.Key == key, cancellationToken);
+        if (setting is null)
+        {
+            setting = new Setting { Key = key };
+            db.Settings.Add(setting);
+        }
+
+        setting.Value = _protector.Protect(SecretPurposes.Settings, JsonSerializer.Serialize(value, JsonOptions), "Settings|" + key);
+        setting.IsEncrypted = true;
+        setting.UpdatedAt = _time.GetUtcNow().UtcDateTime;
+        setting.UpdatedByUserId = userId;
+    }
+
     /// <summary>Writes a plain setting in a context of the caller, who saves it together with what belongs to it.</summary>
     public static async Task WriteAsync<T>(FleetoDbContext db, string key, T value, DateTime now, CancellationToken cancellationToken) where T : class
     {

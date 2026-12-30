@@ -919,8 +919,8 @@ public sealed class PatchService
                     var fleetoProblem = PatchRules.InstallProblem(endpoint.OsPlatform, endpoint.AgentVersion)
                                         ?? (installing.Contains(endpoint.Id)
                                             ? "An installation is already on its way to this endpoint. Its result is on the Jobs tab."
-                                            : scope == PatchDeploymentScope.AllMissing && state is { Engine: PatchEngine.Fleeto, ProductLastSeenAt: not null } &&
-                                              state.IsCompliant
+                                            : scope == PatchDeploymentScope.AllMissing && state is { Engine: PatchEngine.Fleeto } &&
+                                              PatchStateRules.IsUpToDate(state, action1Enabled, now)
                                                 ? "The last scan found no missing updates on this endpoint."
                                                 : null);
                     if (fleetoProblem is not null)

@@ -186,7 +186,7 @@ public sealed class PatchDeploymentService : WorkerLoop
             }
 
             // A request the product could not take yet carries PolledAt too, and waits as long as a running one.
-            if (deployment.PolledAt is { } polled && now - polled < PatchRules.PollInterval)
+            if (!StoredTimes.IsDue(deployment.PolledAt, PatchRules.PollInterval, now))
             {
                 continue;
             }
@@ -290,10 +290,13 @@ public sealed class PatchDeploymentService : WorkerLoop
 
     /// <summary>
     /// True when Fleeto stops following a deployment: after its own follow window (a scheduled one, by the retry window of
-    /// its patch policy), or <see cref="PatchRules.FollowFor"/> after it started.
+    /// its patch policy), or <see cref="PatchRules.FollowFor"/> after it started. One that started in the future did so while the clock ran
+    /// ahead: its window says nothing, and it would be followed until that date.
     /// </summary>
     internal static bool Expired(PatchDeployment deployment, DateTime now) =>
-        deployment.FollowUntil is { } until ? now > until : now - (deployment.StartedAt ?? deployment.RequestedAt) > PatchRules.FollowFor;
+        StoredTimes.IsInFuture(deployment.StartedAt ?? deployment.RequestedAt, now) || (deployment.FollowUntil is { } until
+            ? now > until
+            : now - (deployment.StartedAt ?? deployment.RequestedAt) > PatchRules.FollowFor);
 
     /// <summary>
     /// The endpoints of deployments of the last two days whose history is worth reading: never read since the state last

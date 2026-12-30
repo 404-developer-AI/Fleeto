@@ -110,6 +110,8 @@ history of 90 days, incidents and planned maintenance.
   - A target is one HTTP(S) URL, one TCP port or one ping address that a user named in Fleeto; adding or changing one is audited.
   - Private, reserved, loopback and link-local ranges, the metadata addresses of cloud providers and the status host itself are
     refused, judged on the address it really connects to after DNS, and again on every redirect (at most 3).
+  - The certificate of a web site is judged with what the site sends: neither place fetches anything from an address in it. A site that does not
+    send its intermediate certificate counts as down.
   - Per instance at most 200 targets, each measured at most once a minute; set when the instance is linked.
   - It returns only up or down, the status code, the response time and the expiry date of the certificate, never a header or a
     body.
@@ -309,8 +311,10 @@ and both sides judge a message by the same rules.
 - **Order of the checks at the status host**: size, known instance, signature, format, recipient (when there is one), time (newer than the last one accepted, at most
   5 minutes off), then the content. The time of a message is stored durably before the message takes effect, so a replay is
   refused after a restart too.
-- **Bodies held at the same time**: the body is read before the signature can be judged, so the status host holds one per instance and
-  sender address and 4 in total, answers 503 above that, and ends a body that did not arrive within a minute with 408. The workers
+- **Bodies held at the same time**: the body is read before the signature can be judged, so the status host holds one per instance
+  from the network (an IPv4 address, or a /64) of its last accepted message, 3 of those in total, and besides them one per instance from
+  any other network, 2 in total. So somebody who only knows ids cannot keep out an instance that sends already; an instance that is new or
+  moved, and all of them right after a restart of the status host, can have to wait then. It answers 503 above that, and ends a body that did not arrive within a minute with 408. The workers
   send the next snapshot a minute later.
 - **Refused as a whole**: a message with a wrong value, a limit exceeded or a page under a domain the instance may not use. Unknown
   fields are ignored, so an older status host accepts a newer Fleeto.

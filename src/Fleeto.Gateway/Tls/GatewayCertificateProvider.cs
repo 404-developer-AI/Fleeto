@@ -11,17 +11,19 @@ namespace Fleeto.Gateway.Tls;
 /// <summary>The gateway server certificate in use, with its CA chain for the TLS handshake.</summary>
 public sealed class ServerCertificate : IDisposable
 {
-    internal ServerCertificate(X509Certificate2 certificate, ECDsa key, SslStreamCertificateContext context, DateTime notAfter, DateTime obtainedAt)
+    internal ServerCertificate(X509Certificate2 certificate, ECDsa key, SslStreamCertificateContext context, DateTime notBefore, DateTime notAfter, DateTime obtainedAt)
     {
         Certificate = certificate;
         Key = key;
         Context = context;
+        NotBefore = notBefore;
         NotAfter = notAfter;
         ObtainedAt = obtainedAt;
     }
 
     public X509Certificate2 Certificate { get; }
     public SslStreamCertificateContext Context { get; }
+    public DateTime NotBefore { get; }
     public DateTime NotAfter { get; }
     public DateTime ObtainedAt { get; }
     private ECDsa Key { get; }
@@ -42,6 +44,11 @@ public sealed class ServerCertificate : IDisposable
 public sealed class GatewayCertificateProvider : BackgroundService
 {
     private static readonly TimeSpan RenewAfter = TimeSpan.FromHours(12);
+    private static readonly TimeSpan RenewBeforeEnd = TimeSpan.FromMinutes(30);
+
+    /// <summary>How often the clock is looked at: a long wait would not notice that it was set.</summary>
+    private static readonly TimeSpan LookEvery = TimeSpan.FromMinutes(1);
+
     private static readonly TimeSpan MinRetry = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxRetry = TimeSpan.FromMinutes(5);
 
@@ -70,9 +77,19 @@ public sealed class GatewayCertificateProvider : BackgroundService
         get
         {
             var current = _current;
-            return current is not null && current.NotAfter > _time.GetUtcNow().UtcDateTime ? current : null;
+            return current is not null && IsValid(current, _time.GetUtcNow().UtcDateTime) ? current : null;
         }
     }
+
+    private static bool IsValid(ServerCertificate certificate, DateTime now) => certificate.NotBefore <= now && now < certificate.NotAfter;
+
+    /// <summary>
+    /// A new certificate is needed: there is none, it is not valid at this moment, it ends soon, or it was obtained half a day ago. The
+    /// distance counts both ways, so a clock that was set back never keeps a certificate that is not valid yet.
+    /// </summary>
+    internal static bool NeedsNew(ServerCertificate? certificate, DateTime now) =>
+        certificate is null || !IsValid(certificate, now) || certificate.NotAfter - now <= RenewBeforeEnd
+        || (now - certificate.ObtainedAt).Duration() >= RenewAfter;
 
     /// <summary>Human-readable state for the health endpoint. Never contains key material.</summary>
     public string Status => _status;
@@ -82,13 +99,16 @@ public sealed class GatewayCertificateProvider : BackgroundService
         var retry = MinRetry;
         while (!stoppingToken.IsCancellationRequested)
         {
-            TimeSpan wait;
+            var wait = LookEvery;
             try
             {
-                if (await ObtainAsync(stoppingToken))
+                if (!NeedsNew(_current, _time.GetUtcNow().UtcDateTime))
                 {
                     retry = MinRetry;
-                    wait = RenewAfter;
+                }
+                else if (await ObtainAsync(stoppingToken))
+                {
+                    retry = MinRetry;
                 }
                 else
                 {
@@ -106,17 +126,6 @@ public sealed class GatewayCertificateProvider : BackgroundService
                 SetStatus($"The gateway certificate request failed ({ex.GetType().Name}). Retrying in {retry.TotalSeconds:0} seconds.");
                 wait = retry;
                 retry = TimeSpan.FromTicks(Math.Min(MaxRetry.Ticks, retry.Ticks * 2));
-            }
-
-            // Never sleep past the expiry of the certificate in use.
-            var current = _current;
-            if (current is not null)
-            {
-                var untilRefresh = current.NotAfter - _time.GetUtcNow().UtcDateTime - TimeSpan.FromMinutes(30);
-                if (untilRefresh < wait)
-                {
-                    wait = untilRefresh > MinRetry ? untilRefresh : wait;
-                }
             }
 
             try
@@ -200,7 +209,7 @@ public sealed class GatewayCertificateProvider : BackgroundService
 
         var context = SslStreamCertificateContext.Create(withKey, chain, offline: true);
         var notAfter = withKey.NotAfter.ToUniversalTime();
-        var replacement = new ServerCertificate(withKey, key, context, notAfter, now);
+        var replacement = new ServerCertificate(withKey, key, context, withKey.NotBefore.ToUniversalTime(), notAfter, now);
         var previous = _current;
         _current = replacement;
         SetStatus($"Gateway certificate valid until {notAfter:yyyy-MM-dd HH:mm} UTC.");

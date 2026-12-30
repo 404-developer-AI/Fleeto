@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Fleeto.Core.Domain;
 using Fleeto.Core.Entities;
 using Fleeto.Gateway.Tls;
 using Fleeto.Protocol.Agent.V1;
@@ -415,6 +416,8 @@ public sealed class AgentSessionTests
             Desktop = "none",
             WindowsUpdate = "policy"
         };
+        // An agent of its own making can send more software than the agent of Fleeto ever does.
+        inventory.Software.AddRange(Enumerable.Range(0, PackageInventory.MaxSoftware).Select(i => new SoftwareItem { Name = $"extra-{i}", Version = "1" }));
         await harness.Manager.HandleAsync(session, new AgentMessage { Inventory = new InventoryReport { Hash = "abc", Inventory = inventory } },
             CancellationToken.None);
 
@@ -425,6 +428,11 @@ public sealed class AgentSessionTests
         Assert.Contains("\"freeBytes\"", snapshot.DisksJson);
         Assert.Contains("\"macAddress\"", snapshot.NetworkInterfacesJson);
         Assert.Contains("\"installDate\"", snapshot.SoftwareJson);
+        using (var software = System.Text.Json.JsonDocument.Parse(snapshot.SoftwareJson))
+        {
+            Assert.Equal(PackageInventory.MaxSoftware, software.RootElement.GetArrayLength());
+        }
+
         Assert.Contains("Print Spooler", snapshot.ServicesJson);
         Assert.Contains("\"startType\"", snapshot.ServicesJson);
         // The Action1 agent of the endpoint (0.4.0): how patch state is matched to this endpoint.

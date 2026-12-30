@@ -28,7 +28,7 @@ then shows whether they helped.
 | Dapper | EF Core in web and workers, raw Npgsql in gateway and signer | Everything goes through the one `NpgsqlDataSource` per process (`Fleeto.Infrastructure/DependencyInjection.cs`), so one hook measures every query in every component. |
 | Settings in a settings table | `SettingsStore` exists only where the root key is (web, workers) | Performance settings are not secret: a table of their own, readable by all four components, changed through web, announced on `fleeto_performance`. |
 | Seven categories | Plus **Agent channel** | The gateway: connected agents, ingest, acknowledge, job dispatch, relay (§4.4). |
-| Ordinary tables | TimescaleDB, retention by policy (`CLAUDE.md`) | The minute table is a hypertable with a retention policy; the hour table is small and cleaned by the maintenance loop. |
+| Ordinary tables | TimescaleDB, old days dropped by the workers (`CLAUDE.md`) | The minute table is a hypertable; the hour table is small and cleaned by the maintenance loop. |
 | An app DB role | One role per container, grants in `DatabaseGrants` | Every component gets INSERT on its own minute rows only; reading is web; snapshots are workers, which already have `pg_read_all_stats`. |
 | Admin-only | Roles with permissions (0.6.0) | A permission `performance.view` and `performance.manage` in `Permissions`, administration of the instance (only for users whose groups give every client), admin by default. |
 

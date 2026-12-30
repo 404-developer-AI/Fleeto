@@ -23,7 +23,7 @@ public static class PerformanceSql
         BEGIN
           IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
             PERFORM create_hypertable('"PerfMinutes"', by_range('Minute', INTERVAL '1 day'), migrate_data => true);
-            -- A ceiling: the workers delete minutes older than the retention setting (at most 30 days) before this drops them.
+            -- A ceiling: the workers delete minutes older than the retention setting (at most 30 days) before this drops them. Removed by OldChunksUp.
             PERFORM add_retention_policy('"PerfMinutes"', INTERVAL '31 days');
           END IF;
         END $$;

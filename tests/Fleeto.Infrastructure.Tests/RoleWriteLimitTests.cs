@@ -519,7 +519,7 @@ public sealed partial class RoleWriteLimitTests
 
         await using var open = new NpgsqlCommand("""
             SELECT string_agg(p.proname, ', ') FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fleeto\_%'
-              AND p.prorettype = 'trigger'::regtype AND p.prosrc ~ '(FROM|JOIN|INTO|UPDATE)\s+"' AND p.proconfig IS NULL
+              AND p.prorettype = 'trigger'::regtype AND p.proconfig IS NULL
             """, connection, transaction);
         Assert.Equal(DBNull.Value, await open.ExecuteScalarAsync());
 
@@ -528,5 +528,13 @@ public sealed partial class RoleWriteLimitTests
             WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'fleeto_patch_deployment_updates' AND has.path LIKE 'search_path=%'
             """, connection, transaction);
         Assert.Equal(true, await configured.ExecuteScalarAsync());
+
+        // Also of a function that reads no table: a temporary type would take the place of a built-in one in its casts.
+        await using var type = new NpgsqlCommand("""
+            CREATE DOMAIN pg_temp.text AS pg_catalog.varchar;
+            SELECT bool_and(EXISTS (SELECT 1 FROM unnest(p.proconfig) AS has(path) WHERE has.path = 'search_path=pg_catalog, public, pg_temp'))
+            FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'fleeto\_%' AND p.prorettype = 'trigger'::regtype
+            """, connection, transaction);
+        Assert.Equal(true, await type.ExecuteScalarAsync());
     }
 }

@@ -655,7 +655,8 @@ public sealed class ClientService
             return ServiceResult.Fail($"Type the client code {client.Code} to confirm the deletion.");
         }
 
-        if (await GroupExcludeGuard.ClientProblemAsync(_dbFactory, caller, clientId, cancellationToken) is { } groupProblem)
+        await using var exclusions = await GroupExcludeGuard.ClientAsync(_dbFactory, caller, clientId, cancellationToken);
+        if (exclusions.Problem is { } groupProblem)
         {
             return ServiceResult.Fail(groupProblem);
         }

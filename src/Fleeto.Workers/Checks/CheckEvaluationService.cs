@@ -401,7 +401,8 @@ public sealed class CheckEvaluationService : WorkerLoop
                 // cursor last moved. The time bound changes no result; it only lets TimescaleDB skip the older (compressed)
                 // chunks, which the id alone cannot.
                 var cursor = watermark.Value;
-                var since = watermark.UpdatedAt - CursorTimeMargin;
+                // A cursor that moved while the clock ran ahead says nothing: then the wide window bounds it.
+                var since = StoredTimes.IsInFuture(watermark.UpdatedAt, now) ? now.AddHours(-_options.WideSweepWindowHours) : watermark.UpdatedAt - CursorTimeMargin;
                 query = query.Where(r => r.Id > cursor && r.Time >= since);
             }
 

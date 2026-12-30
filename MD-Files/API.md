@@ -973,7 +973,7 @@ always `active`, `productLastSeenAt` is the last scan that read the updates, `pr
 | `endpointId` | UUID | |
 | `coverage` | string | [Patch coverage](#patch-coverage). `inactive` means Action1 no longer patches this endpoint, so the counts below say nothing about its real state. |
 | `compliant` | boolean | True when the endpoint misses no update and the state is `current`. After 0.9.1 false when the state is not current, whatever the counts say. |
-| `current` | boolean | After 0.9.1: whether the state says how the endpoint is doing now. False for `action1` when the integration is switched off, when Action1 leaves out something Fleeto needs, does not patch the endpoint or has not seen it for over a week; false for `fleeto` while no scan has read the updates. |
+| `current` | boolean | After 0.9.1: whether the state says how the endpoint is doing now. False for `action1` when the integration is switched off, when Action1 leaves out something Fleeto needs, does not patch the endpoint or has not seen it for over a week; false for `fleeto` while no scan has read the updates, while scans fail and when none arrived for too long. |
 | `notCurrentReason` | string, nullable | After 0.9.1: why `current` is false, as a sentence for people; null when it is true. The wording can change. |
 | `missingCritical` | integer | Missing updates the vendor calls critical. |
 | `missingOther` | integer | Missing updates of every other severity. |

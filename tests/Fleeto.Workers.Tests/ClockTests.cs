@@ -155,6 +155,60 @@ public sealed class ClockTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public void A_clock_that_first_ran_ahead_and_was_then_corrected_counts_as_set_back()
+    {
+        var clock = new SetClock();
+        var heartbeat = new WorkerHeartbeat(clock);
+        clock.Now = clock.Now.AddDays(40);
+        heartbeat.Report("a");
+        Assert.Null(heartbeat.ClockSetBack());
+        clock.Now = clock.Now.AddDays(-40);
+        Assert.Equal(TimeSpan.FromDays(40), heartbeat.ClockSetBack());
+    }
+
+    [Fact]
+    public void A_deployment_that_started_while_the_clock_ran_ahead_is_not_followed_until_that_date()
+    {
+        var now = new DateTime(2026, 12, 30, 12, 0, 0, DateTimeKind.Utc);
+        var deployment = new PatchDeployment { RequestedAt = now.AddHours(-1), StartedAt = now.AddDays(300), FollowUntil = now.AddDays(302) };
+        Assert.True(Integrations.PatchDeploymentService.Expired(deployment, now));
+        deployment.StartedAt = now.AddMinutes(-30);
+        Assert.False(Integrations.PatchDeploymentService.Expired(deployment, now));
+    }
+
+    [Fact]
+    public async Task Old_days_are_dropped_only_from_the_tables_that_hold_them()
+    {
+        await using var db = _fixture.Db.DbFactory.CreateSystem();
+        await db.Database.ExecuteSqlRawAsync("SELECT fleeto_drop_old_chunks('CheckResults', now() - interval '10 years')");
+        await Assert.ThrowsAsync<Npgsql.PostgresException>(() => db.Database.ExecuteSqlRawAsync("SELECT fleeto_drop_old_chunks('AuditEntries', now())"));
+    }
+
+    [Fact]
+    public async Task A_last_seen_in_the_future_never_keeps_an_endpoint_from_counting_as_offline()
+    {
+        var (_, site) = await _fixture.CreateClientAndSiteAsync();
+        var endpoint = await _fixture.Db.CreateEndpointAsync(site, EndpointTier.Managed, "WS-AHEAD");
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            await db.Endpoints.Where(e => e.Id == endpoint.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.IsOnline, false)
+                .SetProperty(e => e.LastSeenAt, _fixture.Now.AddDays(100)).SetProperty(e => e.WatchdogLastSeenAt, _fixture.Now.AddDays(100))
+                .SetProperty(e => e.UpdatedAt, _fixture.Now.AddHours(-3)));
+        }
+
+        var health = _fixture.EndpointHealth();
+        Assert.True(await health.RepairLastSeenAsync(CancellationToken.None) >= 1);
+        Assert.Equal(0, await health.RepairLastSeenAsync(CancellationToken.None));
+        await using var check = _fixture.Db.DbFactory.CreateSystem();
+        var stored = await check.Endpoints.AsNoTracking().SingleAsync(e => e.Id == endpoint.Id);
+        Assert.Equal(_fixture.Now.AddHours(-3), stored.LastSeenAt!.Value, TimeSpan.FromSeconds(1));
+        Assert.Equal(stored.LastSeenAt, stored.WatchdogLastSeenAt);
+
+        Assert.False(GatewayOutageRules.IsAlive(_fixture.Now.AddDays(1), _fixture.Now));
+        Assert.True(GatewayOutageRules.IsAlive(_fixture.Now.AddSeconds(5), _fixture.Now));
+    }
+
     /// <summary>A clock somebody sets, next to a monotonic one that goes on.</summary>
     private sealed class SetClock : TimeProvider
     {

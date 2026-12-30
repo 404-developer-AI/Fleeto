@@ -87,6 +87,12 @@ public sealed class OutboxEmailService : WorkerLoop
         _ => TimeSpan.FromHours(6)
     };
 
+    /// <summary>When the mail server last took a message; null after a start.</summary>
+    private DateTime? _lastAcceptedAt;
+
+    /// <summary>When the messages were refused that the server gave no clear reason for; a start forgets them, which only costs an attempt.</summary>
+    private readonly Dictionary<Guid, DateTime> _suspected = [];
+
     /// <summary>Attempts one batch of due emails. Returns the number attempted.</summary>
     public async Task<int> DeliverPendingAsync(CancellationToken cancellationToken)
     {
@@ -160,6 +166,8 @@ public sealed class OutboxEmailService : WorkerLoop
                 await session.SendAsync(email, cancellationToken);
                 _breaker.RecordSuccess();
                 var sentAt = Time.GetUtcNow().UtcDateTime;
+                _lastAcceptedAt = sentAt;
+                _suspected.Remove(email.Id);
                 await db.OutboxEmails.Where(e => e.Id == email.Id)
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(e => e.SentAt, sentAt)
@@ -206,7 +214,10 @@ public sealed class OutboxEmailService : WorkerLoop
     private async Task RecordFailureAsync(FleetoDbContext db, Guid emailId, int previousAttempts, EmailDeliveryException failure,
         CancellationToken cancellationToken)
     {
-        var attempts = failure.IsPermanent ? MaxAttempts : previousAttempts + 1;
+        // The server took another message after it refused this one: the sender and the account are fine, so it is about this message.
+        var refusedContent = failure.ContentRefused ||
+                             (failure.ContentSuspected && _suspected.TryGetValue(emailId, out var refusedAt) && _lastAcceptedAt > refusedAt);
+        var attempts = failure.IsPermanent || refusedContent ? MaxAttempts : previousAttempts + 1;
         var nextAttemptAt = Time.GetUtcNow().UtcDateTime + RetryDelay(attempts);
         var error = OutboxEmails.Truncate(failure.Message, 1000);
 
@@ -216,12 +227,21 @@ public sealed class OutboxEmailService : WorkerLoop
                 .SetProperty(e => e.NextAttemptAt, nextAttemptAt)
                 .SetProperty(e => e.LastError, error), cancellationToken);
 
-        if (failure.ContentRefused)
+        if (failure.ContentSuspected && attempts < MaxAttempts)
+        {
+            _suspected.TryAdd(emailId, Time.GetUtcNow().UtcDateTime);
+        }
+        else
+        {
+            _suspected.Remove(emailId);
+        }
+
+        if (refusedContent || (failure.ContentSuspected && attempts >= MaxAttempts))
         {
             await ReleaseDigestAsync(db, emailId, cancellationToken);
         }
 
-        if (failure is { IsPermanent: false, RecipientOnly: false } && _breaker.RecordFailure())
+        if (failure is { IsPermanent: false, RecipientOnly: false, ContentSuspected: false } && _breaker.RecordFailure())
         {
             Logger.LogWarning("Email delivery failed {Failures} times in a row; pausing delivery for {Minutes} minutes. Last error: {Error}",
                 _options.CircuitBreakerFailures, _options.CircuitBreakerPauseMinutes, error);

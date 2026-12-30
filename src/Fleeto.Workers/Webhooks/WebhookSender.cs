@@ -56,7 +56,8 @@ public sealed class HttpWebhookSender : IWebhookSender, IDisposable
             AutomaticDecompression = DecompressionMethods.None,
             ConnectTimeout = timeout,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            ConnectCallback = ConnectToPublicAddressAsync
+            ConnectCallback = ConnectToPublicAddressAsync,
+            SslOptions = Fleeto.StatusPages.OutboundCertificates.Options()
         };
         _client = new HttpClient(handler) { Timeout = timeout };
     }

@@ -49,6 +49,12 @@ public sealed class SigningRateLimiter
         _limits = limits;
     }
 
+    /// <summary>
+    /// Whether a moment no longer counts: it lies a window or more ago, or that far ahead because the clock was set back since. Without the
+    /// second the limit would stay used up until the clock comes there again.
+    /// </summary>
+    private static bool IsOutside(DateTime at, TimeSpan window, DateTime now) => (now - at).Duration() >= window;
+
     /// <summary>Takes one slot for <paramref name="kind"/> when the last minute has room. Unknown kinds get no slots.</summary>
     public bool TryAcquire(SigningRequestKind kind, DateTime now)
     {
@@ -65,7 +71,7 @@ public sealed class SigningRateLimiter
                 _events[kind] = queue;
             }
 
-            while (queue.Count > 0 && now - queue.Peek() >= Window)
+            while (queue.Count > 0 && IsOutside(queue.Peek(), Window, now))
             {
                 queue.Dequeue();
             }
@@ -91,7 +97,7 @@ public sealed class SigningRateLimiter
     {
         lock (_lock)
         {
-            while (_refusals.Count > 0 && now - _refusals.Peek() >= Window)
+            while (_refusals.Count > 0 && IsOutside(_refusals.Peek(), Window, now))
             {
                 _refusals.Dequeue();
             }
@@ -126,7 +132,7 @@ public sealed class SigningRateLimiter
                 return true;
             }
 
-            while (queue.Count > 0 && now - queue.Peek() >= EndpointWindow)
+            while (queue.Count > 0 && IsOutside(queue.Peek(), EndpointWindow, now))
             {
                 queue.Dequeue();
             }
@@ -145,10 +151,10 @@ public sealed class SigningRateLimiter
 
         lock (_lock)
         {
-            if (_perEndpoint.Count > PruneAbove && now - _prunedAt >= Window)
+            if (_perEndpoint.Count > PruneAbove && IsOutside(_prunedAt, Window, now))
             {
                 _prunedAt = now;
-                foreach (var key in _perEndpoint.Where(e => e.Value.All(at => now - at >= EndpointWindow)).Select(e => e.Key).ToList())
+                foreach (var key in _perEndpoint.Where(e => e.Value.All(at => IsOutside(at, EndpointWindow, now))).Select(e => e.Key).ToList())
                 {
                     _perEndpoint.Remove(key);
                 }

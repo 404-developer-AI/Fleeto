@@ -117,6 +117,33 @@ public sealed class PatchSyncTests
     }
 
     [Fact]
+    public async Task A_sync_that_was_done_while_the_clock_ran_ahead_does_not_hold_back_the_next_one()
+    {
+        var (client, _) = await SeedAsync("PSF" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());
+        var action1Id = Guid.NewGuid().ToString();
+        var endpoint = await CreateEndpointAsync(client, action1Id);
+        var handler = new StubHandler { Endpoints = [Reported(action1Id, critical: 1, other: 0)] };
+
+        await SyncedAsync(_fixture.Now);
+        Assert.Equal(0, await StatesAsync());
+        await SyncedAsync(_fixture.Now.AddDays(100));
+        Assert.Equal(1, await StatesAsync());
+
+        async Task SyncedAsync(DateTime at)
+        {
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            await db.Integrations.ExecuteUpdateAsync(s => s.SetProperty(i => i.PatchSyncedAt, at));
+        }
+
+        async Task<int> StatesAsync()
+        {
+            await Service(handler).SyncAsync(force: false, CancellationToken.None);
+            await using var db = _fixture.Db.DbFactory.CreateSystem();
+            return await db.EndpointPatchStates.CountAsync(p => p.EndpointId == endpoint.Id);
+        }
+    }
+
+    [Fact]
     public async Task An_endpoint_that_misses_nothing_keeps_no_update_rows_and_costs_no_extra_call()
     {
         var (client, _) = await SeedAsync("PS2" + Guid.NewGuid().ToString("N")[..4].ToUpperInvariant());

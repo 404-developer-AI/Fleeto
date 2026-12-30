@@ -93,8 +93,10 @@ public sealed class NotificationDigestTests
     [Fact]
     public void Only_a_permanent_answer_to_the_message_itself_is_a_refusal_of_its_content()
     {
-        static SmtpCommandException Answer(SmtpErrorCode code, SmtpStatusCode status) => new(code, status, "x");
+        static SmtpCommandException Answer(SmtpErrorCode code, SmtpStatusCode status, string text = "5.6.0 content rejected") => new(code, status, text);
         Assert.True(SmtpEmailSession.IsContentRefusal(Answer(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.TransactionFailed)));
+        Assert.False(SmtpEmailSession.IsContentRefusal(Answer(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.TransactionFailed, "transaction failed")));
+        Assert.False(SmtpEmailSession.IsContentRefusal(Answer(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.MailboxUnavailable, "5.7.1 quota exceeded")));
         Assert.False(SmtpEmailSession.IsContentRefusal(Answer(SmtpErrorCode.MessageNotAccepted, SmtpStatusCode.MailboxBusy)));
         Assert.False(SmtpEmailSession.IsContentRefusal(Answer(SmtpErrorCode.RecipientNotAccepted, SmtpStatusCode.MailboxUnavailable)));
     }
@@ -110,6 +112,61 @@ public sealed class NotificationDigestTests
             if (refuses(email))
             {
                 throw new EmailDeliveryException("The mail server refused the content of this message (554).", permanent: true, contentRefused: true);
+            }
+
+            Sent.Add(email.Id);
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task A_refusal_without_a_clear_reason_costs_no_email_and_is_about_the_text_once_others_are_accepted()
+    {
+        await _fixture.ClearOutboxAsync();
+        var address = $"quota-{Guid.NewGuid():N}@test.example";
+        await QueueEmailsAsync(address, 3, alerts: false);
+        var ids = (await EmailsToAsync(address)).Select(e => e.Id).ToList();
+        HashSet<Guid> refused = [.. ids];
+        var transport = new SuspectingTransport(e => refused.Contains(e.Id));
+        var outbox = _fixture.Outbox(transport, new Fleeto.Workers.Options.EmailOptions { CircuitBreakerFailures = 1 });
+
+        // An account over its quota refuses everything: nothing is given up and nothing pauses the others.
+        await PassAsync();
+        Assert.Empty(transport.Sent);
+        Assert.All(await EmailsToAsync(address), e => Assert.True(e.SentAt is null && e.Attempts < OutboxEmailService.MaxAttempts));
+
+        // The quota is back, only the text of one message is still refused.
+        refused = [ids[0]];
+        for (var i = 0; i < 4; i++)
+        {
+            _fixture.Db.Time.Advance(TimeSpan.FromMinutes(30));
+            await PassAsync();
+        }
+
+        Assert.Equal(ids.Skip(1).Order(), transport.Sent.Where(ids.Contains).Order());
+        Assert.Equal(OutboxEmailService.MaxAttempts, (await EmailsToAsync(address)).Single(e => e.Id == ids[0]).Attempts);
+
+        async Task PassAsync()
+        {
+            while (await outbox.DeliverPendingAsync(CancellationToken.None) > 0)
+            {
+            }
+        }
+    }
+
+    private sealed class SuspectingTransport(Func<OutboxEmail, bool> refuses) : IEmailTransportFactory, IEmailSession
+    {
+        public List<Guid> Sent { get; } = [];
+
+        public Task<IEmailSession?> CreateSessionAsync(CancellationToken cancellationToken) => Task.FromResult<IEmailSession?>(this);
+
+        public Task SendAsync(OutboxEmail email, CancellationToken cancellationToken)
+        {
+            if (refuses(email))
+            {
+                throw new EmailDeliveryException("The mail server refused this message (550).", permanent: false, contentSuspected: true);
             }
 
             Sent.Add(email.Id);

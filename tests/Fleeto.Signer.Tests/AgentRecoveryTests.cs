@@ -62,6 +62,37 @@ public sealed class AgentRecoveryTests
     }
 
     [Fact]
+    public async Task A_recovered_certificate_that_never_arrived_is_delivered_again_and_no_other_is_issued()
+    {
+        var agent = await _fixture.EnrollAsync("WS-LOST");
+        await ExpireAsync(agent.EndpointId, TimeSpan.FromDays(20));
+        Task<SigningRequest> RecoverAsync(ECDsa key) =>
+            _fixture.ProcessAsync(SigningRequestKind.AgentRecovery, agent.ClientId, agent.EndpointId, RecoverPayload(key));
+
+        var first = await RecoverAsync(agent.Key);
+        var again = await RecoverAsync(agent.Key);
+        Assert.Equal(SigningRequestState.Completed, again.State);
+        Assert.Equal(first.Result, again.Result);
+        // And once more, from the answer that was itself delivered again.
+        Assert.Equal(first.Result, (await RecoverAsync(agent.Key)).Result);
+        await using var db = _fixture.Database.DbFactory.CreateSystem();
+        Assert.Equal(2, await db.AgentCertificates.CountAsync(c => c.EndpointId == agent.EndpointId));
+
+        using var stranger = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        Assert.Equal(AgentRecoveryHandler.NotRecoverableReason, (await RecoverAsync(stranger)).RefusalReason);
+
+        // The endpoint connected with it: from now on an older copy of its identity gets nothing.
+        var seen = _fixture.Now.AddMinutes(1);
+        await db.Endpoints.Where(e => e.Id == agent.EndpointId).ExecuteUpdateAsync(s => s.SetProperty(e => e.LastSeenAt, seen));
+        Assert.Equal(AgentRecoveryHandler.NotExpiredReason, (await RecoverAsync(agent.Key)).RefusalReason);
+
+        // Revoked before it arrived: never delivered.
+        await db.Endpoints.Where(e => e.Id == agent.EndpointId).ExecuteUpdateAsync(s => s.SetProperty(e => e.LastSeenAt, (DateTime?)null));
+        await db.AgentCertificates.Where(c => c.EndpointId == agent.EndpointId).ExecuteUpdateAsync(s => s.SetProperty(c => c.RevokedAt, seen));
+        Assert.Equal(AgentRecoveryHandler.NotRecoverableReason, (await RecoverAsync(agent.Key)).RefusalReason);
+    }
+
+    [Fact]
     public async Task Revoked_replaced_too_old_not_expired_or_other_key_identities_are_refused()
     {
         var notExpired = await _fixture.EnrollAsync();

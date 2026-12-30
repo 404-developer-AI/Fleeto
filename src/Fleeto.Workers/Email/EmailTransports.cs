@@ -15,9 +15,10 @@ namespace Fleeto.Workers.Email;
 public sealed class EmailDeliveryException : Exception
 {
     public EmailDeliveryException(string message, bool permanent, Exception? inner = null, bool contentRefused = false,
-        bool recipientOnly = false)
+        bool recipientOnly = false, bool contentSuspected = false)
         : base(message, inner)
     {
+        ContentSuspected = contentSuspected;
         IsPermanent = permanent;
         ContentRefused = contentRefused;
         RecipientOnly = recipientOnly;
@@ -31,6 +32,13 @@ public sealed class EmailDeliveryException : Exception
     /// ones it replaced are then sent by themselves.
     /// </summary>
     public bool ContentRefused { get; }
+
+    /// <summary>
+    /// True when the server refused the message for good without saying that it is about what the message says: it can as well be the sender
+    /// or a quota. Tried again, and it is about the message once the server took another one in between. It never counts towards the circuit
+    /// breaker, so text an endpoint chose cannot hold up the email about others.
+    /// </summary>
+    public bool ContentSuspected { get; }
 
     /// <summary>True when retrying cannot help; such failures also do not count towards the circuit breaker.</summary>
     public bool IsPermanent { get; }
@@ -181,6 +189,11 @@ internal sealed class SmtpEmailSession : IEmailSession
             var client = await ConnectAsync(timeoutCts.Token);
             await client.SendAsync(message, timeoutCts.Token);
         }
+        catch (SmtpCommandException ex) when (IsRefusedAfterData(ex) && !IsContentRefusal(ex))
+        {
+            throw new EmailDeliveryException($"The mail server refused this message ({(int)ex.StatusCode}). Check the sender address and the limits of the " +
+                "account in Settings, Email.", permanent: false, ex, contentSuspected: true);
+        }
         catch (SmtpCommandException ex) when (IsContentRefusal(ex))
         {
             // The server answered and refuses this message for good: the server is fine, so the other messages go on.
@@ -209,8 +222,15 @@ internal sealed class SmtpEmailSession : IEmailSession
     }
 
     /// <summary>A permanent answer (5xx) to the message itself, after sender and recipient were taken.</summary>
-    internal static bool IsContentRefusal(SmtpCommandException ex) =>
+    internal static bool IsRefusedAfterData(SmtpCommandException ex) =>
         ex.ErrorCode == SmtpErrorCode.MessageNotAccepted && (int)ex.StatusCode is >= 500 and < 600;
+
+    /// <summary>
+    /// Such an answer whose enhanced status code (RFC 3463) says that it is about this message: its content (5.6.x) or its size (5.2.3, 5.3.4).
+    /// Every other code, 5.7.x included, is also given for a sender that may not send or an account over its quota.
+    /// </summary>
+    internal static bool IsContentRefusal(SmtpCommandException ex) =>
+        IsRefusedAfterData(ex) && System.Text.RegularExpressions.Regex.IsMatch(ex.Message, @"^\s*5\.(6\.[0-9]{1,3}|2\.3|3\.4)(?![0-9.])");
 
     private async Task<SmtpClient> ConnectAsync(CancellationToken cancellationToken)
     {

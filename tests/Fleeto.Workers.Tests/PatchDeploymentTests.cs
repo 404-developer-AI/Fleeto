@@ -306,11 +306,11 @@ public sealed class PatchDeploymentTests
         Assert.Equal(PatchDeploymentTargetState.Running, running.Targets.Single().State);
 
         handler.Results = [(action1Id, "Succeeded")];
-        // The poll interval has passed for this row, which the service checks on PolledAt.
+        // It was polled while the clock ran ahead, which is put right now: that time says nothing.
         await using (var db = _fixture.Db.DbFactory.CreateSystem())
         {
             var row = await db.PatchDeployments.SingleAsync(d => d.Id == deployment.Id);
-            row.PolledAt = _fixture.Now - PatchRules.PollInterval - TimeSpan.FromSeconds(1);
+            row.PolledAt = _fixture.Now.AddDays(60);
             await db.SaveChangesAsync();
         }
 

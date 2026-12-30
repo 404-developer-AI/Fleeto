@@ -24,7 +24,7 @@ public sealed class PerformanceWorkersTests
     public PerformanceWorkersTests(WorkersFixture fixture) => _fixture = fixture;
 
     private PerfMaintenanceService Maintenance() =>
-        new(_fixture.Db.DbFactory, _fixture.Heartbeat(), _fixture.Db.Time, NullLogger<PerfMaintenanceService>.Instance);
+        new(_fixture.Db.DbFactory, new ClockGuard(_fixture.Db.DbFactory, _fixture.Db.Time), _fixture.Heartbeat(), _fixture.Db.Time, NullLogger<PerfMaintenanceService>.Instance);
 
     private async Task ClearAsync()
     {

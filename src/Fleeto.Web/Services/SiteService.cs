@@ -262,7 +262,8 @@ public sealed class SiteService
             return ServiceResult.Fail("A client needs at least one site. Create another site before deleting this one.");
         }
 
-        if (await GroupExcludeGuard.SiteProblemAsync(_dbFactory, caller, siteId, cancellationToken) is { } groupProblem)
+        await using var exclusions = await GroupExcludeGuard.SiteAsync(_dbFactory, caller, siteId, cancellationToken);
+        if (exclusions.Problem is { } groupProblem)
         {
             return ServiceResult.Fail(groupProblem);
         }

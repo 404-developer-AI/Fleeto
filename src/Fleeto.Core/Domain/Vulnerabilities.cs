@@ -485,11 +485,12 @@ public static partial class Vulnerabilities
     /// gives the records of a package name of the release; <paramref name="ubuntuPriority"/> the priority Ubuntu gave a CVE, the
     /// severity a Debian record falls back to. <paramref name="architecture"/> is the one the agent reports (amd64, arm64,
     /// riscv64): it tells kernel flavours apart that run under the same name. <paramref name="kernelRecords"/> is false while the feed was
-    /// not fetched for the running kernel yet. What could not be checked is said in <see cref="VulnerabilityMatch.NotChecked"/>.
+    /// not fetched for the running kernel yet. What could not be checked is said in <see cref="VulnerabilityMatch.NotChecked"/>. The packages
+    /// are the word of the endpoint, so <paramref name="cancellationToken"/> can end a match that takes too long.
     /// </summary>
     public static VulnerabilityMatch Match(PackageState? state, IReadOnlyList<InstalledPackage> packages, string? runningKernel, DateOnly today,
         Func<string, IReadOnlyList<VulnerabilityRecord>>? records, Func<string, VulnerabilitySeverity>? ubuntuPriority = null, string? architecture = null,
-        bool kernelRecords = true)
+        bool kernelRecords = true, CancellationToken cancellationToken = default)
     {
         if (state is null)
         {
@@ -525,6 +526,7 @@ public static partial class Vulnerabilities
         var notCovered = new List<InstalledPackage>();
         foreach (var package in packages)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var isCovered = IsCovered(package, state) &&
                             (distribution != AlmaLinux || !StreamUnknown(package, records(package.Name), enabledStreams));
             (isCovered ? covered : notCovered).Add(package);
@@ -532,8 +534,8 @@ public static partial class Vulnerabilities
 
         var (findings, kernelChecked) = distribution switch
         {
-            AlmaLinux => MatchRpm(covered, runningKernel, records, enabledStreams),
-            _ => MatchDpkg(distribution, covered, runningKernel, architecture, state, records, ubuntuPriority, kernelRecords)
+            AlmaLinux => MatchRpm(covered, runningKernel, records, enabledStreams, cancellationToken),
+            _ => MatchDpkg(distribution, covered, runningKernel, architecture, state, records, ubuntuPriority, kernelRecords, cancellationToken)
         };
 
         // A fix Livepatch applied to the running kernel counts as fixed.
@@ -610,7 +612,7 @@ public static partial class Vulnerabilities
     /// </summary>
     private static (List<VulnerabilityFinding> Findings, bool KernelChecked) MatchDpkg(string distribution, IReadOnlyList<InstalledPackage> packages,
         string? runningKernel, string? architecture, PackageState state, Func<string, IReadOnlyList<VulnerabilityRecord>> records,
-        Func<string, VulnerabilitySeverity>? ubuntuPriority, bool kernelRecords)
+        Func<string, VulnerabilitySeverity>? ubuntuPriority, bool kernelRecords, CancellationToken cancellationToken)
     {
         var kernelChecked = false;
         var findings = new List<VulnerabilityFinding>();
@@ -620,6 +622,7 @@ public static partial class Vulnerabilities
         var runningKernelPackage = RunningDebianKernel(packages, runningKernel, distribution);
         foreach (var group in packages.GroupBy(p => TrackedSourceOf(p, distribution).Name, StringComparer.Ordinal))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var source = group.Key;
             string version;
             if (distribution == Debian && source == "linux")
@@ -703,65 +706,92 @@ public static partial class Vulnerabilities
             .FirstOrDefault()?.ToList();
     }
 
-    /// <summary>
-    /// How an open finding ended that a match no longer gives. Only a version that is compared and is at or above the fixed one counts as
-    /// fixed, by the rules of the distribution; a finding that is gone for any other reason (the distribution withdrew it, the package now
-    /// comes from somewhere else, another kernel flavour runs) was never remediated.
-    /// </summary>
+    /// <summary>How one finding ended; for more than one of an endpoint, ask one <see cref="EndReasons"/>.</summary>
     public static VulnerabilityEndReason EndReason(string cve, string package, bool isKernel, string? fixedVersion, IReadOnlyCollection<string> binaries,
         VulnerabilityMatch match, PackageState? state, IReadOnlyList<InstalledPackage> packages, string? runningKernel,
+        Func<string, IReadOnlyList<VulnerabilityRecord>>? records, string? architecture = null) =>
+        new EndReasons(match, state, packages, runningKernel, records, architecture).Of(cve, package, isKernel, fixedVersion, binaries);
+
+    /// <summary>
+    /// How the open findings ended that a match no longer gives. Only a version that is compared and is at or above the fixed one counts as
+    /// fixed, by the rules of the distribution; a finding that is gone for any other reason (the distribution withdrew it, the package now
+    /// comes from somewhere else, another kernel flavour runs) was never remediated. What all findings of an endpoint need is worked out once:
+    /// thousands can end together, and the number of packages is the word of the endpoint.
+    /// </summary>
+    public sealed class EndReasons(VulnerabilityMatch match, PackageState? state, IReadOnlyList<InstalledPackage> packages, string? runningKernel,
         Func<string, IReadOnlyList<VulnerabilityRecord>>? records, string? architecture = null)
     {
-        if (match.Coverage != VulnerabilityCoverage.Covered || state is null || records is null || match.Distribution is not { } distribution)
+        private readonly Lazy<HashSet<string>> _livepatched = new(() => (state?.LivepatchFixes ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        private readonly Lazy<HashSet<string>> _streams = new(() => (state?.ModuleStreams ?? []).ToHashSet(StringComparer.Ordinal));
+        private readonly Lazy<List<VulnerabilityRecord>?> _flavour = new(() =>
+            string.IsNullOrEmpty(runningKernel) || records is null ? null : RunningFlavour(records, runningKernel, architecture));
+        private readonly Lazy<string?> _debianKernel = new(() => RunningDebianKernel(packages.Except(match.NotCovered).ToList(), runningKernel, match.Distribution ?? string.Empty) is { } image
+            ? TrackedSourceOf(image, match.Distribution!).Version : null);
+        private readonly Lazy<Dictionary<string, Source>> _sources = new(() =>
         {
-            return VulnerabilityEndReason.Withdrawn;
+            var notCovered = match.NotCovered.ToHashSet();
+            return packages.GroupBy(p => TrackedSourceOf(p, match.Distribution!).Name, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => new Source(g.Select(p => p.Name).ToHashSet(StringComparer.Ordinal), g.Where(p => !notCovered.Contains(p)).ToList()),
+                    StringComparer.Ordinal);
+        });
+
+        /// <summary>The installed packages of one source: their names, the ones that are covered, and the version they are judged by.</summary>
+        private sealed record Source(HashSet<string> Names, List<InstalledPackage> Covered)
+        {
+            public string? JudgedVersion { get; set; }
         }
 
-        if (isKernel && state.LivepatchActive && state.LivepatchFixes.Contains(cve, StringComparer.OrdinalIgnoreCase))
+        public VulnerabilityEndReason Of(string cve, string package, bool isKernel, string? fixedVersion, IReadOnlyCollection<string> binaries)
         {
-            return VulnerabilityEndReason.Fixed;
-        }
-
-        var ofSource = packages.Where(p => TrackedSourceOf(p, distribution).Name == package).ToList();
-        if (!isKernel && (ofSource.Count == 0 || distribution == AlmaLinux && binaries.Count > 0 && !ofSource.Any(p => binaries.Contains(p.Name))))
-        {
-            return VulnerabilityEndReason.Removed;
-        }
-
-        var notCovered = match.NotCovered.ToHashSet();
-        var covered = ofSource.Where(p => !notCovered.Contains(p)).ToList();
-        var isFixed = distribution switch
-        {
-            AlmaLinux => RpmIsFixed(cve, isKernel, fixedVersion, covered, state, runningKernel, records),
-            Ubuntu when isKernel => UbuntuKernelIsFixed(cve, package, fixedVersion, runningKernel, architecture, records),
-            _ => DpkgIsFixed()
-        };
-        return isFixed ? VulnerabilityEndReason.Fixed : VulnerabilityEndReason.Withdrawn;
-
-        bool DpkgIsFixed()
-        {
-            string? installed;
-            if (isKernel)
+            if (match.Coverage != VulnerabilityCoverage.Covered || state is null || records is null || match.Distribution is not { } distribution)
             {
-                installed = RunningDebianKernel(covered, runningKernel, distribution) is { } image ? TrackedSourceOf(image, distribution).Version : null;
-            }
-            else
-            {
-                installed = covered.Count == 0 ? null : JudgedDpkgVersion(package, covered.Select(p => TrackedSourceOf(p, distribution).Version));
+                return VulnerabilityEndReason.Withdrawn;
             }
 
-            // What the feed says now decides: a finding without a fix can have got one that is installed already.
-            var record = records(package).FirstOrDefault(r => r.Cve == cve && !r.IsKernel);
-            var target = record is null ? fixedVersion : record.Status == VulnerabilityRecordStatus.Fixed ? record.FixedVersion : null;
-            return installed is not null && target is not null && PackageVersions.CompareDpkg(installed, target) >= 0;
+            if (isKernel && state.LivepatchActive && _livepatched.Value.Contains(cve))
+            {
+                return VulnerabilityEndReason.Fixed;
+            }
+
+            var source = _sources.Value.GetValueOrDefault(package);
+            if (!isKernel && (source is null || distribution == AlmaLinux && binaries.Count > 0 && !binaries.Any(source.Names.Contains)))
+            {
+                return VulnerabilityEndReason.Removed;
+            }
+
+            var isFixed = distribution switch
+            {
+                AlmaLinux => RpmIsFixed(cve, isKernel, fixedVersion, source?.Covered ?? [], _streams.Value, runningKernel, records),
+                Ubuntu when isKernel => UbuntuKernelIsFixed(cve, package, fixedVersion, runningKernel, _flavour.Value),
+                _ => DpkgIsFixed()
+            };
+            return isFixed ? VulnerabilityEndReason.Fixed : VulnerabilityEndReason.Withdrawn;
+
+            bool DpkgIsFixed()
+            {
+                string? installed;
+                if (isKernel)
+                {
+                    installed = _debianKernel.Value;
+                }
+                else
+                {
+                    installed = source is not { Covered.Count: > 0 } ? null
+                        : source.JudgedVersion ??= JudgedDpkgVersion(package, source.Covered.Select(p => TrackedSourceOf(p, distribution).Version));
+                }
+
+                // What the feed says now decides: a finding without a fix can have got one that is installed already.
+                var record = records(package).FirstOrDefault(r => r.Cve == cve && !r.IsKernel);
+                var target = record is null ? fixedVersion : record.Status == VulnerabilityRecordStatus.Fixed ? record.FixedVersion : null;
+                return installed is not null && target is not null && PackageVersions.CompareDpkg(installed, target) >= 0;
+            }
         }
     }
 
-    private static bool UbuntuKernelIsFixed(string cve, string package, string? fixedVersion, string? runningKernel, string? architecture,
-        Func<string, IReadOnlyList<VulnerabilityRecord>> records)
+    private static bool UbuntuKernelIsFixed(string cve, string package, string? fixedVersion, string? runningKernel, List<VulnerabilityRecord>? flavour)
     {
         // Another flavour that runs now says nothing of the one the finding was about.
-        if (string.IsNullOrEmpty(runningKernel) || RunningFlavour(records, runningKernel, architecture) is not { } flavour || flavour[0].Package != package)
+        if (string.IsNullOrEmpty(runningKernel) || flavour is null || flavour[0].Package != package)
         {
             return false;
         }
@@ -771,10 +801,9 @@ public static partial class Vulnerabilities
         return KernelAbi(runningKernel) is { } abi && target is not null && KernelAbi(target) is { } fixedAbi && PackageVersions.CompareDpkg(abi, fixedAbi) >= 0;
     }
 
-    private static bool RpmIsFixed(string cve, bool isKernel, string? fixedVersion, IReadOnlyList<InstalledPackage> covered, PackageState state,
+    private static bool RpmIsFixed(string cve, bool isKernel, string? fixedVersion, IReadOnlyList<InstalledPackage> covered, IReadOnlySet<string> streams,
         string? runningKernel, Func<string, IReadOnlyList<VulnerabilityRecord>> records)
     {
-        var streams = (state.ModuleStreams ?? []).ToHashSet(StringComparer.Ordinal);
         var running = RunningRpmKernel(runningKernel);
         var installed = covered.Where(p => IsRpmKernel(p.Name) == isKernel && (!isKernel || p.Version == running)).ToList();
         var judged = installed
@@ -793,12 +822,13 @@ public static partial class Vulnerabilities
 
     /// <summary>AlmaLinux: per installed binary package against the errata that name it, grouped by source package.</summary>
     private static (List<VulnerabilityFinding> Findings, bool KernelChecked) MatchRpm(IReadOnlyList<InstalledPackage> packages, string? runningKernel,
-        Func<string, IReadOnlyList<VulnerabilityRecord>> records, IReadOnlySet<string> enabledStreams)
+        Func<string, IReadOnlyList<VulnerabilityRecord>> records, IReadOnlySet<string> enabledStreams, CancellationToken cancellationToken)
     {
         var running = RunningRpmKernel(runningKernel);
         var hits = new List<(InstalledPackage Package, string Version, VulnerabilityRecord Record)>();
         foreach (var group in packages.GroupBy(p => p.Name, StringComparer.Ordinal))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var isKernel = IsRpmKernel(group.Key);
             InstalledPackage? package;
             if (isKernel)

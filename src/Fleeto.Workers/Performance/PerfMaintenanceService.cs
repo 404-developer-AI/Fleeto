@@ -28,12 +28,14 @@ public sealed class PerfMaintenanceService : WorkerLoop
     private const int MaxBatchesPerTable = 100;
 
     private readonly IFleetoDbContextFactory _dbFactory;
+    private readonly ClockGuard _clock;
     private bool _markerChecked;
 
-    public PerfMaintenanceService(IFleetoDbContextFactory dbFactory, WorkerHeartbeat heartbeat, TimeProvider time, ILogger<PerfMaintenanceService> logger)
+    public PerfMaintenanceService(IFleetoDbContextFactory dbFactory, ClockGuard clock, WorkerHeartbeat heartbeat, TimeProvider time, ILogger<PerfMaintenanceService> logger)
         : base("perf-maintenance", heartbeat, time, logger)
     {
         _dbFactory = dbFactory;
+        _clock = clock;
     }
 
     protected override TimeSpan Interval => TimeSpan.FromMinutes(5);
@@ -50,7 +52,12 @@ public sealed class PerfMaintenanceService : WorkerLoop
         }
 
         var more = await RollupAsync(cancellationToken);
-        await ApplyRetentionAsync(Perf.Recorder.Settings.Current, cancellationToken);
+        // A clock far ahead would remove every measurement; RetentionService logs that it waits.
+        if ((await _clock.CheckAsync(cancellationToken)).Trusted)
+        {
+            await ApplyRetentionAsync(Perf.Recorder.Settings.Current, cancellationToken);
+        }
+
         return more;
     }
 
@@ -153,6 +160,12 @@ public sealed class PerfMaintenanceService : WorkerLoop
     public async Task ApplyRetentionAsync(PerformanceSettings settings, CancellationToken cancellationToken)
     {
         var now = Time.GetUtcNow().UtcDateTime;
+        await using (var db = _dbFactory.CreateSystem())
+        {
+            // Whole days first, where the table is split in days; the rest goes by row.
+            await db.Database.ExecuteSqlAsync($"SELECT fleeto_drop_old_chunks('PerfMinutes', {now.AddDays(-settings.MinuteRetentionDays)})", cancellationToken);
+        }
+
         await DeleteAsync("""
             DELETE FROM "PerfMinutes" WHERE ("Minute", "Id") IN (SELECT "Minute", "Id" FROM "PerfMinutes" WHERE "Minute" < @cutoff LIMIT 5000)
             """, now.AddDays(-settings.MinuteRetentionDays), cancellationToken);

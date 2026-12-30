@@ -144,4 +144,54 @@ public static class DatabaseRulesSql
         DROP TRIGGER IF EXISTS "TR_AuditEntries_AppendOnly" ON "AuditEntries";
         DROP FUNCTION IF EXISTS fleeto_audit_append_only();
         """;
+
+    /// <summary>
+    /// Old rows leave only when the workers say so (0.9.1, migration OldChunks). The retention policies of TimescaleDB went by the clock of the
+    /// database alone, so a clock far ahead dropped everything; the workers first check whether the clock can be right (ClockGuard). Only the
+    /// owner of a hypertable may drop its days, so they do it through a function that knows these three tables and nothing else.
+    /// </summary>
+    public const string OldChunksUp = """
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+            PERFORM remove_retention_policy('"CheckResults"', if_exists => true);
+            PERFORM remove_retention_policy('"SecuritySignals"', if_exists => true);
+            PERFORM remove_retention_policy('"PerfMinutes"', if_exists => true);
+          END IF;
+        END $$;
+
+        CREATE OR REPLACE FUNCTION fleeto_drop_old_chunks(table_name text, cutoff timestamptz) RETURNS void
+          LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+        BEGIN
+          IF table_name IS NULL OR table_name NOT IN ('CheckResults', 'SecuritySignals', 'PerfMinutes') THEN
+            RAISE EXCEPTION 'No old days are dropped of %', table_name USING ERRCODE = 'insufficient_privilege';
+          END IF;
+          IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+            PERFORM drop_chunks(format('public.%I', table_name)::regclass, older_than => cutoff);
+          END IF;
+        END $$;
+
+        REVOKE ALL ON FUNCTION fleeto_drop_old_chunks(text, timestamptz) FROM PUBLIC;
+        DROP FUNCTION IF EXISTS fleeto_drop_security_signals(timestamptz);
+        """;
+
+    public const string OldChunksDown = """
+        DROP FUNCTION IF EXISTS fleeto_drop_old_chunks(text, timestamptz);
+        CREATE OR REPLACE FUNCTION fleeto_drop_security_signals(cutoff timestamptz) RETURNS void
+          LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+            PERFORM drop_chunks('public."SecuritySignals"'::regclass, older_than => cutoff);
+          END IF;
+        END $$;
+        REVOKE ALL ON FUNCTION fleeto_drop_security_signals(timestamptz) FROM PUBLIC;
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+            PERFORM add_retention_policy('"CheckResults"', INTERVAL '30 days', if_not_exists => true);
+            PERFORM add_retention_policy('"SecuritySignals"', INTERVAL '31 days', if_not_exists => true);
+            PERFORM add_retention_policy('"PerfMinutes"', INTERVAL '31 days', if_not_exists => true);
+          END IF;
+        END $$;
+        """;
 }

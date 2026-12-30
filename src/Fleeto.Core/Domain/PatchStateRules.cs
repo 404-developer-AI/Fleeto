@@ -5,8 +5,9 @@ namespace Fleeto.Core.Domain;
 
 /// <summary>
 /// When a stored patch state says how an endpoint is doing now. A state of Action1 is only the last thing Action1 said: it stays when Action1
-/// cannot be read, when the integration is switched off and when the endpoint stopped reporting, so on its own it proves nothing. Only a
-/// state that is current may count as up to date.
+/// cannot be read, when the integration is switched off and when the endpoint stopped reporting, so on its own it proves nothing. A state of
+/// Fleeto is the last scan that read the updates, and stays when the scans after it fail or stop. Only a state that is current may count as
+/// up to date.
 /// <para>
 /// The rule exists twice, kept equal by a test: in C# with the reason in words, and as an expression for queries.
 /// </para>
@@ -37,7 +38,13 @@ public static class PatchStateRules
     {
         if (state.Engine == PatchEngine.Fleeto)
         {
-            return state.ProductLastSeenAt is null ? "No scan of the Fleeto agent read the updates of this endpoint yet." : null;
+            return state.ProductLastSeenAt is null ? "No scan of the Fleeto agent read the updates of this endpoint yet."
+                : state.ScanFailingSince is not null
+                    ? "The last scan could not read the updates, so this is what an earlier scan found. " + (state.ScanProblem ?? string.Empty)
+                : !IsKnownContact(state.ProductLastSeenAt, now) ? "The time of the last scan is not known, so this can be what an old scan found."
+                : state.ProductLastSeenAt < now - PatchScanRules.StaleAfter
+                    ? $"No scan read the updates for more than {(int)PatchScanRules.StaleAfter.TotalDays} days, so this is what an old scan found."
+                    : null;
         }
 
         if (!action1Enabled)
@@ -75,9 +82,10 @@ public static class PatchStateRules
     public static Expression<Func<EndpointPatchState, bool>> Current(bool action1Enabled, DateTime now)
     {
         var oldest = now - StaleAfter;
+        var oldestScan = now - PatchScanRules.StaleAfter;
         var newest = now + FutureTolerance;
         return s => s.Engine == PatchEngine.Fleeto
-            ? s.ProductLastSeenAt != null
+            ? s.ScanFailingSince == null && s.ProductLastSeenAt >= oldestScan && s.ProductLastSeenAt <= newest
             : action1Enabled && s.ScanFailingSince == null && s.Coverage == PatchCoverage.Active && s.ProductLastSeenAt >= oldest &&
               s.ProductLastSeenAt <= newest;
     }

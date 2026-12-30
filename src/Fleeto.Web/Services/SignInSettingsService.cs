@@ -163,11 +163,12 @@ public sealed class SignInSettingsService
             }
         }
 
-        await _settings.SetAsync(SettingKeys.EntraSignIn, updated, encrypted: true, caller.UserId, cancellationToken);
         await using var db = _dbFactory.CreateSystem();
         var sessionsEnded = 0;
         List<Guid> linkedUsers = [];
+        // The setting and the new stamps are one change: a sign-in sees both or neither.
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await _settings.WriteEncryptedAsync(db, SettingKeys.EntraSignIn, updated, caller.UserId, cancellationToken);
         if (current.MicrosoftHandlesSecondFactor && !updated.MicrosoftHandlesSecondFactor)
         {
             // Sessions that came in without a Fleeto code because the tenant was trusted must not outlive that trust: a new

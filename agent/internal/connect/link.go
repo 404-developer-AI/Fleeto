@@ -19,7 +19,7 @@ const Scheme = "fleeto-connect"
 
 // Link is a parsed fleeto-connect: link: open?instance=<host>&claim=<participant>.<secret>.
 type Link struct {
-	// Instance is the host (and port, for development) of the instance's web UI.
+	// Instance is the host (and port, for localhost in development) of the instance's web UI.
 	Instance string
 	// Claim is "<participant>.<secret>" as web issued it; the secret is never logged.
 	Claim string
@@ -59,19 +59,17 @@ func ParseLink(raw string) (Link, error) {
 	return Link{Instance: instance, Claim: claim, ClaimID: strings.ToLower(id)}, nil
 }
 
-// ValidInstance accepts a DNS host name with an optional port, never a path, user or address literal other than localhost.
+// ValidInstance accepts a DNS host name, never a path, user or address literal other than localhost. Only localhost, a development instance,
+// has a port: an instance runs on port 443, and another port would be another instance for the allowed hosts and the pinned signing keys.
 func ValidInstance(instance string) bool {
 	host, port := instance, ""
 	if h, p, err := net.SplitHostPort(instance); err == nil {
 		host, port = h, p
 	}
-	if port != "" && (len(port) > 5 || strings.Trim(port, "0123456789") != "") {
-		return false
-	}
 	if host == "localhost" {
-		return true
+		return len(port) <= 5 && strings.Trim(port, "0123456789") == ""
 	}
-	if len(host) < 3 || len(host) > 253 || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
+	if host != instance || len(host) < 3 || len(host) > 253 || !strings.Contains(host, ".") || net.ParseIP(host) != nil {
 		return false
 	}
 	for _, label := range strings.Split(host, ".") {

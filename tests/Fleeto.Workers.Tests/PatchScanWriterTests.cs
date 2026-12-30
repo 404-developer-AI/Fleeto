@@ -193,6 +193,13 @@ public sealed class PatchScanWriterTests
         await _fixture.PatchScans().ProcessAsync(CancellationToken.None);
 
         var (after, missing) = await StateAsync(endpoint.Id);
+        // What an earlier scan read is no longer the state of now.
+        Assert.False(PatchStateRules.IsCurrent(after!, true, _fixture.Now));
+        await using (var db = _fixture.Db.DbFactory.CreateSystem())
+        {
+            Assert.False(await db.EndpointPatchStates.Where(PatchStateRules.Current(true, _fixture.Now)).AnyAsync(s => s.EndpointId == endpoint.Id));
+        }
+
         // The failed scan kept what the scan before it read.
         Assert.Equal("curl", Assert.Single(missing).Name);
         Assert.Equal(1, after!.MissingOther);

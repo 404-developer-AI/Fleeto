@@ -51,7 +51,7 @@
                     <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
                         @_integration.RemovalRequestedBy asked to remove this integration on <TimeText Value="_integration.RemovalRequestedAt" />. Fleeto
                         deletes its automations in Action1 first (@_integration.Automations left) and then removes the integration.
-                        @if ((_integration.AutomationProblem ?? _integration.StatusMessage) is { Length: > 0 } stuck)
+                        @if ((_integration.AutomationProblem ?? (_integration.LastAttemptAt >= _integration.RemovalRequestedAt ? _integration.StatusMessage : null)) is { Length: > 0 } stuck)
                         {
                             <span> This did not work yet: @stuck</span>
                         }

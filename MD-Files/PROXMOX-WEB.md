@@ -82,6 +82,7 @@ remote sessions.
    endpoints and from a tab left open before; the technician therefore signs in to Proxmox VE or DSM again in every session. Plain HTTP to
    the browser; the encryption that matters runs from Fleeto Connect to the host. A request for any other host name or port (DNS rebinding),
    from a page of another origin, or for a service worker script (it would outlive the session) gets 403.
+   A link names the instance without a port: only `localhost` itself, for development, may have one.
 9. **Only this browser.** Fleeto Connect opens the default browser at `http://<name>.localhost:<port>/.fleeto-connect/<one-time value>`, which
    sets an HttpOnly, SameSite=Strict cookie and redirects to `/`. A request without that cookie, from another local user or another program,
    gets 403. The one-time value works once. On Linux another user can read it on the command line of the browser, so there every connection is

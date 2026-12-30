@@ -418,6 +418,39 @@ public sealed class PermissionBoundaryTests
     }
 
     [Fact]
+    public async Task Deleting_the_last_two_exclusions_at_the_same_time_leaves_one()
+    {
+        var (_, site, first) = await PlaceAsync("EXCL-ONE", EndpointTier.AgentOnly);
+        var second = await Db.CreateEndpointAsync(site, EndpointTier.AgentOnly, Unique("EXCL-TWO"));
+        var member = await UserAsync(false, Permissions.ClientsView, Permissions.UsersManage);
+        var group = await Db.CreateGroupAsync(member, allClients: true);
+        await using (var db = Db.DbFactory.CreateSystem())
+        {
+            foreach (var id in new[] { first.Id, second.Id })
+            {
+                db.UserGroupRules.Add(new UserGroupRule { Id = Guid.NewGuid(), GroupId = group, Kind = UserGroupRuleKind.Exclude, EndpointId = id });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var deleter = await EverywhereAsync(Permissions.ClientsView, Permissions.EndpointsDelete);
+        // The first deletion waits on its endpoint, as it does for a certificate issued at that moment, while the second one starts.
+        await using var issuing = Db.DbFactory.CreateSystem();
+        await using var transaction = await issuing.Database.BeginTransactionAsync();
+        await issuing.Database.ExecuteSqlAsync($"""SELECT 1 FROM "Endpoints" WHERE "Id" = {first.Id} FOR UPDATE""");
+        var one = Get<EndpointService>().DeleteAsync(deleter, first.Id);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        var two = Get<EndpointService>().DeleteAsync(deleter, second.Id);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        await transaction.CommitAsync();
+
+        Assert.True((await one).Success);
+        Assert.Contains("last exclusion of group", (await two).Problem);
+        Assert.False((await LoadAsync(member)).Has(Permissions.UsersManage));
+    }
+
+    [Fact]
     public async Task A_waiting_endpoint_moves_only_between_sites_the_user_has_as_a_whole()
     {
         var (client, site, endpoint) = await PlaceAsync("WAITING", EndpointTier.AgentOnly);

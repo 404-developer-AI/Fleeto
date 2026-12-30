@@ -2,6 +2,7 @@ using Fleeto.Workers.Email;
 using System.Globalization;
 using Fleeto.Core.Domain;
 using Fleeto.Infrastructure.Data;
+using Fleeto.Infrastructure.Security;
 using Fleeto.Infrastructure.Settings;
 using Fleeto.Protocol;
 using Fleeto.Workers.Checks;
@@ -106,7 +107,8 @@ public sealed class RetentionService : WorkerLoop
 
     private const string DeleteSigningRequestsSql = """
         DELETE FROM "SigningRequests" WHERE "Id" IN (
-          SELECT "Id" FROM "SigningRequests" WHERE "State" <> 'Pending' AND "CreatedAt" < @cutoff LIMIT 5000)
+          SELECT "Id" FROM "SigningRequests" WHERE "State" <> 'Pending' AND "CreatedAt" < @cutoff
+            AND NOT ("Kind" = 'AgentRecovery' AND "State" = 'Completed' AND "CreatedAt" >= @recovered) LIMIT 5000)
         """;
 
     private const string DeleteCheckRunRequestsSql = """
@@ -178,7 +180,9 @@ public sealed class RetentionService : WorkerLoop
         SELECT (SELECT "Minute" FROM "SecuritySignals" ORDER BY "Minute" DESC OFFSET @skip LIMIT 1) AS "Value"
         """;
 
-    private const string DropSecuritySignalsSql = "SELECT fleeto_drop_security_signals(@cutoff)";
+    private const string DropSecuritySignalsSql = "SELECT fleeto_drop_old_chunks('SecuritySignals', @cutoff)";
+
+    private const string DropCheckResultsSql = "SELECT fleeto_drop_old_chunks('CheckResults', @cutoff)";
 
     private const string DeleteEndedIpBlocksSql = """
         DELETE FROM "IpBlocks" WHERE "Id" IN (
@@ -352,9 +356,20 @@ public sealed class RetentionService : WorkerLoop
             timescale = await db.Database.SqlQueryRaw<bool>(TimescaleInstalledSql).SingleAsync(cancellationToken);
         }
 
-        if (!timescale)
+        var days = await CheckResultsDaysAsync(cancellationToken);
+        if (timescale)
         {
-            var days = await CheckResultsDaysAsync(cancellationToken);
+            // Whole days: deleting rows out of compressed days would take far longer than dropping them.
+            await StepAsync("CheckResults (days)", failed, async () =>
+            {
+                await using var db = _dbFactory.CreateSystem();
+                db.Database.SetCommandTimeout(TimeSpan.FromMinutes(5));
+                await db.Database.ExecuteSqlRawAsync(DropCheckResultsSql, [new NpgsqlParameter("cutoff", now.AddDays(-days))], cancellationToken);
+                return 0;
+            });
+        }
+        else
+        {
             deleted["CheckResults (age)"] = await StepAsync("CheckResults (age)", failed, () => DeleteInBatchesAsync(DeleteOldCheckResultsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-days))], cancellationToken));
         }
 
@@ -366,7 +381,9 @@ public sealed class RetentionService : WorkerLoop
         deleted["CheckResultsHourly"] = await StepAsync("CheckResultsHourly", failed, () => DeleteInBatchesAsync(DeleteHourlyRollupsSql, () => [new NpgsqlParameter("cutoff", rollupCutoff)], cancellationToken));
         deleted["CheckResultsDaily"] = await StepAsync("CheckResultsDaily", failed, () => DeleteInBatchesAsync(DeleteDailyRollupsSql, () => [new NpgsqlParameter("cutoff", rollupCutoff)], cancellationToken));
         deleted["IngestBatches"] = await StepAsync("IngestBatches", failed, () => DeleteInBatchesAsync(DeleteIngestBatchesSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
-        deleted["SigningRequests"] = await StepAsync("SigningRequests", failed, () => DeleteInBatchesAsync(DeleteSigningRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
+        deleted["SigningRequests"] = await StepAsync("SigningRequests", failed, () => DeleteInBatchesAsync(DeleteSigningRequestsSql,
+            // The certificate of a recovery can be asked for again as long as it is valid, when its answer got lost.
+            () => [new NpgsqlParameter("cutoff", now.AddDays(-7)), new NpgsqlParameter("recovered", now - InternalCertificateAuthority.AgentCertificateLifetime)], cancellationToken));
         deleted["CheckRunRequests"] = await StepAsync("CheckRunRequests", failed, () => DeleteInBatchesAsync(DeleteCheckRunRequestsSql, () => [new NpgsqlParameter("cutoff", now.AddDays(-7))], cancellationToken));
         deleted["StorageScans"] = await StepAsync("StorageScans", failed, () => DeleteInBatchesAsync(DeleteStorageScansSql,
             () => [new NpgsqlParameter("daily", now - StorageRules.DailyRetention), new NpgsqlParameter("weekly", now - StorageRules.WeeklyRetention)],

@@ -190,11 +190,15 @@ How they are fetched:
 
   | Source | Fewest records | Compared with what is stored | Its data no longer changes |
   |---|---|---|---|
-  | Ubuntu OVAL | 2,000 per release | half, per release and per kernel flavour, from 1,000 records | 7 days: Ubuntu publishes every day |
-  | Debian security tracker | 5,000 per release | half, per release, from 1,000 records | 7 days: the tracker changes every day |
-  | AlmaLinux OSV | 500 per release: a young release has few errata | half, per release, from 1,000 records | 14 days: errata come a few times a week, with quiet weeks around holidays |
-  | CISA KEV (or the EUVD) | 500 CVEs | half | 21 days: CISA adds when there is something to add, mostly weekly |
-  | EPSS | 100,000 scores | half | 7 days: scored every day |
+  | Ubuntu OVAL | 2,000 per release | half or twice, per release and per kernel flavour, from 1,000 records | 7 days: Ubuntu publishes every day |
+  | Debian security tracker | 5,000 per release | half or twice, per release, from 1,000 records | 7 days: the tracker changes every day |
+  | AlmaLinux OSV | 500 per release: a young release has few errata | half or twice, per release, from 1,000 records | 14 days: errata come a few times a week, with quiet weeks around holidays |
+  | CISA KEV (or the EUVD) | 500 CVEs | half or twice | 21 days: CISA adds when there is something to add, mostly weekly |
+  | EPSS | 100,000 scores | half or twice | 7 days: scored every day |
+
+  Less than half of what is stored, or more than twice as much, is refused, until the source keeps giving about that size (within 10%) for 3
+  days: then what is stored was wrong or the source really changed, and it is accepted (`FeedSizes`). A normal size in between starts the
+  wait again. Settings, Vulnerabilities says until when. A release or kernel flavour that was not fetched before may be of any size.
 
   Each release is counted on its own, so one that is gone is not hidden by the others, and also when the releases or kernels in use
   changed; only a kernel flavour nobody runs any more may disappear. More than 5% of the entries in a form Fleeto does not know (from 11 on) is a changed
@@ -203,7 +207,7 @@ How they are fetched:
   dated before the stored one, is refused. A feed that is fetched but whose data stays the same for the days in the table is an instance
   health problem of its own ("has not changed for 7 days"); where the source dates its data (KEV, EPSS) that date counts, otherwise the last
   time the records changed. End-of-life dates do not change for months, so there it is no problem (§12.4).
-- **Limits on what a file expands to** (0.9.1, `FeedLimits`), far above the real feeds: 256 MB received (KEV and EPSS 64 MB); 1 GB unpacked (an OVAL file is
+- **Limits on what a file expands to** (0.9.1, `FeedLimits`), far above the real feeds: 256 MB received (EPSS 64 MB, KEV 32 MB, a page of the EUVD 8 MB); 100,000 exploited CVEs, with at most 100 on a page of the EUVD; 1 GB unpacked (an OVAL file is
   about 300 MB); 2,000,000 records a feed (Debian has about 130,000); 5,000,000 kernel entries in an OVAL file and 1 MB for one element or
   text; 100,000 entries in the AlmaLinux zip of at most 4 MB each, with 5,000 CVEs and 5,000 packages an errata; 100,000 CVEs a package and
   100 releases a CVE of the Debian tracker, which is read package by package; 256 MB of EPSS lines of at most 64 KB. Reading one feed stops

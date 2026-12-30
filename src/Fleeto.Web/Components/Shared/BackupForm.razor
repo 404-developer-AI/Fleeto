@@ -36,8 +36,8 @@
                       Variant="Variant.Outlined" InputType="InputType.Password" MaxLength="1000" Class="mb-1" />
         <MudText Typo="Typo.caption" Class="muted d-block mb-3">
             Use credentials that can only write: no read and no delete. Turn on versioning with Object Lock on the bucket, because writing also
-            replaces a file that is there: without it, somebody who controls this server could overwrite every backup. Set the retention
-            period as a lifecycle rule on the bucket,
+            replaces a file that is there: without it, somebody who controls this server could overwrite every backup. Give the
+            lock the retention period of the backups as its default, and add a lifecycle rule that deletes them after that period,
             together with a rule that removes incomplete multipart uploads after a few days: a large backup goes up in parts, and
             the parts of an upload that failed stay until that rule removes them.
         </MudText>

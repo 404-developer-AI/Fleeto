@@ -139,7 +139,8 @@ async Task MessageAsync(HttpContext context)
     }
 
     Accepted accepted;
-    using (var slot = slots.TryTake(id, Network(context.Connection.RemoteIpAddress)))
+    var sender = Network(context.Connection.RemoteIpAddress);
+    using (var slot = slots.TryTake(id, sender))
     {
         if (slot is null)
         {
@@ -153,6 +154,10 @@ async Task MessageAsync(HttpContext context)
         }
 
         accepted = instance.Accept(body, signature, version);
+        if (accepted.Answer is not null)
+        {
+            slots.Accepted(id, sender);
+        }
     }
 
     context.Response.StatusCode = accepted.StatusCode;

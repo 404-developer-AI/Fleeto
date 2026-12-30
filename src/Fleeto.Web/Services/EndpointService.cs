@@ -790,7 +790,8 @@ public sealed class EndpointService
             }
         }
 
-        if (await GroupExcludeGuard.EndpointsProblemAsync(_dbFactory, caller, [endpointId], cancellationToken) is { } groupProblem)
+        await using var exclusions = await GroupExcludeGuard.EndpointsAsync(_dbFactory, caller, [endpointId], cancellationToken);
+        if (exclusions.Problem is { } groupProblem)
         {
             return ServiceResult.Fail(groupProblem);
         }
